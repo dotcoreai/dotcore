@@ -72,6 +72,7 @@ impl Timing {
                     max: Duration::from_secs(15 * 60),
                 },
                 upstream_success_max_age: Duration::from_secs(5 * 60),
+                engine_stop_confirmation: Duration::from_secs(60),
             },
             application: ApplicationTiming {
                 reconcile: ReconcileSchedule {
@@ -189,6 +190,10 @@ impl Timing {
         if self.deployment.crash_window.is_zero() {
             return Err(TimingError::CrashWindow);
         }
+        let confirmation = self.model.engine_stop_confirmation;
+        if confirmation.is_zero() || confirmation >= self.deployment.crash_window {
+            return Err(TimingError::EngineStopConfirmation);
+        }
         let rescan = &self.rescan;
         if rescan.invitation_lifetime.is_zero()
             || rescan.ended_retention.is_zero()
@@ -256,6 +261,8 @@ impl Timing {
                     initial: Duration::from_millis(200),
                     max: Duration::from_secs(2),
                 },
+                // Well within the crash window, so a test confirms several stops in one window.
+                engine_stop_confirmation: Duration::from_millis(500),
                 ..production.model
             },
             application: ApplicationTiming {
@@ -361,6 +368,12 @@ pub enum TimingError {
 
     #[error("the crash window of deployments must be nonzero, or a crash loop never fails")]
     CrashWindow,
+
+    #[error(
+        "an engine's reported stop must hold for a nonzero time, shorter than the crash window, \
+         before it counts as a crash"
+    )]
+    EngineStopConfirmation,
 
     #[error(
         "a rescan's invitation lifetime and ended retention must be nonzero, and a rescan \
@@ -479,6 +492,11 @@ pub struct ModelTiming {
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
     pub upstream_success_max_age: Duration,
+
+    /// How long an engine must keep reporting that it stopped, while its workload runs, before
+    /// the node treats the stop as a crash. A shorter report, as a service can give while its
+    /// engine starts, changes nothing.
+    pub engine_stop_confirmation: Duration,
 }
 
 /// Timing of the application controller and its node-side realizers.
@@ -845,6 +863,21 @@ mod tests {
         timing.deployment.crash_window = Duration::ZERO;
 
         assert_eq!(timing.check(), Err(TimingError::CrashWindow));
+    }
+
+    #[test]
+    fn an_engine_stop_confirmation_that_is_zero_or_fills_the_crash_window_is_rejected() {
+        let mut zero = Timing::test();
+        zero.model.engine_stop_confirmation = Duration::ZERO;
+        let mut window = Timing::test();
+        window.model.engine_stop_confirmation = window.deployment.crash_window;
+        let mut within = Timing::test();
+        within.model.engine_stop_confirmation =
+            within.deployment.crash_window - Duration::from_millis(1);
+
+        assert_eq!(zero.check(), Err(TimingError::EngineStopConfirmation));
+        assert_eq!(window.check(), Err(TimingError::EngineStopConfirmation));
+        assert_eq!(within.check(), Ok(()));
     }
 
     #[test]

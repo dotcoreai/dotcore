@@ -38,6 +38,10 @@ run.
   supports the way the other engines do, rather than leaving upstream's default. Mark one you leave
   out in the adapter: `CHECK` when it waits on upstream, `TODO` otherwise. A new memory setting also
   needs its estimate (`model-sizing` skill).
+- Make every engine integration one of: the engine is the workload's main process, the service
+  exits with its engine (read upstream to confirm), or its readiness probe reports stopped (see
+  `EngineReadinessProbe`). Otherwise an engine that dies behind a running service shows as loading
+  forever.
 - Before an engine bump, list the `CHECK` comments for that engine (root
   [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
   action as part of the bump.

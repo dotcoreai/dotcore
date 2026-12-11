@@ -4,8 +4,9 @@
 //! ninfer is ready when `/health` answers 200 with `{"status":"ok"}` and `/v1/models` lists the
 //! exact served model id. While the weights load, ninfer accepts connections but sends no HTTP
 //! response, so each request has its own deadline and a timeout counts as still loading rather
-//! than failure. A `/health` 503 after an engine-wide failure counts as not ready; a failed start
-//! exits the process and surfaces as a workload exit instead.
+//! than failure. A `/health` 503 counts as not ready; a failed start exits the process and
+//! surfaces as a workload exit instead. No health answer tells a failed engine apart from a
+//! service that is unavailable for another reason, so none is reported stopped.
 //! Once ready, the device context pool ninfer reports in its metrics gives the total context it
 //! holds, and its per-request context limit, when reported, gives the context per request.
 

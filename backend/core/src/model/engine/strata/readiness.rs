@@ -2,12 +2,15 @@
 //! endpoint.
 //!
 //! Strata is ready when `/health` answers 200, reports its model loaded, and names the exact
-//! served model id. While the model loads, the server refuses connections; after a load, its
-//! health reports the model unloaded if the engine dies. Both count as still loading, and a
-//! failed start exits the process and surfaces as a workload exit instead. An engine that fits less
-//! context in memory than asked starts anyway and reports the context per request it fit in the
-//! same answer, which Strata needs read before it serves. The Inkling engine over-promises the
-//! context it fits, so where it chose the context itself the read keeps only a safe share of it.
+//! served model id. While the model loads, the server refuses connections, which counts as still
+//! loading, and a failed start exits the process and surfaces as a workload exit instead. After a
+//! load, its health reports the model unloaded for an engine that ended, one unloaded on purpose
+//! and one a request is starting again, with nothing to tell them apart, and the next request
+//! starts the engine again. So that answer is not reported stopped either; it counts as still
+//! loading. An engine that fits less context in memory than asked starts anyway and reports the
+//! context per request it fit in the same answer, which Strata needs read before it serves. The
+//! Inkling engine over-promises the context it fits, so where it chose the context itself the read
+//! keeps only a safe share of it.
 
 use std::time::Duration;
 

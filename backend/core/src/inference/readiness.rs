@@ -1,12 +1,17 @@
 //! Engine readiness and the context a started engine reports.
 //!
-//! A probe gives bounded evidence of whether an engine is loading or ready, which the owning
-//! controller interprets; it never publishes product state. A started engine may also report the
-//! context it holds, which is read once per realization.
+//! A probe gives bounded evidence of whether an engine is loading, ready or stopped, which the
+//! owning controller interprets; it never publishes product state. A started engine may also
+//! report the context it holds, which is read once per realization.
 
 use super::{InferenceCancellation, InferenceFuture};
 
 /// Produces engine-health evidence without publishing product state.
+///
+/// A deployment's engine must not outlive its workload unnoticed, so every engine integration is
+/// one of three kinds: the engine is the workload's main process; or the service in front of it
+/// exits when the engine stops; or its probe reports the engine stopped while the service keeps
+/// running. The controller only learns of a stop through the workload ending or that report.
 pub(crate) trait EngineReadinessProbe: Send + Sync {
     fn probe<'a>(
         &'a self,
@@ -19,7 +24,13 @@ pub(crate) trait EngineReadinessProbe: Send + Sync {
 pub(crate) enum EngineReadiness {
     Loading,
 
-    Ready { served_model_id: String },
+    Ready {
+        served_model_id: String,
+    },
+
+    /// The engine reports that it stopped while its workload keeps running, as when a server
+    /// outlives the engine process it supervises.
+    Stopped,
 }
 
 /// Bounded readiness-probe failure independent of product status.

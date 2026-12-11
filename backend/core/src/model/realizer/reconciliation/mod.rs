@@ -61,7 +61,7 @@ use super::{
     ownership::{validate_action_observation, validate_observations},
 };
 use crate::model::deployment_state::{
-    RegisteredObservationStatus, apply_failed_start, apply_observation,
+    ObservedStatus, RegisteredObservationStatus, apply_failed_start, apply_observation,
     checking_model_artifacts_state, configuration, current_error, desired_error, downloading_state,
     failed_start_message, failed_state, generation_state, now, observation_identity, paused_state,
     pausing_state, previously_realized, realization_prepared_state, reconciled_generation,
@@ -1982,7 +1982,7 @@ impl ModelRealizerInner {
                     match launch_retention(workload, launch) {
                         LaunchRetention::Withdraw => None,
                         LaunchRetention::Probe => {
-                            let (status, binding, operation, attempt_binding) = match self
+                            let (observed, operation, attempt_binding) = match self
                                 .fenced_status_from_observation(
                                     desired,
                                     &WorkloadObservation::Running(workload.clone()),
@@ -1998,7 +1998,7 @@ impl ModelRealizerInner {
                             };
                             // A running engine not ready yet keeps its target until the pass
                             // records its status.
-                            if status != ModelDeploymentStatus::Ready {
+                            if observed.status != ModelDeploymentStatus::Ready {
                                 continue;
                             }
                             Some((
@@ -2006,7 +2006,7 @@ impl ModelRealizerInner {
                                     deployment: desired,
                                     target: selected_target,
                                     workload: workload.clone(),
-                                    binding: binding.ok_or_else(|| {
+                                    binding: observed.binding.ok_or_else(|| {
                                         configuration(
                                             "READY workload has no resolved engine binding",
                                         )
@@ -2122,8 +2122,7 @@ impl ModelRealizerInner {
         transition_held: bool,
     ) -> Result<
         (
-            ModelDeploymentStatus,
-            Option<crate::inference::EngineBinding>,
+            ObservedStatus,
             LifecycleOperationToken,
             Option<crate::inference::EngineBinding>,
         ),
@@ -2176,7 +2175,7 @@ impl ModelRealizerInner {
             }
             return Err(error);
         }
-        Ok((result.0, result.1, token, attempt_binding))
+        Ok((result, token, attempt_binding))
     }
 
     /// Reads the context a ready engine started with before its deployment is recorded Ready, once
@@ -2187,24 +2186,15 @@ impl ModelRealizerInner {
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         observation: &WorkloadObservation,
-        (status, binding): (
-            ModelDeploymentStatus,
-            Option<crate::inference::EngineBinding>,
-        ),
-    ) -> Result<
-        (
-            ModelDeploymentStatus,
-            Option<crate::inference::EngineBinding>,
-        ),
-        ModelLifecycleError,
-    > {
+        observed: ObservedStatus,
+    ) -> Result<ObservedStatus, ModelLifecycleError> {
         let (ModelDeploymentStatus::Ready, Some(ready), WorkloadObservation::Running(workload)) =
-            (status, binding.as_ref(), observation)
+            (observed.status, observed.binding.as_ref(), observation)
         else {
-            return Ok((status, binding));
+            return Ok(observed);
         };
         if ready.started_context().is_some() {
-            return Ok((status, binding));
+            return Ok(observed);
         }
         let service = crate::model::engine::http_service(workload)
             .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
@@ -2236,7 +2226,7 @@ impl ModelRealizerInner {
                     reason = %format!("{reason:#}"),
                     "engine started context the engine needs isn't readable yet; keeping the deployment loading",
                 );
-                return Ok((ModelDeploymentStatus::Loading, None));
+                return Ok(ObservedStatus::new(ModelDeploymentStatus::Loading, None));
             }
         };
         ready.record_started_context(started);
@@ -2247,7 +2237,7 @@ impl ModelRealizerInner {
             context_tokens_per_request = ?started.and_then(|started| started.context_tokens_per_request),
             "engine started context read",
         );
-        Ok((status, binding))
+        Ok(observed)
     }
 
     /// Revalidates a retained launch against its target's current capabilities and returns the
@@ -2557,59 +2547,19 @@ impl ModelRealizerInner {
                 execution_target_id,
                 workload,
                 exit_status,
-            } => {
-                self.forget_announced_workload(desired);
-                let retained = activation_state.map(|state| state.status());
-                let record_loading =
-                    match stopped_action(self.decide_stop(desired, activation_state), retained) {
-                        StoppedAction::Fail(failure) => {
-                            return Ok(Some(TransitionedWorkload {
-                                observation: WorkloadObservation::Stopped {
-                                    workload,
-                                    exit_status,
-                                },
-                                crash: Some(failure),
-                            }));
-                        }
-                        StoppedAction::Start { record_loading } => record_loading,
-                    };
-                self.engine_integrations
-                    .retire_inactive_deployment(&desired.model_deployment_id);
-                let started = match self
-                    .runtimes
-                    .start_workload_admitted(
-                        &operation,
-                        &execution_target_id,
-                        &workload.workload_id,
-                        &protected,
-                    )
-                    .await
-                {
-                    Ok(started) => started,
-                    Err(error) => {
-                        let error = ModelLifecycleError::from(error);
-                        let message = failed_start_message(
-                            &protected.redact(&realization_failure_reason(&error)),
-                        );
-                        let record = failed_start_record(
-                            record_loading,
-                            activation_state.map(|state| state.status_message.as_str()),
-                            &message,
-                            is_definitive_realization_failure(&error),
-                        );
-                        if record == FailedStartRecord::Loading {
-                            self.record_failed_restart(
-                                desired, target, &workload, retained, &message, &operation,
-                            );
-                        }
-                        return Err(error);
-                    }
-                };
-                self.record_engine_ran(desired, activation_state);
-                self.announce_started_workload(desired);
-                self.commit_operation(&operation, || ())?;
-                Ok(Some(started.into()))
-            }
+            } => self
+                .restart_stopped_workload(
+                    desired,
+                    target,
+                    &operation,
+                    &protected,
+                    &execution_target_id,
+                    workload,
+                    exit_status,
+                    activation_state,
+                )
+                .await
+                .map(Some),
             WorkloadTransition::Running(observation) => {
                 self.record_engine_ran(desired, activation_state);
                 self.workload_lifecycle.running(
@@ -2623,6 +2573,76 @@ impl ModelRealizerInner {
                 Ok(Some(observation.into()))
             }
         }
+    }
+
+    /// Applies the crash rule to a deployment's stopped engine workload. Once the crash budget is
+    /// spent the workload stays stopped with the failure to record; otherwise it starts again in
+    /// its lifecycle generation, after the bindings of its previous run are retired.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the restart names the stopped workload, its target and the pass's fencing"
+    )]
+    async fn restart_stopped_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        operation: &LifecycleOperationToken,
+        protected: &crate::management_logs::ProtectedLogValues,
+        execution_target_id: &str,
+        workload: dotcore_runtime::ObservedWorkload,
+        exit_status: Option<i64>,
+        activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
+    ) -> Result<TransitionedWorkload, ModelLifecycleError> {
+        self.forget_announced_workload(desired);
+        let retained = activation_state.map(|state| state.status());
+        let record_loading =
+            match stopped_action(self.decide_stop(desired, activation_state), retained) {
+                StoppedAction::Fail(failure) => {
+                    return Ok(TransitionedWorkload {
+                        observation: WorkloadObservation::Stopped {
+                            workload,
+                            exit_status,
+                        },
+                        crash: Some(failure),
+                    });
+                }
+                StoppedAction::Start { record_loading } => record_loading,
+            };
+        self.engine_integrations
+            .retire_inactive_deployment(&desired.model_deployment_id);
+        let started = match self
+            .runtimes
+            .start_workload_admitted(
+                operation,
+                execution_target_id,
+                &workload.workload_id,
+                protected,
+            )
+            .await
+        {
+            Ok(started) => started,
+            Err(error) => {
+                let error = ModelLifecycleError::from(error);
+                let message =
+                    failed_start_message(&protected.redact(&realization_failure_reason(&error)));
+                let record = failed_start_record(
+                    record_loading,
+                    activation_state.map(|state| state.status_message.as_str()),
+                    &message,
+                    is_definitive_realization_failure(&error),
+                );
+                if record == FailedStartRecord::Loading {
+                    self.record_failed_restart(
+                        desired, target, &workload, retained, &message, operation,
+                    );
+                }
+                return Err(error);
+            }
+        };
+        self.record_engine_ran(desired, activation_state);
+        self.announce_started_workload(desired);
+        self.commit_operation(operation, || ())?;
+        Ok(started.into())
     }
 
     /// Creates the deployment's engine workload on its placed target under `operation` and
@@ -2810,7 +2830,7 @@ impl ModelRealizerInner {
         crash: Option<CrashFailure>,
     ) -> Result<RecordedWorkloadObservation<'a>, ModelLifecycleError> {
         self.validate_workload_observation(site, desired, &observation)?;
-        let (probed, binding, operation, attempt_binding) = self
+        let (observed, operation, attempt_binding) = self
             .fenced_status_from_observation(desired, &observation, true)
             .await?;
         let workload_generation = launch.correlation.reconcile_generation;
@@ -2826,6 +2846,68 @@ impl ModelRealizerInner {
         let previous_lifecycle = previous_state
             .as_ref()
             .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok());
+        // A reported stop is a crash only once it holds for the confirmation time, whatever the
+        // recorded status: a service can answer that way briefly while its engine starts.
+        let engine_stop_confirmed = matches!(observation, WorkloadObservation::Running(_))
+            && self.engine_stop_confirmed(desired, observed.engine_stopped);
+        let (observation, crash) = match observation {
+            WorkloadObservation::Running(workload) if engine_stop_confirmed => {
+                let protected = protected_startup_values(desired, &launch.spec.environment);
+                match self
+                    .stop_running_crashed_engine(
+                        desired,
+                        target,
+                        workload,
+                        previous_state.as_ref(),
+                        &protected,
+                        &operation,
+                    )
+                    .await
+                {
+                    Ok(transitioned) => (transitioned.observation, transitioned.crash),
+                    Err(error) if is_definitive_realization_failure(&error) => {
+                        self.record_realization_failure(desired, &error, &protected)
+                            .await?;
+                        self.serving_targets_publisher
+                            .withdraw_deployment(&ModelDeploymentId(
+                                desired.model_deployment_id.clone(),
+                            ));
+                        error!(
+                            event_kind = "model_realization_failed",
+                            deployment_id = %desired.model_deployment_id,
+                            error_kind = "definitive",
+                            reason = %protected.redact(&diagnostic_chain(&error)),
+                            "stopping or starting again the workload of a stopped engine failed definitively; recorded Failed and stopped retrying",
+                        );
+                        return Ok(RecordedWorkloadObservation {
+                            pending: false,
+                            ready_transition: false,
+                            ready_target: None,
+                            operation,
+                        });
+                    }
+                    Err(error) => {
+                        // A failed stop keeps the confirmed stop, so the next pass stops the
+                        // workload again; a failed start leaves the workload stopped, which the
+                        // next pass starts again.
+                        debug!(
+                            event_kind = "model_realization_retry",
+                            deployment_id = %desired.model_deployment_id,
+                            error_kind = "transient",
+                            reason = %protected.redact(&diagnostic_chain(&error)),
+                            "stopping or starting again the workload of a stopped engine failed transiently; retrying",
+                        );
+                        return Ok(RecordedWorkloadObservation {
+                            pending: true,
+                            ready_transition: false,
+                            ready_target: None,
+                            operation,
+                        });
+                    }
+                }
+            }
+            observation => (observation, crash),
+        };
         let resume_uncertain = self.record_resume_uncertain(
             desired,
             &observation,
@@ -2849,6 +2931,7 @@ impl ModelRealizerInner {
                     workload,
                     *exit_status,
                     failure,
+                    engine_stop_confirmed,
                     &operation,
                     attempt_binding.as_ref(),
                 )
@@ -2859,7 +2942,7 @@ impl ModelRealizerInner {
         Ok(
             match observation_record(ObservationRecordInput {
                 observation: &observation,
-                probed,
+                probed: observed.status,
                 failure_recorded: resume_uncertain || crash_recorded,
                 previous: previous_lifecycle,
             }) {
@@ -2900,7 +2983,7 @@ impl ModelRealizerInner {
                             desired,
                             target,
                             &observation,
-                            binding,
+                            observed.binding,
                             transitioned,
                         )?),
                         operation,
