@@ -61,7 +61,9 @@ backend/
 - `core` modules import only lower rows of the module order. [`module_order.rs`](core/tests/backend/module_order.rs) holds the rows and enforces them; its allow list of today's violations only shrinks. A move or rename updates the rows in the same change.
 - Proto messages are the domain model: never mirror one in a Rust struct or add a mapping layer. Read enum fields through typed getters, never `as i32` comparisons, and keep RPC request and list-response envelopes in the services. The guards in `core/tests/backend/` enforce both.
 - Name a top-level `core` module after its spec component or proto package, else a glossary term. Lanes use `owner` and `realizer`; suffixes keep their repository meaning (`*Repository`, `*Store`, `*Service`).
-- No trait method defaults to an error, and a lifecycle trait carries no planning reads. Install production dependencies at construction, never through an optional slot.
+- No trait method defaults to an error, so a test fake implements only the narrow trait its test needs. Planning reads go through their own narrow port, never a lifecycle trait.
+- Install production dependencies at construction, in build order, never through an optional slot. A true construction cycle gets one named bind step, documented where it binds with the cycle it closes.
+- Push mechanics both lanes share into the module owning the concept, never a generic owner kit or a copy per lane.
 - A component's public service lives in the crate owning that component. `core` hosts the transport adapter of a proto-free crate (`observability`) and services combining several owners (`resource_watch/`), which owner crates cannot import.
 - Run blocking work outside async executors, bound its concurrency by its physical owner, and keep cancellation and partial failure observable. [`proto/AGENTS.md`](../proto/AGENTS.md) owns each operation's latency and cost contract.
 - Workload containers never use container DNS for site host names: the launch names them in `host_aliases`, and the hosting node's runtime resolves and pins them as host entries.
