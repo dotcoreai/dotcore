@@ -27,11 +27,11 @@ use dotcore_site::{
 };
 use tracing::{debug, error, info, warn};
 
-use super::crash::failed_state_of_generation;
 use super::group_transition::{
     GroupEvidence, GroupTransition, GroupTransitionInput, RetainedIntent, StoppedUnits,
     group_transition,
 };
+use super::launch_gate::{LaunchGate, launch_gate};
 use super::observation::{
     exact_owned_observation, observation_matches_group, observation_owner_id, stale_owned_group,
 };
@@ -256,14 +256,11 @@ impl ApplicationRealizer {
         record: &PassRecord<'_>,
         observations: &[TargetWorkloadGroupObservation],
     ) -> DeploymentPass {
-        // A failure of this generation stands, without runtime actions or image preparation,
-        // until the deployment is paused and resumed or deployed again.
-        if matches!(
-            desired_state(deployment),
-            Ok(ApplicationDeploymentDesiredState::Present
-                | ApplicationDeploymentDesiredState::Paused)
-        ) && let Some(failed) = failed_state_of_generation(deployment, record.get().as_ref())
-        {
+        let existing = record.get();
+        let gate = launch_gate(deployment, existing.as_ref());
+        // A standing failure is reported without the operation, runtime actions or image
+        // preparation.
+        if let LaunchGate::FailedStands(failed) = gate {
             return DeploymentPass::reconciled(Ok(failed.clone()));
         }
         let Ok(token) = self.runtimes.capture_operation(
@@ -274,10 +271,10 @@ impl ApplicationRealizer {
         ) else {
             return DeploymentPass::Frozen;
         };
-        let effective = match self
-            .prepare_node_launch(deployment, record.get().as_ref(), observations)
-            .await
-        {
+        if let Err(failure) = admit_launch(deployment, &gate) {
+            return DeploymentPass::reconciled_under(Err(failure), &token);
+        }
+        let effective = match self.prepare_node_launch(deployment, observations).await {
             Ok(effective) => effective,
             Err(failure) => return DeploymentPass::reconciled_under(Err(failure), &token),
         };
@@ -322,56 +319,15 @@ impl ApplicationRealizer {
         }
     }
 
-    /// Checks a deployment's node records before any runtime action: a recovery barrier
-    /// at this generation or an uncertain start of a newer one stops it, unowned application data
+    /// Checks a deployment's node records before any runtime action: unowned application data
     /// fails it closed, and its local-development images are pinned once and persisted. Returns
     /// the declaration with every launch identity filled in.
     async fn prepare_node_launch(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
-        existing: Option<&CurrentApplicationDeployment>,
         observations: &[TargetWorkloadGroupObservation],
     ) -> Result<ApplicationDeploymentDeclaration, DeploymentReconcileFailure> {
         let deployment_id = deployment.application_deployment_id.as_str();
-        let generation = deployment.lifecycle_generation;
-        if let Some(record) = existing
-            && let Some(state) = record.state.as_ref()
-        {
-            let reconciled = record.reconciled_lifecycle_generation;
-            if reconciled == Some(generation)
-                && state.failure.as_ref().is_some_and(|failure| {
-                    failure.code == DeploymentFailureCode::RecoveryRequired.code()
-                })
-            {
-                return Err(coded_deployment_failure(
-                    "runtime-ownership",
-                    DeploymentFailureCode::RecoveryRequired,
-                    configuration("Application deployment awaits recovery on this node"),
-                ));
-            }
-            // A newer generation that prepared its image may have created its group in the same
-            // pass, so a Preparing record is as uncertain as a Starting one.
-            if reconciled.is_some_and(|reconciled| reconciled > generation)
-                && matches!(
-                    ApplicationLifecycleState::try_from(state.lifecycle_state),
-                    Ok(ApplicationLifecycleState::Preparing | ApplicationLifecycleState::Starting)
-                )
-            {
-                warn!(
-                    event_kind = "application_start_uncertain",
-                    deployment_id,
-                    lifecycle_generation = generation,
-                    reconciled_lifecycle_generation = reconciled,
-                    "Application start of a newer lifecycle generation is uncertain; the deployment requires recovery"
-                );
-                return Err(coded_deployment_failure(
-                    "runtime-ownership",
-                    DeploymentFailureCode::RecoveryRequired,
-                    configuration("Application start of a newer lifecycle generation is uncertain"),
-                ));
-            }
-        }
-
         let realization = self
             .node
             .records
@@ -1495,6 +1451,37 @@ impl<'a> PassRecord<'a> {
         self.record
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Refuses, once the operation is captured, the launch a deployment's node record holds back: one
+/// awaiting recovery, or one whose newer generation's start is uncertain.
+fn admit_launch(
+    deployment: &ApplicationDeploymentDeclaration,
+    gate: &LaunchGate<'_>,
+) -> Result<(), DeploymentReconcileFailure> {
+    match gate {
+        LaunchGate::RecoveryRequired => Err(coded_deployment_failure(
+            "runtime-ownership",
+            DeploymentFailureCode::RecoveryRequired,
+            configuration("Application deployment awaits recovery on this node"),
+        )),
+        LaunchGate::UncertainNewerStart { reconciled } => {
+            warn!(
+                event_kind = "application_start_uncertain",
+                deployment_id = %deployment.application_deployment_id,
+                lifecycle_generation = deployment.lifecycle_generation,
+                reconciled_lifecycle_generation = reconciled,
+                "Application start of a newer lifecycle generation is uncertain; the deployment requires recovery"
+            );
+            Err(coded_deployment_failure(
+                "runtime-ownership",
+                DeploymentFailureCode::RecoveryRequired,
+                configuration("Application start of a newer lifecycle generation is uncertain"),
+            ))
+        }
+        // A standing failure is reported before the operation is captured.
+        LaunchGate::FailedStands(_) | LaunchGate::Proceed => Ok(()),
     }
 }
 
