@@ -445,9 +445,11 @@ where
                 .planning_inputs
                 .planning_inputs(PlanningRead::Recommendations)
                 .await?;
-            Ok(self
-                .planner
-                .recommendations(&inputs, &use_cases, can_start_now))
+            Ok(ListModelRecommendationsResponse {
+                use_cases: self
+                    .planner
+                    .recommendations(&inputs, &use_cases, can_start_now),
+            })
         })
         .await
         .map(Response::new)

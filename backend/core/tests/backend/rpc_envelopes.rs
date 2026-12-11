@@ -33,6 +33,11 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
          whole",
     ),
     (
+        "ListModelProfileCompatibilityResponse",
+        "a multi-field answer message: the compatibility read answers its targets, entries and \
+         profile sizing together",
+    ),
+    (
         "CreateApplicationDeploymentRequest",
         "a creation payload the service passes through whole to the application controller",
     ),
@@ -42,10 +47,6 @@ const STANDING_EXCEPTIONS: &[(&str, &str)] = &[
 /// has one entry each, and they add up. Each count is lowered and then its entry removed as the
 /// group named above it returns domain values; never add one or raise a count.
 const ALLOWED: &[(&str, usize)] = &[
-    // removed when the returns convert: model planner answers (`ListModelProfileCompatibilityResponse`,
-    // `ListModelRecommendationsResponse`)
-    ("model/compatibility.rs", 1),
-    ("model/planner.rs", 3),
     // removed when the returns convert: application lifecycle (`ListApplicationDeploymentsResponse`,
     // `ListApplicationTargetsResponse`)
     ("application/lifecycle.rs", 2),

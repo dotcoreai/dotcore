@@ -13,11 +13,11 @@ use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
     model::v1::{
         EstimateLocalModelResourcesResponse, ListCatalogSupportResponse,
-        ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse,
-        LocalModelDeploymentConfiguration, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
-        ModelRecommendationFit, RecommendedModelProfile, RecommendedProfileTarget,
-        ResolvedLocalModelDeploymentSnapshot, UseCaseModelRecommendations,
+        ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration, ModelDeployment,
+        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelRecommendationFit,
+        RecommendedModelProfile, RecommendedProfileTarget, ResolvedLocalModelDeploymentSnapshot,
+        UseCaseModelRecommendations,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{ExecutionTarget, execution_target},
@@ -244,7 +244,7 @@ impl ModelPlanner {
         inputs: &PlanningInputs,
         use_cases: &[UseCase],
         can_start_now: bool,
-    ) -> ListModelRecommendationsResponse {
+    ) -> Vec<UseCaseModelRecommendations> {
         let recommendations = recommend_models(
             &self.catalog,
             &model_targets(&inputs.site),
@@ -253,7 +253,7 @@ impl ModelPlanner {
             use_cases,
             can_start_now,
         );
-        recommendations_response(recommendations)
+        recommendation_messages(recommendations)
     }
 
     /// How well the catalog supports each model configuration on each hardware class, in sizing
@@ -465,52 +465,50 @@ fn class_estimate(
     }
 }
 
-/// The wire form of ranked recommendations, in the order the recommender ranked them.
-fn recommendations_response(
+/// The messages of ranked recommendations, in the order the recommender ranked them.
+fn recommendation_messages(
     recommendations: Vec<UseCaseRecommendations>,
-) -> ListModelRecommendationsResponse {
-    ListModelRecommendationsResponse {
-        use_cases: recommendations
-            .into_iter()
-            .map(|recommendations| UseCaseModelRecommendations {
-                use_case: recommendations.use_case.into(),
-                rows: recommendations
-                    .rows
-                    .into_iter()
-                    .map(|row| RecommendedModelProfile {
-                        model_id: row.model_id,
-                        profile_id: row.profile_id,
-                        context_tokens_per_request: row.context_tokens_per_request,
-                        targets: row
-                            .targets
-                            .into_iter()
-                            .map(|target| RecommendedProfileTarget {
-                                target: Some(target.placement),
-                                fit: match target.fit {
-                                    RecommendationFit::FitsNow => ModelRecommendationFit::FitsNow,
-                                    RecommendationFit::NeedsMemoryFreed => {
-                                        ModelRecommendationFit::NeedsMemoryFreed
-                                    }
-                                    RecommendationFit::Unknown => ModelRecommendationFit::Unknown,
-                                    RecommendationFit::Unreachable => {
-                                        ModelRecommendationFit::Unreachable
-                                    }
+) -> Vec<UseCaseModelRecommendations> {
+    recommendations
+        .into_iter()
+        .map(|recommendations| UseCaseModelRecommendations {
+            use_case: recommendations.use_case.into(),
+            rows: recommendations
+                .rows
+                .into_iter()
+                .map(|row| RecommendedModelProfile {
+                    model_id: row.model_id,
+                    profile_id: row.profile_id,
+                    context_tokens_per_request: row.context_tokens_per_request,
+                    targets: row
+                        .targets
+                        .into_iter()
+                        .map(|target| RecommendedProfileTarget {
+                            target: Some(target.placement),
+                            fit: match target.fit {
+                                RecommendationFit::FitsNow => ModelRecommendationFit::FitsNow,
+                                RecommendationFit::NeedsMemoryFreed => {
+                                    ModelRecommendationFit::NeedsMemoryFreed
                                 }
-                                .into(),
-                                model_deployment_id: target.model_deployment_id,
-                                starting_total_context_tokens: target.starting_total_context_tokens,
-                                starting_context_tokens_per_request: target
-                                    .starting_context_tokens_per_request,
-                                starting_overcommit: target
-                                    .starting_overcommit
-                                    .map(crate::model::engine::started_context::overcommit_message),
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
+                                RecommendationFit::Unknown => ModelRecommendationFit::Unknown,
+                                RecommendationFit::Unreachable => {
+                                    ModelRecommendationFit::Unreachable
+                                }
+                            }
+                            .into(),
+                            model_deployment_id: target.model_deployment_id,
+                            starting_total_context_tokens: target.starting_total_context_tokens,
+                            starting_context_tokens_per_request: target
+                                .starting_context_tokens_per_request,
+                            starting_overcommit: target
+                                .starting_overcommit
+                                .map(crate::model::engine::started_context::overcommit_message),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 fn is_model_target(target: &ExecutionTarget) -> bool {
