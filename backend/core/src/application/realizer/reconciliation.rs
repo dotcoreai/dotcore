@@ -28,10 +28,12 @@ use dotcore_site::{
 use tracing::{debug, error, info, warn};
 
 use super::crash::failed_state_of_generation;
+use super::group_transition::{
+    GroupEvidence, GroupTransition, GroupTransitionInput, RetainedIntent, StoppedUnits,
+    group_transition,
+};
 use super::observation::{
-    ExactOwnedObservation, exact_owned_observation, group_has_absent_unit,
-    group_has_active_or_unavailable_unit, group_has_stopped_unit, group_has_stopping_unit,
-    group_is_all_stopped, observation_matches_group, observation_owner_id, stale_owned_group,
+    exact_owned_observation, observation_matches_group, observation_owner_id, stale_owned_group,
 };
 use super::readiness::{EndpointProbe, awaits_readiness};
 use super::realization::{ApplicationRealizationSnapshot, RealizedView};
@@ -108,10 +110,21 @@ impl ApplicationRealizer {
             let Some(assignment) = assignments.get(&deployment.application_deployment_id) else {
                 continue;
             };
-            if desired_state(&deployment)? == ApplicationDeploymentDesiredState::Teardown {
-                teardown.push((deployment, assignment));
-            } else {
-                retained.push((deployment, assignment));
+            match desired_state(&deployment)? {
+                ApplicationDeploymentDesiredState::Teardown => {
+                    teardown.push((deployment, assignment));
+                }
+                ApplicationDeploymentDesiredState::Present => {
+                    retained.push((deployment, assignment, RetainedIntent::Present));
+                }
+                ApplicationDeploymentDesiredState::Paused => {
+                    retained.push((deployment, assignment, RetainedIntent::Paused));
+                }
+                ApplicationDeploymentDesiredState::Unspecified => {
+                    return Err(configuration(
+                        "Application declaration has unspecified desired state",
+                    ));
+                }
             }
         }
 
@@ -150,7 +163,7 @@ impl ApplicationRealizer {
             })?;
         let retained_ids = retained
             .iter()
-            .map(|(deployment, _)| deployment.application_deployment_id.as_str())
+            .map(|(deployment, _, _)| deployment.application_deployment_id.as_str())
             .collect::<BTreeSet<_>>();
         self.startup.retain(&retained_ids);
         if let Some(resources) = &self.resource_attribution {
@@ -158,7 +171,7 @@ impl ApplicationRealizer {
         }
         if let Some(attribution) = &self.accelerator_attribution {
             attribution.retain(&retained_ids);
-            for (deployment, _) in &retained {
+            for (deployment, _, _) in &retained {
                 let deployment_id = deployment.application_deployment_id.as_str();
                 match observations
                     .iter()
@@ -172,7 +185,7 @@ impl ApplicationRealizer {
             }
         }
         let mut reconciliation = ReconcileOutcome::Settled;
-        for (deployment, assignment) in retained {
+        for (deployment, assignment, intent) in retained {
             debug!(
                 event_kind = "application_reconciliation_decision",
                 deployment_id = %deployment.application_deployment_id,
@@ -187,7 +200,7 @@ impl ApplicationRealizer {
             );
             let pass = match validate_retained_target(&deployment, &site) {
                 Ok(()) => {
-                    self.reconcile_retained(&deployment, &record, &observations)
+                    self.reconcile_retained(&deployment, intent, &record, &observations)
                         .await
                 }
                 Err(source) => DeploymentPass::reconciled(Err(deployment_failure(
@@ -195,7 +208,7 @@ impl ApplicationRealizer {
                     source,
                 ))),
             };
-            let pass = self.settle_startup(&deployment, pass)?;
+            let pass = self.settle_startup(&deployment, intent, pass);
             if matches!(&pass, DeploymentPass::Reconciled { result, .. }
                 if result.as_ref().as_ref().is_ok_and(awaits_readiness))
             {
@@ -211,24 +224,27 @@ impl ApplicationRealizer {
     fn settle_startup(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
+        intent: RetainedIntent,
         pass: DeploymentPass,
-    ) -> Result<DeploymentPass, ApplicationLifecycleError> {
-        if desired_state(deployment)? != ApplicationDeploymentDesiredState::Present {
-            return Ok(pass);
+    ) -> DeploymentPass {
+        if intent != RetainedIntent::Present {
+            return pass;
         }
         let DeploymentPass::Reconciled { result, operation } = pass else {
-            return Ok(pass);
+            return pass;
         };
-        Ok(DeploymentPass::Reconciled {
+        let now = self.clock.now();
+        DeploymentPass::Reconciled {
             result: Box::new((*result).map(|state| {
-                self.startup.settle(
+                self.startup.settle_at(
                     &deployment.application_deployment_id,
                     deployment.lifecycle_generation,
                     state,
+                    now,
                 )
             })),
             operation,
-        })
+        }
     }
 
     /// Reconciles one retained deployment under one captured lifecycle operation; a refused
@@ -236,6 +252,7 @@ impl ApplicationRealizer {
     async fn reconcile_retained(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
+        intent: RetainedIntent,
         record: &PassRecord<'_>,
         observations: &[TargetWorkloadGroupObservation],
     ) -> DeploymentPass {
@@ -277,9 +294,10 @@ impl ApplicationRealizer {
                 );
             }
         };
-        self.track_resources(&effective, &launch);
+        self.track_resources(&effective, intent, &launch);
         DeploymentPass::reconciled_under(
-            reconcile_deployment(self, &effective, &launch, &token, record, observations).await,
+            self.reconcile_group(&token, record, &effective, intent, &launch, observations)
+                .await,
             &token,
         )
     }
@@ -289,14 +307,15 @@ impl ApplicationRealizer {
     fn track_resources(
         &self,
         deployment: &ApplicationDeploymentDeclaration,
+        intent: RetainedIntent,
         launch: &WorkloadGroupLaunch,
     ) {
         let Some(resources) = &self.resource_attribution else {
             return;
         };
         let deployment_id = deployment.application_deployment_id.as_str();
-        match (desired_state(deployment), deployment.placement.as_ref()) {
-            (Ok(ApplicationDeploymentDesiredState::Present), Some(placement)) => {
+        match (intent, deployment.placement.as_ref()) {
+            (RetainedIntent::Present, Some(placement)) => {
                 resources.track(deployment_id, &placement.execution_target_id, launch);
             }
             _ => resources.forget(deployment_id),
@@ -718,192 +737,253 @@ impl ApplicationRealizer {
         Ok(true)
     }
 
-    async fn reconcile_observation(
+    /// Reconciles one retained deployment's group against the pass's runtime observations,
+    /// acting only under `token`: it gathers the group's evidence, classifies it, then applies
+    /// the transition.
+    async fn reconcile_group(
+        &self,
+        token: &LifecycleOperationToken,
+        record: &PassRecord<'_>,
+        desired: &ApplicationDeploymentDeclaration,
+        intent: RetainedIntent,
+        launch: &WorkloadGroupLaunch,
+        observations: &[TargetWorkloadGroupObservation],
+    ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
+        let execution_target_id = desired
+            .placement
+            .as_ref()
+            .ok_or_else(|| {
+                deployment_failure(
+                    "launch-preparation",
+                    configuration("Application deployment exact placement is missing"),
+                )
+            })?
+            .execution_target_id
+            .clone();
+        let matches = observations
+            .iter()
+            .filter(|candidate| {
+                observation_owner_id(candidate) == Some(desired.application_deployment_id.as_str())
+                    || observation_matches_group(candidate, launch)
+            })
+            .collect::<Vec<_>>();
+        if matches.len() > 1 {
+            return Err(deployment_failure(
+                "runtime-ownership",
+                configuration("ambiguous runtime group observation"),
+            ));
+        }
+        let matched = match matches.first() {
+            Some(candidate) => Some((
+                *candidate,
+                self.rehydrated(candidate, &execution_target_id, launch)
+                    .await?,
+            )),
+            None => None,
+        };
+        let backend = self.runtimes.backend_id(&execution_target_id).ok();
+        let evidence = match &matched {
+            None => GroupEvidence::Missing,
+            // Staleness is read from the discovered group, before inspection.
+            Some((candidate, observed)) => GroupEvidence::Matched {
+                stale: backend.as_ref().and_then(|backend| {
+                    stale_owned_group(candidate, launch, &execution_target_id, backend)
+                }),
+                recognized: backend.as_ref().and_then(|backend| {
+                    exact_owned_observation(observed, launch, &execution_target_id, backend)
+                }),
+                unknown: matches!(
+                    observed.observation,
+                    WorkloadGroupObservation::Unknown { .. }
+                ),
+            },
+        };
+        let transition = group_transition(GroupTransitionInput {
+            intent,
+            route_bound: desired.inference_route_id.is_some(),
+            evidence,
+        });
+        self.apply_group_transition(
+            token,
+            record,
+            desired,
+            &execution_target_id,
+            launch,
+            transition,
+        )
+        .await
+    }
+
+    /// Returns the discovered group as the runtime reports it once inspected: discovery leaves
+    /// an unknown group to inspection, which resolves its ownership.
+    async fn rehydrated(
+        &self,
+        candidate: &TargetWorkloadGroupObservation,
+        execution_target_id: &str,
+        launch: &WorkloadGroupLaunch,
+    ) -> Result<TargetWorkloadGroupObservation, DeploymentReconcileFailure> {
+        if !matches!(
+            candidate.observation,
+            WorkloadGroupObservation::Unknown { .. }
+        ) {
+            return Ok(candidate.clone());
+        }
+        let observation = self
+            .runtimes
+            .inspect_workload_group(execution_target_id, launch)
+            .await
+            .map_err(|source| deployment_failure("runtime-inspection", source))?;
+        Ok(TargetWorkloadGroupObservation {
+            execution_target_id: candidate.execution_target_id.clone(),
+            observation,
+        })
+    }
+
+    /// Applies `transition` to a deployment's group under `token`.
+    async fn apply_group_transition(
         &self,
         token: &LifecycleOperationToken,
         record: &PassRecord<'_>,
         desired: &ApplicationDeploymentDeclaration,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
-        candidate: &TargetWorkloadGroupObservation,
+        transition: GroupTransition<'_>,
     ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-        if (desired.inference_route_id.is_some()
-            || matches!(
-                desired_state(desired),
-                Ok(ApplicationDeploymentDesiredState::Present
-                    | ApplicationDeploymentDesiredState::Teardown)
-            ))
-            && let Some(group) =
-                stale_owned_group(candidate, launch, execution_target_id, &self.runtimes)
-        {
-            return self
-                .reconcile_stale_group(token, record, desired, execution_target_id, launch, group)
-                .await;
-        }
-        let rehydrated;
-        let candidate = if matches!(
-            candidate.observation,
-            WorkloadGroupObservation::Unknown { .. }
-        ) {
-            rehydrated = self
-                .runtimes
-                .inspect_workload_group(execution_target_id, launch)
-                .await
-                .map_err(|source| deployment_failure("runtime-inspection", source))?;
-            TargetWorkloadGroupObservation {
-                execution_target_id: candidate.execution_target_id.clone(),
-                observation: rehydrated,
-            }
-        } else {
-            candidate.clone()
-        };
-        let recognized =
-            exact_owned_observation(&candidate, launch, execution_target_id, &self.runtimes);
-        match desired_state(desired)
-            .map_err(|source| deployment_failure("launch-preparation", source))?
-        {
-            ApplicationDeploymentDesiredState::Teardown => match recognized {
-                Some(ExactOwnedObservation::Complete { .. })
-                | Some(ExactOwnedObservation::Partial { .. }) => {
-                    self.remove_and_confirm_absence(token, execution_target_id, launch)
-                        .await
-                }
-                Some(ExactOwnedObservation::Absent) => Ok(stopped_state()),
-                _ => Ok(unavailable_state(
-                    "Application runtime group is not safe to remove",
-                    None,
-                )),
-            },
-            ApplicationDeploymentDesiredState::Present => match recognized {
-                Some(ExactOwnedObservation::Absent) => {
-                    self.create_and_observe(
-                        token,
-                        record,
-                        desired,
-                        execution_target_id,
-                        launch,
-                        "runtime-creation",
-                    )
-                    .await
-                }
-                Some(ExactOwnedObservation::Partial { .. }) => {
-                    self.create_and_observe(
-                        token,
-                        record,
-                        desired,
-                        execution_target_id,
-                        launch,
-                        "runtime-recovery-creation",
-                    )
-                    .await
-                }
-                Some(ExactOwnedObservation::Complete {
-                    group: _,
-                    stale: true,
-                }) => {
-                    self.runtimes
-                        .remove_workload_group(token, execution_target_id, launch)
-                        .await
-                        .map_err(|source| {
-                            deployment_failure("runtime-recovery-replacement-removal", source)
-                        })?;
-                    self.create_and_observe(
-                        token,
-                        record,
-                        desired,
-                        execution_target_id,
-                        launch,
-                        "runtime-recovery-replacement-creation",
-                    )
-                    .await
-                }
-                Some(ExactOwnedObservation::Complete {
-                    group,
-                    stale: false,
-                }) if group_has_absent_unit(group) => {
-                    self.create_and_observe(
-                        token,
-                        record,
-                        desired,
-                        execution_target_id,
-                        launch,
-                        "runtime-recovery-creation",
-                    )
-                    .await
-                }
-                Some(ExactOwnedObservation::Complete {
-                    group,
-                    stale: false,
-                }) if group_has_stopped_unit(group) => {
-                    self.reconcile_stopped_units(
-                        token,
-                        record,
-                        desired,
-                        execution_target_id,
-                        launch,
-                        group,
-                    )
-                    .await
-                }
-                Some(ExactOwnedObservation::Complete {
-                    group,
-                    stale: false,
-                }) => {
-                    self.startup.record_ran(
-                        &desired.application_deployment_id,
-                        desired.lifecycle_generation,
-                    );
-                    self.announce_running(desired, group);
-                    readiness::state_from_group(
-                        desired,
-                        launch,
-                        group,
-                        self.publication_host,
-                        self.endpoint_probe(desired),
-                    )
-                    .await
-                    .map_err(|source| deployment_failure("readiness-operation", source))
-                }
-                None => Ok(unavailable_state(
-                    "Application runtime group is stale or inconclusive",
-                    None,
-                )),
-            },
-            ApplicationDeploymentDesiredState::Paused => {
-                self.reconcile_paused_observation(
+        match transition {
+            GroupTransition::ReplaceStale(group) => {
+                self.remove_stale_group(token, execution_target_id, group)
+                    .await?;
+                self.create_and_observe(
                     token,
+                    record,
                     desired,
                     execution_target_id,
                     launch,
-                    &candidate,
-                    recognized,
+                    "runtime-replacement-creation",
                 )
                 .await
             }
-            ApplicationDeploymentDesiredState::Unspecified => Err(deployment_failure(
-                "launch-preparation",
-                configuration("Application declaration has unspecified desired state"),
+            GroupTransition::ReplaceStalePaused(group) => {
+                self.remove_stale_group(token, execution_target_id, group)
+                    .await?;
+                self.prepare_application_artifacts(desired).await?;
+                self.forget_announced(desired, launch);
+                let observation = self
+                    .runtimes
+                    .create_workload_group(token, execution_target_id, launch)
+                    .await
+                    .map_err(|source| deployment_failure("runtime-replacement-creation", source))?;
+                self.announce_started(desired, &observation, |state| {
+                    state != WorkloadUnitState::Absent
+                });
+                self.record_realized_launch(desired, launch, "runtime-replacement-creation")?;
+                self.stop_paused_group(
+                    token,
+                    execution_target_id,
+                    launch,
+                    "runtime-replacement-stop",
+                )
+                .await
+            }
+            GroupTransition::Create { stage } => {
+                self.create_and_observe(token, record, desired, execution_target_id, launch, stage)
+                    .await
+            }
+            GroupTransition::RecreateStaleConfiguration => {
+                self.runtimes
+                    .remove_workload_group(token, execution_target_id, launch)
+                    .await
+                    .map_err(|source| {
+                        deployment_failure("runtime-recovery-replacement-removal", source)
+                    })?;
+                self.create_and_observe(
+                    token,
+                    record,
+                    desired,
+                    execution_target_id,
+                    launch,
+                    "runtime-recovery-replacement-creation",
+                )
+                .await
+            }
+            GroupTransition::Stopped(stopped) => {
+                self.restart_stopped_units(
+                    token,
+                    record,
+                    desired,
+                    execution_target_id,
+                    launch,
+                    &stopped,
+                )
+                .await
+            }
+            GroupTransition::Running(group) => {
+                self.startup.record_ran(
+                    &desired.application_deployment_id,
+                    desired.lifecycle_generation,
+                );
+                self.announce_running(desired, group);
+                readiness::state_from_group(
+                    desired,
+                    launch,
+                    group,
+                    self.publication_host,
+                    self.endpoint_probe(desired),
+                )
+                .await
+                .map_err(|source| deployment_failure("readiness-operation", source))
+            }
+            GroupTransition::Stop => {
+                self.stop_paused_group(token, execution_target_id, launch, "runtime-stop")
+                    .await
+            }
+            GroupTransition::Pausing => Ok(pausing_state(None)),
+            GroupTransition::Paused => Ok(paused_state(None)),
+            GroupTransition::Unavailable(stage) => Ok(unavailable_state(stage, None)),
+            GroupTransition::OwnershipUnverified => {
+                warn!(
+                    event_kind = "application_paused_ownership_unverified",
+                    deployment_id = %desired.application_deployment_id,
+                    "Application runtime group ownership could not be verified while paused"
+                );
+                Ok(unavailable_state(
+                    "Application runtime group ownership is unverified while paused",
+                    None,
+                ))
+            }
+            GroupTransition::OwnershipMismatch => Err(deployment_failure(
+                "runtime-ownership",
+                configuration(
+                    "Application runtime group does not match this deployment, so it is left untouched while paused",
+                ),
             )),
         }
     }
 
     /// Starts the stopped units of a present deployment's group again, in place when every unit
     /// stopped and by recreating the group otherwise, unless the crash rule fails the deployment.
-    async fn reconcile_stopped_units(
+    async fn restart_stopped_units(
         &self,
         token: &LifecycleOperationToken,
         record: &PassRecord<'_>,
         desired: &ApplicationDeploymentDeclaration,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
-        group: &dotcore_runtime::ObservedWorkloadGroup,
+        stopped: &StoppedUnits<'_>,
     ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
         if let CrashDecision::Fail(failure) = self.decide_stop(desired, record.get().as_ref()) {
             return self
-                .fail_crashed(token, desired, execution_target_id, launch, group, failure)
+                .fail_crashed(
+                    token,
+                    desired,
+                    execution_target_id,
+                    launch,
+                    stopped,
+                    failure,
+                )
                 .await;
         }
-        if group_is_all_stopped(group) {
+        if stopped.all_stopped {
             return self
                 .start_and_observe(token, record, desired, execution_target_id, launch)
                 .await;
@@ -923,134 +1003,33 @@ impl ApplicationRealizer {
         .await
     }
 
-    async fn reconcile_stale_group(
+    /// Removes the deployment's group that runs an older launch, by its observed identity.
+    async fn remove_stale_group(
         &self,
         token: &LifecycleOperationToken,
-        record: &PassRecord<'_>,
-        desired: &ApplicationDeploymentDeclaration,
         execution_target_id: &str,
-        launch: &WorkloadGroupLaunch,
-        observed: &dotcore_runtime::ObservedWorkloadGroup,
-    ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-        let desired_state = desired_state(desired)
-            .map_err(|source| deployment_failure("launch-preparation", source))?;
-        if desired_state == ApplicationDeploymentDesiredState::Unspecified {
-            return Err(deployment_failure(
-                "launch-preparation",
-                configuration("Application declaration has unspecified desired state"),
-            ));
-        }
+        group: &dotcore_runtime::ObservedWorkloadGroup,
+    ) -> Result<(), DeploymentReconcileFailure> {
         self.runtimes
-            .remove_observed_workload_group(token, execution_target_id, observed)
+            .remove_observed_workload_group(token, execution_target_id, group)
             .await
-            .map_err(|source| deployment_failure("runtime-stale-removal", source))?;
-        match desired_state {
-            ApplicationDeploymentDesiredState::Present => {
-                self.create_and_observe(
-                    token,
-                    record,
-                    desired,
-                    execution_target_id,
-                    launch,
-                    "runtime-replacement-creation",
-                )
-                .await
-            }
-            ApplicationDeploymentDesiredState::Teardown => {
-                self.remove_and_confirm_absence(token, execution_target_id, launch)
-                    .await
-            }
-            ApplicationDeploymentDesiredState::Paused => {
-                self.prepare_application_artifacts(desired).await?;
-                self.forget_announced(desired, launch);
-                let observation = self
-                    .runtimes
-                    .create_workload_group(token, execution_target_id, launch)
-                    .await
-                    .map_err(|source| deployment_failure("runtime-replacement-creation", source))?;
-                self.announce_started(desired, &observation, |state| {
-                    state != WorkloadUnitState::Absent
-                });
-                self.record_realized_launch(desired, launch, "runtime-replacement-creation")?;
-                self.runtimes
-                    .stop_workload_group(token, execution_target_id, launch)
-                    .await
-                    .map_err(|source| deployment_failure("runtime-replacement-stop", source))?;
-                self.coordination.wakeup.notify_one();
-                Ok(pausing_state(None))
-            }
-            ApplicationDeploymentDesiredState::Unspecified => unreachable!(),
-        }
+            .map_err(|source| deployment_failure("runtime-stale-removal", source))
     }
 
-    async fn reconcile_missing(
-        &self,
-        token: &LifecycleOperationToken,
-        record: &PassRecord<'_>,
-        desired: &ApplicationDeploymentDeclaration,
-        execution_target_id: &str,
-        launch: &WorkloadGroupLaunch,
-    ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-        let desired_state = desired_state(desired)
-            .map_err(|source| deployment_failure("launch-preparation", source))?;
-        match desired_state {
-            ApplicationDeploymentDesiredState::Teardown => {
-                self.remove_and_confirm_absence(token, execution_target_id, launch)
-                    .await
-            }
-            ApplicationDeploymentDesiredState::Paused => Ok(unavailable_state(
-                "Application runtime group is unavailable while paused",
-                None,
-            )),
-            ApplicationDeploymentDesiredState::Present => {
-                self.create_and_observe(
-                    token,
-                    record,
-                    desired,
-                    execution_target_id,
-                    launch,
-                    "runtime-creation",
-                )
-                .await
-            }
-            ApplicationDeploymentDesiredState::Unspecified => Err(deployment_failure(
-                "launch-preparation",
-                configuration("Application declaration has unspecified desired state"),
-            )),
-        }
-    }
-
-    async fn remove_and_confirm_absence(
+    /// Stops a paused deployment's group and wakes the next pass, which sees it stopped.
+    async fn stop_paused_group(
         &self,
         token: &LifecycleOperationToken,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
+        stage: &'static str,
     ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
         self.runtimes
-            .remove_workload_group(token, execution_target_id, launch)
+            .stop_workload_group(token, execution_target_id, launch)
             .await
-            .map_err(|source| deployment_failure("runtime-removal", source))?;
-        let observation = self
-            .runtimes
-            .inspect_workload_group(execution_target_id, launch)
-            .await
-            .map_err(|source| deployment_failure("runtime-removal-confirmation", source))?;
-        let candidate = TargetWorkloadGroupObservation {
-            execution_target_id: execution_target_id.to_owned(),
-            observation,
-        };
-        match exact_owned_observation(&candidate, launch, execution_target_id, &self.runtimes) {
-            Some(ExactOwnedObservation::Absent) => Ok(stopped_state()),
-            Some(ExactOwnedObservation::Complete { .. })
-            | Some(ExactOwnedObservation::Partial { .. }) => Ok(unavailable_state(
-                "Application runtime group remains after removal",
-                None,
-            )),
-            None => Ok(unavailable_state(
-                "Application runtime group removal is inconclusive",
-                None,
-            )),
-        }
+            .map_err(|source| deployment_failure(stage, source))?;
+        self.coordination.wakeup.notify_one();
+        Ok(pausing_state(None))
     }
 
     async fn create_and_observe(
@@ -1418,69 +1397,6 @@ impl ApplicationRealizer {
         .map_err(|source| deployment_failure("readiness-operation", source))
     }
 
-    async fn reconcile_paused_observation(
-        &self,
-        token: &LifecycleOperationToken,
-        desired: &ApplicationDeploymentDeclaration,
-        execution_target_id: &str,
-        launch: &WorkloadGroupLaunch,
-        candidate: &TargetWorkloadGroupObservation,
-        recognized: Option<ExactOwnedObservation<'_>>,
-    ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-        let Some(recognized) = recognized else {
-            // Inspection resolves ownership, so `Unknown` here is only an inconclusive answer
-            // from the runtime, unlike a group that verifiably does not match this deployment.
-            if matches!(
-                candidate.observation,
-                WorkloadGroupObservation::Unknown { .. }
-            ) {
-                warn!(
-                    event_kind = "application_paused_ownership_unverified",
-                    deployment_id = %desired.application_deployment_id,
-                    "Application runtime group ownership could not be verified while paused"
-                );
-                return Ok(unavailable_state(
-                    "Application runtime group ownership is unverified while paused",
-                    None,
-                ));
-            }
-            return Err(deployment_failure(
-                "runtime-ownership",
-                configuration(
-                    "Application runtime group does not match this deployment, so it is left untouched while paused",
-                ),
-            ));
-        };
-        let (group, complete, stale) = match recognized {
-            ExactOwnedObservation::Complete { group, stale } => (group, true, stale),
-            ExactOwnedObservation::Partial { group, stale } => (group, false, stale),
-            ExactOwnedObservation::Absent => {
-                return Ok(unavailable_state(
-                    "Application runtime group is unavailable while paused",
-                    None,
-                ));
-            }
-        };
-        if group_has_active_or_unavailable_unit(group) {
-            self.runtimes
-                .stop_workload_group(token, execution_target_id, launch)
-                .await
-                .map_err(|source| deployment_failure("runtime-stop", source))?;
-            self.coordination.wakeup.notify_one();
-            return Ok(pausing_state(None));
-        }
-        if group_has_stopping_unit(group) {
-            return Ok(pausing_state(None));
-        }
-        if complete && !stale && group_is_all_stopped(group) {
-            return Ok(paused_state(None));
-        }
-        Ok(unavailable_state(
-            "Application runtime group is unavailable while paused",
-            None,
-        ))
-    }
-
     /// Writes the deployment's current state under `operation`, so a node whose lease lapsed
     /// writes nothing. Returns whether the lease admitted the write.
     fn write_current(
@@ -1505,58 +1421,6 @@ impl ApplicationRealizer {
         };
         written.map_err(current_error)?;
         Ok(true)
-    }
-}
-
-/// Reconciles one desired declaration and its launch against the complete runtime observation
-/// snapshot, acting only under `token`.
-pub(super) async fn reconcile_deployment(
-    inner: &ApplicationRealizer,
-    deployment: &ApplicationDeploymentDeclaration,
-    launch: &WorkloadGroupLaunch,
-    token: &LifecycleOperationToken,
-    record: &PassRecord<'_>,
-    observations: &[TargetWorkloadGroupObservation],
-) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-    let execution_target_id = deployment
-        .placement
-        .as_ref()
-        .ok_or_else(|| {
-            deployment_failure(
-                "launch-preparation",
-                configuration("Application deployment exact placement is missing"),
-            )
-        })?
-        .execution_target_id
-        .clone();
-    let matches = observations
-        .iter()
-        .filter(|candidate| {
-            observation_owner_id(candidate) == Some(deployment.application_deployment_id.as_str())
-                || observation_matches_group(candidate, launch)
-        })
-        .collect::<Vec<_>>();
-    if matches.len() > 1 {
-        return Err(deployment_failure(
-            "runtime-ownership",
-            configuration("ambiguous runtime group observation"),
-        ));
-    }
-    if let Some(candidate) = matches.first() {
-        inner
-            .reconcile_observation(
-                token,
-                record,
-                deployment,
-                &execution_target_id,
-                launch,
-                candidate,
-            )
-            .await
-    } else {
-        inner
-            .reconcile_missing(token, record, deployment, &execution_target_id, launch)
-            .await
     }
 }
 

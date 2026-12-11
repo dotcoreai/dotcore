@@ -10,6 +10,7 @@
 
 pub(super) mod accelerator_memory;
 mod crash;
+mod group_transition;
 pub(super) mod launch;
 mod metrics;
 pub(super) mod node;

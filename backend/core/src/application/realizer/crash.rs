@@ -19,13 +19,14 @@ use dotcore_proto::dotcore::application::v1::{
     ApplicationLifecycleState,
 };
 use dotcore_runtime::{
-    ObservedWorkloadGroup, RuntimeLogQuery, RuntimeLogSource, RuntimeLogSourceSelection,
-    WorkloadGroupLaunch, WorkloadUnitName, WorkloadUnitState,
+    RuntimeLogQuery, RuntimeLogSource, RuntimeLogSourceSelection, WorkloadGroupLaunch,
+    WorkloadUnitName,
 };
 use dotcore_site::view::fencing::LifecycleOperationToken;
 use tracing::{debug, info, warn};
 
 use super::ApplicationRealizer;
+use super::group_transition::StoppedUnits;
 use crate::application::deployment_state::{GROUP_NOT_RUNNING_STAGE, failed_state};
 use crate::application::errors::{DeploymentReconcileFailure, deployment_failure};
 use crate::application::realizer::node_logs::deployment_protected_values;
@@ -77,21 +78,13 @@ impl ApplicationRealizer {
         desired: &ApplicationDeploymentDeclaration,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
-        group: &ObservedWorkloadGroup,
+        stopped: &StoppedUnits<'_>,
         failure: CrashFailure,
     ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
-        let (unit_name, exit_status) = group
-            .units
-            .iter()
-            .find_map(|(name, unit)| match unit.state {
-                WorkloadUnitState::Stopped { exit_status } => Some((name, exit_status)),
-                _ => None,
-            })
-            .expect("a crashed group has a stopped unit");
         let output = self
-            .exited_unit_output(desired, execution_target_id, launch, unit_name)
+            .exited_unit_output(desired, execution_target_id, launch, stopped.unit)
             .await;
-        if group.units.values().any(|unit| !unit.state.is_stopped()) {
+        if !stopped.all_stopped {
             self.runtimes
                 .stop_workload_group(token, execution_target_id, launch)
                 .await
@@ -101,14 +94,19 @@ impl ApplicationRealizer {
             event_kind = "application_crash_failed",
             deployment_id = %desired.application_deployment_id,
             lifecycle_generation = desired.lifecycle_generation,
-            unit_name = %unit_name.0,
-            exit_status,
+            unit_name = %stopped.unit.0,
+            exit_status = stopped.exit_status,
             failure = ?failure,
             "Application units stopped on their own; the deployment failed and is not started again"
         );
         Ok(failed_state(
             GROUP_NOT_RUNNING_STAGE,
-            crash_failure(&failure, exit_status, &unit_name.0, output.as_deref()),
+            crash_failure(
+                &failure,
+                stopped.exit_status,
+                &stopped.unit.0,
+                output.as_deref(),
+            ),
         ))
     }
 

@@ -1,12 +1,17 @@
 //! Apps-controller classification of runtime workload-group observations.
+//!
+//! It tells whether a group the runtime reports on a target is exactly the deployment's desired
+//! launch, its own group running an older launch, or neither. It reads only the observation, the
+//! launch and the runtime identity the caller expects on the target.
 
 use dotcore_runtime::{
-    ObservedWorkloadGroup, WorkloadGroupLaunch, WorkloadGroupObservation, WorkloadUnitState,
+    ObservedWorkloadGroup, RuntimeBackendId, WorkloadGroupLaunch, WorkloadGroupObservation,
 };
 
-use crate::dispatch::application::{ApplicationRuntimeMap, TargetWorkloadGroupObservation};
+use crate::dispatch::application::TargetWorkloadGroupObservation;
 
 /// Ownership-safe runtime evidence classified by expected unit coverage and configuration freshness.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ExactOwnedObservation<'a> {
     Complete {
         group: &'a ObservedWorkloadGroup,
@@ -19,22 +24,23 @@ pub(super) enum ExactOwnedObservation<'a> {
     Absent,
 }
 
+/// Classifies `candidate` as the desired `launch` on `execution_target_id`, run by the runtime
+/// `expected_backend`; `None` when it is not exactly that group.
 pub(super) fn exact_owned_observation<'a>(
     candidate: &'a TargetWorkloadGroupObservation,
     launch: &WorkloadGroupLaunch,
     execution_target_id: &str,
-    runtimes: &ApplicationRuntimeMap,
+    expected_backend: &RuntimeBackendId,
 ) -> Option<ExactOwnedObservation<'a>> {
     if candidate.execution_target_id != execution_target_id {
         return None;
     }
-    let expected_backend = runtimes.backend_id(execution_target_id).ok()?;
     match &candidate.observation {
         WorkloadGroupObservation::Observed(group) => {
-            exact_owned_group(group, launch, &expected_backend, false)
+            exact_owned_group(group, launch, expected_backend, false)
         }
         WorkloadGroupObservation::StaleConfiguration { group, .. } => {
-            exact_owned_group(group, launch, &expected_backend, true)
+            exact_owned_group(group, launch, expected_backend, true)
         }
         WorkloadGroupObservation::Absent {
             group_id,
@@ -42,7 +48,7 @@ pub(super) fn exact_owned_observation<'a>(
             backend_id,
         } => (*group_id == launch.group_id
             && *correlation == launch.correlation
-            && *backend_id == expected_backend)
+            && backend_id == expected_backend)
             .then_some(ExactOwnedObservation::Absent),
         WorkloadGroupObservation::Unknown { .. } => None,
     }
@@ -51,7 +57,7 @@ pub(super) fn exact_owned_observation<'a>(
 fn exact_owned_group<'a>(
     group: &'a ObservedWorkloadGroup,
     launch: &WorkloadGroupLaunch,
-    expected_backend: &dotcore_runtime::RuntimeBackendId,
+    expected_backend: &RuntimeBackendId,
     stale: bool,
 ) -> Option<ExactOwnedObservation<'a>> {
     if group.group_id != launch.group_id
@@ -76,12 +82,11 @@ pub(super) fn stale_owned_group<'a>(
     candidate: &'a TargetWorkloadGroupObservation,
     launch: &WorkloadGroupLaunch,
     execution_target_id: &str,
-    runtimes: &ApplicationRuntimeMap,
+    expected_backend: &RuntimeBackendId,
 ) -> Option<&'a ObservedWorkloadGroup> {
     if candidate.execution_target_id != execution_target_id {
         return None;
     }
-    let expected_backend = runtimes.backend_id(execution_target_id).ok()?;
     let group = match &candidate.observation {
         WorkloadGroupObservation::Observed(group)
         | WorkloadGroupObservation::StaleConfiguration { group, .. } => group,
@@ -90,7 +95,7 @@ pub(super) fn stale_owned_group<'a>(
         }
     };
     (group.group_id == launch.group_id
-        && group.backend_id == expected_backend
+        && group.backend_id == *expected_backend
         && group.correlation.owner_id == launch.correlation.owner_id
         && group.correlation != launch.correlation
         && group.units.keys().eq(launch.units.keys()))
@@ -120,37 +125,4 @@ pub(super) fn observation_matches_group(
         WorkloadGroupObservation::Absent { group_id, .. }
         | WorkloadGroupObservation::Unknown { group_id, .. } => *group_id == launch.group_id,
     }
-}
-
-pub(super) fn group_has_stopped_unit(group: &ObservedWorkloadGroup) -> bool {
-    group.units.values().any(|unit| unit.state.is_stopped())
-}
-
-pub(super) fn group_has_absent_unit(group: &ObservedWorkloadGroup) -> bool {
-    group
-        .units
-        .values()
-        .any(|unit| unit.state == WorkloadUnitState::Absent)
-}
-
-pub(super) fn group_has_active_or_unavailable_unit(group: &ObservedWorkloadGroup) -> bool {
-    group.units.values().any(|unit| {
-        matches!(
-            unit.state,
-            WorkloadUnitState::Starting
-                | WorkloadUnitState::Running
-                | WorkloadUnitState::Unavailable
-        )
-    })
-}
-
-pub(super) fn group_has_stopping_unit(group: &ObservedWorkloadGroup) -> bool {
-    group
-        .units
-        .values()
-        .any(|unit| unit.state == WorkloadUnitState::Stopping)
-}
-
-pub(super) fn group_is_all_stopped(group: &ObservedWorkloadGroup) -> bool {
-    group.units.values().all(|unit| unit.state.is_stopped())
 }

@@ -2945,6 +2945,9 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
         )
         .expect("Runtime adapter");
     let runtimes = runtime_builder.build();
+    let backend = runtimes
+        .backend_id("application-target-one")
+        .expect("Runtime backend");
     let stale_observation = TargetWorkloadGroupObservation {
         execution_target_id: "application-target-one".to_owned(),
         observation: WorkloadGroupObservation::Observed(ObservedWorkloadGroup {
@@ -2981,7 +2984,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &stale_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_some()
     );
@@ -2990,7 +2993,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &stale_observation,
             &expected_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3004,7 +3007,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &other_node_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3013,7 +3016,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
             &other_node_observation,
             &stale_launch,
             "application-target-one",
-            &runtimes
+            &backend
         )
         .is_none()
     );
@@ -3525,7 +3528,11 @@ async fn reconciliation_relaunches_only_when_the_linked_route_name_changes() {
                 &observed,
                 &current_launch,
                 "application-target-one",
-                &controller.realizer.runtimes,
+                &controller
+                    .realizer
+                    .runtimes
+                    .backend_id("application-target-one")
+                    .expect("Runtime backend"),
             )
             .is_some(),
             !expected_calls.is_empty(),

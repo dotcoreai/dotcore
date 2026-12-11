@@ -39,18 +39,6 @@ impl StartupTracker {
         }
     }
 
-    /// Returns the state to record for one present deployment's reconciled `state`: a booting
-    /// state reads `Starting` while the deployment has not been ready in this start and boots
-    /// within the grace.
-    pub(super) fn settle(
-        &self,
-        deployment_id: &str,
-        lifecycle_generation: u64,
-        state: ApplicationDeploymentState,
-    ) -> ApplicationDeploymentState {
-        self.settle_at(deployment_id, lifecycle_generation, state, Instant::now())
-    }
-
     /// Records that this node started the deployment's group, or saw it running, in this start,
     /// so a later stop of its units is a crash.
     pub(super) fn record_ran(&self, deployment_id: &str, lifecycle_generation: u64) {
@@ -88,7 +76,10 @@ impl StartupTracker {
             .retain(|deployment_id, _| deployment_ids.contains(deployment_id.as_str()));
     }
 
-    fn settle_at(
+    /// Returns the state to record at `now` for one present deployment's reconciled `state`: a
+    /// booting state reads `Starting` while the deployment has not been ready in this start and
+    /// boots within the grace.
+    pub(super) fn settle_at(
         &self,
         deployment_id: &str,
         lifecycle_generation: u64,
