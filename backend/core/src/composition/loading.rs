@@ -1,14 +1,63 @@
-//! Composition-owned immutable catalog and desired site loading.
+//! The one place every caller gets the site rules, the catalog validator and its catalog and site.
+//!
+//! The server and the offline site tools load the immutable catalog and the desired site through
+//! these functions, so no path can check a site under weaker rules than another. Each caller
+//! still chooses the catalog image policy it loads under; the public loaders are quiet, and the
+//! server's own loads add its log events.
 
-use dotcore_catalog::{Catalog, OciArtifactPolicy};
+use std::path::Path;
+
+use dotcore_catalog::{Catalog, CatalogError, EngineDeclarationValidator, OciArtifactPolicy};
 use dotcore_domain::SitePaths;
-use dotcore_site::{SITE_FILE, repository::SiteRepository};
+use dotcore_site::{
+    SITE_FILE,
+    initial::validation::SiteInputBundleValidator,
+    repository::{SiteRepository, SiteRepositoryError},
+    validation::SiteDeclarationRules,
+};
 use tracing::{error, info};
 
 use super::CompositionError;
 
-/// Loads the immutable catalog sources used by one backend composition.
-pub(super) fn load_catalog(configuration: &SitePaths) -> Result<Catalog, CompositionError> {
+/// Returns the owners' rules every declaration in the desired site must satisfy.
+pub fn site_rules() -> SiteDeclarationRules {
+    crate::model::site_declaration_rules()
+}
+
+/// Returns the engine rules every catalog declaration must satisfy.
+pub fn catalog_validator() -> &'static dyn EngineDeclarationValidator {
+    crate::model::engine::declaration_validator()
+}
+
+/// Returns the validator for a site's input files, checking its site-local catalog under `policy`.
+pub fn site_input_validator(policy: OciArtifactPolicy) -> SiteInputBundleValidator {
+    SiteInputBundleValidator::new(catalog_validator(), site_rules())
+        .with_oci_artifact_policy(policy)
+}
+
+/// Loads the master catalog, layered with a site or development catalog when one is given, under
+/// the caller's image policy.
+pub fn load_catalog(
+    master_root: &Path,
+    layer_root: Option<&Path>,
+    policy: OciArtifactPolicy,
+) -> Result<Catalog, CatalogError> {
+    match layer_root {
+        Some(layer_root) => {
+            Catalog::load_sources_with_policy(master_root, layer_root, policy, catalog_validator())
+        }
+        None => Catalog::load_with_policy(master_root, policy, catalog_validator()),
+    }
+}
+
+/// Loads the desired site stored under `site_root`, checked against the site rules.
+pub fn load_site(site_root: &Path) -> Result<SiteRepository, SiteRepositoryError> {
+    SiteRepository::load(&site_root.join(SITE_FILE), site_rules())
+}
+
+/// Loads the catalog one backend composition serves: the master catalog layered with the site's
+/// own, logging the outcome.
+pub(super) fn load_backend_catalog(configuration: &SitePaths) -> Result<Catalog, CompositionError> {
     #[cfg(test)]
     {
         let mut counts = super::CATALOG_LOAD_COUNTS
@@ -22,11 +71,10 @@ pub(super) fn load_catalog(configuration: &SitePaths) -> Result<Catalog, Composi
         .ok_or_else(|| {
             CompositionError::composition(format!("{} is not set", dotcore_domain::CATALOG_DIR))
         })?;
-    let result = Catalog::load_sources_with_policy(
+    let result = load_catalog(
         master_catalog_root,
-        &configuration.root.join("catalog"),
+        Some(&configuration.root.join("catalog")),
         OciArtifactPolicy::Development,
-        crate::model::engine::declaration_validator(),
     );
     match &result {
         Ok(catalog) => info!(
@@ -45,7 +93,10 @@ pub(super) fn load_catalog(configuration: &SitePaths) -> Result<Catalog, Composi
     Ok(result?)
 }
 
-pub(super) fn load_site(configuration: &SitePaths) -> Result<SiteRepository, CompositionError> {
+/// Loads the desired site one backend composition serves, logging the outcome.
+pub(super) fn load_backend_site(
+    configuration: &SitePaths,
+) -> Result<SiteRepository, CompositionError> {
     #[cfg(test)]
     {
         let mut counts = super::SITE_LOAD_COUNTS
@@ -53,10 +104,7 @@ pub(super) fn load_site(configuration: &SitePaths) -> Result<SiteRepository, Com
             .expect("Site load count lock");
         *counts.entry(configuration.root.clone()).or_default() += 1;
     }
-    let result = SiteRepository::load(
-        &configuration.root.join(SITE_FILE),
-        crate::model::site_declaration_rules(),
-    );
+    let result = load_site(&configuration.root);
     match &result {
         Ok(site) => {
             let snapshot = site.snapshot();

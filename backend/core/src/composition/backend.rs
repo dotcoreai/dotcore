@@ -231,7 +231,7 @@ impl Backend {
         })?;
         super::node_binding::require_full_site_manager(&configuration.site_paths.root)?;
         let current = super::open_owner_state(&configuration.site_paths)?;
-        let site = super::loading::load_site(&configuration.site_paths)?.snapshot()?;
+        let site = super::loading::load_backend_site(&configuration.site_paths)?.snapshot()?;
         let logging_retention_days = super::node_binding::validated_logging_retention_days_for(
             &configuration.site_paths.root,
             &site,

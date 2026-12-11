@@ -87,7 +87,8 @@ use controllers::default_collector;
 use controllers::system_collector;
 #[cfg(feature = "test-support")]
 pub use isolated::{IsolatedApplicationService, IsolatedModelService};
-use loading::{load_catalog, load_site};
+pub use loading::{catalog_validator, load_catalog, load_site, site_input_validator, site_rules};
+use loading::{load_backend_catalog, load_backend_site};
 use services::inference_route_resolver;
 
 pub type SelectedModelService = ModelDeploymentService<
@@ -592,14 +593,14 @@ fn complete_inputs(
 ) -> CompositionResult<CompleteCompositionInputs> {
     debug!(event_kind = "backend_inputs_loading", site_root = %configuration.root.display(), "loading backend catalog and site inputs");
     node_binding::require_full_site_manager(&configuration.root)?;
-    let catalog = Arc::new(load_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration)?);
     let current = match current {
         Some(current) => current,
         None => open_owner_state(configuration)?,
     };
     let node_store = prepare_site_node_store(&configuration.root)
         .map_err(|error| CompositionError::Composition(anyhow::Error::new(error)))?;
-    let site_repository = load_site(configuration)?;
+    let site_repository = load_backend_site(configuration)?;
     let site = site_repository.snapshot()?;
     info!(event_kind = "backend_inputs_loaded", site_id = %site.site_id, "backend catalog and site inputs loaded");
     Ok(CompleteCompositionInputs {
@@ -767,12 +768,14 @@ fn capture_observers(
 
 /// Loads the immutable catalog sources for the catalog service.
 pub fn catalog_service_for(configuration: &SitePaths) -> CompositionResult<SelectedCatalogService> {
-    Ok(CatalogService::new(Arc::new(load_catalog(configuration)?)))
+    Ok(CatalogService::new(Arc::new(load_backend_catalog(
+        configuration,
+    )?)))
 }
 
 /// Loads the complete desired site and its catalog without opening current state.
 pub fn desired_site_for(configuration: &SitePaths) -> CompositionResult<SiteRepository> {
-    let catalog = Arc::new(load_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration)?);
     desired_site_from_catalog(configuration, catalog)
 }
 
@@ -849,11 +852,8 @@ pub(super) fn open_owner_state(configuration: &SitePaths) -> CompositionResult<F
         error!(event_kind = "backend_preparation_failed", error_kind = "state_layout", error = %error, "backend preparation failed");
         CompositionError::Composition(anyhow::Error::new(error))
     })?;
-    FileCurrentState::open_at_startup(
-        configuration.root.join(SITE_FILE),
-        &crate::model::site_declaration_rules(),
-    )
-    .map_err(lifecycle_current_state_error)
+    FileCurrentState::open_at_startup(configuration.root.join(SITE_FILE), &site_rules())
+        .map_err(lifecycle_current_state_error)
 }
 
 pub(super) fn lifecycle_current_state_error(
@@ -929,7 +929,7 @@ fn desired_site_from_catalog(
     configuration: &SitePaths,
     _catalog: SharedCatalog,
 ) -> Result<SiteRepository, CompositionError> {
-    load_site(configuration)
+    load_backend_site(configuration)
 }
 
 #[cfg(test)]
