@@ -591,12 +591,15 @@ mod tests {
         },
         dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
         model::{
-            controller::test_support::{
-                TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
-                test_desired_deployment, test_runtime_error, test_runtime_target, test_site,
-            },
             current_state::CurrentStateRepository,
-            realizer::ModelRealizationInput,
+            realizer::{
+                ModelRealizationInput,
+                test_support::{test_runtime_error, test_runtime_target},
+            },
+            test_support::{
+                TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
+                test_desired_deployment, test_site,
+            },
         },
     };
 
@@ -1141,10 +1144,10 @@ mod tests {
         current: &FileNodeState,
         calls: &Arc<Mutex<Vec<&'static str>>>,
         workload_lifecycle: &WorkloadLifecycle,
-    ) -> crate::model::controller::ModelRealizer<
-        crate::model::controller::test_support::ProjectedTestInput,
+    ) -> crate::model::realizer::ModelRealizer<
+        crate::model::realizer::test_support::ProjectedTestInput,
         FileNodeState,
-        crate::model::controller::DurableModelRealizationResults,
+        crate::model::realizer::realization::DurableModelRealizationResults,
     > {
         let projection =
             NodeViewProjection::for_site_node(site, "node-one").expect("node projection");
@@ -1162,18 +1165,18 @@ mod tests {
                 },
             )
             .expect("Runtime adapter");
-        crate::model::controller::ModelRealizer::new_node_realizer(
-            crate::model::controller::NodeModelRealizerDependencies {
-                input: crate::model::controller::test_support::ProjectedTestInput::new(
+        crate::model::realizer::ModelRealizer::new_node_realizer(
+            crate::model::realizer::construction::NodeModelRealizerDependencies {
+                input: crate::model::realizer::test_support::ProjectedTestInput::new(
                     site.site_id.clone(),
                     projection,
                 ),
-                composition: crate::model::controller::ModelControllerDependencies {
-                    artifacts: crate::model::controller::ArtifactDependencies::default(),
-                    target_capabilities:
-                        crate::model::controller::test_support::test_target_capability_source(),
-                    engine_integrations:
-                        crate::model::controller::test_support::test_engine_integrations(),
+                composition: crate::model::realizer::construction::ModelControllerDependencies {
+                    artifacts: crate::model::realizer::construction::ArtifactDependencies::default(
+                    ),
+                    target_capabilities: crate::model::test_support::test_target_capability_source(
+                    ),
+                    engine_integrations: crate::model::test_support::test_engine_integrations(),
                     accelerator_attribution: None,
                 },
                 serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
@@ -1427,13 +1430,12 @@ mod tests {
                 std::path::Path::new("/test-preparation-logs"),
             ),
             results: desired.clone(),
-            target_capabilities:
-                crate::model::controller::test_support::test_target_capability_source(),
+            target_capabilities: crate::model::test_support::test_target_capability_source(),
 
             desired,
             state: current,
             runtimes: test_runtime_target(),
-            engine_integrations: crate::model::controller::test_support::test_engine_integrations(),
+            engine_integrations: crate::model::test_support::test_engine_integrations(),
             operation: Arc::new(AsyncMutex::new(())),
             reconciliation: AsyncMutex::new(()),
             preparations:
@@ -1444,7 +1446,7 @@ mod tests {
             artifacts: ArtifactManager::from_parts(
                 dotcore_artifact::ModelArtifactCache::new("/test-cache".into())
                     .expect("test cache"),
-                Some(crate::model::controller::test_support::ready_oci_preparer()),
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
             ),
             serving_targets_publisher,
             serving_targets_source,

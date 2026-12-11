@@ -48,7 +48,6 @@ use dotcore_site::{
 };
 
 use super::*;
-use crate::model::controller::test_support::expected_start_steps;
 use crate::model::realizer::{
     accelerator_memory::{
         ProcessMemoryPort, RuntimeMemoryReading,
@@ -59,6 +58,7 @@ use crate::model::realizer::{
         deployment_metric_descriptors,
     },
 };
+use crate::model::test_support::expected_start_steps;
 use crate::serving_state::{LocalServingTargetsPublisher, local_target_for_test};
 
 #[test]
@@ -1180,7 +1180,7 @@ fn live_target(
     reconcile_generation: u64,
     binding_revision: u64,
 ) -> LocalServingTarget {
-    let binding = crate::model::controller::test_support::test_engine_binding_for_values(
+    let binding = crate::model::test_support::test_engine_binding_for_values(
         id,
         &format!("{id}-realization"),
         "fixture-model",

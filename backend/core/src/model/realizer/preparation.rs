@@ -310,7 +310,7 @@ mod tests {
     use dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState;
 
     use super::PreparationCoordinator;
-    use crate::model::controller::test_support::test_desired_deployment;
+    use crate::model::test_support::test_desired_deployment;
 
     #[test]
     fn prepared_generation_mutes_only_repeated_work_for_the_same_declaration() {

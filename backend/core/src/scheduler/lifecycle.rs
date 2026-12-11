@@ -12,8 +12,8 @@ use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploy
 use futures_util::future::BoxFuture;
 use tracing::warn;
 
-use crate::model::controller::DeploymentProjection;
 use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+use crate::model::owner::DeploymentProjection;
 
 /// Pause, resume and state reads of model deployments, as the model scheduler needs them.
 pub(crate) trait DeploymentLifecycle: Send + Sync {

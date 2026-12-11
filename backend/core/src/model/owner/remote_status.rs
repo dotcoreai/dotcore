@@ -629,7 +629,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::model::controller::test_support::expected_start_steps;
+    use crate::model::test_support::expected_start_steps;
 
     #[test]
     fn storage_and_uncertain_outcomes_are_retryable_and_rejections_are_not() {

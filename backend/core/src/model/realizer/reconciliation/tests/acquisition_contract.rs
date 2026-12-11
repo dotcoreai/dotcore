@@ -5,7 +5,7 @@ use std::time::Duration;
 use dotcore_artifact::PreparationStep;
 use dotcore_proto::dotcore::model::v1::{ModelDeploymentDesiredState, ModelDeploymentStatus};
 
-use crate::model::controller::test_support::{AcquisitionControllerHarness, AcquisitionOutcome};
+use crate::model::realizer::test_support::{AcquisitionControllerHarness, AcquisitionOutcome};
 
 const ACQUIRING_STAGE: &str = "acquiring engine image";
 const ACQUIRING_STATUS_MESSAGE: &str = "Acquiring engine image";

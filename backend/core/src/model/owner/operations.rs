@@ -31,7 +31,7 @@ use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::owner::ModelOwner;
 use dotcore_domain::deployment::ModelDeploymentId;
 
-impl<D, S> ModelLifecycleController for crate::model::controller::InferenceController<D, S>
+impl<D, S> ModelLifecycleController for crate::model::owner::InferenceController<D, S>
 where
     D: crate::model::owner::DesiredDeploymentRepository + 'static,
     S: CurrentStateRepository + 'static,
@@ -442,7 +442,7 @@ where
     }
 
     fn start_observer(&self) {
-        crate::model::controller::InferenceController::start_observer(self);
+        crate::model::owner::InferenceController::start_observer(self);
     }
 }
 
@@ -1495,17 +1495,18 @@ mod tests {
 
     use dotcore_domain::deployment::ModelDeploymentId;
 
-    use crate::model::controller::InferenceController;
     use crate::model::deployment_state::pausing_state;
     use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+    use crate::model::owner::InferenceController;
     use crate::model::realizer::ModelRealizationInput;
     use crate::model::{
-        controller::test_support::{
-            TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
-            test_placement, upstream_desired_deployment,
-        },
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
+        owner::test_support::upstream_desired_deployment,
+        test_support::{
+            TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
+            test_placement,
+        },
         upstream::{ScriptedVerificationHttp, VerificationObservation, VerificationTransportError},
     };
     use crate::serving_state::{ServingTarget, node_target_for_test};
@@ -1635,7 +1636,7 @@ mod tests {
         let controller = InferenceController::new(
             desired,
             current,
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )
@@ -1686,7 +1687,7 @@ mod tests {
         let controller = InferenceController::new(
             desired.clone(),
             current,
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )
@@ -1747,7 +1748,7 @@ mod tests {
         let controller = InferenceController::new(
             desired.clone(),
             current.clone(),
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )

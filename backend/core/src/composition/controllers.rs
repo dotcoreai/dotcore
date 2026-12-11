@@ -21,7 +21,7 @@ use crate::{
         workloads::{SiteWorkloadSource, SiteWorkloadsError, join_lanes},
     },
     inference::simulated::{SimulatedInferenceTestSupport, SimulatedNativeProvider},
-    model::controller::DeploymentProjection,
+    model::owner::DeploymentProjection,
 };
 
 /// Execution-target capabilities of every SiteNode, read from the manager's registry of node

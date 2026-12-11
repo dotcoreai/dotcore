@@ -41,13 +41,13 @@ use tracing::{Instrument, Span, debug_span, error, field, info_span, warn};
 
 use super::{
     ModelTeardownApplicationRouteBlocker,
-    controller::ModelDeploymentLogController,
     domain::ModelDeploymentExposureIntent,
     lifecycle::{
         ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
         ServingTargetsSourceProvider,
     },
     log_sources::MODEL_LOG_SOURCE_NAME,
+    owner::logs::ModelDeploymentLogController,
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
 

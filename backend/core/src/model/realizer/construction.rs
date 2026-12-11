@@ -302,10 +302,8 @@ where
                     oci_preparer,
                     ..Default::default()
                 },
-                target_capabilities:
-                    crate::model::controller::test_support::test_target_capability_source(),
-                engine_integrations:
-                    crate::model::controller::test_support::test_engine_integrations(),
+                target_capabilities: crate::model::test_support::test_target_capability_source(),
+                engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
             },
         )
@@ -482,13 +480,12 @@ mod tests {
     use crate::{
         dispatch::model::TargetObservation,
         model::{
-            controller::test_support::{
-                TestCurrent, TestDesired, current_deployment, expected_identity,
-                test_desired_deployment, test_runtime_target, test_site,
-                valid_upstream_desired_deployment,
-            },
             current_state::CurrentStateRepository,
-            realizer::ModelRealizationInput,
+            realizer::{ModelRealizationInput, test_support::test_runtime_target},
+            test_support::{
+                TestCurrent, TestDesired, current_deployment, expected_identity,
+                test_desired_deployment, test_site, valid_upstream_desired_deployment,
+            },
         },
     };
 
@@ -609,7 +606,7 @@ mod tests {
         current.upsert(resume, None).expect("resume current state");
         let before = current.snapshot().expect("state before construction");
 
-        crate::model::controller::test_support::TestRealizer::for_test(
+        crate::model::realizer::test_support::TestRealizer::for_test(
             desired_input,
             current.clone(),
             test_runtime_target(),
@@ -677,7 +674,7 @@ mod tests {
             .extend([lost_teardown_resumed(), paused_sibling()]);
         let current = TestCurrent::new(calls.clone());
 
-        let controller = crate::model::controller::test_support::TestRealizer::for_test(
+        let controller = crate::model::realizer::test_support::TestRealizer::for_test(
             desired.clone(),
             current.clone(),
             recording_runtime_target(&calls),
@@ -754,7 +751,7 @@ mod tests {
         builder
             .insert(
                 "target-one",
-                crate::model::controller::test_support::RecordingRuntime {
+                crate::model::realizer::test_support::RecordingRuntime {
                     calls: Arc::clone(calls),
                     virtualized: false,
                 },
@@ -889,18 +886,16 @@ mod tests {
         projection: NodeViewProjection,
         directory: &std::path::Path,
     ) -> super::NodeModelRealizerDependencies<
-        crate::model::controller::test_support::ProjectedTestInput,
+        crate::model::realizer::test_support::ProjectedTestInput,
     > {
         super::NodeModelRealizerDependencies {
-            input: crate::model::controller::test_support::ProjectedTestInput::new(
+            input: crate::model::realizer::test_support::ProjectedTestInput::new(
                 site_id, projection,
             ),
             composition: super::ModelControllerDependencies {
                 artifacts: ArtifactDependencies::default(),
-                target_capabilities:
-                    crate::model::controller::test_support::test_target_capability_source(),
-                engine_integrations:
-                    crate::model::controller::test_support::test_engine_integrations(),
+                target_capabilities: crate::model::test_support::test_target_capability_source(),
+                engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
             },
             serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
@@ -935,19 +930,18 @@ mod tests {
             .expect("existing current deployment");
 
         let controller =
-            crate::model::controller::test_support::TestRealizer::for_test_with_dependencies(
+            crate::model::realizer::test_support::TestRealizer::for_test_with_dependencies(
                 desired.clone(),
                 current,
                 test_runtime_target(),
                 Vec::new(),
                 "/test-cache".into(),
-                crate::model::controller::ModelControllerDependencies {
-                    target_capabilities:
-                        crate::model::controller::test_support::test_target_capability_source(),
+                crate::model::realizer::construction::ModelControllerDependencies {
+                    target_capabilities: crate::model::test_support::test_target_capability_source(
+                    ),
 
                     artifacts: ArtifactDependencies::default(),
-                    engine_integrations:
-                        crate::model::controller::test_support::test_engine_integrations(),
+                    engine_integrations: crate::model::test_support::test_engine_integrations(),
                     accelerator_attribution: None,
                 },
             )
@@ -989,7 +983,7 @@ mod tests {
                 _ => unreachable!(),
             };
 
-            crate::model::controller::test_support::TestRealizer::for_test(
+            crate::model::realizer::test_support::TestRealizer::for_test(
                 desired.clone(),
                 current.clone(),
                 test_runtime_target(),
@@ -998,7 +992,7 @@ mod tests {
                     observation,
                 }],
                 "/test-cache".into(),
-                Some(crate::model::controller::test_support::ready_oci_preparer()),
+                Some(crate::model::realizer::test_support::ready_oci_preparer()),
             )
             .expect("paused controller construction");
 

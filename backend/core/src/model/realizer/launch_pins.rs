@@ -762,15 +762,18 @@ mod tests {
     use crate::serving_state::ServingTargetsPublisher;
     use crate::{
         dispatch::model::{RuntimeTargetMap, RuntimeTargetMapBuilder},
-        model::controller::{
-            ArtifactDependencies, ModelControllerDependencies, ModelRealizer,
-            NodeModelRealizerDependencies,
-            test_support::{
-                ProjectedTestInput, test_desired_deployment, test_engine_integrations, test_site,
-                test_target_capability_source,
-            },
-        },
         model::engine::test_support::TAG_ONLY_ENGINE_REFERENCE,
+        model::realizer::{
+            ModelRealizer,
+            construction::{
+                ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
+            },
+            test_support::ProjectedTestInput,
+        },
+        model::test_support::{
+            test_desired_deployment, test_engine_integrations, test_site,
+            test_target_capability_source,
+        },
     };
 
     const PINNED: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -921,7 +924,7 @@ mod tests {
         let artifacts =
             dotcore_artifact::ArtifactManager::new(node._directory.path().join("cache"), None)
                 .expect("artifact paths");
-        let pinned_logs = crate::model::controller::NodeModelLogs::new(
+        let pinned_logs = crate::model::realizer::NodeModelLogs::new(
             input.clone(),
             node.runtimes(),
             artifacts.clone(),
@@ -929,7 +932,7 @@ mod tests {
             crate::deployment_logs::PreparationLogs::on_system_clock(node._directory.path()),
             crate::deployment_logs::WorkloadLifecycle::new(),
         );
-        let raw_logs = crate::model::controller::NodeModelLogs::new(
+        let raw_logs = crate::model::realizer::NodeModelLogs::new(
             node.input.clone(),
             node.runtimes(),
             artifacts,
@@ -1299,7 +1302,7 @@ mod tests {
     async fn node_logs_of_an_unpinned_teardown_are_not_found() {
         let node = Node::new();
         node.declare(torn_down(present_nix("deployment", 2)));
-        let logs = crate::model::controller::NodeModelLogs::new(
+        let logs = crate::model::realizer::NodeModelLogs::new(
             node.pinned_input(&TestPins::default()),
             node.runtimes(),
             dotcore_artifact::ArtifactManager::new(node._directory.path().join("cache"), None)
@@ -1621,7 +1624,7 @@ mod tests {
     type NodeRealizer = ModelRealizer<
         NodePinnedModelInput<ProjectedTestInput>,
         FileNodeState,
-        crate::model::controller::DurableModelRealizationResults,
+        crate::model::realizer::realization::DurableModelRealizationResults,
     >;
 
     /// One node with a retained state file and a simulated runtime that records the image

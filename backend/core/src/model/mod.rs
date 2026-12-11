@@ -10,7 +10,6 @@ use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclar
 
 mod advisory;
 pub(crate) mod compatibility;
-pub(crate) mod controller;
 pub(crate) mod current_state;
 pub(crate) mod deployment_state;
 pub(crate) mod domain;
@@ -26,7 +25,10 @@ pub(crate) mod repository;
 pub mod resolution;
 pub(crate) mod selection;
 pub(crate) mod service;
+mod serving_targets;
 pub mod sizing_scenario;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod upstream;
 
 pub(crate) use recommendation::recommend_models;

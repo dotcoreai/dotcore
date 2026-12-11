@@ -65,10 +65,10 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["repository"],
     &["lifecycle"],
     &["deployment_state"],
+    &["serving_targets"],
     &["realizer"],
     &["owner"],
-    &["controller"],
-    &["service"],
+    &["service", "test_support"],
 ];
 
 /// Today's upward imports between `model` modules, as (importing file under `core/src`, imported
@@ -84,12 +84,6 @@ const MODEL_ALLOWED: &[(&str, &str)] = &[
     ("model/engine/strata/declaration.rs", "resolution"),
     // kept while engines stay in this crate
     ("model/engine/vllm/declaration.rs", "resolution"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/operations.rs", "controller"),
-    // kept until the owner's collaborators move out of `model/controller/`
-    ("model/owner/upstream_reconciliation.rs", "controller"),
-    // kept until the realizer's collaborators move out of `model/controller/`
-    ("model/realizer/reconciliation/mod.rs", "controller"),
 ];
 
 #[test]

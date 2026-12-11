@@ -61,7 +61,7 @@ use crate::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
         service::ApplicationService,
     },
-    model::{controller::InferenceController, service::ModelDeploymentService},
+    model::{owner::InferenceController, service::ModelDeploymentService},
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
     },
@@ -136,7 +136,7 @@ struct ManagerBackendServices {
     node_control_streams: ManagerNodeControlStreams,
 
     /// Projection of node-hosted deployments into serving targets, stopped with this composition.
-    node_targets: crate::model::controller::NodeTargetProjectorTask,
+    node_targets: crate::model::owner::NodeTargetProjectorTask,
 
     /// The site's in-memory authority, which joins record new nodes into.
     site_repository: SiteRepository,

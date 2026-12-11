@@ -354,7 +354,7 @@ pub(super) async fn compose_node(
         timing.artifact,
         Arc::clone(&clock),
     );
-    let artifacts = crate::model::controller::ArtifactDependencies {
+    let artifacts = crate::model::realizer::ArtifactDependencies {
         oci_preparer: super::controllers::oci_preparer_for(
             &installed_targets,
             dotcore_artifact::DockerOciClient::connect,
@@ -362,7 +362,7 @@ pub(super) async fn compose_node(
         .await?,
         nix: nix.clone(),
     };
-    let model_composition = crate::model::controller::ModelControllerDependencies {
+    let model_composition = crate::model::realizer::ModelControllerDependencies {
         artifacts,
         target_capabilities,
         engine_integrations: super::controllers::engine_integrations(
@@ -385,7 +385,7 @@ pub(super) async fn compose_node(
     // Node logs resolve workloads exactly as the realizer launches them, and read as not created
     // until the realizer has discovered its workloads.
     let realizer_started = Arc::new(AtomicBool::new(false));
-    let pinned_model_input = crate::model::controller::NodePinnedModelInput::new(
+    let pinned_model_input = crate::model::realizer::NodePinnedModelInput::new(
         model_input.clone(),
         state.clone(),
         node_id.clone(),
@@ -401,7 +401,7 @@ pub(super) async fn compose_node(
     .map_err(super::lifecycle_current_state_error)?;
     // The realizer publishes its engine workload changes to the follows the node logs serve.
     let model_workload_lifecycle = crate::deployment_logs::WorkloadLifecycle::new();
-    let model_logs = Arc::new(crate::model::controller::NodeModelLogs::new(
+    let model_logs = Arc::new(crate::model::realizer::NodeModelLogs::new(
         pinned_model_input.clone(),
         runtimes.clone(),
         dotcore_artifact::ArtifactManager::new(model_cache.clone(), None).map_err(|error| {
@@ -441,7 +441,7 @@ pub(super) async fn compose_node(
             let retry = model_timing.construction_retry_interval;
             let realizer = construct_with_retry(listener, Arc::clone(&model_clock), retry, || {
                 construct_model_realizer(
-                    crate::model::controller::NodeModelRealizerDependencies {
+                    crate::model::realizer::NodeModelRealizerDependencies {
                         input: pinned_model_input.clone(),
                         composition: model_composition.clone(),
                         serving_targets: serving_targets.clone(),
@@ -877,7 +877,7 @@ where
 
 /// Discovers runtime workloads and constructs the node model realizer from the accepted view.
 async fn construct_model_realizer(
-    node: crate::model::controller::NodeModelRealizerDependencies<NodeModelInput>,
+    node: crate::model::realizer::NodeModelRealizerDependencies<NodeModelInput>,
     state: FileNodeState,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     cache: PathBuf,
@@ -886,7 +886,7 @@ async fn construct_model_realizer(
         .discover_workloads()
         .await
         .map_err(|error| anyhow::Error::new(error).context("discover node runtime workloads"))?;
-    crate::model::controller::ModelRealizer::new_node_realizer(
+    crate::model::realizer::ModelRealizer::new_node_realizer(
         node,
         state,
         runtimes,
@@ -1056,12 +1056,12 @@ async fn application_realizer_for(
 
 /// Model realization input of a node: the installed view with this node's engine pins applied.
 type NodeModelInput =
-    crate::model::controller::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
+    crate::model::realizer::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
-type NodeModelRealizer = crate::model::controller::ModelRealizer<
+type NodeModelRealizer = crate::model::realizer::ModelRealizer<
     NodeModelInput,
     FileNodeState,
-    crate::model::controller::DurableModelRealizationResults,
+    crate::model::realizer::DurableModelRealizationResults,
 >;
 
 /// Slot holding the node model realizer once its first construction succeeds, the tasks that

@@ -27,13 +27,20 @@ pub(in crate::model) mod realization;
 pub(in crate::model) mod reconciliation;
 pub(in crate::model) mod resource_telemetry;
 mod teardown;
+#[cfg(test)]
+pub(in crate::model) mod test_support;
 
 pub(crate) use accelerator_memory::AcceleratorAttribution;
+pub(crate) use construction::{
+    ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
+};
+pub(crate) use launch_pins::NodePinnedModelInput;
 pub(crate) use node_logs::NodeModelLogs;
 #[cfg(test)]
 pub(crate) use node_view::deployment_status;
 pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 pub(crate) use ports::{ModelRealizationInput, ModelRealizationResults};
+pub(crate) use realization::DurableModelRealizationResults;
 
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer<D, S, R> {

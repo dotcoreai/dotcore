@@ -28,13 +28,13 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, field, info};
 
-use crate::model::controller::serving_targets::upstream_serving_targets;
 use crate::model::deployment_state::{
     current_error, deployment_status_state, desired_error, is_absent, loading_state,
     reconciled_generation,
 };
 use crate::model::lifecycle::{ModelLifecycleError, is_upstream_deployment};
 use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::serving_targets::upstream_serving_targets;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
     upstream::{
@@ -625,18 +625,18 @@ mod tests {
 
     use super::UpstreamReconciler;
     use crate::model::{
-        controller::{
-            InferenceController,
-            serving_targets::upstream_serving_targets,
-            test_support::{
-                TestCurrent, TestDesired, current_deployment, test_desired_deployment,
-                upstream_desired_deployment, valid_upstream_desired_deployment,
-            },
-        },
         current_state::CurrentStateRepository,
         lifecycle::ModelLifecycleController,
-        owner::DesiredDeploymentRepository,
+        owner::{
+            DesiredDeploymentRepository, InferenceController,
+            test_support::upstream_desired_deployment,
+        },
         realizer::ModelRealizationInput,
+        serving_targets::upstream_serving_targets,
+        test_support::{
+            TestCurrent, TestDesired, current_deployment, test_desired_deployment,
+            valid_upstream_desired_deployment,
+        },
         upstream::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
             VerificationObservation, VerificationTransportError,

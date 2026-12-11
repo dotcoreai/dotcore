@@ -317,12 +317,9 @@ mod tests {
         let simulated_target = simulated_target("simulated-target");
         let live_workload = workload("live-deployment", 3, vec![endpoint(8080)]);
         let simulated_workload = workload("simulated-deployment", 5, Vec::new());
-        let live_binding =
-            crate::model::controller::test_support::test_engine_binding(&live, &live_workload);
-        let simulated_binding = crate::model::controller::test_support::test_engine_binding(
-            &simulated,
-            &simulated_workload,
-        );
+        let live_binding = crate::model::test_support::test_engine_binding(&live, &live_workload);
+        let simulated_binding =
+            crate::model::test_support::test_engine_binding(&simulated, &simulated_workload);
         publisher.publish(
             serving_targets([
                 ReadyServingTarget {
@@ -355,8 +352,7 @@ mod tests {
         let deployment = deployment("simulated-deployment");
         let target = simulated_target("simulated-target");
         let workload = workload("simulated-deployment", 1, vec![endpoint(8080)]);
-        let binding =
-            crate::model::controller::test_support::test_engine_binding(&deployment, &workload);
+        let binding = crate::model::test_support::test_engine_binding(&deployment, &workload);
 
         let targets = serving_targets([ReadyServingTarget {
             deployment: &deployment,
@@ -383,8 +379,7 @@ mod tests {
             50000,
             endpoint(50000),
         )];
-        let binding =
-            crate::model::controller::test_support::test_engine_binding(&deployment, &workload);
+        let binding = crate::model::test_support::test_engine_binding(&deployment, &workload);
 
         let targets = serving_targets([ReadyServingTarget {
             deployment: &deployment,

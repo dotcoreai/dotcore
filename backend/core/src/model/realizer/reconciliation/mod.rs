@@ -47,7 +47,6 @@ use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
 };
-use crate::model::controller::serving_targets::{ReadyServingTarget, serving_targets};
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::deployment_state::{
     RegisteredObservationStatus, apply_observation, checking_model_artifacts_state, configuration,
@@ -62,6 +61,7 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
+use crate::model::serving_targets::{ReadyServingTarget, serving_targets};
 use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},

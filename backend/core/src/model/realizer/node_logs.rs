@@ -378,9 +378,12 @@ mod tests {
     use crate::{
         deployment_logs::{DeploymentLogOwners, DeploymentLogReader, DeploymentLogService},
         dispatch::model::RuntimeTargetMapBuilder,
-        model::controller::test_support::{
-            TestCurrent, TestDesired, ready_oci_preparer, test_desired_deployment,
-            test_simulated_runtime_target, test_site, test_strata_desired_deployment_with_api_key,
+        model::{
+            realizer::test_support::{ready_oci_preparer, test_simulated_runtime_target},
+            test_support::{
+                TestCurrent, TestDesired, test_desired_deployment, test_site,
+                test_strata_desired_deployment_with_api_key,
+            },
         },
     };
 

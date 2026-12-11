@@ -22,7 +22,6 @@ use crate::{
         current_state::CurrentStateRepository,
         deployment_state::{configuration, configuration_with_source, current_error},
         lifecycle::{ModelLifecycleError, ServingTargetsSourceProvider},
-        owner::node_targets::NodeTargetProjectorTask,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
@@ -33,9 +32,13 @@ pub(in crate::model) mod node_targets;
 mod operations;
 pub(in crate::model) mod projection;
 pub(in crate::model) mod remote_status;
+#[cfg(test)]
+pub(in crate::model) mod test_support;
 pub(in crate::model) mod upstream_reconciliation;
 
 pub(crate) use declarations::DesiredDeploymentRepository;
+pub(crate) use node_targets::NodeTargetProjectorTask;
+pub(crate) use projection::DeploymentProjection;
 
 /// Manager-owned lifecycle authority over model deployment declarations.
 ///
@@ -146,7 +149,7 @@ where
         Self::new_with_health(
             desired,
             state,
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             health(verification_http),
             Timing::test().model,
             Arc::new(SystemClock),
@@ -309,7 +312,7 @@ mod tests {
     use dotcore_domain::{clock::SystemClock, timing::Timing};
 
     use super::InferenceController;
-    use crate::model::controller::test_support::{TestCurrent, TestDesired};
+    use crate::model::test_support::{TestCurrent, TestDesired};
 
     #[test]
     fn owner_rejects_current_state_of_another_site() {
@@ -320,7 +323,7 @@ mod tests {
         let error = InferenceController::new(
             desired,
             TestCurrent::new(calls),
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )

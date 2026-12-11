@@ -475,11 +475,9 @@ mod tests {
 
     use super::desired_deployment;
     use crate::model::{
-        controller::{
-            InferenceController,
-            test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
-        },
         engine::started_context::overcommit_message,
+        owner::InferenceController,
+        test_support::{TestCurrent, TestDesired, current_deployment, test_desired_deployment},
     };
 
     #[test]
@@ -544,7 +542,7 @@ mod tests {
         let controller = InferenceController::new(
             desired,
             current,
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )

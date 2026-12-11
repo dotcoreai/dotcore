@@ -56,7 +56,7 @@ fn test_files_are_support_files_and_files_of_test_gated_modules() {
         "composition/local_node/helpers.rs",
         "proof/mod.rs",
         "router/tests.rs",
-        "model/controller/test_support/fakes.rs",
+        "model/realizer/test_support/fakes.rs",
         "testing.rs",
         "composition/local_node_more.rs",
         "composition/mod.rs",
@@ -72,7 +72,7 @@ fn test_files_are_support_files_and_files_of_test_gated_modules() {
             "composition/local_node/helpers.rs",
             "proof/mod.rs",
             "router/tests.rs",
-            "model/controller/test_support/fakes.rs",
+            "model/realizer/test_support/fakes.rs",
             "testing.rs",
         ]
     );

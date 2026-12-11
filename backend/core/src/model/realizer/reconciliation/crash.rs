@@ -616,7 +616,7 @@ mod tests {
                 .chain(later.iter().cloned())
                 .collect(),
         );
-        let integrations = crate::model::controller::test_support::test_engine_integrations();
+        let integrations = crate::model::test_support::test_engine_integrations();
         let vllm = integrations
             .integration(EngineKind::Vllm)
             .expect("vLLM integration");

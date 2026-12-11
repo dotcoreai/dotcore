@@ -1481,7 +1481,7 @@ mod tests {
                 u64::from(port),
             )
             .expect("binding identity"),
-            binding: crate::model::controller::test_support::test_engine_binding_for_values(
+            binding: crate::model::test_support::test_engine_binding_for_values(
                 "docker-fixture",
                 "fixture-realization",
                 "fixture-model",

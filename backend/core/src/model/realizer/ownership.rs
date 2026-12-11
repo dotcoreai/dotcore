@@ -254,8 +254,9 @@ mod tests {
     use crate::model::realizer::construction::validate_runtime_inputs;
     use crate::{
         dispatch::model::TargetObservation,
-        model::controller::test_support::{
-            expected_identity, test_desired_deployment, test_runtime_target, test_site,
+        model::{
+            realizer::test_support::test_runtime_target,
+            test_support::{expected_identity, test_desired_deployment, test_site},
         },
     };
 

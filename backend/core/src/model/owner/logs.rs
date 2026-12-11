@@ -228,7 +228,7 @@ mod tests {
     use dotcore_domain::{clock::SystemClock, timing::Timing};
 
     use super::*;
-    use crate::model::controller::test_support::{
+    use crate::model::test_support::{
         TestCurrent, TestDesired, test_strata_desired_deployment_with_api_key,
         valid_upstream_desired_deployment,
     };
@@ -258,7 +258,7 @@ mod tests {
         let controller = InferenceController::new(
             desired.clone(),
             TestCurrent::new(calls),
-            crate::model::controller::test_support::test_target_capability_source(),
+            crate::model::test_support::test_target_capability_source(),
             Timing::test().model,
             Arc::new(SystemClock),
         )

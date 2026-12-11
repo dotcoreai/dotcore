@@ -1029,13 +1029,13 @@ mod tests {
     };
     use crate::model::lifecycle::ModelLifecycleError;
     use crate::model::{
-        controller::test_support::{
+        current_state::{CurrentStateError, CurrentStateRepository as _},
+        repository::ModelDeclarationRepositoryError,
+        test_support::{
             TestCurrent, current_deployment, expected_identity, expected_start_steps,
             test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,
             test_site, test_strata_desired_deployment,
         },
-        current_state::{CurrentStateError, CurrentStateRepository as _},
-        repository::ModelDeclarationRepositoryError,
     };
 
     #[test]
@@ -1125,7 +1125,7 @@ mod tests {
 
         assert_eq!(
             status_from_observation(
-                &crate::model::controller::test_support::test_engine_integrations(),
+                &crate::model::test_support::test_engine_integrations(),
                 &desired,
                 &WorkloadObservation::Running(workload),
             )
