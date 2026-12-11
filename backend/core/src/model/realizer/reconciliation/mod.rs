@@ -1864,7 +1864,9 @@ where
             {
                 let selected_target = selected_target(site, desired)?;
                 let resolved = resolved_launch(desired)?;
-                if let Some((artifacts, _)) = self.select_artifacts(
+                // Replaced artifacts make the pass replace the running workload, so its target is
+                // withdrawn here, before the workload is stopped.
+                if let Some((artifacts, false)) = self.select_artifacts(
                     selected_target,
                     &resolved,
                     preparations,
