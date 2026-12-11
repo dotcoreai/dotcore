@@ -433,7 +433,7 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         serde_json::json!({"object": "list", "data": []})
     );
 
-    let repeated_resume = client
+    let mut repeated_resume = client
         .resume_model(ResumeModelRequest {
             model_deployment_id: loaded.model_deployment_id.clone(),
         })
@@ -442,6 +442,11 @@ async fn model_pause_resume_preserves_composed_records_and_serving_publication()
         .into_inner()
         .deployment
         .expect("idempotent ready deployment");
+    // The memory reading is live: a hardware collection between the two reads can turn a
+    // pending reading into a measured one without the deployment changing.
+    let mut ready_again = ready_again;
+    repeated_resume.accelerator_memory = None;
+    ready_again.accelerator_memory = None;
     assert_eq!(repeated_resume, ready_again);
 
     client
