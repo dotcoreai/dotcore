@@ -25,7 +25,6 @@ pub(crate) mod repository;
 pub mod resolution;
 pub(crate) mod selection;
 pub(crate) mod service;
-mod serving_targets;
 pub mod sizing_scenario;
 #[cfg(test)]
 pub(crate) mod test_support;

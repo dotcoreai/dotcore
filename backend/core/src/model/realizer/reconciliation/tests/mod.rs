@@ -73,10 +73,10 @@ use crate::{
         realizer::ModelRealizationInput,
         realizer::ModelRealizerInner,
         realizer::construction::ArtifactDependencies,
+        realizer::serving_targets::serving_targets,
         realizer::test_support::{
             CountingRuntime, RecordingRuntime, test_runtime_error, test_runtime_target,
         },
-        serving_targets::serving_targets,
         test_support::{
             TestCurrent, TestDesired, TestFailure, current_deployment, test_desired_deployment,
             test_placement, test_site,

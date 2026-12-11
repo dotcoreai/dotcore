@@ -26,6 +26,7 @@ pub(in crate::model) mod preparation;
 pub(in crate::model) mod realization;
 pub(in crate::model) mod reconciliation;
 pub(in crate::model) mod resource_telemetry;
+pub(in crate::model) mod serving_targets;
 mod teardown;
 #[cfg(test)]
 pub(in crate::model) mod test_support;

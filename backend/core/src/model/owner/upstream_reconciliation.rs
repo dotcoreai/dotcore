@@ -34,7 +34,7 @@ use crate::model::deployment_state::{
 };
 use crate::model::lifecycle::{ModelLifecycleError, is_upstream_deployment};
 use crate::model::owner::DesiredDeploymentRepository;
-use crate::model::serving_targets::upstream_serving_targets;
+use crate::model::owner::upstream_serving_targets::upstream_serving_targets;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
     upstream::{
@@ -630,9 +630,9 @@ mod tests {
         owner::{
             DesiredDeploymentRepository, InferenceController,
             test_support::upstream_desired_deployment,
+            upstream_serving_targets::upstream_serving_targets,
         },
         realizer::ModelRealizationInput,
-        serving_targets::upstream_serving_targets,
         test_support::{
             TestCurrent, TestDesired, current_deployment, test_desired_deployment,
             valid_upstream_desired_deployment,

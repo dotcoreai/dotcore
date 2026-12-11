@@ -61,7 +61,7 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
-use crate::model::serving_targets::{ReadyServingTarget, serving_targets};
+use crate::model::realizer::serving_targets::{ReadyServingTarget, serving_targets};
 use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},

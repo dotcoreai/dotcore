@@ -65,7 +65,6 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["repository"],
     &["lifecycle"],
     &["deployment_state"],
-    &["serving_targets"],
     &["realizer"],
     &["owner"],
     &["service", "test_support"],

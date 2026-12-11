@@ -35,6 +35,7 @@ pub(in crate::model) mod remote_status;
 #[cfg(test)]
 pub(in crate::model) mod test_support;
 pub(in crate::model) mod upstream_reconciliation;
+mod upstream_serving_targets;
 
 pub(crate) use declarations::DesiredDeploymentRepository;
 pub(crate) use node_targets::NodeTargetProjectorTask;
