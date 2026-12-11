@@ -25,7 +25,7 @@ use anyhow::anyhow;
 use dotcore_catalog::{Catalog, service::CatalogService};
 use dotcore_domain::{
     SitePaths,
-    clock::{Clock, SystemClock},
+    clock::Clock,
     hardware_observation::HardwareSnapshotSource,
     timing::{SchedulingTiming, Timing},
 };
@@ -76,10 +76,10 @@ use crate::{
         wake::{WakeInbox, WakeSignals, wake_channel},
     },
 };
-use backend::ObserverStarters;
-pub use backend::{Backend, BackendTestSupport};
+pub use backend::{Backend, BackendOptions};
+use backend::{BackendSettings, ObserverStarters};
 #[cfg(feature = "test-support")]
-pub use backend::{MetricRecorderSlot, NodeLiveness};
+pub use backend::{BackendTestOverrides, MetricRecorderSlot, NodeLiveness};
 pub use configuration::{
     BackendConfiguration, BackendConfigurationError, BackendRole, DEFAULT_INFERENCE_PORT,
     DEFAULT_MANAGEMENT_ADDR, DEFAULT_PRIVATE_PORT, DEV_SOURCE_FLAKE_ENV, FRONTEND_ORIGIN_ENV,
@@ -176,18 +176,19 @@ pub async fn model_service_with_sources_for(
         error_kind = field::Empty,
     );
     let result = async {
-        let test_support = BackendTestSupport::test();
-        let collector = system_collector(backend_clock(&test_support));
-        let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+        let settings =
+            BackendSettings::with_overrides(BackendOptions::test(), BackendTestOverrides::test());
+        let collector = system_collector(settings.clock());
+        let worker_channels = WorkerChannels::trusting_no_worker(settings.options.timing.private);
         let services = compose_capabilities_with_current(
             configuration,
             ManagerProcessInputs {
                 telemetry_sink: None,
                 dotcore_sources,
-                timing: checked_timing(&test_support)?,
+                timing: settings.checked_timing()?,
             },
             0,
-            test_support,
+            settings,
             collector,
             None,
             worker_channels,
@@ -216,18 +217,19 @@ pub async fn application_service_for(
         error_kind = field::Empty,
     );
     let result = async {
-        let test_support = BackendTestSupport::test();
-        let collector = system_collector(backend_clock(&test_support));
-        let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+        let settings =
+            BackendSettings::with_overrides(BackendOptions::test(), BackendTestOverrides::test());
+        let collector = system_collector(settings.clock());
+        let worker_channels = WorkerChannels::trusting_no_worker(settings.options.timing.private);
         let services = compose_capabilities_with_current(
             configuration,
             ManagerProcessInputs {
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
-                timing: checked_timing(&test_support)?,
+                timing: settings.checked_timing()?,
             },
             inference_port,
-            test_support,
+            settings,
             collector,
             None,
             worker_channels,
@@ -246,22 +248,24 @@ async fn compose_capabilities<C>(
     configuration: &SitePaths,
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
     inference_port: u16,
-    test_support: BackendTestSupport,
+    options: BackendOptions,
+    overrides: BackendTestOverrides,
     collector: C,
 ) -> CompositionResult<BackendServices>
 where
     C: HardwareSnapshotSource + Send + Sync + 'static,
 {
-    let worker_channels = WorkerChannels::trusting_no_worker(test_support.timing.private);
+    let settings = BackendSettings::with_overrides(options, overrides);
+    let worker_channels = WorkerChannels::trusting_no_worker(options.timing.private);
     compose_capabilities_with_current(
         configuration,
         ManagerProcessInputs {
             telemetry_sink,
             dotcore_sources: Default::default(),
-            timing: checked_timing(&test_support)?,
+            timing: settings.checked_timing()?,
         },
         inference_port,
-        test_support,
+        settings,
         collector,
         None,
         worker_channels,
@@ -284,7 +288,7 @@ async fn compose_capabilities_with_current<C>(
     configuration: &SitePaths,
     process: ManagerProcessInputs,
     inference_port: u16,
-    test_support: BackendTestSupport,
+    settings: BackendSettings,
     collector: C,
     current: Option<FileCurrentState>,
     worker_channels: WorkerChannels,
@@ -302,8 +306,7 @@ where
     let timing = process.timing;
     let result = async {
         let (foundation, node_start) =
-            manager_foundation_for(configuration, current, collector, &test_support, timing)
-                .await?;
+            manager_foundation_for(configuration, current, collector, &settings, timing).await?;
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&foundation.inputs.catalog),
@@ -340,7 +343,7 @@ where
             &node_views,
             publication_host,
             process,
-            test_support,
+            settings,
         )
         .await?;
         let forgetting = worker_channels.clone();
@@ -445,7 +448,7 @@ async fn manager_foundation_for<C>(
     configuration: &SitePaths,
     current: Option<FileCurrentState>,
     collector: C,
-    test_support: &BackendTestSupport,
+    settings: &BackendSettings,
     timing: Timing,
 ) -> CompositionResult<(ManagerFoundation, ManagerNodeStart)>
 where
@@ -459,12 +462,9 @@ where
             error,
         )
     })?;
-    let node_control = ManagerNodeControlCoordinator::new(
-        manager_session,
-        timing.node_control,
-        backend_clock(test_support),
-    );
-    let clock = backend_clock(test_support);
+    let node_control =
+        ManagerNodeControlCoordinator::new(manager_session, timing.node_control, settings.clock());
+    let clock = settings.clock();
     let metric_store = Arc::new(
         InMemoryMetricStore::start(
             InMemoryStoreConfig::default(),
@@ -485,7 +485,7 @@ where
         Arc::clone(&clock),
     ));
     #[cfg(feature = "test-support")]
-    if let Some(slot) = &test_support.metric_recorder {
+    if let Some(slot) = &settings.overrides.metric_recorder {
         slot.fill(metric_store.recorder());
     }
     let node_registry = NodeRegistry::with_coordinator(
@@ -510,7 +510,7 @@ where
         node_registry.clone(),
         node::hardware_collector(declared_machine.as_ref(), || Box::new(collector)),
         configuration,
-        test_support,
+        settings,
     )
     .await?;
     Ok((
@@ -645,7 +645,7 @@ async fn manager_node_for(
     node_views: &ManagerNodeViews,
     publication_host: Ipv4Addr,
     process: ManagerProcessInputs,
-    test_support: BackendTestSupport,
+    settings: BackendSettings,
 ) -> CompositionResult<node::NodeServices> {
     let inputs = &foundation.inputs;
     let node_id = foundation.bound_node.node_id.to_string();
@@ -663,7 +663,7 @@ async fn manager_node_for(
             dotcore_sources: process.dotcore_sources,
             declared_machine: start.declared_machine,
             timing: process.timing,
-            test_support,
+            settings,
         },
         node::NodeTransports {
             control: Arc::new(InProcessNodeControlTransport::new(
@@ -844,31 +844,6 @@ fn metric_catalog(refresh_interval: Duration) -> Vec<MetricDescriptor> {
         refresh_interval,
     ));
     descriptors
-}
-
-/// The backend's timing policy, once its relations hold, including those with the inference
-/// listener's own bounds, so a policy that would let a live node lapse or held requests crowd out
-/// ready models fails composition instead of misbehaving at run time.
-fn checked_timing(test_support: &BackendTestSupport) -> CompositionResult<Timing> {
-    test_support.timing.check().map_err(|error| {
-        CompositionError::composition_with_source("check the backend timing policy", error)
-    })?;
-    crate::server::check_hold_bounds(&test_support.timing.scheduling).map_err(|error| {
-        CompositionError::composition_with_source("check the backend timing policy", error)
-    })?;
-    Ok(test_support.timing)
-}
-
-/// Chooses the clock of one composed backend: the test's manual clock when it supplies one,
-/// otherwise system time.
-fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
-    #[cfg(feature = "test-support")]
-    if let Some(clock) = &test_support.clock {
-        return Arc::clone(clock);
-    }
-    #[cfg(not(feature = "test-support"))]
-    let _ = test_support;
-    Arc::new(SystemClock)
 }
 
 /// Composes the inference controller that owns model declarations, over the site's owner current

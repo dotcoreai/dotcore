@@ -24,8 +24,7 @@ use dotcore_runtime_backends::{
         NativeStateRoot, NativeWorkloadLifetime,
     },
     simulated::{
-        DeclaredMachine, InMemoryRuntimeBackend, SimulatedRuntimeConfig,
-        SimulatedRuntimeTestSupport, SimulatedStartupConfig,
+        DeclaredMachine, InMemoryRuntimeBackend, SimulatedRuntimeConfig, SimulatedStartupConfig,
     },
 };
 use dotcore_site::view::fencing::AcceptedNodeViewAuthority;
@@ -145,7 +144,9 @@ pub(super) async fn node_application_runtimes_for(
 pub(super) struct SimulatedRuntimeInputs {
     /// Call evidence, failure injection and lifecycle controls the simulated workloads follow;
     /// `None` runs them without controls.
-    pub(super) test_support: Option<SimulatedRuntimeTestSupport>,
+    #[cfg(feature = "test-support")]
+    pub(super) test_support:
+        Option<dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport>,
 
     /// Machine the node declares, on which its simulated model workloads and application units
     /// take memory.
@@ -494,6 +495,7 @@ impl ApplicationRuntimeAdapterFactory for SimulatedRuntimeAdapterFactory {
                     machine: self.inputs.machine.clone(),
                     group_transition_delay,
                     vary_durations: self.inputs.timing.vary_durations,
+                    #[cfg(feature = "test-support")]
                     test_support: self.inputs.test_support.clone(),
                     clock: Arc::clone(&self.inputs.clock),
                     ..Default::default()
@@ -601,11 +603,12 @@ fn simulated_runtime(
             default_stop_delay,
             deployment_ready_delays,
             deployment_stop_delays,
-            group_transition_delay: std::time::Duration::ZERO,
             vary_durations: inputs.timing.vary_durations,
             startup,
+            #[cfg(feature = "test-support")]
             test_support: inputs.test_support.clone(),
             clock: Arc::clone(&inputs.clock),
+            ..Default::default()
         },
         &target.execution_target_id,
     ))

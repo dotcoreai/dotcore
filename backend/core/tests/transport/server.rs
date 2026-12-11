@@ -654,14 +654,15 @@ async fn manager_backend_server_exposes_site_inventory_and_current_snapshot_with
     // A frozen clock never reaches the next wall-aligned hardware refresh, so the collection
     // count only moves when a request collects.
     let clock = dotcore::testing::VirtualClock::starting_at(SystemTime::now());
-    let backend = support::prepare_backend_with_collector_and_support(
+    let backend = support::prepare_backend_with_collector_and_overrides(
         configuration,
         async move {
             let _ = shutdown_signal.await;
         },
-        dotcore::composition::BackendTestSupport {
+        dotcore::composition::BackendOptions::test_development(),
+        dotcore::composition::BackendTestOverrides {
             clock: Some(Arc::new(clock)),
-            ..dotcore::composition::BackendTestSupport::test_development()
+            ..dotcore::composition::BackendTestOverrides::test()
         },
         collector,
     )
@@ -1047,15 +1048,16 @@ async fn manager_backend_server_serves_distribution_percentiles() {
     let clock = dotcore::testing::ManualClock::new();
     let recorder = dotcore::composition::MetricRecorderSlot::default();
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = support::prepare_backend_with_test_support(
+    let backend = support::prepare_backend_with_overrides(
         support::configuration(&root),
         async move {
             let _ = shutdown_signal.await;
         },
-        dotcore::composition::BackendTestSupport {
+        dotcore::composition::BackendOptions::test(),
+        dotcore::composition::BackendTestOverrides {
             clock: Some(Arc::new(clock.clone())),
             metric_recorder: Some(recorder.clone()),
-            ..dotcore::composition::BackendTestSupport::test()
+            ..dotcore::composition::BackendTestOverrides::test()
         },
     )
     .await
@@ -1208,15 +1210,16 @@ async fn manager_backend_server_streams_metric_watches() {
     let clock = dotcore::testing::ManualClock::new();
     let recorder = dotcore::composition::MetricRecorderSlot::default();
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = support::prepare_backend_with_test_support(
+    let backend = support::prepare_backend_with_overrides(
         support::configuration(&root),
         async move {
             let _ = shutdown_signal.await;
         },
-        dotcore::composition::BackendTestSupport {
+        dotcore::composition::BackendOptions::test(),
+        dotcore::composition::BackendTestOverrides {
             clock: Some(Arc::new(clock.clone())),
             metric_recorder: Some(recorder.clone()),
-            ..dotcore::composition::BackendTestSupport::test()
+            ..dotcore::composition::BackendTestOverrides::test()
         },
     )
     .await
@@ -1380,15 +1383,16 @@ async fn manager_backend_server_streams_resource_watches() {
     let root = support::temporary_fast_fixture();
     let clock = dotcore::testing::ManualClock::new();
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = support::prepare_backend_with_test_support(
+    let backend = support::prepare_backend_with_overrides(
         support::configuration(&root),
         async move {
             let _ = shutdown_signal.await;
         },
-        dotcore::composition::BackendTestSupport {
+        dotcore::composition::BackendOptions::test(),
+        dotcore::composition::BackendTestOverrides {
             clock: Some(Arc::new(clock.clone())),
             simulated_runtime: Some(SimulatedRuntimeTestSupport::with_stop_failures(0)),
-            ..dotcore::composition::BackendTestSupport::test()
+            ..dotcore::composition::BackendTestOverrides::test()
         },
     )
     .await

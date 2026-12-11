@@ -58,7 +58,7 @@ use dotcore_site::{
 };
 use tracing::{info, warn};
 
-use super::{BackendTestSupport, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
+use super::{BackendSettings, CompositionError, runtime_adapters::RuntimeAdapterRegistry};
 use crate::workload_metrics::{WorkloadMetricsSource, WorkloadMetricsWriter};
 
 /// Node-local inputs of one SiteNode composition.
@@ -99,7 +99,8 @@ pub(super) struct NodeInputs {
     /// Timing policy the node runs, already checked.
     pub(super) timing: Timing,
 
-    pub(super) test_support: BackendTestSupport,
+    /// Options the node runs and, in test builds, the parts a test replaces.
+    pub(super) settings: BackendSettings,
 }
 
 /// Control-plane transports of one SiteNode composition.
@@ -233,7 +234,7 @@ pub(super) async fn compose_node(
     inputs: NodeInputs,
     transports: NodeTransports,
 ) -> Result<NodeServices, CompositionError> {
-    let clock = super::backend_clock(&inputs.test_support);
+    let clock = inputs.settings.clock();
     let timing = inputs.timing;
     let (metric_forwarder, metric_forwarder_task) =
         metric_forwarder_for(&inputs.node_id, transports.metrics, &timing, &clock)?;
@@ -251,7 +252,7 @@ pub(super) async fn compose_node(
         &clock,
     );
     let fixed_pins = FixedLaunchPins {
-        store_paths: inputs.test_support.local_development_store_paths.clone(),
+        store_paths: inputs.settings.fixed_store_paths(),
     };
     let (model, observation) = node_model_for(
         &inputs.installed_targets,
@@ -262,7 +263,10 @@ pub(super) async fn compose_node(
             projected_input: runtime.installer.projected_input(),
             runtimes: runtime.runtimes.clone(),
             telemetry_sink: inputs.telemetry_sink,
-            simulated_inference: inputs.test_support.simulated_inference.clone(),
+            engine_integrations: super::controllers::engine_integrations(
+                &inputs.settings,
+                Arc::clone(&clock),
+            ),
             nix: nix.clone(),
             nix_root_keeper,
             preparation_logs: runtime.preparation_logs.clone(),
@@ -370,7 +374,7 @@ struct NodeModelSources {
     projected_input: dotcore_site::view::fencing::AcceptedModelOwnerInput,
     runtimes: crate::dispatch::model::RuntimeTargetMap,
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
-    simulated_inference: Option<crate::inference::simulated::SimulatedInferenceTestSupport>,
+    engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
     nix: dotcore_artifact::NixSources,
 
     /// Keeps the Nix artifacts the node pins rooted once the realizer starts.
@@ -468,21 +472,22 @@ fn runtime_registry_for(
             error,
         )
     })?;
-    let test_support = &inputs.test_support;
+    let settings = &inputs.settings;
     super::runtime::runtime_adapter_registry_for_site_id(
         &inputs.paths,
         &inputs.site_id,
         &site_node_id,
-        test_support.native_launcher.as_deref(),
+        settings.native_launcher().as_deref(),
         inputs.timing.native,
         super::runtime::SimulatedRuntimeInputs {
-            test_support: test_support.simulated_runtime.clone(),
+            #[cfg(feature = "test-support")]
+            test_support: settings.overrides.simulated_runtime.clone(),
             machine: inputs.declared_machine.clone(),
-            representative_startup: test_support.simulated_startup,
+            representative_startup: settings.options.simulated_startup,
             timing: inputs.timing.simulated,
             clock: Arc::clone(clock),
         },
-        test_support.docker_factory.clone().unwrap_or_else(|| {
+        settings.docker_factory().unwrap_or_else(|| {
             Arc::new(super::runtime::docker_factory(
                 &inputs.paths,
                 &inputs.site_id,
@@ -560,11 +565,7 @@ async fn node_model_for(
             nix: sources.nix.clone(),
         },
         target_capabilities,
-        engine_integrations: super::controllers::engine_integrations(
-            sources.simulated_inference,
-            sources.timing.simulated,
-            Arc::clone(&sources.clock),
-        ),
+        engine_integrations: sources.engine_integrations,
         accelerator_attribution: Some(accelerator_attribution.clone()),
     };
     // Created once at startup so status reporting reads the same view the lazily built realizer
@@ -831,7 +832,7 @@ pub(super) async fn compose_manager_node_observation(
     registry: NodeRegistry,
     hardware_collector: Box<dyn HardwareSnapshotSource + Send + Sync>,
     paths: &dotcore_domain::SitePaths,
-    test_support: &BackendTestSupport,
+    settings: &BackendSettings,
 ) -> Result<NodeObservation, CompositionError> {
     let observation_configuration = node_observation_configuration(site, node_id.as_str())
         .map_err(|error| {
@@ -858,8 +859,8 @@ pub(super) async fn compose_manager_node_observation(
             observation_configuration_sha256: observation_configuration_sha256.as_str().to_owned(),
             incarnation,
             hardware_collector,
-            probes: capability_probes(paths, test_support),
-            clock: super::backend_clock(test_support),
+            probes: capability_probes(paths, settings),
+            clock: settings.clock(),
         },
         control.clone(),
         Arc::new(InProcessObservationSink::new(
@@ -995,10 +996,10 @@ pub(super) struct NodeObservationInputs {
 }
 
 /// Builds the node's runtime capability probes: the local Docker daemon, and the native host
-/// checks over the site's native state root, honoring the test launcher.
+/// checks over the site's native state root, with the launcher native workloads start with.
 pub(super) fn capability_probes(
     paths: &dotcore_domain::SitePaths,
-    test_support: &BackendTestSupport,
+    settings: &BackendSettings,
 ) -> RuntimeCapabilityProbes {
     RuntimeCapabilityProbes {
         docker: Arc::new(
@@ -1006,7 +1007,7 @@ pub(super) fn capability_probes(
         ),
         native: Arc::new(dotcore_runtime_backends::native::NativeProbe::new(
             dotcore_runtime_backends::native::NativeStateRoot::for_site(&paths.root),
-            test_support.native_launcher.clone(),
+            settings.native_launcher(),
         )),
     }
 }

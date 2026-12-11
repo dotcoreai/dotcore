@@ -86,40 +86,6 @@ impl PartialEq for SimulatedInferenceTestSupport {
 impl Eq for SimulatedInferenceTestSupport {}
 
 impl SimulatedInferenceTestSupport {
-    pub fn blocked() -> Self {
-        Self::blocked_after_stream_events(0)
-    }
-
-    /// Holds like [`Self::blocked`], except that a streaming attempt first sends `events` stream
-    /// events. A test can then interrupt a stream whose output is already committed.
-    pub fn blocked_after_stream_events(events: usize) -> Self {
-        let support = Self {
-            admission: Arc::new(SimulatedInferenceAdmission {
-                stream_events_before_hold: events,
-                ..SimulatedInferenceAdmission::default()
-            }),
-        };
-        support.admission.blocked.store(true, Ordering::Release);
-        support
-    }
-
-    pub async fn wait_for_blocked_inference(&self) {
-        loop {
-            let notified = self.admission.admitted_signal.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.admission.admitted.load(Ordering::Acquire) {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    pub fn release_blocked_inference(&self) {
-        self.admission.released.store(true, Ordering::Release);
-        self.admission.release_signal.notify_waiters();
-    }
-
     fn record(&self, request: &ChatRequest) {
         self.admission
             .received
@@ -143,6 +109,44 @@ impl SimulatedInferenceTestSupport {
             }
             notified.await;
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn blocked() -> Self {
+        Self::blocked_after_stream_events(0)
+    }
+
+    /// Holds like [`Self::blocked`], except that a streaming attempt first sends `events` stream
+    /// events. A test can then interrupt a stream whose output is already committed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn blocked_after_stream_events(events: usize) -> Self {
+        let support = Self {
+            admission: Arc::new(SimulatedInferenceAdmission {
+                stream_events_before_hold: events,
+                ..SimulatedInferenceAdmission::default()
+            }),
+        };
+        support.admission.blocked.store(true, Ordering::Release);
+        support
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_for_blocked_inference(&self) {
+        loop {
+            let notified = self.admission.admitted_signal.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.admission.admitted.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn release_blocked_inference(&self) {
+        self.admission.released.store(true, Ordering::Release);
+        self.admission.release_signal.notify_waiters();
     }
 
     /// Every Chat request the simulated engine received, in order, as its binding sent them.
@@ -175,6 +179,7 @@ impl SimulatedNativeProvider {
     }
 
     /// This provider, holding its attempts under `test_support`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_test_support(self, test_support: SimulatedInferenceTestSupport) -> Self {
         Self {
             test_support: Some(test_support),

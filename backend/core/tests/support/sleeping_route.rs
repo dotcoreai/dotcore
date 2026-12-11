@@ -9,7 +9,7 @@
 use std::{sync::Arc, time::Duration};
 
 use dotcore::{
-    composition::BackendTestSupport,
+    composition::{BackendOptions, BackendTestOverrides},
     testing::{ManualClock, SimulatedInferenceTestSupport, Timing},
 };
 use dotcore_node_hardware::{MachineDescription, MachineWorkload};
@@ -136,14 +136,17 @@ impl SleepingRoute {
         let clock = ManualClock::new();
         let mut timing = instant_startup_timing();
         adjust(&mut timing);
-        let backend = RunningBackend::start_with_test_support(
+        let backend = RunningBackend::start_with_overrides(
             configuration(&fixture),
-            BackendTestSupport {
+            BackendOptions {
+                timing,
+                ..BackendOptions::test_development()
+            },
+            BackendTestOverrides {
                 simulated_runtime: Some(runtime.clone()),
                 simulated_inference: inference,
-                timing,
                 clock: Some(Arc::new(clock.clone())),
-                ..BackendTestSupport::test_development()
+                ..BackendTestOverrides::test()
             },
         )
         .await;

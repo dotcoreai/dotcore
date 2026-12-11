@@ -24,7 +24,10 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use dotcore::{composition::BackendTestSupport, testing::host_reserve_bytes};
+use dotcore::{
+    composition::{BackendOptions, BackendTestOverrides},
+    testing::host_reserve_bytes,
+};
 use dotcore_domain::{
     ExecutionPlatform,
     hardware_observation::{HardwareSample, HardwareSnapshotSource, NodeHardwareObservation},
@@ -113,6 +116,7 @@ async fn a_node_on_a_declared_machine_never_reads_real_hardware_and_its_models_t
     let (collector, real_hardware_reads) = RealHardware::new();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
+        BackendOptions::test(),
         fast_simulation(),
         collector,
     )
@@ -168,9 +172,8 @@ async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_
     let (collector, real_hardware_reads) = RealHardware::new();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            ..fast_simulation()
-        },
+        BackendOptions::test(),
+        fast_simulation(),
         collector,
     )
     .await;
@@ -251,9 +254,8 @@ async fn each_gpu_of_a_mixed_machine_launches_vllm_against_its_own_total() {
     .expect("vLLM fixture model");
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            ..fast_simulation()
-        },
+        BackendOptions::test(),
+        fast_simulation(),
         // The node declares its machine, so this stands in for hardware nothing reads.
         RealHardware::new().0,
     )
@@ -360,10 +362,13 @@ async fn a_node_memory_watch_streams_a_deployments_claim_then_its_measured_use_t
     let simulation = support::simulated_model_transition_test_support();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(simulation.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(simulation.clone()),
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -551,13 +556,16 @@ async fn a_deployment_estimated_above_its_gpu_fills_it_and_the_node_keeps_report
     .expect("sized probe model");
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
+        BackendOptions {
+            timing: watched_reading_timing(),
+            ..BackendOptions::test()
+        },
+        BackendTestOverrides {
             simulated_runtime: Some(
                 SimulatedRuntimeTestSupport::with_stop_failures(0)
                     .with_lifecycle_delays(Duration::ZERO, Duration::ZERO),
             ),
-            timing: watched_reading_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -644,6 +652,7 @@ async fn a_full_gpu_deployment_whose_context_per_request_is_above_its_started_co
     .expect("unsized probe model");
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
+        BackendOptions::test(),
         fast_simulation(),
         RealHardware::new().0,
     )
@@ -698,6 +707,7 @@ async fn a_full_gpu_deployment_lists_the_context_per_request_its_engine_started_
     .expect("unsized probe model");
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
+        BackendOptions::test(),
         fast_simulation(),
         RealHardware::new().0,
     )
@@ -759,10 +769,13 @@ async fn a_full_gpu_deployment_created_while_another_starts_claims_only_what_it_
     let simulation = support::simulated_model_transition_test_support();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(simulation.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(simulation.clone()),
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -817,10 +830,13 @@ async fn a_full_gpu_deployment_on_a_gpu_other_deployments_fill_is_refused_and_cr
     let simulation = support::simulated_model_transition_test_support();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(simulation.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(simulation.clone()),
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -876,6 +892,7 @@ async fn a_simulated_app_records_its_services_cpu_and_memory_as_metric_history()
     support::configure_observation_interval(&root, 1);
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
+        BackendOptions::test(),
         fast_simulation(),
         RealHardware::new().0,
     )
@@ -1099,10 +1116,13 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
     let simulation = support::simulated_model_transition_test_support();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(simulation.clone()),
+        BackendOptions {
             timing: watched_reading_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(simulation.clone()),
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -1208,10 +1228,11 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
     .expect("unsized probe model");
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
+        BackendOptions {
             timing: watched_reading_timing(),
-            ..fast_simulation()
+            ..BackendOptions::test()
         },
+        fast_simulation(),
         RealHardware::new().0,
     )
     .await;
@@ -1378,13 +1399,16 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
     }
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
+        BackendOptions {
+            timing: watched_reading_timing(),
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
             simulated_runtime: Some(
                 SimulatedRuntimeTestSupport::with_stop_failures(0)
                     .with_lifecycle_delays(Duration::ZERO, Duration::ZERO),
             ),
-            timing: watched_reading_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendTestOverrides::test()
         },
         RealHardware::new().0,
     )
@@ -1750,10 +1774,13 @@ async fn claims_count_a_starting_deployment_once(
     let simulation = support::simulated_model_transition_test_support();
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(simulation.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(simulation.clone()),
+            ..BackendTestOverrides::test()
         },
         // The node declares its machine, so this stands in for hardware nothing reads.
         RealHardware::new().0,
@@ -2427,14 +2454,15 @@ fn add_simulated_target(root: &Path, execution_target_id: &str, gpu: &str) {
     .expect("write site.yaml");
 }
 
-/// Simulated runtime controls with no startup activity or lifecycle delay.
-fn fast_simulation() -> BackendTestSupport {
-    BackendTestSupport {
+/// Simulated runtime controls with no lifecycle delay; on [`BackendOptions::test`] the workloads
+/// have no startup activity either.
+fn fast_simulation() -> BackendTestOverrides {
+    BackendTestOverrides {
         simulated_runtime: Some(
             SimulatedRuntimeTestSupport::with_stop_failures(0)
                 .with_lifecycle_delays(Duration::ZERO, Duration::ZERO),
         ),
-        ..BackendTestSupport::test()
+        ..BackendTestOverrides::test()
     }
 }
 

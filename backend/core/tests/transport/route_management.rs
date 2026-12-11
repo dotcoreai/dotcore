@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use dotcore::composition::BackendTestSupport;
+use dotcore::composition::{BackendOptions, BackendTestOverrides};
 use dotcore_proto::dotcore::{
     catalog::v1::ModelInputModality,
     inference::v1::{
@@ -533,12 +533,15 @@ async fn route_management_keeps_source_neutral_member_rejections_exact() {
 async fn unavailable_targets_project_only_lean_not_ready_reasons() {
     let root = support::temporary_fixture();
     let runtime = support::simulated_model_transition_test_support();
-    let backend = support::RunningBackend::start_with_test_support(
+    let backend = support::RunningBackend::start_with_overrides(
         support::configuration(&root),
-        BackendTestSupport {
-            simulated_runtime: Some(runtime.clone()),
+        BackendOptions {
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test_development()
+            ..BackendOptions::test_development()
+        },
+        BackendTestOverrides {
+            simulated_runtime: Some(runtime.clone()),
+            ..BackendTestOverrides::test()
         },
     )
     .await;
