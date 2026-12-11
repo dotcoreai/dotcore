@@ -98,7 +98,7 @@ async fn simulated_download_progress_precedes_runtime_loading_through_management
         BackendTestSupport {
             simulated_runtime: Some(runtime.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
     )
     .await;

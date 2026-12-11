@@ -141,7 +141,7 @@ pub(super) async fn node_application_runtimes_for(
 }
 
 /// What a node's simulated runtimes run with: their test controls, the machine the node
-/// declares, and their timing on the backend clock.
+/// declares, whether they start like real engines, and their timing on the backend clock.
 pub(super) struct SimulatedRuntimeInputs {
     /// Call evidence, failure injection and lifecycle controls the simulated workloads follow;
     /// `None` runs them without controls.
@@ -151,20 +151,14 @@ pub(super) struct SimulatedRuntimeInputs {
     /// take memory.
     pub(super) machine: Option<DeclaredMachine>,
 
+    /// Whether simulated workloads take representative time to start, as on a development site.
+    pub(super) representative_startup: bool,
+
     /// Pace of the simulated workloads' representative startup.
     pub(super) timing: SimulatedTiming,
 
     /// Backend clock simulated workloads time their transitions and startup steps on.
     pub(super) clock: Arc<dyn Clock>,
-}
-
-impl SimulatedRuntimeInputs {
-    /// Whether simulated workloads take representative time to start, as on a development site.
-    fn representative_startup(&self) -> bool {
-        self.test_support
-            .as_ref()
-            .is_some_and(SimulatedRuntimeTestSupport::representative_startup)
-    }
 }
 
 pub(super) fn runtime_adapter_registry_with_docker_factory(
@@ -488,7 +482,7 @@ impl ApplicationRuntimeAdapterFactory for SimulatedRuntimeAdapterFactory {
                 })?;
             // A representative development site paces application groups like model startup
             // steps, so their transitions last long enough to be observed.
-            let group_transition_delay = if self.inputs.representative_startup() {
+            let group_transition_delay = if self.inputs.representative_startup {
                 self.inputs.timing.startup_step_interval
             } else {
                 std::time::Duration::ZERO
@@ -596,7 +590,7 @@ fn simulated_runtime(
         })
         .unzip();
     let startup = inputs
-        .representative_startup()
+        .representative_startup
         .then(|| SimulatedStartupConfig::development_default(inputs.timing.startup_step_interval));
     Ok(InMemoryRuntimeBackend::for_target(
         SimulatedRuntimeConfig {
@@ -1254,6 +1248,7 @@ mod tests {
         SimulatedRuntimeInputs {
             test_support: None,
             machine,
+            representative_startup: false,
             timing: Timing::test().simulated,
             clock: Arc::new(SystemClock),
         }

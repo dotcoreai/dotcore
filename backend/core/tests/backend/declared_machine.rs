@@ -363,7 +363,7 @@ async fn a_node_memory_watch_streams_a_deployments_claim_then_its_measured_use_t
         BackendTestSupport {
             simulated_runtime: Some(simulation.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         RealHardware::new().0,
     )
@@ -762,7 +762,7 @@ async fn a_full_gpu_deployment_created_while_another_starts_claims_only_what_it_
         BackendTestSupport {
             simulated_runtime: Some(simulation.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         RealHardware::new().0,
     )
@@ -820,7 +820,7 @@ async fn a_full_gpu_deployment_on_a_gpu_other_deployments_fill_is_refused_and_cr
         BackendTestSupport {
             simulated_runtime: Some(simulation.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         RealHardware::new().0,
     )
@@ -1102,7 +1102,7 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
         BackendTestSupport {
             simulated_runtime: Some(simulation.clone()),
             timing: watched_reading_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         RealHardware::new().0,
     )
@@ -1381,11 +1381,10 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
         BackendTestSupport {
             simulated_runtime: Some(
                 SimulatedRuntimeTestSupport::with_stop_failures(0)
-                    .with_representative_startup()
                     .with_lifecycle_delays(Duration::ZERO, Duration::ZERO),
             ),
             timing: watched_reading_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         RealHardware::new().0,
     )
@@ -1754,7 +1753,7 @@ async fn claims_count_a_starting_deployment_once(
         BackendTestSupport {
             simulated_runtime: Some(simulation.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
         // The node declares its machine, so this stands in for hardware nothing reads.
         RealHardware::new().0,

@@ -675,6 +675,9 @@ pub struct BackendTestSupport {
     /// Every behavior duration of the composed backend; production unless a test compresses it.
     pub timing: Timing,
 
+    /// Whether simulated workloads take representative time to start, as on a development site.
+    pub simulated_startup: bool,
+
     /// Store paths by engine package that a node pins for development-source Nix engines
     /// instead of evaluating its development source; empty keeps the production resolver.
     pub local_development_store_paths: BTreeMap<String, String>,
@@ -708,10 +711,7 @@ impl BackendTestSupport {
     /// Representative simulated startup on `timing`.
     fn development_on(timing: Timing) -> Self {
         Self {
-            simulated_runtime: Some(
-                dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport::with_stop_failures(0)
-                    .with_representative_startup(),
-            ),
+            simulated_startup: true,
             timing,
             ..Self::default()
         }
@@ -745,6 +745,7 @@ impl Default for BackendTestSupport {
             simulated_runtime: None,
             simulated_inference: None,
             timing: Timing::production(),
+            simulated_startup: false,
             local_development_store_paths: BTreeMap::new(),
             native_launcher: None,
             docker_factory: None,

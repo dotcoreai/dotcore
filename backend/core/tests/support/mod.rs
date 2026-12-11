@@ -3186,11 +3186,11 @@ pub fn temporary_fixture() -> TemporaryFixture {
     TemporaryFixture { path: root }
 }
 
-/// Simulated models with their representative startup, no ready or stop delays, and transition
-/// gates; run it on [`instant_startup_timing`], so lifecycle tests wait on no simulated time.
+/// Simulated models with no ready or stop delays and with transition gates; run it with the
+/// representative simulated startup on [`instant_startup_timing`], so lifecycle tests wait on no
+/// simulated time.
 pub fn simulated_model_transition_test_support() -> SimulatedRuntimeTestSupport {
     SimulatedRuntimeTestSupport::with_stop_failures(0)
-        .with_representative_startup()
         .with_lifecycle_delays(Duration::ZERO, Duration::ZERO)
         .with_model_transition_gates()
 }

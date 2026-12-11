@@ -367,6 +367,29 @@ async fn stable_identity_group_cleanup_is_owner_checked_idempotent_and_preserves
 }
 
 #[tokio::test]
+async fn group_storage_outlives_its_group_until_removed_without_test_support() {
+    let runtime = InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64());
+    let group = group_launch();
+    let storage = group_storage(&group);
+    assert!(!runtime.storage_exists(&storage).await.expect("probe"));
+
+    runtime
+        .create_workload_group(&group)
+        .await
+        .expect("create simulated group");
+    runtime
+        .remove_workload_group(&group)
+        .await
+        .expect("remove group");
+    assert!(runtime.storage_exists(&storage).await.expect("probe"));
+
+    WorkloadGroupBackend::remove_storage(&runtime, &storage)
+        .await
+        .expect("remove storage");
+    assert!(!runtime.storage_exists(&storage).await.expect("probe"));
+}
+
+#[tokio::test]
 async fn group_removal_rejects_mismatched_launch_without_mutation() {
     let runtime = InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64());
     let group = group_launch();

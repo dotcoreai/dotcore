@@ -478,6 +478,7 @@ fn runtime_registry_for(
         super::runtime::SimulatedRuntimeInputs {
             test_support: test_support.simulated_runtime.clone(),
             machine: inputs.declared_machine.clone(),
+            representative_startup: test_support.simulated_startup,
             timing: inputs.timing.simulated,
             clock: Arc::clone(clock),
         },

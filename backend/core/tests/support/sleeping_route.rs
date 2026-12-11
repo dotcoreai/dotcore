@@ -126,7 +126,6 @@ impl SleepingRoute {
         inference: Option<SimulatedInferenceTestSupport>,
     ) -> Self {
         let mut runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
-            .with_representative_startup()
             .with_lifecycle_delays(Duration::ZERO, Duration::ZERO)
             .with_model_transition_gates();
         if stop_gate {
@@ -144,7 +143,7 @@ impl SleepingRoute {
                 simulated_inference: inference,
                 timing,
                 clock: Some(Arc::new(clock.clone())),
-                ..BackendTestSupport::test()
+                ..BackendTestSupport::test_development()
             },
         )
         .await;

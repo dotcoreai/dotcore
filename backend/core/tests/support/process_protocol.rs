@@ -124,10 +124,7 @@ impl ProcessSettings {
     /// simulated time; tests observe intermediate transitions through the transition gates. The
     /// backend runs these settings' timing.
     pub(super) fn test_support(&self, manual_clock: Option<ManualClock>) -> BackendTestSupport {
-        let mut runtime = BackendTestSupport::development()
-            .simulated_runtime
-            .expect("development simulated runtime")
-            .with_representative_startup()
+        let mut runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
             .with_lifecycle_delays(Duration::ZERO, Duration::ZERO);
         if let Some(port) = self.application_endpoint_port {
             runtime = runtime.with_application_endpoint_port(port);
@@ -140,6 +137,7 @@ impl ProcessSettings {
         BackendTestSupport {
             simulated_runtime: Some(runtime),
             timing,
+            simulated_startup: true,
             simulated_inference: self
                 .held_inference_stream_events
                 .map(SimulatedInferenceTestSupport::blocked_after_stream_events),

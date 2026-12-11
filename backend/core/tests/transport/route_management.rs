@@ -538,7 +538,7 @@ async fn unavailable_targets_project_only_lean_not_ready_reasons() {
         BackendTestSupport {
             simulated_runtime: Some(runtime.clone()),
             timing: support::instant_startup_timing(),
-            ..BackendTestSupport::test()
+            ..BackendTestSupport::test_development()
         },
     )
     .await;
