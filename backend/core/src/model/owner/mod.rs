@@ -39,7 +39,7 @@ mod test_support;
 mod upstream_reconciliation;
 mod upstream_serving_targets;
 
-pub(crate) use declarations::DesiredDeploymentRepository;
+pub(crate) use declarations::ModelDeclarationRepository;
 pub(crate) use node_targets::NodeTargetProjectorTask;
 pub(crate) use projection::DeploymentProjection;
 
@@ -104,7 +104,7 @@ struct ModelOwner<D, S> {
 
 impl<D, S> ModelOwner<D, S>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     /// Wakes the upstream reconciler after an accepted mutation; hosting nodes learn of it from
@@ -120,7 +120,7 @@ where
 )]
 impl<D, S> InferenceController<D, S>
 where
-    D: crate::model::owner::DesiredDeploymentRepository + Clone + 'static,
+    D: crate::model::owner::ModelDeclarationRepository + Clone + 'static,
     S: CurrentStateRepository + Clone + 'static,
 {
     /// Creates the manager-owned lifecycle authority over `desired` declarations and the owner's
@@ -313,7 +313,7 @@ impl<D, S> InferenceController<D, S> {
 )]
 impl<D, S> InferenceController<D, S>
 where
-    D: DesiredDeploymentRepository + 'static,
+    D: ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Starts the owner's upstream reconciler once; node-hosted deployments are reconciled by
@@ -335,7 +335,7 @@ where
 
 impl<D, S> ServingTargetsSourceProvider for InferenceController<D, S>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     fn serving_targets(&self) -> ServingTargetsSource {

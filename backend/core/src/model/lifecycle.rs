@@ -16,7 +16,7 @@ use futures_util::future::BoxFuture;
 use tracing::{Span, error, warn};
 
 use crate::model::{
-    ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationRepositoryError,
+    ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
     domain::ModelDeploymentExposureIntent, planner::PlanningInputs,
 };
 use crate::serving_state::ServingTargetsSource;
@@ -148,7 +148,7 @@ pub enum ModelLifecycleError {
     SiteRepository(#[from] SiteRepositoryError),
 
     #[error(transparent)]
-    ModelRepository(#[from] ModelDeclarationRepositoryError),
+    ModelRepository(#[from] ModelDeclarationError),
 
     #[error(transparent)]
     CurrentState(#[from] crate::model::current_state::CurrentStateError),
@@ -348,59 +348,53 @@ impl ModelLifecycleError {
         Self::Configuration(anyhow::Error::new(source))
     }
 
-    pub(super) fn from_model_repository(error: ModelDeclarationRepositoryError) -> Self {
+    pub(super) fn from_declaration(error: ModelDeclarationError) -> Self {
         match error {
-            ModelDeclarationRepositoryError::Site(SiteRepositoryError::Storage(
+            ModelDeclarationError::Site(SiteRepositoryError::Storage(
                 SiteStorageError::OutcomeUncertain(_),
             )) => Self::outcome_uncertain_with_source(
                 "desired site persistence outcome is uncertain",
                 error,
             ),
-            ModelDeclarationRepositoryError::ExposureRoute(
+            ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::NameAlreadyExists(name),
             ) => Self::RouteNameTaken(name),
-            ModelDeclarationRepositoryError::ExposureConflict(_)
-            | ModelDeclarationRepositoryError::ExposureRoute(
+            ModelDeclarationError::ExposureConflict(_)
+            | ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::IdCollision(_)
                 | crate::route_manager::RouteRepositoryError::NotFound(_)
                 | crate::route_manager::RouteRepositoryError::InvalidArgument(_)
                 | crate::route_manager::RouteRepositoryError::InvalidShape(_)
                 | crate::route_manager::RouteRepositoryError::FailedPrecondition(_),
             )
-            | ModelDeclarationRepositoryError::InvalidTransition { .. } => Self::FailedPrecondition,
-            ModelDeclarationRepositoryError::SharedRouteReferences(names) => {
+            | ModelDeclarationError::InvalidTransition { .. } => Self::FailedPrecondition,
+            ModelDeclarationError::SharedRouteReferences(names) => {
                 Self::SharedRouteReferences(names)
             }
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(references) => {
+            ModelDeclarationError::ApplicationRouteReferences(references) => {
                 Self::ApplicationRouteReferences(references)
             }
-            ModelDeclarationRepositoryError::ModelNotFound(model_id) => {
-                Self::ModelNotFound(model_id)
-            }
-            ModelDeclarationRepositoryError::ModelProfileNotFound {
+            ModelDeclarationError::ModelNotFound(model_id) => Self::ModelNotFound(model_id),
+            ModelDeclarationError::ModelProfileNotFound {
                 model_id,
                 profile_id,
             } => Self::ModelProfileNotFound {
                 model_id,
                 profile_id,
             },
-            ModelDeclarationRepositoryError::ExecutionTargetNotFound(execution_target_id) => {
+            ModelDeclarationError::ExecutionTargetNotFound(execution_target_id) => {
                 Self::ExecutionTargetNotFound(execution_target_id)
             }
-            ModelDeclarationRepositoryError::NotModelExecutionTarget(execution_target_id) => {
+            ModelDeclarationError::NotModelExecutionTarget(execution_target_id) => {
                 Self::NotModelExecutionTarget(execution_target_id)
             }
-            ModelDeclarationRepositoryError::TargetIncompatible(error) => {
-                Self::TargetIncompatible(error)
-            }
-            ModelDeclarationRepositoryError::TargetCapability(error) => {
-                Self::TargetCapability(error)
-            }
-            ModelDeclarationRepositoryError::ConfigurationRejected(error) => {
+            ModelDeclarationError::TargetIncompatible(error) => Self::TargetIncompatible(error),
+            ModelDeclarationError::TargetCapability(error) => Self::TargetCapability(error),
+            ModelDeclarationError::ConfigurationRejected(error) => {
                 Self::ConfigurationRejected(error)
             }
-            ModelDeclarationRepositoryError::DeploymentNotFound(_) => Self::NotFound,
-            ModelDeclarationRepositoryError::InvalidName(_) => Self::InvalidName,
+            ModelDeclarationError::DeploymentNotFound(_) => Self::NotFound,
+            ModelDeclarationError::InvalidName(_) => Self::InvalidName,
             other => Self::ModelRepository(other),
         }
     }
@@ -508,7 +502,7 @@ mod tests {
 
     use super::{ModelLifecycleError, ModelLifecycleErrorCategory, response_excerpt};
     use crate::model::{
-        ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationRepositoryError,
+        ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
     };
 
     #[test]
@@ -520,8 +514,8 @@ mod tests {
             inference_route_name: "Gemma route".to_owned(),
         }];
 
-        let error = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(blockers.clone()),
+        let error = ModelLifecycleError::from_declaration(
+            ModelDeclarationError::ApplicationRouteReferences(blockers.clone()),
         );
 
         assert_eq!(
@@ -536,8 +530,8 @@ mod tests {
 
     #[test]
     fn target_incompatibility_keeps_its_typed_source_as_a_failed_precondition() {
-        let error = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::TargetIncompatible(Box::new(
+        let error = ModelLifecycleError::from_declaration(
+            ModelDeclarationError::TargetIncompatible(Box::new(
                 crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
                     execution_target_id: "gpu-pair".to_owned(),
                     device_count: 3,
@@ -561,11 +555,10 @@ mod tests {
     fn route_name_collision_maps_to_route_name_taken_and_id_collision_stays_generic() {
         use crate::route_manager::RouteRepositoryError;
 
-        let name_taken = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ExposureRoute(
+        let name_taken =
+            ModelLifecycleError::from_declaration(ModelDeclarationError::ExposureRoute(
                 RouteRepositoryError::NameAlreadyExists("public-model".to_owned()),
-            ),
-        );
+            ));
         assert_eq!(
             name_taken.category(),
             ModelLifecycleErrorCategory::AlreadyExists
@@ -575,11 +568,10 @@ mod tests {
             ModelLifecycleError::RouteNameTaken(name) if name == "public-model"
         ));
 
-        let id_collision = ModelLifecycleError::from_model_repository(
-            ModelDeclarationRepositoryError::ExposureRoute(RouteRepositoryError::IdCollision(
-                "route-1".to_owned(),
-            )),
-        );
+        let id_collision =
+            ModelLifecycleError::from_declaration(ModelDeclarationError::ExposureRoute(
+                RouteRepositoryError::IdCollision("route-1".to_owned()),
+            ));
         assert!(matches!(
             id_collision,
             ModelLifecycleError::FailedPrecondition

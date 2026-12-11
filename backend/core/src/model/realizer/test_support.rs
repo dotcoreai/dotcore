@@ -34,7 +34,7 @@ use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
 use crate::model::lifecycle::ModelLifecycleError;
-use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::owner::ModelDeclarationRepository;
 use crate::model::realizer::ModelRealizationInput;
 use crate::model::realizer::launch::resolved_launch;
 use crate::model::test_support::{

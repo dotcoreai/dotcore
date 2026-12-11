@@ -27,7 +27,7 @@ use dotcore_site::{
 };
 
 use super::{
-    declaration_error::{ModelDeclarationRepositoryError, launch_resolution_error},
+    declaration_error::{ModelDeclarationError, launch_resolution_error},
     recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
     sizing_scenario::SizingScenario,
 };
@@ -78,7 +78,7 @@ impl ModelPlanner {
         profile_id: &str,
         supplied: &LocalModelDeploymentConfiguration,
         target: Option<EstimateTarget<'_>>,
-    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationError> {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
         validate_model_profile(
             &catalog_model_id,
@@ -145,7 +145,7 @@ impl ModelPlanner {
         profile_id: &str,
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
         let deployment = self.resolve(
             inputs,
             model_id,
@@ -161,11 +161,9 @@ impl ModelPlanner {
                 );
                 Ok(local)
             }
-            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
-                Err(ModelDeclarationRepositoryError::InvalidState(
-                    "local preview resolved a non-local snapshot",
-                ))
-            }
+            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => Err(
+                ModelDeclarationError::InvalidState("local preview resolved a non-local snapshot"),
+            ),
         }
     }
 
@@ -181,7 +179,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         secrets: &dyn SecretGenerator,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.resolve(
             inputs,
             model_id,
@@ -202,7 +200,7 @@ impl ModelPlanner {
         model_id: Option<&str>,
         target: Option<&ExactPlacement>,
         scenario: Option<&SizingScenario>,
-    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
+    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationError> {
         let models = self
             .catalog
             .list_model_releases()
@@ -212,15 +210,13 @@ impl ModelPlanner {
         if let Some(model_id) = model_id
             && models.is_empty()
         {
-            return Err(ModelDeclarationRepositoryError::ModelNotFound(
-                model_id.to_owned(),
-            ));
+            return Err(ModelDeclarationError::ModelNotFound(model_id.to_owned()));
         }
         let targets = match target {
             Some(placement) => {
                 let target = placement_target(&inputs.site, placement)?;
                 if !is_model_target(target) {
-                    return Err(ModelDeclarationRepositoryError::NotModelExecutionTarget(
+                    return Err(ModelDeclarationError::NotModelExecutionTarget(
                         target.execution_target_id.clone(),
                     ));
                 }
@@ -270,13 +266,9 @@ impl ModelPlanner {
     pub(crate) fn upstream_snapshot(
         &self,
         template_id: &str,
-    ) -> Result<ModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentSnapshot, ModelDeclarationError> {
         crate::model::resolution::resolve_upstream_snapshot(&self.catalog, template_id).ok_or_else(
-            || {
-                ModelDeclarationRepositoryError::UpstreamModelTemplateNotFound(
-                    template_id.to_owned(),
-                )
-            },
+            || ModelDeclarationError::UpstreamModelTemplateNotFound(template_id.to_owned()),
         )
     }
 
@@ -288,7 +280,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         purpose: ResolutionPurpose<'_>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
         validate_model_profile(
             &catalog_model_id,
@@ -304,7 +296,7 @@ impl ModelPlanner {
         )
         .map_err(launch_resolution_error)?;
         let mut selected = select_target_capabilities(target, observed_inventory(inputs, target)?)
-            .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
+            .map_err(|error| ModelDeclarationError::TargetCapability(Box::new(error)))?;
         if let Some(workloads) = inputs.workloads.get(&target.site_node_id) {
             selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
         }
@@ -327,7 +319,7 @@ impl ModelPlanner {
         .and_then(|resolution| resolution.into_snapshot())
         .map_err(launch_resolution_error)?;
         if local.model_id != model_id || local.profile_id != profile_id {
-            return Err(ModelDeclarationRepositoryError::InvalidState(
+            return Err(ModelDeclarationError::InvalidState(
                 "Catalog snapshot does not match the selected model profile",
             ));
         }
@@ -381,11 +373,11 @@ pub(crate) fn estimate_on_execution_target(
     execution_target: &ExecutionTarget,
     inventory: &TargetCapabilityInventory,
     workloads: &NodeWorkloads,
-) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationError> {
     let estimates_apply = completed.custom_argument_tokens.is_empty();
     let mut selected =
         crate::hardware::selection::select_target_capabilities(execution_target, inventory)
-            .map_err(|error| ModelDeclarationRepositoryError::TargetCapability(Box::new(error)))?;
+            .map_err(|error| ModelDeclarationError::TargetCapability(Box::new(error)))?;
     if let Some(workloads) = workloads.get(&execution_target.site_node_id) {
         selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
     }
@@ -542,9 +534,9 @@ fn model_targets(site: &ModelSiteSnapshot) -> Vec<ExecutionTarget> {
 fn observed_inventory<'a>(
     inputs: &'a PlanningInputs,
     target: &ExecutionTarget,
-) -> Result<&'a TargetCapabilityInventory, ModelDeclarationRepositoryError> {
+) -> Result<&'a TargetCapabilityInventory, ModelDeclarationError> {
     inputs.inventory.as_ref().ok_or_else(|| {
-        ModelDeclarationRepositoryError::TargetCapability(Box::new(
+        ModelDeclarationError::TargetCapability(Box::new(
             TargetCapabilitySelectionError::MissingObservation {
                 execution_target_id: target.execution_target_id.clone(),
             },
@@ -556,15 +548,13 @@ fn observed_inventory<'a>(
 pub(super) fn placement_target<'a>(
     site: &'a ModelSiteSnapshot,
     placement: &ExactPlacement,
-) -> Result<&'a ExecutionTarget, ModelDeclarationRepositoryError> {
+) -> Result<&'a ExecutionTarget, ModelDeclarationError> {
     site.execution_targets
         .iter()
         .find(|target| target.execution_target_id == placement.execution_target_id)
         .filter(|target| target.site_node_id == placement.site_node_id)
         .ok_or_else(|| {
-            ModelDeclarationRepositoryError::ExecutionTargetNotFound(
-                placement.execution_target_id.clone(),
-            )
+            ModelDeclarationError::ExecutionTargetNotFound(placement.execution_target_id.clone())
         })
 }
 
@@ -572,11 +562,9 @@ pub(super) fn validate_model_profile(
     model_id: &CatalogModelId,
     profile_id: &str,
     profiles: Vec<dotcore_proto::dotcore::catalog::v1::ModelProfile>,
-) -> Result<(), ModelDeclarationRepositoryError> {
+) -> Result<(), ModelDeclarationError> {
     if profiles.is_empty() {
-        return Err(ModelDeclarationRepositoryError::ModelNotFound(
-            model_id.0.clone(),
-        ));
+        return Err(ModelDeclarationError::ModelNotFound(model_id.0.clone()));
     }
     if profiles
         .iter()
@@ -584,7 +572,7 @@ pub(super) fn validate_model_profile(
     {
         Ok(())
     } else {
-        Err(ModelDeclarationRepositoryError::ModelProfileNotFound {
+        Err(ModelDeclarationError::ModelProfileNotFound {
             model_id: model_id.0.clone(),
             profile_id: profile_id.to_owned(),
         })
@@ -636,7 +624,7 @@ mod tests {
 
     use super::validate_model_profile;
     use crate::model::{
-        declaration_error::ModelDeclarationRepositoryError,
+        declaration_error::ModelDeclarationError,
         domain::ModelDeploymentExposureIntent,
         test_support::{
             ObservedTarget, PlanningFixture, engine_values, fixture_catalog_with_upstream_template,
@@ -650,7 +638,7 @@ mod tests {
         let model_id = CatalogModelId("model-one".to_owned());
         assert!(matches!(
             validate_model_profile(&model_id, "profile-one", Vec::new()),
-            Err(ModelDeclarationRepositoryError::ModelNotFound(id)) if id == "model-one"
+            Err(ModelDeclarationError::ModelNotFound(id)) if id == "model-one"
         ));
         assert!(matches!(
             validate_model_profile(
@@ -661,7 +649,7 @@ mod tests {
                     ..Default::default()
                 }],
             ),
-            Err(ModelDeclarationRepositoryError::ModelProfileNotFound { model_id, profile_id })
+            Err(ModelDeclarationError::ModelProfileNotFound { model_id, profile_id })
                 if model_id == "model-one" && profile_id == "stale-profile"
         ));
     }
@@ -1362,10 +1350,7 @@ mod tests {
 
             for error in [preview.expect_err("mismatched preview"), created] {
                 assert!(
-                    matches!(
-                        error,
-                        ModelDeclarationRepositoryError::TargetIncompatible(_)
-                    ),
+                    matches!(error, ModelDeclarationError::TargetIncompatible(_)),
                     "{error:?}"
                 );
                 assert_eq!(
@@ -1451,7 +1436,7 @@ mod tests {
         );
         assert!(matches!(
             read(Some("missing-model"), None),
-            Err(ModelDeclarationRepositoryError::ModelNotFound(model_id)) if model_id == "missing-model"
+            Err(ModelDeclarationError::ModelNotFound(model_id)) if model_id == "missing-model"
         ));
         assert!(matches!(
             read(
@@ -1461,7 +1446,7 @@ mod tests {
                     execution_target_id: "missing-target".to_owned(),
                 })
             ),
-            Err(ModelDeclarationRepositoryError::ExecutionTargetNotFound(target_id)) if target_id == "missing-target"
+            Err(ModelDeclarationError::ExecutionTargetNotFound(target_id)) if target_id == "missing-target"
         ));
         assert!(matches!(
             read(
@@ -1471,7 +1456,7 @@ mod tests {
                     execution_target_id: "fixture-application-target".to_owned(),
                 })
             ),
-            Err(ModelDeclarationRepositoryError::NotModelExecutionTarget(target_id)) if target_id == "fixture-application-target"
+            Err(ModelDeclarationError::NotModelExecutionTarget(target_id)) if target_id == "fixture-application-target"
         ));
     }
 
@@ -1714,7 +1699,7 @@ mod tests {
                 None,
                 &crate::capacity::NodeWorkloads::new()
             ),
-            Err(ModelDeclarationRepositoryError::ModelNotFound(_))
+            Err(ModelDeclarationError::ModelNotFound(_))
         ));
         assert!(
             site.snapshot()
@@ -2828,7 +2813,7 @@ mod tests {
                     None,
                 )
                 .expect_err(named);
-            let ModelDeclarationRepositoryError::ConfigurationRejected(rejection) = &error else {
+            let ModelDeclarationError::ConfigurationRejected(rejection) = &error else {
                 panic!("{named}: {error:?}");
             };
             assert!(

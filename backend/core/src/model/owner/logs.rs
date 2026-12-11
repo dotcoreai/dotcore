@@ -18,8 +18,8 @@ use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
 
 use crate::model::current_state::CurrentStateRepository;
 use crate::model::log_sources::{model_source, select_sources};
-use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::owner::InferenceController;
+use crate::model::owner::ModelDeclarationRepository;
 use crate::{
     deployment_logs::{
         NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,
@@ -52,7 +52,7 @@ pub trait ModelDeploymentLogController: Send + Sync {
 
 impl<D, S> ModelDeploymentLogController for InferenceController<D, S>
 where
-    D: DesiredDeploymentRepository + 'static,
+    D: ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     fn read_deployment_logs(
@@ -174,7 +174,7 @@ fn locate<D, S>(
     requested_sources: &[String],
 ) -> Result<LogLocation, DeploymentLogError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let declared = shared

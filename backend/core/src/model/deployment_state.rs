@@ -1107,7 +1107,7 @@ mod tests {
     use crate::model::lifecycle::ModelLifecycleError;
     use crate::model::{
         current_state::{CurrentStateError, CurrentStateRepository as _},
-        declaration_error::ModelDeclarationRepositoryError,
+        declaration_error::ModelDeclarationError,
         test_support::{
             TestCurrent, current_deployment, expected_identity, expected_start_steps,
             test_desired_deployment, test_engine_integrations, test_ninfer_desired_deployment,
@@ -2364,24 +2364,22 @@ mod tests {
         ));
 
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::DeploymentNotFound("deployment".to_owned())
-            ),
+            ModelLifecycleError::from_declaration(ModelDeclarationError::DeploymentNotFound(
+                "deployment".to_owned()
+            )),
             ModelLifecycleError::NotFound
         ));
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::ExecutionTargetNotFound("target-one".to_owned())
+            ModelLifecycleError::from_declaration(
+                ModelDeclarationError::ExecutionTargetNotFound("target-one".to_owned())
             ),
             ModelLifecycleError::ExecutionTargetNotFound(target_id) if target_id == "target-one"
         ));
         assert!(matches!(
-            ModelLifecycleError::from_model_repository(
-                ModelDeclarationRepositoryError::InvalidTransition {
-                    deployment_id: "deployment".to_owned(),
-                    operation: "pause",
-                }
-            ),
+            ModelLifecycleError::from_declaration(ModelDeclarationError::InvalidTransition {
+                deployment_id: "deployment".to_owned(),
+                operation: "pause",
+            }),
             ModelLifecycleError::FailedPrecondition
         ));
         assert!(matches!(

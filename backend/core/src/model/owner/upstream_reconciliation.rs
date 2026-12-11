@@ -33,7 +33,7 @@ use crate::model::deployment_state::{
     reconciled_generation,
 };
 use crate::model::lifecycle::{ModelLifecycleError, is_upstream_deployment};
-use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::owner::ModelDeclarationRepository;
 use crate::model::owner::upstream_serving_targets::upstream_serving_targets;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
@@ -65,7 +65,7 @@ pub(super) struct UpstreamReconciler<D, S> {
 
 impl<D, S> UpstreamReconciler<D, S>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     /// Creates the reconciler and records a Loading state for every declared upstream deployment
@@ -431,7 +431,7 @@ where
                 .withdraw_deployment(&ModelDeploymentId(deployment.model_deployment_id.clone()));
             self.desired
                 .finalize_teardown(deployment)
-                .map_err(ModelLifecycleError::from_model_repository)?;
+                .map_err(ModelLifecycleError::from_declaration)?;
             info!(
                 event_kind = "model_upstream_teardown_finalized",
                 deployment_id = %deployment.model_deployment_id,
@@ -539,7 +539,7 @@ where
 
 impl<D, S> UpstreamReconciler<D, S>
 where
-    D: DesiredDeploymentRepository + 'static,
+    D: ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     /// Starts the loop that reconciles after each owner mutation or site change and otherwise
@@ -578,7 +578,7 @@ async fn run_observer<D, S>(
     schedule: ReconcileSchedule,
     clock: Arc<dyn Clock>,
 ) where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let mut cadence = ReconcileCadence::new(schedule);
@@ -628,7 +628,7 @@ mod tests {
         current_state::CurrentStateRepository,
         lifecycle::ModelLifecycleController,
         owner::{
-            DesiredDeploymentRepository, InferenceController,
+            InferenceController, ModelDeclarationRepository,
             test_support::upstream_desired_deployment,
             upstream_serving_targets::upstream_serving_targets,
         },

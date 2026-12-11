@@ -594,8 +594,8 @@ fn comparable(record: &CurrentModelDeployment, with_progress: bool) -> CurrentMo
 }
 
 fn site_error(error: SiteRepositoryError) -> RemoteStatusError {
-    RemoteStatusError::storage(ModelLifecycleError::from_model_repository(
-        crate::model::declaration_error::ModelDeclarationRepositoryError::Site(error),
+    RemoteStatusError::storage(ModelLifecycleError::from_declaration(
+        crate::model::declaration_error::ModelDeclarationError::Site(error),
     ))
 }
 

@@ -26,9 +26,7 @@ use dotcore_site::{
     store::FileCurrentState,
 };
 
-use super::{
-    declaration_error::ModelDeclarationRepositoryError, domain::ModelDeploymentExposureIntent,
-};
+use super::{declaration_error::ModelDeclarationError, domain::ModelDeploymentExposureIntent};
 use crate::route_manager::RouteDeclarationRepository;
 
 #[derive(Clone)]
@@ -62,7 +60,7 @@ impl SiteModelDeclarationRepository {
     pub(crate) fn reserve_deployment_id(
         &self,
         names: &[&str],
-    ) -> Result<String, ModelDeclarationRepositoryError> {
+    ) -> Result<String, ModelDeclarationError> {
         Ok(self.site.reserve_deployment_id(names)?)
     }
 
@@ -73,14 +71,14 @@ impl SiteModelDeclarationRepository {
         mut deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         deployment.lifecycle_generation =
             self.reserve_initial_generation(&deployment.model_deployment_id)?;
         deployment.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
         let default_name = model_display_name(&deployment);
         deployment.model_deployment_name =
             dotcore_domain::deployment::name::normalize_or_default(name, &default_name)
-                .map_err(ModelDeclarationRepositoryError::InvalidName)?;
+                .map_err(ModelDeclarationError::InvalidName)?;
         self.accept_exposed(deployment, exposure)
     }
 
@@ -93,7 +91,7 @@ impl SiteModelDeclarationRepository {
         configuration: Option<&UpstreamModelDesiredConfiguration>,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
         let deployment = ModelDeploymentDeclaration {
             model_deployment_id: deployment_id,
@@ -101,7 +99,7 @@ impl SiteModelDeclarationRepository {
                 name,
                 "Upstream model",
             )
-            .map_err(ModelDeclarationRepositoryError::InvalidName)?,
+            .map_err(ModelDeclarationError::InvalidName)?,
             placement: None,
             requested_parallel_shape: ModelParallelShape::Unspecified as i32,
             snapshot: Some(snapshot),
@@ -119,7 +117,7 @@ impl SiteModelDeclarationRepository {
         &self,
         deployment_id: &str,
         replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.site
             .mutate_model_deployments(|transaction| {
                 let deployment = transaction
@@ -127,9 +125,7 @@ impl SiteModelDeclarationRepository {
                     .iter_mut()
                     .find(|deployment| deployment.model_deployment_id == deployment_id)
                     .ok_or_else(|| {
-                        ModelDeclarationRepositoryError::DeploymentNotFound(
-                            deployment_id.to_owned(),
-                        )
+                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
                     })?;
                 if !matches!(
                     deployment
@@ -138,12 +134,12 @@ impl SiteModelDeclarationRepository {
                         .and_then(|snapshot| snapshot.source.as_ref()),
                     Some(ModelDeploymentSnapshotSource::Upstream(_))
                 ) {
-                    return Err(ModelDeclarationRepositoryError::NotUpstreamDeployment(
+                    return Err(ModelDeclarationError::NotUpstreamDeployment(
                         deployment_id.to_owned(),
                     ));
                 }
                 let current = deployment.upstream_desired_configuration.as_ref().ok_or(
-                    ModelDeclarationRepositoryError::InvalidState(
+                    ModelDeclarationError::InvalidState(
                         "Upstream deployment has no private configuration",
                     ),
                 )?;
@@ -160,7 +156,7 @@ impl SiteModelDeclarationRepository {
         &self,
         deployment_id: &str,
         patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.site
             .mutate_model_deployment_metadata(|transaction| {
                 let deployment = transaction
@@ -168,12 +164,10 @@ impl SiteModelDeclarationRepository {
                     .iter_mut()
                     .find(|deployment| deployment.model_deployment_id == deployment_id)
                     .ok_or_else(|| {
-                        ModelDeclarationRepositoryError::DeploymentNotFound(
-                            deployment_id.to_owned(),
-                        )
+                        ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned())
                     })?;
                 if deployment.desired_state() == ModelDeploymentDesiredState::Teardown {
-                    return Err(ModelDeclarationRepositoryError::InvalidTransition {
+                    return Err(ModelDeclarationError::InvalidTransition {
                         deployment_id: deployment_id.to_owned(),
                         operation: "update metadata",
                     });
@@ -190,7 +184,7 @@ impl SiteModelDeclarationRepository {
     pub(crate) fn unload_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let current = self.declared_deployment(deployment_id)?;
         if current.desired_state() == ModelDeploymentDesiredState::Teardown {
             return Ok(current);
@@ -207,14 +201,14 @@ impl SiteModelDeclarationRepository {
     pub(crate) fn pause_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.transition_model(deployment_id, ModelDeploymentDesiredState::Paused, "pause")
     }
 
     pub(crate) fn resume_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.transition_model(
             deployment_id,
             ModelDeploymentDesiredState::Present,
@@ -230,41 +224,41 @@ impl SiteModelDeclarationRepository {
     pub(crate) fn finalize_teardown(
         &self,
         declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationRepositoryError> {
+    ) -> Result<(), ModelDeclarationError> {
         let teardown = DeploymentTeardownIdentity::of_model(declaration);
         self.site
             .with_deployment_teardowns(|teardowns| {
                 if !teardowns.remove_teardown(&teardown)
                     && teardowns.model_deployment(teardown.deployment_id).is_some()
                 {
-                    return Err(ModelDeclarationRepositoryError::TeardownMismatch(
+                    return Err(ModelDeclarationError::TeardownMismatch(
                         teardown.deployment_id.to_owned(),
                     ));
                 }
                 teardowns
                     .make_durable()
-                    .map_err(ModelDeclarationRepositoryError::Site)?;
+                    .map_err(ModelDeclarationError::Site)?;
                 self.lifecycle
                     .prune_lifecycle_records(
                         dotcore_domain::deployment::DeploymentOwner::Model,
                         &BTreeSet::from([teardown.deployment_id]),
                     )
-                    .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
+                    .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
             })
-            .map_err(ModelDeclarationRepositoryError::Site)?
+            .map_err(ModelDeclarationError::Site)?
     }
 
     fn reserve_initial_generation(
         &self,
         deployment_id: &str,
-    ) -> Result<u64, ModelDeclarationRepositoryError> {
+    ) -> Result<u64, ModelDeclarationError> {
         self.lifecycle
             .reserve_lifecycle_generation(
                 dotcore_domain::deployment::DeploymentOwner::Model,
                 deployment_id,
             )
             .map(|record| record.generation_high_water)
-            .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
+            .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
     }
 
     fn transition_model(
@@ -272,7 +266,7 @@ impl SiteModelDeclarationRepository {
         deployment_id: &str,
         target: ModelDeploymentDesiredState,
         operation: &'static str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let current = self.declared_deployment(deployment_id)?;
         if current.desired_state() == target {
             return Ok(current);
@@ -294,14 +288,12 @@ impl SiteModelDeclarationRepository {
     fn declared_deployment(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.snapshot()?
             .deployments
             .into_iter()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))
     }
 
     /// Reserves the next lifecycle generation from the durable high-water, which stays above
@@ -309,14 +301,14 @@ impl SiteModelDeclarationRepository {
     fn reserve_next_generation(
         &self,
         current: &ModelDeploymentDeclaration,
-    ) -> Result<u64, ModelDeclarationRepositoryError> {
+    ) -> Result<u64, ModelDeclarationError> {
         self.lifecycle
             .reserve_lifecycle_generation(
                 dotcore_domain::deployment::DeploymentOwner::Model,
                 &current.model_deployment_id,
             )
             .map(|record| record.generation_high_water)
-            .map_err(|error| ModelDeclarationRepositoryError::LifecycleState(error.into()))
+            .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
     }
 
     /// Writes a new deployment with the route its exposure prepares, in one site mutation.
@@ -324,7 +316,7 @@ impl SiteModelDeclarationRepository {
         &self,
         deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let route = self.prepare_exposure(exposure, &deployment)?;
         self.site
             .accept_model_deployment_exposure(
@@ -339,14 +331,13 @@ impl SiteModelDeclarationRepository {
         &self,
         exposure: &ModelDeploymentExposureIntent,
         deployment: &ModelDeploymentDeclaration,
-    ) -> Result<Option<crate::route_manager::PreparedExposureRoute>, ModelDeclarationRepositoryError>
-    {
+    ) -> Result<Option<crate::route_manager::PreparedExposureRoute>, ModelDeclarationError> {
         match exposure {
             ModelDeploymentExposureIntent::Direct { route_name } => self
                 .routes
                 .prepare_exposure_route(route_name.clone(), deployment)
                 .map(Some)
-                .map_err(ModelDeclarationRepositoryError::ExposureRoute),
+                .map_err(ModelDeclarationError::ExposureRoute),
             ModelDeploymentExposureIntent::Hidden => Ok(None),
         }
     }
@@ -357,35 +348,31 @@ impl SiteModelDeclarationRepository {
     }
 }
 
-fn scoped_error(
-    error: ScopedSiteMutationError<ModelDeclarationRepositoryError>,
-) -> ModelDeclarationRepositoryError {
+fn scoped_error(error: ScopedSiteMutationError<ModelDeclarationError>) -> ModelDeclarationError {
     match error {
         ScopedSiteMutationError::Owner(error) => error,
-        ScopedSiteMutationError::Repository(error) => ModelDeclarationRepositoryError::Site(error),
+        ScopedSiteMutationError::Repository(error) => ModelDeclarationError::Site(error),
     }
 }
 
-fn composite_error(error: SiteRepositoryError) -> ModelDeclarationRepositoryError {
+fn composite_error(error: SiteRepositoryError) -> ModelDeclarationError {
     match error {
-        SiteRepositoryError::InvalidSite(error) => {
-            ModelDeclarationRepositoryError::ExposureConflict(error)
-        }
-        error => ModelDeclarationRepositoryError::Site(error),
+        SiteRepositoryError::InvalidSite(error) => ModelDeclarationError::ExposureConflict(error),
+        error => ModelDeclarationError::Site(error),
     }
 }
 
-fn unload_acceptance_error(error: ModelUnloadAcceptanceError) -> ModelDeclarationRepositoryError {
+fn unload_acceptance_error(error: ModelUnloadAcceptanceError) -> ModelDeclarationError {
     match error {
-        ModelUnloadAcceptanceError::Site(error) => ModelDeclarationRepositoryError::Site(error),
+        ModelUnloadAcceptanceError::Site(error) => ModelDeclarationError::Site(error),
         ModelUnloadAcceptanceError::DeploymentNotFound(id) => {
-            ModelDeclarationRepositoryError::DeploymentNotFound(id)
+            ModelDeclarationError::DeploymentNotFound(id)
         }
         ModelUnloadAcceptanceError::SharedRouteReferences(names) => {
-            ModelDeclarationRepositoryError::SharedRouteReferences(names)
+            ModelDeclarationError::SharedRouteReferences(names)
         }
         ModelUnloadAcceptanceError::ApplicationRouteReferences(references) => {
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(references)
+            ModelDeclarationError::ApplicationRouteReferences(references)
         }
     }
 }
@@ -404,22 +391,20 @@ fn transition_desired_state(
     target: ModelDeploymentDesiredState,
     operation: &'static str,
     reserved_generation: u64,
-) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
     let deployment = deployments
         .iter_mut()
         .find(|deployment| deployment.model_deployment_id == deployment_id)
-        .ok_or_else(|| {
-            ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-        })?;
+        .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
     let current =
         ModelDeploymentDesiredState::try_from(deployment.desired_state).map_err(|_| {
-            ModelDeclarationRepositoryError::InvalidState("deployment has an invalid desired state")
+            ModelDeclarationError::InvalidState("deployment has an invalid desired state")
         })?;
     match (operation, current, target) {
         ("pause", ModelDeploymentDesiredState::Present, ModelDeploymentDesiredState::Paused)
         | ("resume", ModelDeploymentDesiredState::Paused, ModelDeploymentDesiredState::Present) => {
             if reserved_generation <= deployment.lifecycle_generation {
-                return Err(ModelDeclarationRepositoryError::InvalidState(
+                return Err(ModelDeclarationError::InvalidState(
                     "reserved lifecycle generation does not advance accepted intent",
                 ));
             }
@@ -434,7 +419,7 @@ fn transition_desired_state(
         }
         (_, current, target) if current == target => {}
         _ => {
-            return Err(ModelDeclarationRepositoryError::InvalidTransition {
+            return Err(ModelDeclarationError::InvalidTransition {
                 deployment_id: deployment_id.to_owned(),
                 operation,
             });
@@ -486,7 +471,7 @@ mod tests {
     use prost::Message;
 
     use super::{
-        ModelDeclarationRepositoryError, SiteModelDeclarationRepository, retain_existing_api_key,
+        ModelDeclarationError, SiteModelDeclarationRepository, retain_existing_api_key,
         transition_desired_state, unload_acceptance_error,
     };
     use crate::model::{
@@ -514,7 +499,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            ModelDeclarationRepositoryError::ApplicationRouteReferences(actual)
+            ModelDeclarationError::ApplicationRouteReferences(actual)
                 if actual == blockers
         ));
     }
@@ -610,7 +595,7 @@ mod tests {
         for mismatched in [&created, &other_generation, &other_node] {
             assert!(matches!(
                 repository.finalize_teardown(mismatched),
-                Err(ModelDeclarationRepositoryError::TeardownMismatch(id))
+                Err(ModelDeclarationError::TeardownMismatch(id))
                     if id == created.model_deployment_id
             ));
         }
@@ -787,9 +772,9 @@ mod tests {
         assert!(matches!(
             SiteModelDeclarationRepository::new(failing_site.clone(), current.clone(),)
                 .pause_model(&created.model_deployment_id),
-            Err(ModelDeclarationRepositoryError::Site(
-                SiteRepositoryError::Storage(SiteStorageError::Storage(_))
-            ))
+            Err(ModelDeclarationError::Site(SiteRepositoryError::Storage(
+                SiteStorageError::Storage(_)
+            )))
         ));
         drop(failing_site);
         drop(current);
@@ -885,11 +870,11 @@ mod tests {
             match (blocker, &result) {
                 (
                     UnloadBlocker::SharedRoute,
-                    Err(ModelDeclarationRepositoryError::SharedRouteReferences(names)),
+                    Err(ModelDeclarationError::SharedRouteReferences(names)),
                 ) => assert_eq!(names, &["shared-route"]),
                 (
                     UnloadBlocker::ApplicationBinding,
-                    Err(ModelDeclarationRepositoryError::ApplicationRouteReferences(blockers)),
+                    Err(ModelDeclarationError::ApplicationRouteReferences(blockers)),
                 ) => assert_eq!(
                     blockers,
                     &[ModelTeardownApplicationRouteBlocker {
@@ -950,9 +935,9 @@ mod tests {
         faults.push(SiteWriteFault::Storage);
         assert!(matches!(
             repository.finalize_teardown(&teardown),
-            Err(ModelDeclarationRepositoryError::Site(
-                SiteRepositoryError::Storage(SiteStorageError::Storage(_))
-            ))
+            Err(ModelDeclarationError::Site(SiteRepositoryError::Storage(
+                SiteStorageError::Storage(_)
+            )))
         ));
         assert_eq!(lifecycle_high_water(&site_path, &deployment_id), 3);
 
@@ -977,7 +962,7 @@ mod tests {
         ] {
             assert!(matches!(
                 operation(repository, &deployment_id),
-                Err(ModelDeclarationRepositoryError::DeploymentNotFound(id)) if id == deployment_id
+                Err(ModelDeclarationError::DeploymentNotFound(id)) if id == deployment_id
             ));
         }
         let replacement = planning
@@ -1116,7 +1101,7 @@ mod tests {
         ] {
             assert!(matches!(
                 transition_desired_state(&mut deployments, "deployment", target, operation, 2),
-                Err(ModelDeclarationRepositoryError::InvalidTransition { .. })
+                Err(ModelDeclarationError::InvalidTransition { .. })
             ));
         }
         assert_eq!(

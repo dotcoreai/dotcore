@@ -10,7 +10,7 @@ use dotcore_site::repository::{ModelSiteSnapshot, SiteRepositoryError};
 use tokio::sync::Notify;
 
 use crate::model::{
-    declaration_error::ModelDeclarationRepositoryError, domain::ModelDeploymentExposureIntent,
+    declaration_error::ModelDeclarationError, domain::ModelDeploymentExposureIntent,
 };
 use crate::model::{lifecycle::ModelLifecycleError, realizer::ModelRealizationInput};
 
@@ -22,7 +22,7 @@ pub(crate) type DeclaredDeploymentIds<'a> =
 ///
 /// Implementations persist accepted declarations in the authoritative site. Node-local
 /// reconciliation receives only [`ModelRealizationInput`] and cannot call these methods.
-pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
+pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
     /// Runs `read` with every declared deployment ID while holding the declaration guard, so no
     /// declaration mutation can interleave with it.
     fn with_declared_deployment_ids(
@@ -32,10 +32,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
 
     /// Reserves a new deployment ID named after the first of `names` that gives one; a
     /// reserved ID is never reused, even when the creation then fails.
-    fn reserve_deployment_id(
-        &self,
-        names: &[&str],
-    ) -> Result<String, ModelDeclarationRepositoryError>;
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError>;
 
     /// Accepts a resolved local deployment under its reserved ID.
     fn accept_local(
@@ -43,7 +40,7 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
     /// endpoint `configuration`.
@@ -54,14 +51,14 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         configuration: Option<&UpstreamModelDesiredConfiguration>,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn update_metadata(
         &self,
         _deployment_id: &str,
         _patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
             "Model deployment metadata updates are unavailable",
         ))
     }
@@ -70,8 +67,8 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         &self,
         _deployment_id: &str,
         _replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
             "Upstream model declarations are unavailable",
         ))
     }
@@ -79,24 +76,24 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
     fn unload_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn pause_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn resume_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     /// Removes a deployment whose teardown is finalized only while its declaration still matches
     /// that exact teardown; no path removes a deployment by identity alone.
     fn finalize_teardown(
         &self,
         declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationRepositoryError>;
+    ) -> Result<(), ModelDeclarationError>;
 }
 
 impl ModelRealizationInput for crate::model::repository::SiteModelDeclarationRepository {
@@ -113,7 +110,7 @@ impl ModelRealizationInput for crate::model::repository::SiteModelDeclarationRep
     }
 }
 
-impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarationRepository {
+impl ModelDeclarationRepository for crate::model::repository::SiteModelDeclarationRepository {
     fn with_declared_deployment_ids(
         &self,
         read: &mut DeclaredDeploymentIds<'_>,
@@ -130,10 +127,7 @@ impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarat
             .map_err(ModelLifecycleError::SiteRepository)?
     }
 
-    fn reserve_deployment_id(
-        &self,
-        names: &[&str],
-    ) -> Result<String, ModelDeclarationRepositoryError> {
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError> {
         self.reserve_deployment_id(names)
     }
 
@@ -142,7 +136,7 @@ impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarat
         deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.accept_local(deployment, exposure, name)
     }
 
@@ -153,7 +147,7 @@ impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarat
         configuration: Option<&UpstreamModelDesiredConfiguration>,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.accept_upstream(deployment_id, snapshot, configuration, exposure, name)
     }
 
@@ -161,7 +155,7 @@ impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarat
         &self,
         deployment_id: &str,
         patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.update_metadata(deployment_id, patch)
     }
 
@@ -169,35 +163,35 @@ impl DesiredDeploymentRepository for crate::model::repository::SiteModelDeclarat
         &self,
         deployment_id: &str,
         replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.update_upstream_model(deployment_id, replacement)
     }
 
     fn unload_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.unload_model(deployment_id)
     }
 
     fn pause_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.pause_model(deployment_id)
     }
 
     fn resume_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.resume_model(deployment_id)
     }
 
     fn finalize_teardown(
         &self,
         declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationRepositoryError> {
+    ) -> Result<(), ModelDeclarationError> {
         self.finalize_teardown(declaration)
     }
 }

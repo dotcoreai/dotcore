@@ -56,14 +56,14 @@ use tokio::sync::Notify;
 
 use crate::model::deployment_state::loading_state;
 use crate::model::lifecycle::ModelLifecycleError;
-use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::owner::ModelDeclarationRepository;
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::{ModelRealizationInput, ModelRealizationResults};
 use crate::model::{
     current_state::{
         CurrentStateError, CurrentStateMutation, CurrentStateRepository, CurrentStateSnapshot,
     },
-    declaration_error::ModelDeclarationRepositoryError,
+    declaration_error::ModelDeclarationError,
     domain::ModelDeploymentExposureIntent,
     planner::{EstimateTarget, ModelPlanner, PlanningInputs},
     repository::SiteModelDeclarationRepository,
@@ -137,7 +137,7 @@ impl TestFailure {
         )
     }
 
-    fn desired_error(self) -> ModelDeclarationRepositoryError {
+    fn desired_error(self) -> ModelDeclarationError {
         match self {
             Self::Failed | Self::Write => SiteRepositoryError::Storage(SiteStorageError::Storage(
                 anyhow!("injected desired write failure"),
@@ -277,7 +277,7 @@ impl TestDesired {
         &self,
         model_id: &str,
         placement: &ExactPlacement,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired load")?;
         let mut deployment =
             test_desired_deployment(model_id, ModelDeploymentDesiredState::Present);
@@ -311,10 +311,7 @@ impl TestDesired {
         }
     }
 
-    fn operation(
-        &self,
-        call: &'static str,
-    ) -> Result<Option<TestFailure>, ModelDeclarationRepositoryError> {
+    fn operation(&self, call: &'static str) -> Result<Option<TestFailure>, ModelDeclarationError> {
         self.calls.lock().expect("calls").push(call);
         match self.failure.lock().expect("failure").take() {
             Some(failure @ (TestFailure::Failed | TestFailure::OutcomeUncertain)) => {
@@ -359,11 +356,11 @@ impl ModelRealizationResults for TestDesired {
         _realization_generation: Option<u64>,
     ) -> Result<(), ModelLifecycleError> {
         self.finalize_teardown(deployment)
-            .map_err(ModelLifecycleError::from_model_repository)
+            .map_err(ModelLifecycleError::from_declaration)
     }
 }
 
-impl DesiredDeploymentRepository for TestDesired {
+impl ModelDeclarationRepository for TestDesired {
     fn with_declared_deployment_ids(
         &self,
         read: &mut crate::model::owner::declarations::DeclaredDeploymentIds<'_>,
@@ -378,10 +375,7 @@ impl DesiredDeploymentRepository for TestDesired {
         )
     }
 
-    fn reserve_deployment_id(
-        &self,
-        names: &[&str],
-    ) -> Result<String, ModelDeclarationRepositoryError> {
+    fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError> {
         let name = names.first().copied().unwrap_or_default().to_owned();
         self.reservations.lock().expect("reservations").push(name);
         Ok("deployment".to_owned())
@@ -394,7 +388,7 @@ impl DesiredDeploymentRepository for TestDesired {
         deployment: ModelDeploymentDeclaration,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let model_id = match deployment
             .snapshot
             .as_ref()
@@ -418,8 +412,8 @@ impl DesiredDeploymentRepository for TestDesired {
         _configuration: Option<&UpstreamModelDesiredConfiguration>,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        Err(ModelDeclarationError::InvalidState(
             "Upstream model declarations are unavailable",
         ))
     }
@@ -428,16 +422,14 @@ impl DesiredDeploymentRepository for TestDesired {
         &self,
         deployment_id: &str,
         replacement: &UpstreamModelDesiredConfiguration,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired update")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         deployment.upstream_desired_configuration = Some(replacement.clone());
         let deployment = deployment.clone();
         match failure {
@@ -449,7 +441,7 @@ impl DesiredDeploymentRepository for TestDesired {
     fn unload_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired unload")?;
         if let Some(hook) = self.unload_hook.lock().expect("unload hook").take() {
             hook();
@@ -459,9 +451,7 @@ impl DesiredDeploymentRepository for TestDesired {
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         deployment.desired_state = ModelDeploymentDesiredState::Teardown as i32;
         let deployment = deployment.clone();
         match failure {
@@ -473,22 +463,20 @@ impl DesiredDeploymentRepository for TestDesired {
     fn pause_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired pause")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
-            .map_err(|_| ModelDeclarationRepositoryError::InvalidState("invalid desired state"))?;
+            .map_err(|_| ModelDeclarationError::InvalidState("invalid desired state"))?;
         if desired != ModelDeploymentDesiredState::Present
             && desired != ModelDeploymentDesiredState::Paused
         {
-            return Err(ModelDeclarationRepositoryError::InvalidTransition {
+            return Err(ModelDeclarationError::InvalidTransition {
                 deployment_id: deployment_id.to_owned(),
                 operation: "pause",
             });
@@ -504,22 +492,20 @@ impl DesiredDeploymentRepository for TestDesired {
     fn resume_model(
         &self,
         deployment_id: &str,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired resume")?;
         let mut state = self.state.lock().expect("desired state");
         let deployment = state
             .model_deployments
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
-            .ok_or_else(|| {
-                ModelDeclarationRepositoryError::DeploymentNotFound(deployment_id.to_owned())
-            })?;
+            .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
         let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
-            .map_err(|_| ModelDeclarationRepositoryError::InvalidState("invalid desired state"))?;
+            .map_err(|_| ModelDeclarationError::InvalidState("invalid desired state"))?;
         if desired != ModelDeploymentDesiredState::Paused
             && desired != ModelDeploymentDesiredState::Present
         {
-            return Err(ModelDeclarationRepositoryError::InvalidTransition {
+            return Err(ModelDeclarationError::InvalidTransition {
                 deployment_id: deployment_id.to_owned(),
                 operation: "resume",
             });
@@ -535,7 +521,7 @@ impl DesiredDeploymentRepository for TestDesired {
     fn finalize_teardown(
         &self,
         declaration: &ModelDeploymentDeclaration,
-    ) -> Result<(), ModelDeclarationRepositoryError> {
+    ) -> Result<(), ModelDeclarationError> {
         let failure = self.operation("desired remove")?;
         let mut state = self.state.lock().expect("desired state");
         let Some(index) = state.model_deployments.iter().position(|deployment| {
@@ -548,7 +534,7 @@ impl DesiredDeploymentRepository for TestDesired {
             || retained.desired_state != ModelDeploymentDesiredState::Teardown as i32
             || retained.placement != declaration.placement
         {
-            return Err(ModelDeclarationRepositoryError::TeardownMismatch(
+            return Err(ModelDeclarationError::TeardownMismatch(
                 declaration.model_deployment_id.clone(),
             ));
         }
@@ -1034,7 +1020,7 @@ impl PlanningFixture {
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
         workloads: &NodeWorkloads,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let inputs = self.inputs(Some(self.inventory.clone()), workloads)?;
         let deployment_id = self.repository.reserve_deployment_id(&[model_id])?;
         let mut deployment = self.planner.resolve_creation(
@@ -1056,7 +1042,7 @@ impl PlanningFixture {
         request: &CreateUpstreamModelDeploymentRequest,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let snapshot = self
             .planner
             .upstream_snapshot(&request.upstream_model_template_id)?;
@@ -1078,7 +1064,7 @@ impl PlanningFixture {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         workloads: &NodeWorkloads,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
         let inputs = self.inputs(Some(self.inventory.clone()), workloads)?;
         self.planner
             .preview(&inputs, model_id, profile_id, placement, configuration)
@@ -1091,7 +1077,7 @@ impl PlanningFixture {
         profile_id: &str,
         supplied: &LocalModelDeploymentConfiguration,
         target: Option<ObservedTarget<'_>>,
-    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
+    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationError> {
         let Some(target) = target else {
             return self.planner.estimate(model_id, profile_id, supplied, None);
         };
@@ -1115,7 +1101,7 @@ impl PlanningFixture {
         scenario: Option<&SizingScenario>,
         inventory: Option<&TargetCapabilityInventory>,
         workloads: &NodeWorkloads,
-    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
+    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationError> {
         let inputs = self.inputs(inventory.cloned(), workloads)?;
         self.planner
             .profile_compatibility(&inputs, model_id, target, scenario)
@@ -1127,7 +1113,7 @@ impl PlanningFixture {
         &self,
         inventory: Option<TargetCapabilityInventory>,
         workloads: &NodeWorkloads,
-    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
+    ) -> Result<PlanningInputs, ModelDeclarationError> {
         Ok(PlanningInputs {
             site: self.repository.snapshot()?,
             inventory,

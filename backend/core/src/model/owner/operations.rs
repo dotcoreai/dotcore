@@ -23,7 +23,7 @@ use futures_util::future::BoxFuture;
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
 
 use crate::model::current_state::CurrentStateRepository;
-use crate::model::declaration_error::ModelDeclarationRepositoryError;
+use crate::model::declaration_error::ModelDeclarationError;
 use crate::model::deployment_state::{
     current_error, desired_error, loading_state, partial_current_error, pausing_state,
     resuming_state, start_requested_state, unloading_state, validate_id,
@@ -33,14 +33,14 @@ use crate::model::lifecycle::{
     ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
     record_operation_result,
 };
-use crate::model::owner::DesiredDeploymentRepository;
+use crate::model::owner::ModelDeclarationRepository;
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
 use dotcore_domain::deployment::ModelDeploymentId;
 
 impl<D, S> ModelLifecycleController for crate::model::owner::InferenceController<D, S>
 where
-    D: crate::model::owner::DesiredDeploymentRepository + 'static,
+    D: crate::model::owner::ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     fn list_deployments(
@@ -300,7 +300,7 @@ where
 
 impl<D, S> ModelPlanningInputs for crate::model::owner::InferenceController<D, S>
 where
-    D: crate::model::owner::DesiredDeploymentRepository + 'static,
+    D: crate::model::owner::ModelDeclarationRepository + 'static,
     S: CurrentStateRepository + 'static,
 {
     fn planning_inputs(
@@ -315,7 +315,7 @@ async fn execute_list_deployments<D, S>(
     inner: &ModelOwner<D, S>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let _operation = inner.operation.lock().await;
@@ -332,7 +332,7 @@ async fn gather_planning_inputs<D, S>(
     read: PlanningRead,
 ) -> Result<PlanningInputs, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     match read {
@@ -391,7 +391,7 @@ fn site_planning_inputs<D, S>(
     inventory: TargetCapabilityInventory,
 ) -> Result<PlanningInputs, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let deployments = inner.public_projection()?.deployments;
@@ -415,7 +415,7 @@ fn lane_planning_inputs<D, S>(
     inventory: Option<TargetCapabilityInventory>,
 ) -> Result<PlanningInputs, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     // Deployments still starting claim their estimate, so memory they are about to take never
@@ -436,12 +436,13 @@ where
 /// The site's model declarations and execution targets a planning read sees.
 fn planning_site<D, S>(inner: &ModelOwner<D, S>) -> Result<ModelSiteSnapshot, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
-    inner.desired.declaration_snapshot().map_err(|error| {
-        ModelLifecycleError::from_model_repository(ModelDeclarationRepositoryError::Site(error))
-    })
+    inner
+        .desired
+        .declaration_snapshot()
+        .map_err(|error| ModelLifecycleError::from_declaration(ModelDeclarationError::Site(error)))
 }
 
 /// What each node's deployments hold of its memory for an estimate or a creation: every lane's,
@@ -478,7 +479,7 @@ async fn execute_load<D, S>(
     name: Option<&str>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(model_id)?;
@@ -511,7 +512,7 @@ where
         Ok(desired) => desired,
         Err(error) => {
             inner.notify_reconciliation();
-            return Err(ModelLifecycleError::from_model_repository(error));
+            return Err(ModelLifecycleError::from_declaration(error));
         }
     };
     let state = record_load_intent(inner, &desired)?;
@@ -525,7 +526,7 @@ async fn execute_load_upstream<D, S>(
     name: Option<&str>,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(&request.upstream_model_template_id)?;
@@ -558,7 +559,7 @@ where
         Ok(desired) => desired,
         Err(error) => {
             inner.notify_reconciliation();
-            return Err(ModelLifecycleError::from_model_repository(error));
+            return Err(ModelLifecycleError::from_declaration(error));
         }
     };
     let state = record_load_intent(inner, &desired)?;
@@ -571,7 +572,7 @@ async fn execute_update_metadata<D, S>(
     patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -579,7 +580,7 @@ where
     let desired = inner
         .desired
         .update_metadata(deployment_id, patch)
-        .map_err(ModelLifecycleError::from_model_repository)?;
+        .map_err(ModelLifecycleError::from_declaration)?;
     let state = inner
         .state
         .snapshot()
@@ -600,7 +601,7 @@ async fn execute_update_upstream<D, S>(
     replacement: &UpstreamModelDesiredConfiguration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -640,7 +641,7 @@ where
         }
         Err(error) => {
             inner.notify_reconciliation();
-            return Err(ModelLifecycleError::from_model_repository(error));
+            return Err(ModelLifecycleError::from_declaration(error));
         }
     };
     inner
@@ -656,7 +657,7 @@ async fn preflight_upstream_candidate<D, S>(
     configuration: &UpstreamModelDesiredConfiguration,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
@@ -821,7 +822,7 @@ async fn execute_unload<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -841,7 +842,7 @@ where
     let desired = match inner.desired.unload_model(deployment_id) {
         Ok(desired) => desired,
         Err(error) => {
-            let lifecycle_error = ModelLifecycleError::from_model_repository(error);
+            let lifecycle_error = ModelLifecycleError::from_declaration(error);
             if find_desired(inner, deployment_id)
                 .and_then(|desired| desired_state(&desired))
                 .is_ok_and(|state| state == ModelDeploymentDesiredState::Teardown)
@@ -865,7 +866,7 @@ async fn execute_pause<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -883,7 +884,7 @@ where
     let (desired, persistence_error) = match inner.desired.pause_model(deployment_id) {
         Ok(desired) => (desired, None),
         Err(error) => {
-            let persistence_error = ModelLifecycleError::from_model_repository(error);
+            let persistence_error = ModelLifecycleError::from_declaration(error);
             let desired = find_desired(inner, deployment_id)?;
             if desired_state(&desired)? != ModelDeploymentDesiredState::Paused {
                 inner.notify_reconciliation();
@@ -905,7 +906,7 @@ async fn execute_resume<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     validate_id(deployment_id)?;
@@ -927,7 +928,7 @@ where
     let (desired, persistence_error) = match inner.desired.resume_model(deployment_id) {
         Ok(desired) => (desired, None),
         Err(error) => {
-            let persistence_error = ModelLifecycleError::from_model_repository(error);
+            let persistence_error = ModelLifecycleError::from_declaration(error);
             let desired = find_desired(inner, deployment_id)?;
             if desired_state(&desired)? != ModelDeploymentDesiredState::Present {
                 inner.notify_reconciliation();
@@ -945,13 +946,13 @@ where
 }
 
 fn replacement_persistence_failed(
-    error: &crate::model::declaration_error::ModelDeclarationRepositoryError,
+    error: &crate::model::declaration_error::ModelDeclarationError,
 ) -> bool {
     matches!(
         error,
-        crate::model::declaration_error::ModelDeclarationRepositoryError::Site(
-            SiteRepositoryError::Storage(_)
-        )
+        crate::model::declaration_error::ModelDeclarationError::Site(SiteRepositoryError::Storage(
+            _
+        ))
     )
 }
 
@@ -960,7 +961,7 @@ fn find_desired<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeploymentDeclaration, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -977,7 +978,7 @@ fn project_existing<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let state = inner
@@ -999,7 +1000,7 @@ fn resume_current_record_requires_repair<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let lifecycle = inner
@@ -1022,7 +1023,7 @@ fn record_existing_pause_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeployment, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     accept_pause_intent(inner, desired, false)?;
@@ -1036,7 +1037,7 @@ fn accept_pause_intent<D, S>(
     force_current_record: bool,
 ) -> Result<(), ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1056,7 +1057,7 @@ fn pause_current_record_required<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<bool, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let existing = inner
@@ -1084,7 +1085,7 @@ fn pause_state<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError>
 where
-    D: crate::model::owner::DesiredDeploymentRepository,
+    D: crate::model::owner::ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     inner
@@ -1155,7 +1156,7 @@ fn record_load_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     // An upstream deployment has no local start, so it reports no start steps.
@@ -1183,7 +1184,7 @@ fn record_pause_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     record_intent(inner, &desired.model_deployment_id, "Pause", |existing| {
@@ -1196,7 +1197,7 @@ fn record_resume_intent<D, S>(
     desired: &ModelDeploymentDeclaration,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let result = record_intent(inner, &desired.model_deployment_id, "Resume", |_| {
@@ -1211,7 +1212,7 @@ fn record_unload_intent<D, S>(
     deployment_id: &str,
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let state = record_intent(inner, deployment_id, "Unload", |existing| {
@@ -1236,7 +1237,7 @@ fn record_intent<D, S>(
     intent: impl Fn(Option<&ModelDeploymentState>) -> (ModelDeploymentState, bool),
 ) -> Result<ModelDeploymentState, ModelLifecycleError>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     let mut recorded = None;
@@ -1276,7 +1277,7 @@ where
 
 impl<D, S> ModelOwner<D, S>
 where
-    D: DesiredDeploymentRepository,
+    D: ModelDeclarationRepository,
     S: CurrentStateRepository,
 {
     fn retryable_unload(
@@ -1403,7 +1404,7 @@ mod tests {
             ),
             (
                 ModelLifecycleError::ModelRepository(
-                    crate::model::declaration_error::ModelDeclarationRepositoryError::InvalidState(
+                    crate::model::declaration_error::ModelDeclarationError::InvalidState(
                         "profile \"nvfp4-text\" requires complete engine parameter defaults",
                     ),
                 ),
@@ -2102,7 +2103,7 @@ mod tests {
             matches!(
                 &result,
                 Err(ModelLifecycleError::ModelRepository(
-                    crate::model::declaration_error::ModelDeclarationRepositoryError::UpstreamModelTemplateNotFound(
+                    crate::model::declaration_error::ModelDeclarationError::UpstreamModelTemplateNotFound(
                         template_id
                     )
                 )) if template_id == "unknown-template"

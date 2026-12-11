@@ -11,7 +11,7 @@ use crate::route_manager::RouteRepositoryError;
 
 /// Model-owned declaration rule failures over the shared site transaction boundary.
 #[derive(Debug, thiserror::Error)]
-pub enum ModelDeclarationRepositoryError {
+pub enum ModelDeclarationError {
     #[error(transparent)]
     Site(#[from] SiteRepositoryError),
 
@@ -112,13 +112,13 @@ pub enum ModelDeclarationRepositoryError {
 /// Maps a launch resolution failure to the declaration error category the operator sees.
 pub(crate) fn launch_resolution_error(
     error: crate::model::resolution::ModelLaunchResolutionError,
-) -> ModelDeclarationRepositoryError {
+) -> ModelDeclarationError {
     match error {
         crate::model::resolution::ModelLaunchResolutionError::TargetCapability(error) => {
-            ModelDeclarationRepositoryError::TargetCapability(Box::new(error))
+            ModelDeclarationError::TargetCapability(Box::new(error))
         }
         crate::model::resolution::ModelLaunchResolutionError::EngineArtifactSelection(error) => {
-            ModelDeclarationRepositoryError::EngineArtifactSelection(Box::new(error))
+            ModelDeclarationError::EngineArtifactSelection(Box::new(error))
         }
         error @ (crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
             ..
@@ -132,13 +132,13 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::FreeMemoryUnknown
         | crate::model::resolution::ModelLaunchResolutionError::NoFreeGpuMemory
         | crate::model::resolution::ModelLaunchResolutionError::ClaimUnknown { .. }) => {
-            ModelDeclarationRepositoryError::TargetIncompatible(Box::new(error))
+            ModelDeclarationError::TargetIncompatible(Box::new(error))
         }
         crate::model::resolution::ModelLaunchResolutionError::CatalogResolution(error) => {
-            ModelDeclarationRepositoryError::CatalogResolution(error)
+            ModelDeclarationError::CatalogResolution(error)
         }
         crate::model::resolution::ModelLaunchResolutionError::InvalidConfiguration(message) => {
-            ModelDeclarationRepositoryError::InvalidState(message)
+            ModelDeclarationError::InvalidState(message)
         }
         error @ (crate::model::resolution::ModelLaunchResolutionError::ProfileDefaultsUnavailable {
             ..
@@ -151,12 +151,12 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::ByContextNeedsSizing
         | crate::model::resolution::ModelLaunchResolutionError::DerivedParameterOutOfRange {
             ..
-        }) => ModelDeclarationRepositoryError::ConfigurationRejected(Box::new(error)),
+        }) => ModelDeclarationError::ConfigurationRejected(Box::new(error)),
         crate::model::resolution::ModelLaunchResolutionError::EngineRealization(error) => {
-            ModelDeclarationRepositoryError::EngineRealization(error)
+            ModelDeclarationError::EngineRealization(error)
         }
         crate::model::resolution::ModelLaunchResolutionError::LaunchPlan(error) => {
-            ModelDeclarationRepositoryError::LaunchPlan(error)
+            ModelDeclarationError::LaunchPlan(error)
         }
         error @ (crate::model::resolution::ModelLaunchResolutionError::EngineIdentityUnexpected {
             ..
@@ -164,15 +164,15 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::EngineImageIdentityMismatch {
             ..
         }
-) => ModelDeclarationRepositoryError::EngineLaunchIdentity(Box::new(error)),
+) => ModelDeclarationError::EngineLaunchIdentity(Box::new(error)),
         error @ (crate::model::resolution::ModelLaunchResolutionError::SizingUnavailable {
             ..
         }
         | crate::model::resolution::ModelLaunchResolutionError::ContextBehavior(_)) => {
-            ModelDeclarationRepositoryError::Sizing(Box::new(error))
+            ModelDeclarationError::Sizing(Box::new(error))
         }
         error @ crate::model::resolution::ModelLaunchResolutionError::SecretGeneration {
             ..
-        } => ModelDeclarationRepositoryError::SecretGeneration(Box::new(error)),
+        } => ModelDeclarationError::SecretGeneration(Box::new(error)),
     }
 }
