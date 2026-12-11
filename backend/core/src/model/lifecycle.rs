@@ -16,7 +16,6 @@ use crate::model::{
     ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
     domain::ModelDeploymentExposureIntent, planner::PlanningInputs,
 };
-use crate::serving_state::ServingTargetsSource;
 
 /// Active controller interface used by the model service edge.
 pub trait ModelLifecycleController: Send + Sync {
@@ -91,11 +90,6 @@ pub(crate) trait ModelPlanningInputs: Send + Sync {
         &self,
         read: PlanningRead,
     ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>>;
-}
-
-/// Supplies private controller-published serving targets to the inference router.
-pub(crate) trait ServingTargetsSourceProvider: Send + Sync {
-    fn serving_targets(&self) -> ServingTargetsSource;
 }
 
 pub(crate) fn is_upstream_deployment(

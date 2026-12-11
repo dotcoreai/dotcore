@@ -26,16 +26,15 @@ use crate::{
 /// The reads of every resource kind from their owners: the site inventory and console settings,
 /// the inference and apps controllers, the route manager, the model scheduler, and the capacity
 /// component's node memory.
-pub(crate) fn owner_reads<M, A>(
+pub(crate) fn owner_reads<A>(
     site: Arc<SiteService>,
-    models: M,
+    models: Arc<dyn ModelLifecycleController>,
     applications: A,
     routes: RouteManager,
     scheduler: ModelScheduler,
     node_memory: Arc<NodeMemoryRead>,
 ) -> ResourceReads
 where
-    M: ModelLifecycleController + 'static,
     A: ApplicationLifecycleController + 'static,
 {
     ResourceReads {
@@ -94,11 +93,10 @@ impl ResourceRead for BlockingRead {
     }
 }
 
-/// Model deployments from the inference controller. Generic because the controller interface
-/// returns `impl Future` and cannot be a trait object.
-struct ModelDeploymentsRead<M>(M);
+/// Model deployments from the inference controller.
+struct ModelDeploymentsRead(Arc<dyn ModelLifecycleController>);
 
-impl<M: ModelLifecycleController> ResourceRead for ModelDeploymentsRead<M> {
+impl ResourceRead for ModelDeploymentsRead {
     fn read(&self) -> BoxFuture<'_, Result<Payload, ResourceReadError>> {
         Box::pin(async move {
             self.0

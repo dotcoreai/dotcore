@@ -91,10 +91,6 @@ impl StatusChangeObservers {
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
 impl<D, S> crate::model::owner::InferenceController<D, S>
 where
     D: crate::model::repository::ModelDeclarationRepository + 'static,

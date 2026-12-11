@@ -44,6 +44,8 @@ pub(super) fn assemble(
     crate::resource_watch::ResourceWatchHub,
 ) {
     let BackendServices {
+        #[cfg(test)]
+            model_controller: _,
         model_service,
         application_service,
         manager,

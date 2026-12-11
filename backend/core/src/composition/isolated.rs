@@ -61,6 +61,8 @@ pub struct IsolatedModelService {
 impl IsolatedModelService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
+            #[cfg(test)]
+                model_controller: _,
             model_service,
             application_service,
             manager,
@@ -224,6 +226,8 @@ pub struct IsolatedApplicationService {
 impl IsolatedApplicationService {
     pub(super) fn new(services: BackendServices) -> Self {
         let BackendServices {
+            #[cfg(test)]
+                model_controller: _,
             model_service,
             application_service,
             manager,

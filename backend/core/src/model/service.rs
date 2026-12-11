@@ -48,7 +48,7 @@ use super::{
     domain::ModelDeploymentExposureIntent,
     lifecycle::{
         ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
-        ModelPlanningInputs, PlanningRead, ServingTargetsSourceProvider, record_operation_result,
+        ModelPlanningInputs, PlanningRead, record_operation_result,
     },
     log_sources::MODEL_LOG_SOURCE_NAME,
     owner::logs::ModelDeploymentLogController,
@@ -58,8 +58,9 @@ use super::{
 
 /// Translates model service requests to the owning inference controller, and runs the planning
 /// reads on the planner over the inputs the controller gathers.
-pub struct ModelDeploymentService<C> {
-    controller: C,
+pub struct ModelDeploymentService {
+    lifecycle: Arc<dyn ModelLifecycleController>,
+    logs: Arc<dyn ModelDeploymentLogController>,
     planner: ModelPlanner,
     planning_inputs: Arc<dyn ModelPlanningInputs>,
     #[allow(
@@ -69,17 +70,19 @@ pub struct ModelDeploymentService<C> {
     log_admission: crate::management_logs::ManagementLogAdmission,
 }
 
-impl<C> ModelDeploymentService<C> {
-    /// Creates the transport-facing service around an inference controller, the planner and the
-    /// source of planning inputs.
+impl ModelDeploymentService {
+    /// Creates the transport-facing service around the inference controller's lifecycle and log
+    /// boundaries, the planner and the source of planning inputs.
     pub(crate) fn new(
-        controller: C,
+        lifecycle: Arc<dyn ModelLifecycleController>,
+        logs: Arc<dyn ModelDeploymentLogController>,
         planner: ModelPlanner,
         planning_inputs: Arc<dyn ModelPlanningInputs>,
         log_admission: crate::management_logs::ManagementLogAdmission,
     ) -> Self {
         Self {
-            controller,
+            lifecycle,
+            logs,
             planner,
             planning_inputs,
             log_admission,
@@ -95,8 +98,8 @@ impl<C> ModelDeploymentService<C> {
     }
 
     #[cfg(test)]
-    pub(crate) fn controller(&self) -> &C {
-        &self.controller
+    pub(crate) fn planner(&self) -> &ModelPlanner {
+        &self.planner
     }
 
     /// Runs one planning read in `span`, recording its outcome there, and translates its error.
@@ -257,31 +260,8 @@ fn bounded_display_name(name: &str) -> String {
     truncate_utf8_with_ellipsis(name, 128)
 }
 
-impl<C: ModelLifecycleController> ModelDeploymentService<C> {
-    pub(crate) fn observer_controller(&self) -> C
-    where
-        C: Clone,
-    {
-        self.controller.clone()
-    }
-}
-
-#[expect(
-    private_bounds,
-    reason = "the public selected service exposes router sources only to backend composition"
-)]
-impl<C: ServingTargetsSourceProvider> ModelDeploymentService<C> {
-    /// Returns the controller-published private source for the inference router.
-    pub(crate) fn serving_targets(&self) -> crate::serving_state::ServingTargetsSource {
-        self.controller.serving_targets()
-    }
-}
-
 #[tonic::async_trait]
-impl<C> ModelDeploymentServiceContract for ModelDeploymentService<C>
-where
-    C: ModelLifecycleController + ModelDeploymentLogController + 'static,
-{
+impl ModelDeploymentServiceContract for ModelDeploymentService {
     async fn list_model_deployments(
         &self,
         _request: Request<ListModelDeploymentsRequest>,
@@ -295,7 +275,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .list_deployments()
                 .await
                 .map(|deployments| {
@@ -484,7 +464,7 @@ where
             CreateModelDeploymentSource::Local(local) => {
                 let (model_id, profile_id, placement, configuration) =
                     parse_local_selection(local)?;
-                self.controller
+                self.lifecycle
                     .load_model(
                         CatalogModelId(model_id),
                         profile_id,
@@ -496,7 +476,7 @@ where
                     .await
             }
             CreateModelDeploymentSource::Upstream(upstream) => {
-                self.controller
+                self.lifecycle
                     .load_upstream_model(upstream, exposure, request.model_deployment_name)
                     .await
             }
@@ -516,7 +496,7 @@ where
     ) -> Result<Response<UpdateModelDeploymentMetadataResponse>, Status> {
         let request = request.into_inner();
         let patch = parse_metadata_patch(request.metadata, request.update_mask)?;
-        self.controller
+        self.lifecycle
             .update_metadata(ModelDeploymentId(request.model_deployment_id), patch)
             .await
             .map(|deployment| {
@@ -535,7 +515,7 @@ where
         let configuration = request.upstream_desired_configuration.ok_or_else(|| {
             Status::invalid_argument("Upstream model update requires replacement configuration")
         })?;
-        self.controller
+        self.lifecycle
             .update_upstream_model(
                 ModelDeploymentId(request.model_deployment_id),
                 configuration,
@@ -563,7 +543,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .unload_model(ModelDeploymentId(deployment_id.clone()))
                 .await
                 .map(|deployment| {
@@ -593,7 +573,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .pause_model(ModelDeploymentId(deployment_id))
                 .await
                 .map(|deployment| {
@@ -623,7 +603,7 @@ where
             status = field::Empty,
         );
         let result = async {
-            self.controller
+            self.lifecycle
                 .resume_model(ModelDeploymentId(deployment_id))
                 .await
                 .map(|deployment| {
@@ -657,7 +637,7 @@ where
             "read_history",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(deployment_id.clone())
             .await
             .map_err(|error| {
@@ -668,7 +648,7 @@ where
                 )
             })?;
         let histories = self
-            .controller
+            .logs
             .read_deployment_logs(deployment_id, query)
             .await
             .map_err(|error| {
@@ -711,7 +691,7 @@ where
             "follow",
         );
         let protected = self
-            .controller
+            .logs
             .protected_log_values(deployment_id.clone())
             .await
             .map_err(|error| {
@@ -722,7 +702,7 @@ where
                 )
             })?;
         let streams = self
-            .controller
+            .logs
             .follow_deployment_logs(
                 deployment_id,
                 crate::management_logs::DeploymentLogFollowQuery::new(
@@ -1191,7 +1171,7 @@ mod tests {
 
     #[test]
     fn application_route_reference_returns_exact_actionable_failed_precondition() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![application_route_blocker(
                 "application-one",
                 "Open WebUI",
@@ -1210,7 +1190,7 @@ mod tests {
 
     #[test]
     fn route_name_taken_returns_already_exists_naming_the_route() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::RouteNameTaken("public-model".to_owned()),
         );
 
@@ -1240,7 +1220,7 @@ mod tests {
 
     #[test]
     fn shared_route_references_return_exact_failed_precondition_naming_the_routes() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::SharedRouteReferences(vec![
                 "chat".to_owned(),
                 "coding".to_owned(),
@@ -1257,7 +1237,7 @@ mod tests {
 
     #[test]
     fn application_route_references_return_exact_three_blockers_without_omission() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![
                 application_route_blocker("application-a", "App A", "route-a", "Route A"),
                 application_route_blocker("application-b", "App B", "route-b", "Route B"),
@@ -1275,7 +1255,7 @@ mod tests {
 
     #[test]
     fn application_route_references_report_omitted_count_after_first_three_blockers() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![
                 application_route_blocker("application-a", "App A", "route-a", "Route A"),
                 application_route_blocker("application-b", "App B", "route-b", "Route B"),
@@ -1295,7 +1275,7 @@ mod tests {
     #[test]
     fn application_route_reference_message_bounds_multibyte_names_and_preserves_recovery() {
         let long_name = "é".repeat(100);
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::ApplicationRouteReferences(vec![application_route_blocker(
                 "application-one",
                 &long_name,
@@ -1324,14 +1304,13 @@ mod tests {
 
     #[test]
     fn upstream_preflight_error_returns_one_exact_plain_http_status_message_without_details() {
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint rejected the verification request",
-                "HTTP response received",
-                "https://provider.example/v1/models",
-                Some(503),
-                Some(b"temporarily unavailable".to_vec()),
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint rejected the verification request",
+            "HTTP response received",
+            "https://provider.example/v1/models",
+            Some(503),
+            Some(b"temporarily unavailable".to_vec()),
+        ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
@@ -1345,14 +1324,13 @@ mod tests {
     fn plain_preflight_message_bounds_multibyte_components_and_normalizes_response_whitespace() {
         let summary = Box::leak("é".repeat(300).into_boxed_str());
         let request_url = "u".repeat(800);
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                summary,
-                "HTTP response received",
-                request_url,
-                Some(503),
-                Some(b" provider\n\t temporarily   unavailable ".to_vec()),
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            summary,
+            "HTTP response received",
+            request_url,
+            Some(503),
+            Some(b" provider\n\t temporarily   unavailable ".to_vec()),
+        ));
         let expected = format!(
             "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503; response: provider temporarily unavailable",
             "é".repeat(190),
@@ -1370,14 +1348,13 @@ mod tests {
     #[test]
     fn plain_preflight_message_normalizes_invalid_raw_url_control_whitespace_before_truncation() {
         let raw_request_url = format!("{} \n\r\t{}", "é".repeat(190), "é".repeat(210));
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint configuration is invalid",
-                "The upstream endpoint URL is invalid.",
-                raw_request_url,
-                None,
-                None,
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint configuration is invalid",
+            "The upstream endpoint URL is invalid.",
+            raw_request_url,
+            None,
+            None,
+        ));
         let expected_request_url = format!("{} {}…", "é".repeat(190), "é".repeat(192));
 
         assert_eq!(
@@ -1392,14 +1369,13 @@ mod tests {
 
     #[test]
     fn upstream_preflight_error_returns_one_exact_plain_invalid_url_message_without_details() {
-        let status =
-            ModelDeploymentService::<TestController>::translate_controller_error(preflight_error(
-                "The endpoint configuration is invalid",
-                "The upstream endpoint URL is invalid.",
-                "https://[not-an-ipv6-address",
-                None,
-                None,
-            ));
+        let status = ModelDeploymentService::translate_controller_error(preflight_error(
+            "The endpoint configuration is invalid",
+            "The upstream endpoint URL is invalid.",
+            "https://[not-an-ipv6-address",
+            None,
+            None,
+        ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
@@ -1411,7 +1387,7 @@ mod tests {
 
     #[test]
     fn target_incompatibility_passes_its_message() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::TargetIncompatible(Box::new(
                 crate::model::resolution::ModelLaunchResolutionError::AcceleratorDeviceCountMismatch {
                     execution_target_id: "gpu-pair".to_owned(),
@@ -1430,7 +1406,7 @@ mod tests {
 
     #[test]
     fn non_model_targets_are_invalid_arguments() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::NotModelExecutionTarget("apps".to_owned()),
         );
 
@@ -1565,7 +1541,7 @@ mod tests {
 
     #[test]
     fn unrelated_errors_keep_the_generic_status_fallback() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::Configuration(anyhow::anyhow!("unrelated configuration")),
         );
         assert_eq!(status.code(), Code::FailedPrecondition);
@@ -1587,7 +1563,7 @@ mod tests {
                 source: anyhow::anyhow!("sizing expression failed"),
             },
         ] {
-            let status = ModelDeploymentService::<TestController>::translate_controller_error(
+            let status = ModelDeploymentService::translate_controller_error(
                 ModelLifecycleError::from_declaration(
                     crate::model::declaration_error::launch_resolution_error(error),
                 ),
@@ -1605,7 +1581,7 @@ mod tests {
 
     #[test]
     fn target_capability_refusals_name_their_reason() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::from_declaration(
                 crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::TargetCapability(
@@ -1628,7 +1604,7 @@ mod tests {
 
     #[test]
     fn configuration_rejections_return_their_bounded_reason_as_invalid_arguments() {
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::from_declaration(
                 crate::model::declaration_error::launch_resolution_error(
                     crate::model::resolution::ModelLaunchResolutionError::InvalidParameterValues(
@@ -1659,7 +1635,7 @@ mod tests {
             },
         )
         .expect_err("by context without sizing");
-        let status = ModelDeploymentService::<TestController>::translate_controller_error(
+        let status = ModelDeploymentService::translate_controller_error(
             ModelLifecycleError::from_declaration(
                 crate::model::declaration_error::launch_resolution_error(refusal),
             ),
@@ -2595,8 +2571,10 @@ mod tests {
     const INPUTS_FAILURE: &str = "injected planning inputs failure";
 
     /// The service over `controller`, planning on the fixture catalog over fixed inputs.
-    fn test_service(controller: TestController) -> ModelDeploymentService<TestController> {
+    fn test_service(controller: TestController) -> ModelDeploymentService {
+        let controller = Arc::new(controller);
         ModelDeploymentService::new(
+            controller.clone(),
             controller,
             test_planner(),
             Arc::new(FixedInputs { fail: false }),
@@ -2605,9 +2583,11 @@ mod tests {
     }
 
     /// The service whose planning inputs always fail to gather.
-    fn failing_inputs_service() -> ModelDeploymentService<TestController> {
+    fn failing_inputs_service() -> ModelDeploymentService {
+        let controller = Arc::new(TestController::accepted());
         ModelDeploymentService::new(
-            TestController::accepted(),
+            controller.clone(),
+            controller,
             test_planner(),
             Arc::new(FixedInputs { fail: true }),
             crate::management_logs::ManagementLogAdmission::new(),

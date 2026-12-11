@@ -22,7 +22,7 @@ use crate::{
     model::{
         current_state::CurrentStateRepository,
         deployment_state::{configuration, configuration_with_source, current_error},
-        lifecycle::{ModelLifecycleError, ServingTargetsSourceProvider},
+        lifecycle::ModelLifecycleError,
         planner::ModelPlanner,
         repository::ModelDeclarationRepository,
     },
@@ -113,10 +113,6 @@ where
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
 impl<D, S> InferenceController<D, S>
 where
     D: crate::model::repository::ModelDeclarationRepository + Clone + 'static,
@@ -306,10 +302,6 @@ impl<D, S> InferenceController<D, S> {
     }
 }
 
-#[expect(
-    private_bounds,
-    reason = "the public selected controller alias retains private owner-specific repository ports"
-)]
 impl<D, S> InferenceController<D, S>
 where
     D: ModelDeclarationRepository + 'static,
@@ -329,16 +321,6 @@ where
         *started = true;
         drop(started);
         self.inner.upstream.start();
-    }
-}
-
-impl<D, S> ServingTargetsSourceProvider for InferenceController<D, S>
-where
-    D: ModelDeclarationRepository,
-    S: CurrentStateRepository,
-{
-    fn serving_targets(&self) -> ServingTargetsSource {
-        self.serving_targets()
     }
 }
 

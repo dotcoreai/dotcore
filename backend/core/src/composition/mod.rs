@@ -91,9 +91,9 @@ pub use loading::{catalog_validator, load_catalog, load_site, site_input_validat
 use loading::{load_backend_catalog, load_backend_site};
 use services::inference_route_resolver;
 
-pub type SelectedModelService = ModelDeploymentService<
-    InferenceController<crate::model::repository::SiteModelDeclarationRepository, FileCurrentState>,
->;
+pub type SelectedModelService = ModelDeploymentService;
+pub(crate) type SelectedModelController =
+    InferenceController<crate::model::repository::SiteModelDeclarationRepository, FileCurrentState>;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
 pub type SelectedApplicationService =
@@ -101,6 +101,9 @@ pub type SelectedApplicationService =
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {
+    /// The model owner handle the services were built over, for the composition tests.
+    #[cfg(test)]
+    model_controller: SelectedModelController,
     model_service: SelectedModelService,
     application_service: SelectedApplicationService,
     manager: ManagerBackendServices,
@@ -361,7 +364,7 @@ where
         let target_capabilities: Arc<dyn TargetCapabilitySource> = Arc::new(
             controllers::RegistryTargetCapabilitySource::new(manager_node_registry.clone()),
         );
-        let model_service = model_owner_for(
+        let (model_controller, model_service) = model_owner_for(
             &inputs,
             Arc::clone(&target_capabilities),
             log_admission.clone(),
@@ -377,7 +380,7 @@ where
         .await?;
         let routing = routing_for(
             &inputs.site_repository,
-            &model_service,
+            &model_controller,
             Arc::clone(&clock),
             timing.scheduling,
         )?;
@@ -401,7 +404,6 @@ where
             manager_node_registry.clone(),
         ));
         let coordinator = manager_node_control.clone();
-        let model_controller = model_service.observer_controller();
         model_controller.set_remote_status_source(coordinator.clone());
         application_service
             .observer_controller()
@@ -501,11 +503,11 @@ where
             .with_metrics(metric_store.recorder(), Arc::clone(&clock));
         let scheduler = ModelScheduler::new(
             inputs.site_repository.clone(),
-            &model_service.serving_targets(),
+            &model_controller.serving_targets(),
             routing.activity,
             routing.wakes,
             Arc::new(ControllerLifecycle::new(
-                model_controller.clone(),
+                Arc::new(model_controller.clone()),
                 model_controller.deployment_projection(),
             )),
             scheduler_capacity,
@@ -519,7 +521,7 @@ where
             manager_node_control.manager_session().as_str().to_owned(),
             crate::resource_watch::owner_reads(
                 Arc::clone(&site_service),
-                model_controller.clone(),
+                Arc::new(model_controller.clone()),
                 application_service.observer_controller(),
                 routing.route_manager.clone(),
                 scheduler.clone(),
@@ -545,9 +547,11 @@ where
             site_repository: inputs.site_repository.clone(),
         };
         let (node_starters, node_lifecycle) = manager_node.into_starters(None);
-        let observers = capture_observers(&model_service, &manager.route_service, node_starters);
+        let observers = capture_observers(&model_controller, &manager.route_service, node_starters);
         let execution_target_count = inputs.site.execution_targets.len();
         let services = BackendServices {
+            #[cfg(test)]
+            model_controller,
             model_service,
             application_service,
             manager,
@@ -652,14 +656,14 @@ fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
 }
 
 /// Composes the inference controller that owns model declarations, over the site's owner current
-/// state.
+/// state, and the model service over it.
 fn model_owner_for(
     inputs: &CompleteCompositionInputs,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     log_admission: crate::management_logs::ManagementLogAdmission,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
-) -> CompositionResult<SelectedModelService> {
+) -> CompositionResult<(SelectedModelController, SelectedModelService)> {
     let desired = crate::model::repository::SiteModelDeclarationRepository::new(
         inputs.site_repository.clone(),
         inputs.current.clone(),
@@ -674,12 +678,14 @@ fn model_owner_for(
         timing,
         clock,
     )?;
-    Ok(ModelDeploymentService::new(
-        controller.clone(),
+    let service = ModelDeploymentService::new(
+        Arc::new(controller.clone()),
+        Arc::new(controller.clone()),
         planner,
-        Arc::new(controller),
+        Arc::new(controller.clone()),
         log_admission,
-    ))
+    );
+    Ok((controller, service))
 }
 
 /// The execution targets of the manager's own SiteNode, which it realizes like any node.
@@ -696,11 +702,11 @@ fn manager_node_targets(
 
 fn routing_for(
     site_repository: &SiteRepository,
-    model_service: &SelectedModelService,
+    model_controller: &SelectedModelController,
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
-    let serving_targets = model_service.serving_targets();
+    let serving_targets = model_controller.serving_targets();
     let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
@@ -748,11 +754,11 @@ fn application_owner_for(
 }
 
 fn capture_observers(
-    model_service: &SelectedModelService,
+    model_controller: &SelectedModelController,
     route_service: &SelectedRouteService,
     node: node::NodeStarters,
 ) -> ObserverStarters {
-    let model_observer = model_service.observer_controller();
+    let model_observer = model_controller.clone();
     let route_observer = route_service.clone();
     let node_model = node.model;
     ObserverStarters {
