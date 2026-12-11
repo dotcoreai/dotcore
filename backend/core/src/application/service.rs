@@ -548,6 +548,7 @@ mod tests {
         },
         google::protobuf::Timestamp,
     };
+    use futures_util::future::BoxFuture;
     use tonic::{Code, Request};
 
     use super::{ApplicationService, ApplicationServiceContract, TonicStatusExt};
@@ -1054,55 +1055,44 @@ mod tests {
     impl ApplicationLifecycleController for TestController {
         fn list_deployments(
             &self,
-        ) -> impl std::future::Future<
-            Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(Vec::new()))
+        ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(Vec::new())))
         }
 
         fn get_deployment(
             &self,
             _deployment_id: String,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(ApplicationDeployment::default()))
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(ApplicationDeployment::default())))
         }
 
         fn list_targets(
             &self,
             _application_id: String,
-        ) -> impl std::future::Future<
-            Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(Vec::new()))
+        ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>>
+        {
+            Box::pin(ready(Ok(Vec::new())))
         }
 
         fn create_deployment(
             &self,
             _request: CreateApplicationDeploymentRequest,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(ApplicationDeployment::default()))
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(ApplicationDeployment::default())))
         }
 
         fn remove_deployment(
             &self,
             _deployment_id: String,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(ApplicationDeployment::default()))
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(ApplicationDeployment::default())))
         }
 
         fn update_metadata(
             &self,
             deployment_id: String,
             patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
             let result = match self.outcome {
                 MetadataOutcome::Accepted => Ok(ApplicationDeployment {
                     application_deployment_id: deployment_id,
@@ -1119,31 +1109,27 @@ mod tests {
                     ApplicationLifecycleError::OutcomeUncertain(anyhow!("injected")),
                 ),
             };
-            ready(result)
+            Box::pin(ready(result))
         }
 
         fn pause_deployment(
             &self,
             _deployment_id: String,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(ApplicationDeployment {
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(ApplicationDeployment {
                 application_deployment_id: "paused".to_owned(),
                 ..Default::default()
-            }))
+            })))
         }
 
         fn resume_deployment(
             &self,
             _deployment_id: String,
-        ) -> impl std::future::Future<
-            Output = Result<ApplicationDeployment, ApplicationLifecycleError>,
-        > + Send {
-            ready(Ok(ApplicationDeployment {
+        ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
+            Box::pin(ready(Ok(ApplicationDeployment {
                 application_deployment_id: "resumed".to_owned(),
                 ..Default::default()
-            }))
+            })))
         }
     }
 
@@ -1154,12 +1140,13 @@ mod tests {
             &self,
             _: String,
             query: crate::management_logs::DeploymentLogReadQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 Vec<dotcore_runtime::RuntimeLogSourceHistory>,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
+        > {
             let limit = usize::from(query.history().maximum_entries().get());
             let entry = dotcore_runtime::RuntimeLogEntry {
                 source: dotcore_runtime::RuntimeLogSource {
@@ -1171,7 +1158,7 @@ mod tests {
                 content: b"secret".to_vec(),
                 truncated: false,
             };
-            ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
+            Box::pin(ready(Ok(vec![dotcore_runtime::RuntimeLogSourceHistory {
                 source: dotcore_runtime::RuntimeLogSource {
                     name: "web".to_owned(),
                     label: "web".to_owned(),
@@ -1181,36 +1168,38 @@ mod tests {
                     has_older_output: limit < SYNTHETIC_LOG_ENTRIES,
                     candidate_budget_truncated: false,
                 }),
-            }]))
+            }])))
         }
 
         fn follow_deployment_logs(
             &self,
             _: String,
             _: crate::management_logs::DeploymentLogFollowQuery,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::DeploymentLogStreams,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Err(
+        > {
+            Box::pin(ready(Err(
                 crate::management_logs::DeploymentLogError::UnsupportedDeployment,
-            ))
+            )))
         }
 
         fn protected_log_values(
             &self,
             _: String,
-        ) -> impl std::future::Future<
-            Output = Result<
+        ) -> BoxFuture<
+            '_,
+            Result<
                 crate::management_logs::ProtectedLogValues,
                 crate::management_logs::DeploymentLogError,
             >,
-        > + Send {
-            ready(Ok(crate::management_logs::ProtectedLogValues::new([
-                "secret".to_owned(),
-            ])))
+        > {
+            Box::pin(ready(Ok(crate::management_logs::ProtectedLogValues::new(
+                ["secret".to_owned()],
+            ))))
         }
     }
 

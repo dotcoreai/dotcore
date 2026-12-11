@@ -66,6 +66,7 @@ use dotcore_site::{
     store::{FileCurrentState, InMemoryCurrentState},
     view::fencing::{ActionAssignment, ManagerSession, NodeIncarnation, NodeViewProjection},
 };
+use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
 
 use super::*;
@@ -1396,37 +1397,35 @@ where
 {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> {
         self.owner.list_deployments()
     }
 
     fn get_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.get_deployment(deployment_id)
     }
 
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> {
         self.owner.list_targets(application_id)
     }
 
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.create_deployment(request)
     }
 
     fn remove_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.remove_deployment(deployment_id)
     }
 
@@ -1434,21 +1433,21 @@ where
         &self,
         deployment_id: String,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.update_metadata(deployment_id, patch)
     }
 
     fn pause_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.pause_deployment(deployment_id)
     }
 
     fn resume_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         self.owner.resume_deployment(deployment_id)
     }
 }

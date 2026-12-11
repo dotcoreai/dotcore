@@ -16,7 +16,6 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
     sync::{Arc, RwLock},
 };
 
@@ -40,6 +39,7 @@ use dotcore_site::{
     },
     view::desired::view_rejection_message,
 };
+use futures_util::future::BoxFuture;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::application::configuration_sources::ApplicationConfigurationSources;
@@ -168,21 +168,20 @@ impl ApplicationController {
 impl ApplicationLifecycleController for ApplicationController {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             owner.projection()
-        }
+        })
     }
 
     fn get_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             validate_id(&deployment_id)?;
             let _operation = owner.operation.lock().await;
             owner
@@ -190,72 +189,71 @@ impl ApplicationLifecycleController for ApplicationController {
                 .into_iter()
                 .find(|deployment| deployment.application_deployment_id == deployment_id)
                 .ok_or(ApplicationLifecycleError::NotFound)
-        }
+        })
     }
 
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send
-    {
+    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move { list_targets(&owner, &application_id).await }
+        Box::pin(async move { list_targets(&owner, &application_id).await })
     }
 
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             create_deployment(&owner, request).await
-        }
+        })
     }
 
     fn remove_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             remove_deployment(&owner, deployment_id)
-        }
+        })
     }
 
     fn update_metadata(
         &self,
         deployment_id: String,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             update_metadata(&owner, deployment_id, patch)
-        }
+        })
     }
 
     fn pause_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             pause_deployment(&owner, deployment_id)
-        }
+        })
     }
 
     fn resume_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send {
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
         let owner = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let _operation = owner.operation.lock().await;
             resume_deployment(&owner, deployment_id)
-        }
+        })
     }
 }
 

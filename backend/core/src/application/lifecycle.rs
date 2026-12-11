@@ -1,10 +1,9 @@
 //! Lifecycle interface of the application owner that the application service calls.
 
-use std::future::Future;
-
 use dotcore_proto::dotcore::application::v1::{
     ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
 };
+use futures_util::future::BoxFuture;
 
 use crate::application::errors::ApplicationLifecycleError;
 
@@ -12,43 +11,43 @@ use crate::application::errors::ApplicationLifecycleError;
 pub trait ApplicationLifecycleController: Send + Sync {
     fn list_deployments(
         &self,
-    ) -> impl Future<Output = Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<Vec<ApplicationDeployment>, ApplicationLifecycleError>>;
 
     fn get_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
     /// Lists the application targets that can take a catalog application now, best first. The
     /// read is advisory and never waits for a lifecycle operation in progress.
     fn list_targets(
         &self,
         application_id: String,
-    ) -> impl Future<Output = Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, ApplicationLifecycleError>>;
 
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
     fn remove_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
     fn update_metadata(
         &self,
         deployment_id: String,
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
     fn pause_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
     fn resume_deployment(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ApplicationDeployment, ApplicationLifecycleError>> + Send;
+    ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 }

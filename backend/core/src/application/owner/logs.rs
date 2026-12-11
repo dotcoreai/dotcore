@@ -3,11 +3,12 @@
 //! The manager reads a deployment's logs from its hosting node, in process for the node sharing
 //! its process and over the private deployment-log service otherwise.
 
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use dotcore_proto::dotcore::deployment::private::v1::DeploymentOwnerKind;
 use dotcore_runtime::{RuntimeLogSource, RuntimeLogSourceHistory};
+use futures_util::future::BoxFuture;
 
 use super::{ApplicationController, ApplicationOwner};
 use crate::application::log_sources::{select_sources, service_sources, step_sources};
@@ -25,18 +26,18 @@ pub trait ApplicationDeploymentLogController: Send + Sync {
         &self,
         deployment_id: String,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>>;
 
     fn follow_deployment_logs(
         &self,
         deployment_id: String,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>>;
 
     fn protected_log_values(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send;
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>>;
 }
 
 impl ApplicationDeploymentLogController for ApplicationController {
@@ -44,30 +45,30 @@ impl ApplicationDeploymentLogController for ApplicationController {
         &self,
         deployment_id: String,
         query: DeploymentLogReadQuery,
-    ) -> impl Future<Output = Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<Vec<RuntimeLogSourceHistory>, DeploymentLogError>> {
         let shared = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
             location
                 .logs
                 .read(location.request(&deployment_id), &query)
                 .await
-        }
+        })
     }
 
     fn follow_deployment_logs(
         &self,
         deployment_id: String,
         query: DeploymentLogFollowQuery,
-    ) -> impl Future<Output = Result<DeploymentLogStreams, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<DeploymentLogStreams, DeploymentLogError>> {
         let shared = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             let location = locate(&shared, &deployment_id, query.source_names())?;
             location
                 .logs
                 .follow(location.request(&deployment_id), &query)
                 .await
-        }
+        })
     }
 
     /// The hosting node redacts its secret values before entries leave it, so the owner adds
@@ -75,12 +76,12 @@ impl ApplicationDeploymentLogController for ApplicationController {
     fn protected_log_values(
         &self,
         deployment_id: String,
-    ) -> impl Future<Output = Result<ProtectedLogValues, DeploymentLogError>> + Send {
+    ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>> {
         let shared = Arc::clone(&self.owner);
-        async move {
+        Box::pin(async move {
             locate(&shared, &deployment_id, &[])?;
             Ok(ProtectedLogValues::default())
-        }
+        })
     }
 }
 
