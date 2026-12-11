@@ -23,6 +23,7 @@ use crate::{
     node::folder::{
         NODE_CERTIFICATE_FILE, NODE_PRIVATE_KEY_FILE, TRUST_ANCHOR_FILE, certificate_identity_uri,
     },
+    tls::is_identity_key,
 };
 
 /// Validated node-local trust material returned without reopening credential paths.
@@ -79,6 +80,9 @@ pub(crate) enum LocalNodeIdentityError {
 
     #[error("node certificate does not match the declared node")]
     CertificateIdentity,
+
+    #[error("node certificate key must be ECDSA P-384")]
+    CertificateKey,
 
     #[error("node certificate is not trusted for its required use")]
     CertificateTrust,
@@ -137,6 +141,9 @@ fn validate_certificate(
         .map_err(|_| LocalNodeIdentityError::CertificateParse)?;
     if !trailing.is_empty() {
         return Err(LocalNodeIdentityError::CertificateParse);
+    }
+    if !is_identity_key(certificate.public_key()) {
+        return Err(LocalNodeIdentityError::CertificateKey);
     }
     let expected = certificate_identity_uri(site_id, node_id)
         .map_err(|_| LocalNodeIdentityError::CertificateIdentity)?;

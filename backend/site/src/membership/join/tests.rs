@@ -33,6 +33,7 @@ use dotcore_proto::dotcore::{
         execution_target,
     },
 };
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use tonic::{
     Code,
@@ -62,8 +63,8 @@ use crate::{
     },
     membership::MembershipRecorder,
     node::folder::{
-        CertificateFingerprint, NODE_CERTIFICATE_FILE, NODE_PRIVATE_KEY_FILE, NodeFolderValidator,
-        WORKER_MANIFEST_FILE, WorkerNodeCustody,
+        CertificateFingerprint, NODE_CERTIFICATE_FILE, NODE_PRIVATE_KEY_FILE,
+        NodeFolderValidationError, NodeFolderValidator, WORKER_MANIFEST_FILE, WorkerNodeCustody,
     },
     private_transport::{
         JoinGate, PeerPins, PinnedPeerVerifier, PrivateConnectionInfo, PrivateConnections,
@@ -2251,6 +2252,53 @@ async fn a_folder_that_cannot_rejoin_is_refused_before_anything_is_sent() {
 }
 
 #[tokio::test]
+async fn a_folder_key_on_another_curve_is_refused_before_anything_is_sent() {
+    let harness = rejoin_harness(&proposal("worker", WORKER_HOST), Options::default()).await;
+    let node_root = harness.node_root();
+    let installed = NodeFolderValidator::validate_declared(&node_root).expect("installed folder");
+    let trust = ManagerTrust::load(&harness.fixture.root, &harness.fixture.site).expect("trust");
+    let p256 = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("P-256 key");
+    let now = time::OffsetDateTime::now_utc();
+    let certificate = trust
+        .sign_csr_valid_between(
+            &harness.fixture.site.site_id,
+            installed.worker_node_id(),
+            CertificateParams::default()
+                .serialize_request(&p256)
+                .expect("P-256 request")
+                .der(),
+            now - time::Duration::days(1),
+            now + time::Duration::days(1),
+        )
+        .expect("P-256 certificate");
+    // The folder pins its own certificate, so the pin follows the replaced certificate.
+    let manifest_path = node_root.join(WORKER_MANIFEST_FILE);
+    let manifest = fs::read_to_string(&manifest_path).expect("worker.yaml");
+    let pinned = manifest.replace(
+        installed.worker_certificate_sha256().as_str(),
+        CertificateFingerprint::for_certificate(&certificate).as_str(),
+    );
+    assert_ne!(pinned, manifest);
+    fs::write(&manifest_path, pinned).expect("replace worker pin");
+    let trust_root = node_root.join(SITE_TRUST_DIRECTORY);
+    fs::write(trust_root.join(NODE_CERTIFICATE_FILE), certificate).expect("replace certificate");
+    fs::write(trust_root.join(NODE_PRIVATE_KEY_FILE), p256.serialize_der()).expect("replace key");
+
+    let error = RejoiningNodeFolder::open(&node_root, &harness.token)
+        .err()
+        .expect("P-256 folder");
+
+    assert!(
+        matches!(
+            &error,
+            NodeFolderError::Invalid(NodeFolderValidationError::CertificateKey { role: "worker" })
+        ),
+        "{error:?}"
+    );
+    assert!(harness.approval.reviews().is_empty());
+}
+
+#[tokio::test]
 async fn a_failed_or_uncertain_site_write_fails_the_commit_and_records_nothing() {
     for fault in [SiteWriteFault::Storage, SiteWriteFault::Uncertain] {
         let harness = Harness::start(Options {
@@ -3788,16 +3836,16 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).expect("metadata").permissions().mode() & 0o777
 }
 
-/// The 32-byte private scalar inside a P-256 PKCS#8 key (`ECPrivateKey` version 1 then an
-/// octet string of 32 bytes).
+/// The 48-byte private scalar inside a P-384 PKCS#8 key (`ECPrivateKey` version 1 then an
+/// octet string of 48 bytes).
 fn private_scalar(pkcs8: &[u8]) -> &[u8] {
-    let marker = [0x02, 0x01, 0x01, 0x04, 0x20];
+    let marker = [0x02, 0x01, 0x01, 0x04, 0x30];
     let start = pkcs8
         .windows(marker.len())
         .position(|window| window == marker)
         .expect("ECPrivateKey scalar")
         + marker.len();
-    &pkcs8[start..start + 32]
+    &pkcs8[start..start + 48]
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

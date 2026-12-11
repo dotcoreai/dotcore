@@ -16,6 +16,7 @@ use crate::private_transport::pem;
 use crate::{
     node::folder::{CertificateFingerprint, certificate_identity_uri},
     private_transport::{PeerPins, PrivateNodeRole, PrivatePeerPolicy, PrivateServerConfiguration},
+    tls::IDENTITY_KEY_ALGORITHM,
 };
 
 /// A test site certificate authority that signs node leaves.
@@ -40,7 +41,7 @@ impl TestAuthority {
             KeyUsagePurpose::KeyCertSign,
             KeyUsagePurpose::CrlSign,
         ];
-        let key = KeyPair::generate().expect("CA key");
+        let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).expect("CA key");
         let certificate = parameters.self_signed(&key).expect("CA certificate");
         Self {
             certificate,
@@ -75,7 +76,7 @@ impl TestAuthority {
         ];
         parameters.not_before = OffsetDateTime::now_utc() - TimeDuration::hours(1);
         parameters.not_after = OffsetDateTime::now_utc() + TimeDuration::hours(1);
-        let key = KeyPair::generate().expect("leaf key");
+        let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).expect("leaf key");
         let certificate = parameters
             .signed_by(&key, &self.issuer)
             .expect("leaf certificate");

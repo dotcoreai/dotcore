@@ -56,10 +56,10 @@ use dotcore_site::{
         },
         observation_configuration::NodeObservationConfigurationDigest,
     },
+    tls::IDENTITY_KEY_ALGORITHM,
 };
 use rcgen::{
-    CertificateParams, ExtendedKeyUsagePurpose, Issuer, KeyPair, KeyUsagePurpose,
-    PKCS_ECDSA_P256_SHA256, SanType,
+    CertificateParams, ExtendedKeyUsagePurpose, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tempfile::TempDir;
@@ -1129,7 +1129,7 @@ fn replace_worker_identity_claim(
         &PrivatePkcs8KeyDer::from(
             fs::read(trust.join(SITE_CA_PRIVATE_KEY_FILE)).expect("read CA key"),
         ),
-        &PKCS_ECDSA_P256_SHA256,
+        IDENTITY_KEY_ALGORITHM,
     )
     .expect("parse CA key");
     let issuer = Issuer::from_ca_cert_der(&CertificateDer::from(ca_der), ca_key)
@@ -1156,7 +1156,7 @@ fn replace_worker_identity_claim(
             )
             .expect("read worker key"),
         ),
-        &PKCS_ECDSA_P256_SHA256,
+        IDENTITY_KEY_ALGORITHM,
     )
     .expect("parse worker key");
     let certificate = parameters
@@ -1186,7 +1186,7 @@ fn replace_manager_identity_with_expired(root: &Path) {
         &PrivatePkcs8KeyDer::from(
             fs::read(trust.join(SITE_CA_PRIVATE_KEY_FILE)).expect("read CA key"),
         ),
-        &PKCS_ECDSA_P256_SHA256,
+        IDENTITY_KEY_ALGORITHM,
     )
     .expect("parse CA key");
     let issuer = Issuer::from_ca_cert_der(&CertificateDer::from(ca_der), ca_key)
@@ -1206,7 +1206,7 @@ fn replace_manager_identity_with_expired(root: &Path) {
     ];
     parameters.not_before = OffsetDateTime::now_utc() - TimeDuration::hours(2);
     parameters.not_after = OffsetDateTime::now_utc() - TimeDuration::hours(1);
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("manager key");
+    let key = KeyPair::generate_for(IDENTITY_KEY_ALGORITHM).expect("manager key");
     let certificate = parameters
         .signed_by(&key, &issuer)
         .expect("expired manager certificate");
