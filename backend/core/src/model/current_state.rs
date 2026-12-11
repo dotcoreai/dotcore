@@ -10,7 +10,10 @@ use dotcore_proto::dotcore::model::v1::{
 };
 use dotcore_site::{
     repository::SiteRepositoryError,
-    store::{CurrentStateStore, StoreError, StoredCurrentState},
+    store::{
+        CurrentStateStore, RecordMutation, StoreError, StoredCurrentState,
+        advance_storage_revision, remove_record, sort_records, upsert_record,
+    },
 };
 
 /// A controller-owned current-state read view.
@@ -28,6 +31,15 @@ pub struct CurrentStateSnapshot {
 pub struct CurrentStateMutation {
     pub storage_revision: u64,
     pub record_revision: u64,
+}
+
+impl From<RecordMutation> for CurrentStateMutation {
+    fn from(mutation: RecordMutation) -> Self {
+        Self {
+            storage_revision: mutation.storage_revision,
+            record_revision: mutation.record_revision,
+        }
+    }
 }
 
 /// Controller-facing current-state port.
@@ -211,30 +223,7 @@ pub(crate) fn upsert_state<S: StoredCurrentState>(
     if let Some(state) = deployment.state.as_mut() {
         retain_start_steps(state);
     }
-    let records = state.model_deployments_mut();
-    let position = records
-        .iter()
-        .position(|current| current.model_deployment_id == deployment.model_deployment_id);
-    let record_revision = match (position, expected) {
-        (None, None) => 1,
-        (Some(index), Some(expected)) if records[index].record_revision == expected => {
-            CurrentStateError::next_revision(expected)?
-        }
-        (Some(_), None) => return Err(CurrentStateError::AlreadyExists),
-        (None, Some(_)) => return Err(CurrentStateError::NotFound),
-        (Some(_), Some(_)) => return Err(CurrentStateError::RevisionConflict),
-    };
-    deployment.record_revision = record_revision;
-    match position {
-        Some(index) => records[index] = deployment,
-        None => records.push(deployment),
-    }
-    sort_deployments(records);
-    let storage_revision = advance_storage_revision(state)?;
-    Ok(CurrentStateMutation {
-        storage_revision,
-        record_revision,
-    })
+    Ok(upsert_record(state, deployment, expected)?.into())
 }
 
 pub(crate) fn prepare_state<S: StoredCurrentState>(
@@ -274,7 +263,7 @@ pub(crate) fn prepare_state<S: StoredCurrentState>(
             records.push(deployment);
         }
     }
-    sort_deployments(records);
+    sort_records(records);
     let storage_revision = advance_storage_revision(state)?;
     Ok(CurrentStateMutation {
         storage_revision,
@@ -287,37 +276,12 @@ pub(crate) fn remove_state<S: StoredCurrentState>(
     deployment_id: &str,
     expected: u64,
 ) -> Result<CurrentStateMutation, CurrentStateError> {
-    let records = state.model_deployments_mut();
-    let index = records
-        .iter()
-        .position(|current| current.model_deployment_id == deployment_id)
-        .ok_or(CurrentStateError::NotFound)?;
-    if records[index].record_revision != expected {
-        return Err(CurrentStateError::RevisionConflict);
-    }
-    records.remove(index);
-    let storage_revision = advance_storage_revision(state)?;
-    Ok(CurrentStateMutation {
-        storage_revision,
-        record_revision: expected,
-    })
+    Ok(remove_record::<_, CurrentModelDeployment>(state, deployment_id, expected)?.into())
 }
 
 pub(crate) fn validate_state<S: StoredCurrentState>(state: &S) -> Result<(), CurrentStateError> {
     validate_state_deployments(state)?;
     Ok(())
-}
-
-fn advance_storage_revision<S: StoredCurrentState>(
-    state: &mut S,
-) -> Result<u64, CurrentStateError> {
-    let revision = state.storage_revision_mut();
-    *revision = CurrentStateError::next_revision(*revision)?;
-    Ok(*revision)
-}
-
-fn sort_deployments(records: &mut [CurrentModelDeployment]) {
-    records.sort_by(|left, right| left.model_deployment_id.cmp(&right.model_deployment_id));
 }
 
 fn validate_state_deployments<S: StoredCurrentState>(state: &S) -> Result<(), CurrentStateError> {

@@ -28,7 +28,10 @@ use dotcore_site::{
     repository::{
         ApplicationSiteSnapshot, ScopedSiteMutationError, SiteRepository, SiteRepositoryError,
     },
-    store::{CurrentStateStore, StoreError, StoredCurrentState, reserve_lifecycle_generation},
+    store::{
+        CurrentStateStore, RecordMutation, StoreError, StoredCurrentState, remove_record,
+        reserve_lifecycle_generation, upsert_record,
+    },
 };
 
 use super::{
@@ -58,6 +61,15 @@ pub struct CurrentApplicationSnapshot {
 pub struct ApplicationRepositoryMutation {
     pub storage_revision: u64,
     pub record_revision: u64,
+}
+
+impl From<RecordMutation> for ApplicationRepositoryMutation {
+    fn from(mutation: RecordMutation) -> Self {
+        Self {
+            storage_revision: mutation.storage_revision,
+            record_revision: mutation.record_revision,
+        }
+    }
 }
 
 /// Apps-controller declaration persistence port.
@@ -483,34 +495,11 @@ fn advance_lifecycle_generation(
 
 pub(crate) fn upsert_current<S: StoredCurrentState>(
     state: &mut S,
-    mut deployment: CurrentApplicationDeployment,
+    deployment: CurrentApplicationDeployment,
     expected_record_revision: Option<u64>,
 ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError> {
     validate_current_deployment(&deployment, false)?;
-    let records = state.application_deployments_mut();
-    let position = records.iter().position(|current| {
-        current.application_deployment_id == deployment.application_deployment_id
-    });
-    let record_revision = match (position, expected_record_revision) {
-        (None, None) => 1,
-        (Some(index), Some(expected)) if records[index].record_revision == expected => {
-            next_revision(expected)?
-        }
-        (Some(_), None) => return Err(ApplicationRepositoryError::AlreadyExists),
-        (None, Some(_)) => return Err(ApplicationRepositoryError::NotFound),
-        (Some(_), Some(_)) => return Err(ApplicationRepositoryError::RevisionConflict),
-    };
-    deployment.record_revision = record_revision;
-    match position {
-        Some(index) => records[index] = deployment,
-        None => records.push(deployment),
-    }
-    sort_current(records);
-    let storage_revision = advance_storage_revision(state)?;
-    Ok(ApplicationRepositoryMutation {
-        storage_revision,
-        record_revision,
-    })
+    Ok(upsert_record(state, deployment, expected_record_revision)?.into())
 }
 
 pub(crate) fn remove_current<S: StoredCurrentState>(
@@ -518,20 +507,12 @@ pub(crate) fn remove_current<S: StoredCurrentState>(
     deployment_id: &str,
     expected_record_revision: u64,
 ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError> {
-    let records = state.application_deployments_mut();
-    let index = records
-        .iter()
-        .position(|current| current.application_deployment_id == deployment_id)
-        .ok_or(ApplicationRepositoryError::NotFound)?;
-    if records[index].record_revision != expected_record_revision {
-        return Err(ApplicationRepositoryError::RevisionConflict);
-    }
-    records.remove(index);
-    let storage_revision = advance_storage_revision(state)?;
-    Ok(ApplicationRepositoryMutation {
-        storage_revision,
-        record_revision: expected_record_revision,
-    })
+    Ok(remove_record::<_, CurrentApplicationDeployment>(
+        state,
+        deployment_id,
+        expected_record_revision,
+    )?
+    .into())
 }
 
 fn validate_declarations(
@@ -1031,27 +1012,6 @@ fn validate_current_deployment(
     Ok(())
 }
 
-fn sort_current(records: &mut [CurrentApplicationDeployment]) {
-    records.sort_by(|left, right| {
-        left.application_deployment_id
-            .cmp(&right.application_deployment_id)
-    });
-}
-
-fn advance_storage_revision<S: StoredCurrentState>(
-    state: &mut S,
-) -> Result<u64, ApplicationRepositoryError> {
-    let revision = state.storage_revision_mut();
-    *revision = next_revision(*revision)?;
-    Ok(*revision)
-}
-
-fn next_revision(value: u64) -> Result<u64, ApplicationRepositoryError> {
-    value
-        .checked_add(1)
-        .ok_or(ApplicationRepositoryError::RevisionExhausted)
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ApplicationRepositoryError {
     #[error("Application repository state is invalid")]
@@ -1116,6 +1076,9 @@ impl From<StoreError> for ApplicationRepositoryError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::RevisionExhausted => Self::RevisionExhausted,
+            StoreError::AlreadyExists => Self::AlreadyExists,
+            StoreError::NotFound => Self::NotFound,
+            StoreError::RevisionConflict => Self::RevisionConflict,
             StoreError::LimitExceeded => Self::LimitExceeded,
             StoreError::Poisoned => Self::Poisoned,
             StoreError::Unavailable => Self::Unavailable,
