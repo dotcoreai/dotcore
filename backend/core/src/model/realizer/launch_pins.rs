@@ -246,9 +246,8 @@ impl NodeLaunchPinning {
     }
 }
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
+impl<S, R> ModelRealizerInner<S, R>
 where
-    D: ModelRealizationInput,
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
@@ -1622,7 +1621,6 @@ mod tests {
     }
 
     type NodeRealizer = ModelRealizer<
-        NodePinnedModelInput<ProjectedTestInput>,
         FileNodeState,
         crate::model::realizer::realization::DurableModelRealizationResults,
     >;

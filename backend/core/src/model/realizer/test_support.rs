@@ -392,7 +392,7 @@ pub(super) enum AcquisitionOutcome {
 
 /// Node realizer over test input that also confirms cleanup, as the in-crate realizer tests
 /// drive it.
-pub(super) type TestRealizer = super::ModelRealizer<TestDesired, TestCurrent, TestDesired>;
+pub(super) type TestRealizer = super::ModelRealizer<TestCurrent, TestDesired>;
 
 pub(super) struct AcquisitionControllerHarness {
     controller: TestRealizer,

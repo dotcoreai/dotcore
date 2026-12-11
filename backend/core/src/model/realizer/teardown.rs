@@ -113,9 +113,8 @@ impl TeardownError {
         )
     }
 }
-impl<D, S, R> ModelRealizerInner<D, S, R>
+impl<S, R> ModelRealizerInner<S, R>
 where
-    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
@@ -499,9 +498,8 @@ pub(super) fn record_teardown_failure<S: CurrentStateRepository>(
     Ok(())
 }
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
+impl<S, R> ModelRealizerInner<S, R>
 where
-    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
@@ -1145,7 +1143,6 @@ mod tests {
         calls: &Arc<Mutex<Vec<&'static str>>>,
         workload_lifecycle: &WorkloadLifecycle,
     ) -> crate::model::realizer::ModelRealizer<
-        crate::model::realizer::test_support::ProjectedTestInput,
         FileNodeState,
         crate::model::realizer::realization::DurableModelRealizationResults,
     > {
@@ -1421,7 +1418,7 @@ mod tests {
         desired: TestDesired,
         current: TestCurrent,
         _calls: Arc<Mutex<Vec<&'static str>>>,
-    ) -> ModelRealizerInner<TestDesired, TestCurrent, TestDesired> {
+    ) -> ModelRealizerInner<TestCurrent, TestDesired> {
         let (serving_targets_publisher, serving_targets_source) =
             crate::serving_state::ServingTargetsPublisher::new();
         ModelRealizerInner {
@@ -1432,7 +1429,7 @@ mod tests {
             results: desired.clone(),
             target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-            desired,
+            desired: Arc::new(desired),
             state: current,
             runtimes: test_runtime_target(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),

@@ -1059,7 +1059,6 @@ type NodeModelInput =
     crate::model::realizer::NodePinnedModelInput<crate::model::realizer::NodeViewModelInput>;
 
 type NodeModelRealizer = crate::model::realizer::ModelRealizer<
-    NodeModelInput,
     FileNodeState,
     crate::model::realizer::DurableModelRealizationResults,
 >;

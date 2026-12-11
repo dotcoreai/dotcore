@@ -122,9 +122,8 @@ impl CrashTracker {
     }
 }
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
+impl<S, R> ModelRealizerInner<S, R>
 where
-    D: crate::model::realizer::ModelRealizationInput,
     S: crate::model::current_state::CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {

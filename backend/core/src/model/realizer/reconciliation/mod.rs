@@ -93,9 +93,8 @@ mod workload_transition;
 
 pub(super) use crash::CrashTracker;
 
-impl<D, S, R> ModelRealizerInner<D, S, R>
+impl<S, R> ModelRealizerInner<S, R>
 where
-    D: crate::model::realizer::ModelRealizationInput,
     S: CurrentStateRepository,
     R: crate::model::realizer::ModelRealizationResults,
 {
@@ -190,7 +189,8 @@ where
 
     async fn initialize_missing_current_records(&self) -> Result<(), ModelLifecycleError> {
         let operation = self.operation.lock().await;
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
         let mut missing_operations = BTreeMap::new();
         for deployment in &site.model_deployments {
@@ -219,7 +219,8 @@ where
 
         let observations = self.runtimes.discover_workloads().await?;
         let _operation = self.operation.lock().await;
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let snapshot = self.state.snapshot().map_err(current_error)?;
         let missing = crate::model::realizer::construction::missing_current_records(
@@ -277,7 +278,7 @@ where
     ) -> Result<BTreeMap<String, PreparedDeployment>, ModelLifecycleError> {
         let site = {
             let _operation = self.operation.lock().await;
-            site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?
         };
         self.sync_preparation_gates(&site.model_deployments)?;
         let mut run = PreparationRun::new(&self.wakeup);
@@ -774,7 +775,7 @@ where
     async fn sync_input_preparation_gates(&self) -> Result<(), ModelLifecycleError> {
         let site = {
             let _operation = self.operation.lock().await;
-            site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?
         };
         self.sync_preparation_gates(&site.model_deployments)
     }
@@ -1436,7 +1437,8 @@ where
     /// Reads what the pass works from: the declared site, each declared deployment's observed
     /// workload, the owned workloads no declared deployment claims, and the retained records.
     async fn pass_snapshot(&self) -> Result<PassSnapshot, ModelLifecycleError> {
-        let site = site_with_deployments(&self.desired, &self.runtimes).map_err(desired_error)?;
+        let site =
+            site_with_deployments(self.desired.as_ref(), &self.runtimes).map_err(desired_error)?;
         let observations = self.runtimes.discover_workloads().await?;
         validate_observations(&site, &self.runtimes, &observations)?;
         let mut observations = observations
@@ -3639,9 +3641,8 @@ impl From<WorkloadObservation> for TransitionedWorkload {
     }
 }
 
-impl<D, S, R> super::ModelRealizer<D, S, R>
+impl<S, R> super::ModelRealizer<S, R>
 where
-    D: crate::model::realizer::ModelRealizationInput + 'static,
     S: crate::model::current_state::CurrentStateRepository + 'static,
     R: crate::model::realizer::ModelRealizationResults + 'static,
 {

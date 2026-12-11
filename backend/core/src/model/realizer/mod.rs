@@ -44,11 +44,11 @@ pub(crate) use ports::{ModelRealizationInput, ModelRealizationResults};
 pub(crate) use realization::DurableModelRealizationResults;
 
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
-pub(crate) struct ModelRealizer<D, S, R> {
-    inner: Arc<ModelRealizerInner<D, S, R>>,
+pub(crate) struct ModelRealizer<S, R> {
+    inner: Arc<ModelRealizerInner<S, R>>,
 }
 
-impl<D, S, R> Clone for ModelRealizer<D, S, R> {
+impl<S, R> Clone for ModelRealizer<S, R> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -57,7 +57,7 @@ impl<D, S, R> Clone for ModelRealizer<D, S, R> {
 }
 
 #[cfg(test)]
-impl<D, S, R> ModelRealizer<D, S, R> {
+impl<S, R> ModelRealizer<S, R> {
     /// Returns the serving targets this realizer publishes on its node.
     pub(crate) fn serving_targets(&self) -> LocalServingTargetsSource {
         self.inner.serving_targets_source.clone()
@@ -66,8 +66,8 @@ impl<D, S, R> ModelRealizer<D, S, R> {
 
 /// Node-local model realizer over projected input, operational state, and an owner result port.
 /// It has no site repository, catalog, or public declaration mutation capability.
-struct ModelRealizerInner<D, S, R> {
-    desired: D,
+struct ModelRealizerInner<S, R> {
+    desired: Arc<dyn ModelRealizationInput>,
     results: R,
     state: S,
     runtimes: RuntimeTargetMap,

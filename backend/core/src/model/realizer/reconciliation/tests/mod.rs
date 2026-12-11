@@ -91,7 +91,7 @@ static TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 /// Returns the node realizer a test drives directly; its test input also confirms cleanup.
 fn manager_test_controller(
     _desired: TestDesired,
-    realizer: super::super::ModelRealizer<TestDesired, TestCurrent, TestDesired>,
+    realizer: super::super::ModelRealizer<TestCurrent, TestDesired>,
 ) -> crate::model::realizer::test_support::TestRealizer {
     realizer
 }
@@ -1586,7 +1586,7 @@ async fn reconciliation_from(
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
+        desired: Arc::new(desired),
         state: current.clone(),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
@@ -1693,7 +1693,7 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
+        desired: Arc::new(desired),
         state: TestCurrent::new(calls.clone()),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -1869,7 +1869,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
+        desired: Arc::new(desired),
         state: current.clone(),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -2662,7 +2662,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired: desired.clone(),
+        desired: Arc::new(desired.clone()),
         state: current.clone(),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -3407,7 +3407,7 @@ async fn a_failed_create_forgets_the_announcement_so_the_next_running_workload_i
 struct EffectHarness {
     desired: TestDesired,
     current: TestCurrent,
-    inner: ModelRealizerInner<TestDesired, EffectCurrent, TestDesired>,
+    inner: ModelRealizerInner<EffectCurrent, TestDesired>,
     observation: Arc<Mutex<WorkloadObservation>>,
     created: Arc<Mutex<Option<WorkloadObservation>>>,
     changes: Mutex<crate::deployment_logs::WorkloadChanges>,
@@ -3481,7 +3481,7 @@ impl EffectHarness {
             ),
             results: desired.clone(),
             target_capabilities: capability_source("1000.0.0"),
-            desired: desired.clone(),
+            desired: Arc::new(desired.clone()),
             state: EffectCurrent(current.clone()),
             runtimes: builder.build().expect("Runtime map"),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -3989,7 +3989,7 @@ fn sweep_controller(
         ),
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
-        desired: desired.clone(),
+        desired: Arc::new(desired.clone()),
         state: current.clone(),
         runtimes,
         engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -5246,7 +5246,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
                 results: desired.clone(),
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
+                desired: Arc::new(desired.clone()),
                 state: current.clone(),
                 runtimes: builder.build().expect("Runtime map"),
                 engine_integrations,
@@ -5430,7 +5430,7 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         accelerator_attribution: None,
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
+        desired: Arc::new(desired),
         state: current.clone(),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
@@ -5549,7 +5549,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
                     std::path::Path::new("/test-preparation-logs"),
                 ),
                 results: desired.clone(),
-                desired: desired.clone(),
+                desired: Arc::new(desired.clone()),
                 state: current.clone(),
                 runtimes: builder.build().expect("Runtime map"),
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
@@ -5994,7 +5994,7 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         results: desired.clone(),
         target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-        desired,
+        desired: Arc::new(desired),
         state: current.clone(),
         runtimes: builder.build().expect("Runtime map"),
         engine_integrations,
@@ -6134,7 +6134,7 @@ async fn a_repair_whose_replacement_fails_keeps_the_target_withdrawn_until_the_r
 /// A node realizer over one Docker deployment whose model artifact is cached and whose engine
 /// runs ready, for tests that repair the cached artifact under the running engine.
 struct RepairFixture {
-    inner: ModelRealizerInner<TestDesired, TestCurrent, TestDesired>,
+    inner: ModelRealizerInner<TestCurrent, TestDesired>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     cache_path: PathBuf,
     cache_root: PathBuf,
@@ -6250,7 +6250,7 @@ impl RepairFixture {
             results: desired.clone(),
             target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-            desired,
+            desired: Arc::new(desired),
             state: current.clone(),
             runtimes: builder.build().expect("Runtime map"),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -6391,7 +6391,7 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
                 results: desired.clone(),
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired,
+                desired: Arc::new(desired),
                 state: TestCurrent::new(calls.clone()),
                 runtimes: builder.build().expect("Runtime map"),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -6541,7 +6541,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
                 results: desired.clone(),
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
+                desired: Arc::new(desired.clone()),
                 state: current.clone(),
                 runtimes: builder.build().expect("Runtime map"),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
@@ -6689,7 +6689,7 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
                 results: desired.clone(),
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
 
-                desired: desired.clone(),
+                desired: Arc::new(desired.clone()),
                 state: current,
                 runtimes: builder.build().expect("Runtime map"),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
