@@ -43,6 +43,7 @@ use dotcore_site::{
 use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
+use self::lifecycle_gate::{LifecycleGate, lifecycle_gate};
 use super::{
     ModelRealizerInner,
     ownership::{validate_action_observation, validate_observations},
@@ -55,7 +56,7 @@ use crate::model::deployment_state::{
     realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
     register_observation_status, resolve_observation_status, resume_matches_generation,
     resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
-    resuming_state, runtime_startup_progress_state, unavailable_state, verification_progress_state,
+    runtime_startup_progress_state, unavailable_state, verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
@@ -72,6 +73,7 @@ use crate::{
 };
 
 mod crash;
+mod lifecycle_gate;
 
 pub(super) use crash::CrashTracker;
 
@@ -1378,114 +1380,88 @@ where
             }
             let _permit = self.authorize_deployment_action(desired)?;
             let observation = deployment_observations.remove(&desired.model_deployment_id);
-            if is_absent(desired) {
-                pending |= matches!(
-                    self.reconcile_absent(&site, desired, observation).await?,
-                    ReconcileOutcome::Pending
-                );
-                continue;
-            }
-            if matches!(
-                crate::model::deployment_state::desired_state(desired)?,
-                dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Paused
-            ) {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                pending |= matches!(
-                    self.reconcile_paused(&site, desired, observation).await?,
-                    ReconcileOutcome::Pending
-                );
-                continue;
-            }
-            if desired.lifecycle_recovery_required {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                if let Some(current_record) = current.get(&desired.model_deployment_id)
-                    && current_record.recovery_barrier.is_none()
-                {
-                    let mut blocked = current_record.clone();
-                    blocked.reconciled_lifecycle_generation = Some(desired.lifecycle_generation);
-                    blocked.recovery_barrier = Some(
-                        dotcore_proto::dotcore::model::v1::ModelLifecycleRecoveryBarrier {
-                            lifecycle_generation: desired.lifecycle_generation,
-                            reason: "legacy-activation-uncertain".to_owned(),
-                        },
-                    );
-                    self.state
-                        .upsert(blocked, Some(current_record.record_revision))
-                        .map_err(current_error)?;
-                }
-                continue;
-            }
-            let Some(current_record) = current.get(&desired.model_deployment_id) else {
-                pending = true;
-                continue;
-            };
-            if let Some(rebound) = crate::model::deployment_state::record_for_declared_generation(
-                current_record,
+            let current_record = match lifecycle_gate(
                 desired,
-            ) {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                let failed = rebound
-                    .state
-                    .as_ref()
-                    .is_some_and(|state| state.status() == ModelDeploymentStatus::Failed);
-                self.state
-                    .upsert(rebound, Some(current_record.record_revision))
-                    .map_err(current_error)?;
-                warn!(
-                    event_kind = "model_lifecycle_generation_rebound",
-                    deployment_id = %desired.model_deployment_id,
-                    retained_generation = ?current_record.reconciled_lifecycle_generation,
-                    declared_generation = desired.lifecycle_generation,
+                current.get(&desired.model_deployment_id),
+            )? {
+                LifecycleGate::Absent => {
+                    pending |= matches!(
+                        self.reconcile_absent(&site, desired, observation).await?,
+                        ReconcileOutcome::Pending
+                    );
+                    continue;
+                }
+                LifecycleGate::Paused => {
+                    self.serving_targets_publisher
+                        .withdraw_deployment(&ModelDeploymentId(
+                            desired.model_deployment_id.clone(),
+                        ));
+                    pending |= matches!(
+                        self.reconcile_paused(&site, desired, observation).await?,
+                        ReconcileOutcome::Pending
+                    );
+                    continue;
+                }
+                LifecycleGate::RecoveryRequired { barrier } => {
+                    self.serving_targets_publisher
+                        .withdraw_deployment(&ModelDeploymentId(
+                            desired.model_deployment_id.clone(),
+                        ));
+                    if let Some(barrier) = barrier {
+                        self.state
+                            .upsert(barrier.record, Some(barrier.expected_revision))
+                            .map_err(current_error)?;
+                    }
+                    continue;
+                }
+                LifecycleGate::AwaitingRecord => {
+                    pending = true;
+                    continue;
+                }
+                LifecycleGate::Rebind {
+                    write,
+                    retained_generation,
                     failed,
-                    "retained lifecycle progress belongs to another generation and was rebound to the declared one",
-                );
-                pending |= !failed;
-                continue;
-            }
-            let failed = current_record.state.as_ref().is_some_and(|state| {
-                ModelDeploymentStatus::try_from(state.status) == Ok(ModelDeploymentStatus::Failed)
-            });
-            let resumes_failed = failed
-                && crate::model::deployment_state::resumes_after_unobserved_pause(
-                    current_record,
-                    desired,
-                );
-            if failed && !resumes_failed {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-                continue;
-            }
-            if resumes_failed
-                || current_record.state.as_ref().is_some_and(|state| {
-                    matches!(
-                        ModelDeploymentStatus::try_from(state.status),
-                        Ok(ModelDeploymentStatus::Paused | ModelDeploymentStatus::Pausing)
-                    )
-                })
-            {
-                self.state
-                    .upsert(
-                        CurrentModelDeployment {
-                            model_deployment_id: desired.model_deployment_id.clone(),
-                            reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
-                            record_revision: 0,
-                            recovery_barrier: None,
-                            state: Some(resuming_state(desired.lifecycle_generation)),
-                        },
-                        Some(current_record.record_revision),
-                    )
-                    .map_err(current_error)?;
-                info!(
-                    event_kind = "model_resume_intent_recovered",
-                    deployment_id = %desired.model_deployment_id,
-                    "persisted Resume activation before touching the retained workload",
-                );
-                pending = true;
-                continue;
-            }
+                } => {
+                    self.serving_targets_publisher
+                        .withdraw_deployment(&ModelDeploymentId(
+                            desired.model_deployment_id.clone(),
+                        ));
+                    self.state
+                        .upsert(write.record, Some(write.expected_revision))
+                        .map_err(current_error)?;
+                    warn!(
+                        event_kind = "model_lifecycle_generation_rebound",
+                        deployment_id = %desired.model_deployment_id,
+                        retained_generation = ?retained_generation,
+                        declared_generation = desired.lifecycle_generation,
+                        failed,
+                        "retained lifecycle progress belongs to another generation and was rebound to the declared one",
+                    );
+                    pending |= !failed;
+                    continue;
+                }
+                LifecycleGate::Failed => {
+                    self.serving_targets_publisher
+                        .withdraw_deployment(&ModelDeploymentId(
+                            desired.model_deployment_id.clone(),
+                        ));
+                    continue;
+                }
+                LifecycleGate::RecoverResumeIntent(write) => {
+                    self.state
+                        .upsert(write.record, Some(write.expected_revision))
+                        .map_err(current_error)?;
+                    info!(
+                        event_kind = "model_resume_intent_recovered",
+                        deployment_id = %desired.model_deployment_id,
+                        "persisted Resume activation before touching the retained workload",
+                    );
+                    pending = true;
+                    continue;
+                }
+                LifecycleGate::Realize(current_record) => current_record,
+            };
             let target = selected_target(&site, desired)?;
             let resolved = resolved_launch(desired)?;
             // Checked before artifact selection, since a mismatch is never prepared.
