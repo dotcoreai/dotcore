@@ -92,8 +92,6 @@ use loading::{load_backend_catalog, load_backend_site};
 use services::inference_route_resolver;
 
 pub type SelectedModelService = ModelDeploymentService;
-pub(crate) type SelectedModelController =
-    InferenceController<crate::model::repository::SiteModelDeclarationRepository>;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
 pub type SelectedApplicationService =
@@ -673,7 +671,7 @@ fn model_owner_for(
     log_admission: crate::management_logs::ManagementLogAdmission,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
-) -> CompositionResult<(SelectedModelController, SelectedModelService)> {
+) -> CompositionResult<(InferenceController, SelectedModelService)> {
     let desired = crate::model::repository::SiteModelDeclarationRepository::new(
         inputs.site_repository.clone(),
         inputs.current.clone(),
@@ -712,7 +710,7 @@ fn manager_node_targets(
 
 fn routing_for(
     site_repository: &SiteRepository,
-    model_controller: &SelectedModelController,
+    model_controller: &InferenceController,
     clock: Arc<dyn Clock>,
     timing: SchedulingTiming,
 ) -> CompositionResult<ManagerRoutingComposition> {
@@ -764,7 +762,7 @@ fn application_owner_for(
 }
 
 fn capture_observers(
-    model_controller: &SelectedModelController,
+    model_controller: &InferenceController,
     route_service: &SelectedRouteService,
     node: node::NodeStarters,
 ) -> ObserverStarters {

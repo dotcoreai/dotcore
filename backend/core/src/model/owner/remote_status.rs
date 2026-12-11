@@ -60,7 +60,7 @@ const PROGRESS_STEPS: u64 = 20;
 /// Stored node byte progress of an unknown total moves in steps of this many bytes.
 const UNKNOWN_TOTAL_PROGRESS_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
-impl<D> InferenceController<D> {
+impl InferenceController {
     /// The acceptance of the model status nodes report over the manager's authoritative `site`
     /// and the `current` state this owner projects from, telling this owner's status observers
     /// of each accepted change.

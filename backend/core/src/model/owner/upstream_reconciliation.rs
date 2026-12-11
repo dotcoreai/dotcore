@@ -67,7 +67,7 @@ impl UpstreamReconciler {
     /// Creates the reconciler and records a Loading state for every declared upstream deployment
     /// that has no current record yet, so the owner can project it before the first probe.
     pub(super) fn new(
-        desired: impl ModelDeclarationRepository + 'static,
+        desired: Arc<dyn ModelDeclarationRepository>,
         state: Arc<dyn CurrentStateRepository>,
         operation: Arc<AsyncMutex<()>>,
         serving_targets_publisher: ServingTargetsPublisher,
@@ -77,7 +77,7 @@ impl UpstreamReconciler {
     ) -> Result<Self, ModelLifecycleError> {
         let wakeup = desired.register_change_listener();
         let reconciler = Self {
-            desired: Arc::new(desired),
+            desired,
             state,
             operation,
             serving_targets_publisher,
@@ -1092,7 +1092,7 @@ mod tests {
 
     fn test_reconciler(desired: TestDesired, state: TestCurrent) -> UpstreamReconciler {
         UpstreamReconciler::new(
-            desired,
+            Arc::new(desired),
             Arc::new(state),
             Arc::new(AsyncMutex::new(())),
             ServingTargetsPublisher::new().0,

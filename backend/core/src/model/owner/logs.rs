@@ -17,7 +17,6 @@ use futures_util::future::BoxFuture;
 
 use crate::model::log_sources::{model_source, select_sources};
 use crate::model::owner::InferenceController;
-use crate::model::repository::ModelDeclarationRepository;
 use crate::{
     deployment_logs::{
         NodeDeploymentLogs, NodeLogRequest, NodeLogSelection, model_steps, step_source,
@@ -48,10 +47,7 @@ pub trait ModelDeploymentLogController: Send + Sync {
     ) -> BoxFuture<'_, Result<ProtectedLogValues, DeploymentLogError>>;
 }
 
-impl<D> ModelDeploymentLogController for InferenceController<D>
-where
-    D: ModelDeclarationRepository + 'static,
-{
+impl ModelDeploymentLogController for InferenceController {
     fn read_deployment_logs(
         &self,
         deployment_id: ModelDeploymentId,
@@ -119,7 +115,7 @@ where
     }
 }
 
-impl<D> InferenceController<D> {
+impl InferenceController {
     /// Installs the manager's reader of deployment logs on their hosting nodes.
     pub(crate) fn set_node_log_source(&self, logs: NodeDeploymentLogs) {
         *self
@@ -165,14 +161,11 @@ impl LogLocation {
 
 /// Resolves the hosting node of a declared node-hosted deployment. Upstream deployments have no
 /// runtime logs.
-fn locate<D>(
-    shared: &crate::model::owner::ModelOwner<D>,
+fn locate(
+    shared: &crate::model::owner::ModelOwner,
     deployment_id: &ModelDeploymentId,
     requested_sources: &[String],
-) -> Result<LogLocation, DeploymentLogError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<LogLocation, DeploymentLogError> {
     let declared = shared
         .desired
         .model_deployments()

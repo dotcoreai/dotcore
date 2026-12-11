@@ -34,13 +34,9 @@ use crate::model::lifecycle::{
 };
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
-use crate::model::repository::ModelDeclarationRepository;
 use dotcore_domain::deployment::ModelDeploymentId;
 
-impl<D> ModelLifecycleController for crate::model::owner::InferenceController<D>
-where
-    D: crate::model::repository::ModelDeclarationRepository + 'static,
-{
+impl ModelLifecycleController for crate::model::owner::InferenceController {
     fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let span = debug_span!(
@@ -272,10 +268,7 @@ where
     }
 }
 
-impl<D> ModelPlanningInputs for crate::model::owner::InferenceController<D>
-where
-    D: crate::model::repository::ModelDeclarationRepository + 'static,
-{
+impl ModelPlanningInputs for crate::model::owner::InferenceController {
     fn planning_inputs(
         &self,
         read: PlanningRead,
@@ -284,12 +277,9 @@ where
     }
 }
 
-async fn execute_list_deployments<D>(
-    inner: &ModelOwner<D>,
-) -> Result<Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+async fn execute_list_deployments(
+    inner: &ModelOwner,
+) -> Result<Vec<dotcore_proto::dotcore::model::v1::ModelDeployment>, ModelLifecycleError> {
     let _operation = inner.operation.lock().await;
     inner.public_projection()
 }
@@ -299,13 +289,10 @@ where
 /// lock, so it sees what creations before it accepted. Compatibility and recommendations read
 /// without the lock or a retained inventory write, so polling never serializes with create and
 /// delete, and go on without observations.
-async fn gather_planning_inputs<D>(
-    inner: &ModelOwner<D>,
+async fn gather_planning_inputs(
+    inner: &ModelOwner,
     read: PlanningRead,
-) -> Result<PlanningInputs, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<PlanningInputs, ModelLifecycleError> {
     match read {
         PlanningRead::Preview => {
             let inventory = inner
@@ -357,13 +344,10 @@ where
 
 /// Planning inputs counting what every lane's workloads hold of each node's memory, as
 /// [`estimate_workloads`] reads them.
-fn site_planning_inputs<D>(
-    inner: &ModelOwner<D>,
+fn site_planning_inputs(
+    inner: &ModelOwner,
     inventory: TargetCapabilityInventory,
-) -> Result<PlanningInputs, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<PlanningInputs, ModelLifecycleError> {
     let deployments = inner.public_projection()?;
     let source = inner
         .site_workloads
@@ -380,13 +364,10 @@ where
 }
 
 /// Planning inputs counting only this lane's deployments in each node's memory.
-fn lane_planning_inputs<D>(
-    inner: &ModelOwner<D>,
+fn lane_planning_inputs(
+    inner: &ModelOwner,
     inventory: Option<TargetCapabilityInventory>,
-) -> Result<PlanningInputs, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<PlanningInputs, ModelLifecycleError> {
     // Deployments still starting claim their estimate, so memory they are about to take never
     // reads as free.
     let deployments = inner.public_projection()?;
@@ -403,10 +384,7 @@ where
 }
 
 /// The site's model declarations and execution targets a planning read sees.
-fn planning_site<D>(inner: &ModelOwner<D>) -> Result<ModelSiteSnapshot, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+fn planning_site(inner: &ModelOwner) -> Result<ModelSiteSnapshot, ModelLifecycleError> {
     inner
         .desired
         .declaration_snapshot()
@@ -437,18 +415,15 @@ fn estimate_workloads(
     ))
 }
 
-async fn execute_load<D>(
-    inner: &ModelOwner<D>,
+async fn execute_load(
+    inner: &ModelOwner,
     model_id: &str,
     profile_id: &str,
     placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
     configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
     exposure: &crate::model::domain::ModelDeploymentExposureIntent,
     name: Option<&str>,
-) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError> {
     validate_id(model_id)?;
     let inventory = inner
         .target_capabilities
@@ -486,15 +461,12 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_load_upstream<D>(
-    inner: &ModelOwner<D>,
+async fn execute_load_upstream(
+    inner: &ModelOwner,
     request: &CreateUpstreamModelDeploymentRequest,
     exposure: &crate::model::domain::ModelDeploymentExposureIntent,
     name: Option<&str>,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(&request.upstream_model_template_id)?;
     let configuration = request
         .desired_configuration
@@ -532,14 +504,11 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_update_metadata<D>(
-    inner: &ModelOwner<D>,
+async fn execute_update_metadata(
+    inner: &ModelOwner,
     deployment_id: &str,
     patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let desired = inner
@@ -560,14 +529,11 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_update_upstream<D>(
-    inner: &ModelOwner<D>,
+async fn execute_update_upstream(
+    inner: &ModelOwner,
     deployment_id: &str,
     replacement: &UpstreamModelDesiredConfiguration,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let existing = find_desired(inner, deployment_id)?;
@@ -616,13 +582,10 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn preflight_upstream_candidate<D>(
-    inner: &ModelOwner<D>,
+async fn preflight_upstream_candidate(
+    inner: &ModelOwner,
     configuration: &UpstreamModelDesiredConfiguration,
-) -> Result<(), ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<(), ModelLifecycleError> {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
         invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
     })?;
@@ -780,13 +743,10 @@ fn preflight_failure_message(
 
 /// Moves a deployment to teardown under the operation fence. Its hosting node, or the upstream
 /// reconciler for an upstream deployment, completes the teardown from the changed intent.
-async fn execute_unload<D>(
-    inner: &ModelOwner<D>,
+async fn execute_unload(
+    inner: &ModelOwner,
     deployment_id: &str,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let withdraw = || {
@@ -823,13 +783,10 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_pause<D>(
-    inner: &ModelOwner<D>,
+async fn execute_pause(
+    inner: &ModelOwner,
     deployment_id: &str,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let desired = find_desired(inner, deployment_id)?;
@@ -862,13 +819,10 @@ where
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_resume<D>(
-    inner: &ModelOwner<D>,
+async fn execute_resume(
+    inner: &ModelOwner,
     deployment_id: &str,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
     let existing = find_desired(inner, deployment_id)?;
@@ -916,13 +870,10 @@ fn replacement_persistence_failed(
     )
 }
 
-fn find_desired<D>(
-    inner: &ModelOwner<D>,
+fn find_desired(
+    inner: &ModelOwner,
     deployment_id: &str,
-) -> Result<ModelDeploymentDeclaration, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentDeclaration, ModelLifecycleError> {
     inner
         .desired
         .model_deployments()
@@ -932,13 +883,10 @@ where
         .ok_or(ModelLifecycleError::NotFound)
 }
 
-fn project_existing<D>(
-    inner: &ModelOwner<D>,
+fn project_existing(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     let state = inner
         .state
         .snapshot()
@@ -953,13 +901,10 @@ where
     inner.project_deployment(desired, state)
 }
 
-fn resume_current_record_requires_repair<D>(
-    inner: &ModelOwner<D>,
+fn resume_current_record_requires_repair(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<bool, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<bool, ModelLifecycleError> {
     let lifecycle = inner
         .state
         .snapshot()
@@ -975,26 +920,20 @@ where
     ))
 }
 
-fn record_existing_pause_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_existing_pause_intent(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<ModelDeployment, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<ModelDeployment, ModelLifecycleError> {
     accept_pause_intent(inner, desired, false)?;
     let state = pause_state(inner, desired)?;
     inner.project_deployment(desired, state)
 }
 
-fn accept_pause_intent<D>(
-    inner: &ModelOwner<D>,
+fn accept_pause_intent(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
     force_current_record: bool,
-) -> Result<(), ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<(), ModelLifecycleError> {
     inner
         .serving_targets_publisher
         .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
@@ -1007,13 +946,10 @@ where
     result
 }
 
-fn pause_current_record_required<D>(
-    inner: &ModelOwner<D>,
+fn pause_current_record_required(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<bool, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<bool, ModelLifecycleError> {
     let existing = inner
         .state
         .snapshot()
@@ -1034,13 +970,10 @@ where
     }))
 }
 
-fn pause_state<D>(
-    inner: &ModelOwner<D>,
+fn pause_state(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+) -> Result<dotcore_proto::dotcore::model::v1::ModelDeploymentState, ModelLifecycleError> {
     inner
         .state
         .snapshot()
@@ -1104,13 +1037,10 @@ fn record_upstream_operation_result<T>(span: &Span, result: &Result<T, ModelLife
     );
 }
 
-fn record_load_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_load_intent(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<ModelDeploymentState, ModelLifecycleError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentState, ModelLifecycleError> {
     // An upstream deployment has no local start, so it reports no start steps.
     let requested = if crate::model::lifecycle::is_upstream_deployment(desired) {
         loading_state()
@@ -1131,25 +1061,19 @@ where
     Ok(state)
 }
 
-fn record_pause_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_pause_intent(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<ModelDeploymentState, ModelLifecycleError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentState, ModelLifecycleError> {
     record_intent(inner, &desired.model_deployment_id, "Pause", |existing| {
         (pausing_state(existing), true)
     })
 }
 
-fn record_resume_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_resume_intent(
+    inner: &ModelOwner,
     desired: &ModelDeploymentDeclaration,
-) -> Result<ModelDeploymentState, ModelLifecycleError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentState, ModelLifecycleError> {
     let result = record_intent(inner, &desired.model_deployment_id, "Resume", |_| {
         (resuming_state(desired.lifecycle_generation), true)
     });
@@ -1157,13 +1081,10 @@ where
     result
 }
 
-fn record_unload_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_unload_intent(
+    inner: &ModelOwner,
     deployment_id: &str,
-) -> Result<ModelDeploymentState, ModelLifecycleError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentState, ModelLifecycleError> {
     let state = record_intent(inner, deployment_id, "Unload", |existing| {
         let unloading =
             existing.is_some_and(|value| value.status() == ModelDeploymentStatus::Unloading);
@@ -1179,15 +1100,12 @@ where
 /// under which node status acceptance and teardown finalization also write current records, so
 /// neither can land between the read and the write. `intent` maps the latest recorded state to
 /// the state to report and whether to write it; a deployment no longer declared gets no record.
-fn record_intent<D>(
-    inner: &ModelOwner<D>,
+fn record_intent(
+    inner: &ModelOwner,
     deployment_id: &str,
     operation: &str,
     intent: impl Fn(Option<&ModelDeploymentState>) -> (ModelDeploymentState, bool),
-) -> Result<ModelDeploymentState, ModelLifecycleError>
-where
-    D: ModelDeclarationRepository,
-{
+) -> Result<ModelDeploymentState, ModelLifecycleError> {
     let mut recorded = None;
     inner
         .desired
@@ -1223,10 +1141,7 @@ where
     })
 }
 
-impl<D> ModelOwner<D>
-where
-    D: ModelDeclarationRepository,
-{
+impl ModelOwner {
     fn retryable_unload(
         &self,
         deployment_id: &str,
@@ -2249,10 +2164,7 @@ mod tests {
     }
 
     /// Builds a controller running `target-one`, with a node-local image store when `docker`.
-    fn test_controller(
-        desired: TestDesired,
-        current: TestCurrent,
-    ) -> InferenceController<TestDesired> {
+    fn test_controller(desired: TestDesired, current: TestCurrent) -> InferenceController {
         InferenceController::new_with_verification(
             desired,
             current,
@@ -2478,7 +2390,7 @@ mod tests {
         );
     }
 
-    fn publish_serving_target(controller: &InferenceController<TestDesired>) {
+    fn publish_serving_target(controller: &InferenceController) {
         controller
             .inner
             .serving_targets_publisher

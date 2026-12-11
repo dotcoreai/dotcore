@@ -90,13 +90,10 @@ impl StatusChangeObservers {
     }
 }
 
-impl<D> crate::model::owner::InferenceController<D>
-where
-    D: crate::model::repository::ModelDeclarationRepository + 'static,
-{
+impl crate::model::owner::InferenceController {
     /// Returns a reader of this controller's projected deployments that doesn't keep it alive.
     pub(crate) fn deployment_projection(&self) -> DeploymentProjection {
-        let inner: Weak<crate::model::owner::ModelOwner<D>> = Arc::downgrade(&self.inner);
+        let inner: Weak<crate::model::owner::ModelOwner> = Arc::downgrade(&self.inner);
         DeploymentProjection {
             controller: inner,
             status_changes: Arc::clone(&self.inner.status_changes),
@@ -109,19 +106,13 @@ trait ProjectsDeployments: Send + Sync {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError>;
 }
 
-impl<D> ProjectsDeployments for crate::model::owner::ModelOwner<D>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+impl ProjectsDeployments for crate::model::owner::ModelOwner {
     fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
         self.public_projection()
     }
 }
 
-impl<D> crate::model::owner::ModelOwner<D>
-where
-    D: crate::model::repository::ModelDeclarationRepository,
-{
+impl crate::model::owner::ModelOwner {
     /// Projects one deployment with the given state, as a lifecycle operation answers it.
     pub(super) fn project_deployment(
         &self,
