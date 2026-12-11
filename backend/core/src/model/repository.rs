@@ -12,16 +12,21 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+#[cfg(test)]
 use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
-    deployment::v1::ExactPlacement,
     model::v1::{
-        CreateUpstreamModelDeploymentRequest, LocalModelDeploymentConfiguration, ModelDeployment,
         ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentLifecycleTransition, UpstreamModelDesiredConfiguration,
+        ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
+        UpstreamModelDesiredConfiguration,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+};
+#[cfg(test)]
+use dotcore_proto::dotcore::{
+    deployment::v1::ExactPlacement,
+    model::v1::{LocalModelDeploymentConfiguration, ModelDeployment},
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
@@ -32,51 +37,43 @@ use dotcore_site::{
     store::FileCurrentState,
 };
 
+#[cfg(test)]
+use super::planner::{ModelPlanner, PlanningInputs};
 use super::{
-    declaration_error::ModelDeclarationRepositoryError,
-    domain::ModelDeploymentExposureIntent,
-    planner::{ModelPlanner, PlanningInputs},
+    declaration_error::ModelDeclarationRepositoryError, domain::ModelDeploymentExposureIntent,
 };
-use crate::{SecretGenerator, route_manager::RouteDeclarationRepository};
+use crate::route_manager::RouteDeclarationRepository;
 
 #[derive(Clone)]
 pub struct ModelDeclarationRepository {
     site: SiteRepository,
-    planner: ModelPlanner,
     routes: RouteDeclarationRepository,
     target_capabilities: Arc<RwLock<TargetCapabilityInventory>>,
     lifecycle: Option<FileCurrentState>,
-    secret_generator: Arc<dyn SecretGenerator>,
+
+    /// The planner and secret generator the test-only creation and planning delegations use.
+    #[cfg(test)]
+    test_planning: Option<(ModelPlanner, Arc<dyn crate::SecretGenerator>)>,
 }
 
 impl ModelDeclarationRepository {
-    pub(crate) fn new(
+    /// Creates the repository over the site, reserving lifecycle generations in the owner's
+    /// current state.
+    pub(crate) fn with_lifecycle(
         site: SiteRepository,
-        catalog: Arc<Catalog>,
         target_capabilities: TargetCapabilityInventory,
-        secret_generator: Arc<dyn SecretGenerator>,
+        lifecycle: FileCurrentState,
     ) -> Self {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
-            planner: ModelPlanner::new(catalog),
             target_capabilities: Arc::new(RwLock::new(target_capabilities)),
-            lifecycle: None,
-            secret_generator,
+            lifecycle: Some(lifecycle),
+            #[cfg(test)]
+            test_planning: None,
         }
     }
 
-    pub(crate) fn new_with_lifecycle(
-        site: SiteRepository,
-        catalog: Arc<Catalog>,
-        target_capabilities: TargetCapabilityInventory,
-        lifecycle: FileCurrentState,
-        secret_generator: Arc<dyn SecretGenerator>,
-    ) -> Self {
-        let mut repository = Self::new(site, catalog, target_capabilities, secret_generator);
-        repository.lifecycle = Some(lifecycle);
-        repository
-    }
     pub(crate) fn replace_target_capabilities(&self, inventory: TargetCapabilityInventory) {
         *self
             .target_capabilities
@@ -88,61 +85,27 @@ impl ModelDeclarationRepository {
         &self.site
     }
 
-    #[cfg(test)]
-    pub(crate) fn composition_pointers(&self) -> (*const Catalog, usize) {
-        (
-            Arc::as_ptr(self.planner.catalog()),
-            self.site.state_pointer(),
-        )
-    }
-
     pub(crate) fn snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.site.model_snapshot()
     }
 
-    /// The planning inputs of one read: the site now, beside the given target observations and
-    /// what `workloads` hold of each node's memory.
-    fn planning_inputs(
+    /// Reserves a new deployment ID named after the first of `names` that gives one; a
+    /// reserved ID is never reused, even when the creation then fails.
+    pub(crate) fn reserve_deployment_id(
         &self,
-        inventory: Option<TargetCapabilityInventory>,
-        deployments: Vec<ModelDeployment>,
-        workloads: crate::capacity::NodeWorkloads,
-    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
-        Ok(PlanningInputs {
-            site: self.site.model_snapshot()?,
-            inventory,
-            deployments,
-            workloads,
-        })
+        names: &[&str],
+    ) -> Result<String, ModelDeclarationRepositoryError> {
+        Ok(self.site.reserve_deployment_id(names)?)
     }
 
-    /// Accepts a local deployment on its exact placement, resolved beside what `workloads` already
-    /// hold of each node's memory.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
-    )]
-    pub(crate) fn load_model(
+    /// Accepts a resolved local deployment under its reserved ID: it gets its first lifecycle
+    /// generation, its display name and its exposure route.
+    pub(crate) fn accept_local(
         &self,
-        model_id: &str,
-        profile_id: &str,
-        placement: &ExactPlacement,
-        configuration: &LocalModelDeploymentConfiguration,
+        mut deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        let deployment_id = self.site.reserve_deployment_id(&[model_id])?;
-        let inputs = self.retained_planning_inputs(workloads)?;
-        let mut deployment = self.planner.resolve_creation(
-            &inputs,
-            model_id,
-            profile_id,
-            placement,
-            configuration,
-            self.secret_generator.as_ref(),
-        )?;
-        deployment.model_deployment_id = deployment_id;
         deployment.lifecycle_generation =
             self.reserve_initial_generation(&deployment.model_deployment_id)?;
         deployment.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
@@ -150,33 +113,19 @@ impl ModelDeclarationRepository {
         deployment.model_deployment_name =
             dotcore_domain::deployment::name::normalize_or_default(name, &default_name)
                 .map_err(ModelDeclarationRepositoryError::InvalidName)?;
-        let route = self.prepare_exposure(exposure, &deployment)?;
-        self.site
-            .accept_model_deployment_exposure(
-                deployment.clone(),
-                route.map(crate::route_manager::PreparedExposureRoute::into_declaration),
-            )
-            .map_err(composite_error)?;
-        Ok(deployment)
+        self.accept_exposed(deployment, exposure)
     }
 
-    pub(crate) fn load_upstream_model(
+    /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
+    /// endpoint `configuration`.
+    pub(crate) fn accept_upstream(
         &self,
-        request: &CreateUpstreamModelDeploymentRequest,
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        let snapshot = self
-            .planner
-            .upstream_snapshot(&request.upstream_model_template_id)?;
-        // The upstream model name reads best; the template names deployments of unnamed models.
-        let upstream_model_id = request
-            .desired_configuration
-            .as_ref()
-            .map_or("", |configuration| configuration.upstream_model_id.as_str());
-        let deployment_id = self
-            .site
-            .reserve_deployment_id(&[upstream_model_id, &request.upstream_model_template_id])?;
         let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
         let deployment = ModelDeploymentDeclaration {
             model_deployment_id: deployment_id,
@@ -189,20 +138,13 @@ impl ModelDeclarationRepository {
             requested_parallel_shape: ModelParallelShape::Unspecified as i32,
             snapshot: Some(snapshot),
             desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: request.desired_configuration.clone(),
+            upstream_desired_configuration: configuration.cloned(),
             lifecycle_generation,
             lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
             lifecycle_recovery_required: false,
             node_resolved_launch_identities: Vec::new(),
         };
-        let route = self.prepare_exposure(exposure, &deployment)?;
-        self.site
-            .accept_model_deployment_exposure(
-                deployment.clone(),
-                route.map(crate::route_manager::PreparedExposureRoute::into_declaration),
-            )
-            .map_err(composite_error)?;
-        Ok(deployment)
+        self.accept_exposed(deployment, exposure)
     }
 
     pub(crate) fn update_upstream_model(
@@ -429,18 +371,20 @@ impl ModelDeclarationRepository {
         )
     }
 
-    /// The planning inputs of a preview or creation: the site now, the retained target
-    /// capabilities and `workloads`.
-    fn retained_planning_inputs(
+    /// Writes a new deployment with the route its exposure prepares, in one site mutation.
+    fn accept_exposed(
         &self,
-        workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
-        let inventory = self
-            .target_capabilities
-            .read()
-            .unwrap_or_else(|value| value.into_inner())
-            .clone();
-        self.planning_inputs(Some(inventory), Vec::new(), workloads.clone())
+        deployment: ModelDeploymentDeclaration,
+        exposure: &ModelDeploymentExposureIntent,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        let route = self.prepare_exposure(exposure, &deployment)?;
+        self.site
+            .accept_model_deployment_exposure(
+                deployment.clone(),
+                route.map(crate::route_manager::PreparedExposureRoute::into_declaration),
+            )
+            .map_err(composite_error)?;
+        Ok(deployment)
     }
 
     fn prepare_exposure(
@@ -459,17 +403,113 @@ impl ModelDeclarationRepository {
         }
     }
 
+    /// A repository without lifecycle records, whose test-only creation and planning
+    /// delegations plan on `catalog` and generate secrets with `secret_generator`.
     #[cfg(test)]
-    pub(crate) fn planner(&self) -> &ModelPlanner {
-        &self.planner
+    pub(crate) fn new(
+        site: SiteRepository,
+        catalog: Arc<Catalog>,
+        target_capabilities: TargetCapabilityInventory,
+        secret_generator: Arc<dyn crate::SecretGenerator>,
+    ) -> Self {
+        Self {
+            routes: RouteDeclarationRepository::new(site.clone()),
+            site,
+            target_capabilities: Arc::new(RwLock::new(target_capabilities)),
+            lifecycle: None,
+            test_planning: Some((ModelPlanner::new(catalog), secret_generator)),
+        }
+    }
+
+    /// As [`Self::new`], reserving lifecycle generations in `lifecycle`.
+    #[cfg(test)]
+    pub(crate) fn new_with_lifecycle(
+        site: SiteRepository,
+        catalog: Arc<Catalog>,
+        target_capabilities: TargetCapabilityInventory,
+        lifecycle: FileCurrentState,
+        secret_generator: Arc<dyn crate::SecretGenerator>,
+    ) -> Self {
+        let mut repository = Self::new(site, catalog, target_capabilities, secret_generator);
+        repository.lifecycle = Some(lifecycle);
+        repository
     }
 
     #[cfg(test)]
+    pub(crate) fn state_pointer(&self) -> usize {
+        self.site.state_pointer()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planner(&self) -> &ModelPlanner {
+        &self
+            .test_planning
+            .as_ref()
+            .expect("a repository built for planning tests")
+            .0
+    }
+
+    /// Creates a local deployment as the owner does: reserve its ID, resolve it beside
+    /// `workloads` on the retained target capabilities, and accept it.
+    #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
+    )]
+    pub(crate) fn load_model(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        placement: &ExactPlacement,
+        configuration: &LocalModelDeploymentConfiguration,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+        workloads: &crate::capacity::NodeWorkloads,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        let (planner, secrets) = self
+            .test_planning
+            .as_ref()
+            .expect("a repository built for planning tests");
+        let deployment_id = self.reserve_deployment_id(&[model_id])?;
+        let inputs = self.retained_planning_inputs(workloads)?;
+        let mut deployment = planner.resolve_creation(
+            &inputs,
+            model_id,
+            profile_id,
+            placement,
+            configuration,
+            secrets.as_ref(),
+        )?;
+        deployment.model_deployment_id = deployment_id;
+        self.accept_local(deployment, exposure, name)
+    }
+
+    /// Creates an upstream deployment as the owner does: resolve its template, reserve its ID
+    /// and accept it.
+    #[cfg(test)]
+    pub(crate) fn load_upstream_model(
+        &self,
+        request: &dotcore_proto::dotcore::model::v1::CreateUpstreamModelDeploymentRequest,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        let snapshot = self
+            .planner()
+            .upstream_snapshot(&request.upstream_model_template_id)?;
+        let configuration = request.desired_configuration.as_ref();
+        let upstream_model_id =
+            configuration.map_or("", |configuration| configuration.upstream_model_id.as_str());
+        let deployment_id =
+            self.reserve_deployment_id(&[upstream_model_id, &request.upstream_model_template_id])?;
+        self.accept_upstream(deployment_id, snapshot, configuration, exposure, name)
+    }
+
     /// Evaluates advisory resources and derived engine parameter values for a local selection
     /// without mutating site state, per hardware class. On a target, its facts in `inventory` pick
     /// the one class, and the response previews the configuration on the target's memory beside
     /// what `workloads` hold there; without one, every class the profile's configuration supports
     /// is evaluated.
+    #[cfg(test)]
     pub(crate) fn estimate_local_model_resources(
         &self,
         model_id: &str,
@@ -481,14 +521,16 @@ impl ModelDeclarationRepository {
         ModelDeclarationRepositoryError,
     > {
         let Some(target) = target else {
-            return self.planner.estimate(model_id, profile_id, supplied, None);
+            return self
+                .planner()
+                .estimate(model_id, profile_id, supplied, None);
         };
         let inputs = self.planning_inputs(
             Some(target.inventory.clone()),
             Vec::new(),
             target.workloads.clone(),
         )?;
-        self.planner.estimate(
+        self.planner().estimate(
             model_id,
             profile_id,
             supplied,
@@ -499,9 +541,9 @@ impl ModelDeclarationRepository {
         )
     }
 
-    #[cfg(test)]
     /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
     /// changing desired site state.
+    #[cfg(test)]
     pub(crate) fn preview_local_model(
         &self,
         model_id: &str,
@@ -514,7 +556,7 @@ impl ModelDeclarationRepository {
         ModelDeclarationRepositoryError,
     > {
         let inputs = self.retained_planning_inputs(workloads)?;
-        self.planner
+        self.planner()
             .preview(&inputs, model_id, profile_id, placement, configuration)
     }
 
@@ -531,8 +573,40 @@ impl ModelDeclarationRepository {
         ModelDeclarationRepositoryError,
     > {
         let inputs = self.planning_inputs(inventory.cloned(), Vec::new(), workloads.clone())?;
-        self.planner
+        self.planner()
             .profile_compatibility(&inputs, model_id, target, scenario)
+    }
+
+    /// The planning inputs of one read: the site now, beside the given target observations and
+    /// what `workloads` hold of each node's memory.
+    #[cfg(test)]
+    fn planning_inputs(
+        &self,
+        inventory: Option<TargetCapabilityInventory>,
+        deployments: Vec<ModelDeployment>,
+        workloads: crate::capacity::NodeWorkloads,
+    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
+        Ok(PlanningInputs {
+            site: self.site.model_snapshot()?,
+            inventory,
+            deployments,
+            workloads,
+        })
+    }
+
+    /// The planning inputs of a preview or creation: the site now, the retained target
+    /// capabilities and `workloads`.
+    #[cfg(test)]
+    fn retained_planning_inputs(
+        &self,
+        workloads: &crate::capacity::NodeWorkloads,
+    ) -> Result<PlanningInputs, ModelDeclarationRepositoryError> {
+        let inventory = self
+            .target_capabilities
+            .read()
+            .unwrap_or_else(|value| value.into_inner())
+            .clone();
+        self.planning_inputs(Some(inventory), Vec::new(), workloads.clone())
     }
 }
 

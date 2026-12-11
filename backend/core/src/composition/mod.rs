@@ -664,23 +664,24 @@ async fn model_owner_for(
     let inventory = target_capabilities.observe().await.map_err(|error| {
         CompositionError::composition_with_source("target capability observation failed", error)
     })?;
-    let desired = crate::model::repository::ModelDeclarationRepository::new_with_lifecycle(
+    let desired = crate::model::repository::ModelDeclarationRepository::with_lifecycle(
         inputs.site_repository.clone(),
-        Arc::clone(&inputs.catalog),
         inventory,
         inputs.current.clone(),
-        Arc::new(crate::RandomSecretGenerator),
     );
+    let planner = crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog));
     let controller = InferenceController::new(
         desired,
         inputs.current.clone(),
         target_capabilities,
+        planner.clone(),
+        Arc::new(crate::RandomSecretGenerator),
         timing,
         clock,
     )?;
     Ok(ModelDeploymentService::new(
         controller.clone(),
-        crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+        planner,
         Arc::new(controller),
         log_admission,
     ))

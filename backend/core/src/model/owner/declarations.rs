@@ -4,8 +4,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_proto::dotcore::model::v1::{
-    CreateUpstreamModelDeploymentRequest, ModelDeploymentDeclaration,
-    UpstreamModelDesiredConfiguration,
+    ModelDeploymentDeclaration, ModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
@@ -36,32 +35,31 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         read: &mut DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError>;
 
-    /// Accepts a local deployment, resolved beside what `workloads` hold of each node's memory.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a creation names the selection, its placement, exposure and name, and the memory in use"
-    )]
-    fn load_model(
+    /// Reserves a new deployment ID named after the first of `names` that gives one; a
+    /// reserved ID is never reused, even when the creation then fails.
+    fn reserve_deployment_id(
         &self,
-        model_id: &str,
-        profile_id: &str,
-        placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
-        configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
+        names: &[&str],
+    ) -> Result<String, ModelDeclarationRepositoryError>;
+
+    /// Accepts a resolved local deployment under its reserved ID.
+    fn accept_local(
+        &self,
+        deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
-        workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
 
-    fn load_upstream_model(
+    /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
+    /// endpoint `configuration`.
+    fn accept_upstream(
         &self,
-        _request: &CreateUpstreamModelDeploymentRequest,
-        _exposure: &ModelDeploymentExposureIntent,
-        _name: Option<&str>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "Upstream model declarations are unavailable",
-        ))
-    }
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
 
     fn update_metadata(
         &self,
@@ -141,34 +139,31 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
             .map_err(ModelLifecycleError::SiteRepository)?
     }
 
-    fn load_model(
+    fn reserve_deployment_id(
         &self,
-        model_id: &str,
-        profile_id: &str,
-        placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
-        configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        exposure: &ModelDeploymentExposureIntent,
-        name: Option<&str>,
-        workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        self.load_model(
-            model_id,
-            profile_id,
-            placement,
-            configuration,
-            exposure,
-            name,
-            workloads,
-        )
+        names: &[&str],
+    ) -> Result<String, ModelDeclarationRepositoryError> {
+        self.reserve_deployment_id(names)
     }
 
-    fn load_upstream_model(
+    fn accept_local(
         &self,
-        request: &CreateUpstreamModelDeploymentRequest,
+        deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        self.load_upstream_model(request, exposure, name)
+        self.accept_local(deployment, exposure, name)
+    }
+
+    fn accept_upstream(
+        &self,
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
+        exposure: &ModelDeploymentExposureIntent,
+        name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        self.accept_upstream(deployment_id, snapshot, configuration, exposure, name)
     }
 
     fn update_metadata(

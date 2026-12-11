@@ -63,9 +63,18 @@ pub(super) fn test_target_capability_source() -> Arc<dyn TargetCapabilitySource>
             "target-one",
             platform,
         )],
-        [NodeAcceleratorObservation::nvidia("node-one", "580.173.02")],
+        [NodeAcceleratorObservation::nvidia("node-one", "580.173.02")
+            .with_device_memory("device-one", Some(34_190_917_632), None)
+            .with_host_memory(68_719_476_736, 68_719_476_736)],
     );
     Arc::new(StaticTargetCapabilitySource::new(inventory))
+}
+
+/// A planner over the simulated-site fixture catalog.
+pub(super) fn test_planner() -> crate::model::planner::ModelPlanner {
+    crate::model::planner::ModelPlanner::new(Arc::new(
+        crate::model::engine::test_support::fixture_engine_catalog(|declaration| declaration),
+    ))
 }
 
 #[derive(Clone)]
@@ -75,6 +84,7 @@ pub(super) struct TestDesired {
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
     listener: Arc<Notify>,
     next_deployment_id: Arc<Mutex<Option<String>>>,
+    reservations: Arc<Mutex<Vec<String>>>,
     unload_hook: Arc<Mutex<Option<UnloadHook>>>,
     /// While set, reads fail as on a node that has not accepted a desired view.
     view_withheld: Arc<AtomicBool>,
@@ -165,6 +175,7 @@ impl TestDesired {
             calls,
             listener: Arc::new(Notify::new()),
             next_deployment_id: Arc::new(Mutex::new(None)),
+            reservations: Arc::new(Mutex::new(Vec::new())),
             unload_hook: Arc::new(Mutex::new(None)),
             view_withheld: Arc::new(AtomicBool::new(false)),
         }
@@ -239,6 +250,51 @@ impl TestDesired {
         *self.next_deployment_id.lock().expect("next deployment ID") = Some(deployment_id);
     }
 
+    /// The names of every deployment ID reserved so far, in order.
+    pub(super) fn reservations(&self) -> Vec<String> {
+        self.reservations.lock().expect("reservations").clone()
+    }
+
+    /// Declares a present fixture deployment of `model_id` on `placement`, under the next
+    /// deployment ID when one is set, as an accepted local creation.
+    pub(super) fn declare_local(
+        &self,
+        model_id: &str,
+        placement: &ExactPlacement,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        let failure = self.operation("desired load")?;
+        let mut deployment =
+            test_desired_deployment(model_id, ModelDeploymentDesiredState::Present);
+        deployment.placement = Some(placement.clone());
+        let engine = deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+            .and_then(|source| match source {
+                ModelDeploymentSnapshotSource::Local(local) => local.engine_artifact.as_mut(),
+                ModelDeploymentSnapshotSource::Upstream(_) => None,
+            })
+            .expect("test engine artifact");
+        if let Some(deployment_id) = self
+            .next_deployment_id
+            .lock()
+            .expect("next deployment ID")
+            .take()
+        {
+            deployment.model_deployment_id = deployment_id.clone();
+            set_test_oci_reference(engine, &deployment_id);
+        }
+        self.state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(deployment.clone());
+        match failure {
+            Some(failure) => Err(failure.desired_error()),
+            None => Ok(deployment),
+        }
+    }
+
     fn operation(
         &self,
         call: &'static str,
@@ -306,47 +362,50 @@ impl DesiredDeploymentRepository for TestDesired {
         )
     }
 
-    fn load_model(
+    fn reserve_deployment_id(
         &self,
-        model_id: &str,
-        _profile_id: &str,
-        placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
-        _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
+        names: &[&str],
+    ) -> Result<String, ModelDeclarationRepositoryError> {
+        let name = names.first().copied().unwrap_or_default().to_owned();
+        self.reservations.lock().expect("reservations").push(name);
+        Ok("deployment".to_owned())
+    }
+
+    /// Declares the fixture deployment of the resolved model in place of `deployment`, so owner
+    /// tests launch the test engine whatever the catalog resolved.
+    fn accept_local(
+        &self,
+        deployment: ModelDeploymentDeclaration,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
-        _workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
-        let failure = self.operation("desired load")?;
-        let mut deployment =
-            test_desired_deployment(model_id, ModelDeploymentDesiredState::Present);
-        deployment.placement = Some(placement.clone());
-        let engine = deployment
+        let model_id = match deployment
             .snapshot
-            .as_mut()
-            .and_then(|snapshot| snapshot.source.as_mut())
-            .and_then(|source| match source {
-                ModelDeploymentSnapshotSource::Local(local) => local.engine_artifact.as_mut(),
-                ModelDeploymentSnapshotSource::Upstream(_) => None,
-            })
-            .expect("test engine artifact");
-        if let Some(deployment_id) = self
-            .next_deployment_id
-            .lock()
-            .expect("next deployment ID")
-            .take()
+            .as_ref()
+            .and_then(|snapshot| snapshot.source.as_ref())
         {
-            deployment.model_deployment_id = deployment_id.clone();
-            set_test_oci_reference(engine, &deployment_id);
-        }
-        self.state
-            .lock()
-            .expect("desired state")
-            .model_deployments
-            .push(deployment.clone());
-        match failure {
-            Some(failure) => Err(failure.desired_error()),
-            None => Ok(deployment),
-        }
+            Some(ModelDeploymentSnapshotSource::Local(local)) => local.model_id.clone(),
+            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
+                panic!("a local deployment resolves a local snapshot")
+            }
+        };
+        self.declare_local(
+            &model_id,
+            deployment.placement.as_ref().expect("local placement"),
+        )
+    }
+
+    fn accept_upstream(
+        &self,
+        _deployment_id: String,
+        _snapshot: ModelDeploymentSnapshot,
+        _configuration: Option<&UpstreamModelDesiredConfiguration>,
+        _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
+        _name: Option<&str>,
+    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError> {
+        Err(ModelDeclarationRepositoryError::InvalidState(
+            "Upstream model declarations are unavailable",
+        ))
     }
 
     fn update_upstream_model(

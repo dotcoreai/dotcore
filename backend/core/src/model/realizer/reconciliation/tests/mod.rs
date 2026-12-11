@@ -72,8 +72,6 @@ use crate::{
     dispatch::model::{RuntimeTargetMapBuilder, TargetObservation},
     model::{
         current_state::CurrentStateRepository,
-        domain::ModelDeploymentExposureIntent,
-        owner::DesiredDeploymentRepository,
         realizer::ModelRealizationInput,
         realizer::ModelRealizerInner,
         realizer::construction::ArtifactDependencies,
@@ -7516,15 +7514,7 @@ async fn an_input_change_wakes_a_settled_observer_without_waiting_for_the_safety
     assert_eq!(discoveries.load(Ordering::SeqCst), 1);
 
     desired
-        .load_model(
-            "model",
-            "profile",
-            &test_placement(),
-            &crate::test_support::local_model_configuration(),
-            &ModelDeploymentExposureIntent::Hidden,
-            None,
-            &crate::capacity::NodeWorkloads::new(),
-        )
+        .declare_local("model", &test_placement())
         .expect("Load");
     desired.listener().notify_one();
     tokio::time::timeout(

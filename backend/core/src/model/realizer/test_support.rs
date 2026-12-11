@@ -575,15 +575,7 @@ impl AcquisitionControllerHarness {
     pub(super) fn load(&self) -> ModelDeploymentDeclaration {
         let loaded = self
             .desired
-            .load_model(
-                "fixture-model",
-                "fixture-profile",
-                &test_placement(),
-                &crate::test_support::local_model_configuration(),
-                &crate::model::domain::ModelDeploymentExposureIntent::Hidden,
-                None,
-                &crate::capacity::NodeWorkloads::new(),
-            )
+            .declare_local("fixture-model", &test_placement())
             .expect("present intent");
         self.desired.listener().notify_one();
         loaded

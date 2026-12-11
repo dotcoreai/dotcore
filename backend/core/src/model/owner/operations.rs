@@ -445,26 +445,6 @@ where
     })
 }
 
-/// What each node's deployments hold of its memory, read from the controller's site workload
-/// source, or its own deployments without one, as [`estimate_workloads`] does.
-fn site_workloads<D, S>(
-    inner: &ModelOwner<D, S>,
-    inventory: &TargetCapabilityInventory,
-) -> Result<crate::capacity::NodeWorkloads, ModelLifecycleError>
-where
-    D: crate::model::owner::DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    let source = inner
-        .site_workloads
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    estimate_workloads(source.as_deref(), inventory, || {
-        Ok(inner.public_projection()?.deployments)
-    })
-}
-
 /// What each node's deployments hold of its memory for an estimate or a creation: every lane's,
 /// from the site's workload source once composition installs it, else this controller's own
 /// `deployments`, with the memory of other lanes left as other use. Either way the verdicts are
@@ -512,16 +492,24 @@ where
     let _operation = inner.operation.lock().await;
     // A claim resolved here takes only what deployments created before this one leave, even
     // those still starting.
-    let workloads = site_workloads(inner, &inventory)?;
-    let desired = match inner.desired.load_model(
-        model_id,
-        profile_id,
-        placement,
-        configuration,
-        exposure,
-        name,
-        &workloads,
-    ) {
+    let inputs = site_planning_inputs(inner, inventory)?;
+    let created = inner
+        .desired
+        .reserve_deployment_id(&[model_id])
+        .and_then(|deployment_id| {
+            // A reserved ID stays used even when the resolution then fails.
+            let mut deployment = inner.planner.resolve_creation(
+                &inputs,
+                model_id,
+                profile_id,
+                placement,
+                configuration,
+                inner.secrets.as_ref(),
+            )?;
+            deployment.model_deployment_id = deployment_id;
+            inner.desired.accept_local(deployment, exposure, name)
+        });
+    let desired = match created {
         Ok(desired) => desired,
         Err(error) => {
             inner.notify_reconciliation();
@@ -549,7 +537,26 @@ where
         .ok_or(ModelLifecycleError::InvalidArgument)?;
     preflight_upstream_candidate(inner, configuration).await?;
     let _operation = inner.operation.lock().await;
-    let desired = match inner.desired.load_upstream_model(request, exposure, name) {
+    // An unknown template fails before an ID is reserved.
+    let created = inner
+        .planner
+        .upstream_snapshot(&request.upstream_model_template_id)
+        .and_then(|snapshot| {
+            // The upstream model name reads best; the template names deployments of unnamed
+            // models.
+            let deployment_id = inner.desired.reserve_deployment_id(&[
+                &configuration.upstream_model_id,
+                &request.upstream_model_template_id,
+            ])?;
+            inner.desired.accept_upstream(
+                deployment_id,
+                snapshot,
+                Some(configuration),
+                exposure,
+                name,
+            )
+        });
+    let desired = match created {
         Ok(desired) => desired,
         Err(error) => {
             inner.notify_reconciliation();
@@ -1458,7 +1465,7 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
         let current = TestCurrent::new(calls.clone());
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             desired.clone(),
             current.clone(),
             crate::model::test_support::test_target_capability_source(),
@@ -1504,7 +1511,7 @@ mod tests {
         use futures_util::FutureExt;
 
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             TestDesired::new(calls.clone()),
             TestCurrent::new(calls),
             crate::model::test_support::test_target_capability_source(),
@@ -1558,7 +1565,7 @@ mod tests {
         }
 
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             TestDesired::new(calls.clone()),
             TestCurrent::new(calls),
             Arc::new(Unobservable),
@@ -2073,6 +2080,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unknown_upstream_template_reserves_no_deployment_id() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        let current = TestCurrent::new(calls.clone());
+        let controller = test_controller(desired.clone(), current);
+        let configuration = upstream_desired_deployment()
+            .upstream_desired_configuration
+            .expect("upstream configuration");
+
+        let result = controller
+            .load_upstream_model(
+                CreateUpstreamModelDeploymentRequest {
+                    upstream_model_template_id: "unknown-template".to_owned(),
+                    desired_configuration: Some(configuration),
+                },
+                ModelDeploymentExposureIntent::Hidden,
+                None,
+            )
+            .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ModelLifecycleError::ModelRepository(
+                    crate::model::declaration_error::ModelDeclarationRepositoryError::UpstreamModelTemplateNotFound(
+                        template_id
+                    )
+                )) if template_id == "unknown-template"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(desired.reservations(), Vec::<String>::new());
+        assert!(
+            desired
+                .model_deployments()
+                .expect("declarations")
+                .is_empty()
+        );
+
+        // A local creation on the same owner reserves its ID, named after its model.
+        controller
+            .load_model(
+                CatalogModelId("fixture-model".to_owned()),
+                "fixture-profile".to_owned(),
+                test_placement(),
+                crate::test_support::local_model_configuration(),
+                ModelDeploymentExposureIntent::Hidden,
+                None,
+            )
+            .await
+            .expect("local creation");
+        assert_eq!(desired.reservations(), ["fixture-model"]);
+    }
+
+    #[tokio::test]
     async fn accepted_load_records_intent_and_emits_mutation_event() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
@@ -2081,8 +2143,8 @@ mod tests {
 
         let (result, records, _) = capture_records_async(|| {
             controller.load_model(
-                CatalogModelId("model".to_owned()),
-                "profile".to_owned(),
+                CatalogModelId("fixture-model".to_owned()),
+                "fixture-profile".to_owned(),
                 test_placement(),
                 crate::test_support::local_model_configuration(),
                 ModelDeploymentExposureIntent::Hidden,
@@ -2123,8 +2185,8 @@ mod tests {
             desired.fail_next(failure);
             let result = test_controller(desired, current)
                 .load_model(
-                    CatalogModelId("model".to_owned()),
-                    "profile".to_owned(),
+                    CatalogModelId("fixture-model".to_owned()),
+                    "fixture-profile".to_owned(),
                     test_placement(),
                     crate::test_support::local_model_configuration(),
                     ModelDeploymentExposureIntent::Hidden,
@@ -2143,8 +2205,8 @@ mod tests {
             current.fail_next(failure);
             let result = controller
                 .load_model(
-                    CatalogModelId("model".to_owned()),
-                    "profile".to_owned(),
+                    CatalogModelId("fixture-model".to_owned()),
+                    "fixture-profile".to_owned(),
                     test_placement(),
                     crate::test_support::local_model_configuration(),
                     ModelDeploymentExposureIntent::Hidden,
@@ -2173,8 +2235,8 @@ mod tests {
         assert!(matches!(
             controller
                 .load_model(
-                    CatalogModelId("model".to_owned()),
-                    "profile".to_owned(),
+                    CatalogModelId("fixture-model".to_owned()),
+                    "fixture-profile".to_owned(),
                     test_placement(),
                     crate::test_support::local_model_configuration(),
                     ModelDeploymentExposureIntent::Hidden,
@@ -2185,8 +2247,8 @@ mod tests {
         ));
         let loaded = controller
             .load_model(
-                CatalogModelId("model".to_owned()),
-                "profile".to_owned(),
+                CatalogModelId("fixture-model".to_owned()),
+                "fixture-profile".to_owned(),
                 test_placement(),
                 crate::test_support::local_model_configuration(),
                 ModelDeploymentExposureIntent::Hidden,

@@ -539,7 +539,7 @@ mod tests {
         retained_ready.state.as_mut().expect("state").status = ModelDeploymentStatus::Ready as i32;
         super::CurrentStateRepository::upsert(&current, retained_ready, None)
             .expect("retained remote Ready state");
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             desired,
             current,
             crate::model::test_support::test_target_capability_source(),

@@ -255,7 +255,7 @@ mod tests {
                 upstream,
                 test_strata_desired_deployment_with_api_key("fixture-model", "local-engine-key"),
             ]);
-        let controller = InferenceController::new(
+        let controller = InferenceController::for_test(
             desired.clone(),
             TestCurrent::new(calls),
             crate::model::test_support::test_target_capability_source(),

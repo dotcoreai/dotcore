@@ -17,11 +17,13 @@ use dotcore_site::{
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
+    SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
     model::{
         current_state::CurrentStateRepository,
         deployment_state::{configuration, configuration_with_source, current_error},
         lifecycle::{ModelLifecycleError, ServingTargetsSourceProvider},
+        planner::ModelPlanner,
     },
     serving_state::{ServingTargetsPublisher, ServingTargetsSource},
 };
@@ -69,6 +71,13 @@ struct ModelOwner<D, S> {
     desired: D,
     state: S,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
+
+    /// Resolves each creation's catalog selection into the declaration the owner accepts.
+    planner: ModelPlanner,
+
+    /// Completes the secret engine parameter values a creation leaves missing.
+    secrets: Arc<dyn SecretGenerator>,
+
     /// Lifecycle operation fence shared with the upstream reconciler.
     operation: Arc<AsyncMutex<()>>,
     observer_started: Mutex<bool>,
@@ -120,6 +129,8 @@ where
         desired: D,
         state: S,
         target_capabilities: Arc<dyn TargetCapabilitySource>,
+        planner: ModelPlanner,
+        secrets: Arc<dyn SecretGenerator>,
         timing: ModelTiming,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
@@ -137,7 +148,29 @@ where
             desired,
             state,
             target_capabilities,
+            planner,
+            secrets,
             health(verification_http),
+            timing,
+            clock,
+        )
+    }
+
+    /// The owner over the fixture catalog's planner and the test secret generator.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        desired: D,
+        state: S,
+        target_capabilities: Arc<dyn TargetCapabilitySource>,
+        timing: ModelTiming,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ModelLifecycleError> {
+        Self::new(
+            desired,
+            state,
+            target_capabilities,
+            crate::model::test_support::test_planner(),
+            crate::test_support::test_secret_generator(),
             timing,
             clock,
         )
@@ -153,16 +186,24 @@ where
             desired,
             state,
             crate::model::test_support::test_target_capability_source(),
+            crate::model::test_support::test_planner(),
+            crate::test_support::test_secret_generator(),
             health(verification_http),
             Timing::test().model,
             Arc::new(SystemClock),
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the owner takes each dependency it holds, and its upstream health checks"
+    )]
     fn new_with_health(
         desired: D,
         state: S,
         target_capabilities: Arc<dyn TargetCapabilitySource>,
+        planner: ModelPlanner,
+        secrets: Arc<dyn SecretGenerator>,
         health: crate::model::upstream_verification::HealthDependencies,
         timing: ModelTiming,
         clock: Arc<dyn Clock>,
@@ -192,6 +233,8 @@ where
                 desired,
                 state,
                 target_capabilities,
+                planner,
+                secrets,
                 operation,
                 observer_started: std::sync::Mutex::new(false),
                 serving_targets_publisher,
@@ -303,8 +346,11 @@ where
 #[cfg(test)]
 impl InferenceController<crate::model::repository::ModelDeclarationRepository, FileCurrentState> {
     pub(crate) fn composition_pointers(&self) -> (*const dotcore_catalog::Catalog, usize, usize) {
-        let (catalog, site) = self.inner.desired.composition_pointers();
-        (catalog, site, self.inner.state.state_pointer())
+        (
+            Arc::as_ptr(self.inner.planner.catalog()),
+            self.inner.desired.state_pointer(),
+            self.inner.state.state_pointer(),
+        )
     }
 }
 
@@ -323,7 +369,7 @@ mod tests {
         let desired = TestDesired::new(calls.clone());
         desired.state.lock().expect("desired state").site_id = "another-site".to_owned();
 
-        let error = InferenceController::new(
+        let error = InferenceController::for_test(
             desired,
             TestCurrent::new(calls),
             crate::model::test_support::test_target_capability_source(),
