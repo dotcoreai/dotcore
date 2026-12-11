@@ -94,8 +94,7 @@ use services::inference_route_resolver;
 pub type SelectedModelService = ModelDeploymentService;
 pub type SelectedCatalogService = CatalogService;
 pub(crate) type SelectedRouteService = RouteService;
-pub type SelectedApplicationService =
-    ApplicationService<ApplicationController<SiteRepository, FileCurrentState>>;
+pub type SelectedApplicationService = ApplicationService<ApplicationController<FileCurrentState>>;
 
 /// Backend services built from an immutable catalog snapshot and validated site state.
 struct BackendServices {

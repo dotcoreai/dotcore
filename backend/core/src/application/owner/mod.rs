@@ -30,6 +30,8 @@ use dotcore_proto::dotcore::{
     },
     site::v1::{ExecutionTarget as SiteExecutionTarget, Site},
 };
+#[cfg(test)]
+use dotcore_site::store::FileCurrentState;
 use dotcore_site::{
     node::{
         control::{
@@ -40,8 +42,6 @@ use dotcore_site::{
     },
     view::desired::view_rejection_message,
 };
-#[cfg(test)]
-use dotcore_site::{repository::SiteRepository, store::FileCurrentState};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::application::configuration_sources::ApplicationConfigurationSources;
@@ -76,24 +76,23 @@ pub struct ApplicationControllerConfiguration {
 
 /// Apps-controller lifecycle authority on the site manager: the owner of application deployment
 /// intent. It holds no runtime; the hosting node realizes each deployment and reports its status.
-pub struct ApplicationController<D, S> {
-    owner: Arc<ApplicationOwner<D, S>>,
+pub struct ApplicationController<S> {
+    owner: Arc<ApplicationOwner<S>>,
 }
 
 #[expect(
     private_bounds,
     reason = "the public selected controller alias retains private owner-specific repository ports"
 )]
-impl<D, S> ApplicationController<D, S>
+impl<S> ApplicationController<S>
 where
-    D: ApplicationDeclarationRepository + 'static,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
 {
     /// Validates retained declarations against the site and prunes current records left without
     /// a declaration.
     pub fn new(
         catalog: Arc<Catalog>,
-        desired: D,
+        desired: impl ApplicationDeclarationRepository + 'static,
         current: S,
         controller_configuration: ApplicationControllerConfiguration,
     ) -> Result<Self, ApplicationLifecycleError> {
@@ -139,7 +138,7 @@ where
     }
 }
 
-impl<D, S> Clone for ApplicationController<D, S> {
+impl<S> Clone for ApplicationController<S> {
     fn clone(&self) -> Self {
         Self {
             owner: Arc::clone(&self.owner),
@@ -148,11 +147,10 @@ impl<D, S> Clone for ApplicationController<D, S> {
 }
 
 #[cfg(test)]
-impl ApplicationController<SiteRepository, FileCurrentState> {
-    pub(crate) fn composition_pointers(&self) -> (*const Catalog, usize, usize, Option<usize>) {
+impl ApplicationController<FileCurrentState> {
+    pub(crate) fn composition_pointers(&self) -> (*const Catalog, usize, Option<usize>) {
         (
             Arc::as_ptr(&self.owner.catalog),
-            self.owner.desired.state_pointer(),
             self.owner.current.state_pointer(),
             self.owner
                 .inference_route_resolver
@@ -170,9 +168,8 @@ impl ApplicationController<SiteRepository, FileCurrentState> {
     }
 }
 
-impl<D, S> ApplicationLifecycleController for ApplicationController<D, S>
+impl<S> ApplicationLifecycleController for ApplicationController<S>
 where
-    D: ApplicationDeclarationRepository + 'static,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
 {
     fn list_deployments(
@@ -273,13 +270,13 @@ where
 /// It is the only holder of the declaration repository: it accepts and mutates declarations,
 /// reserves each lifecycle generation before exposing intent, projects public status, and removes
 /// a declaration only through conditional teardown finalization.
-struct ApplicationOwner<D, S> {
+struct ApplicationOwner<S> {
     catalog: Arc<Catalog>,
     configuration_sources: ApplicationConfigurationSources,
     inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     secret_generator: Arc<dyn crate::SecretGenerator>,
-    desired: Arc<D>,
+    desired: Arc<dyn ApplicationDeclarationRepository>,
     current: Arc<S>,
 
     /// Serializes owner operations and projections.
@@ -292,9 +289,8 @@ struct ApplicationOwner<D, S> {
     node_logs: RwLock<Option<crate::deployment_logs::NodeDeploymentLogs>>,
 }
 
-impl<D, S> ApplicationOwner<D, S>
+impl<S> ApplicationOwner<S>
 where
-    D: ApplicationDeclarationRepository,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations,
 {
     /// Reserves the next never-reused lifecycle generation for one deployment.

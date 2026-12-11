@@ -116,10 +116,10 @@ pub(crate) trait ApplicationDeclarationRepository: Send + Sync {
     /// Runs `read` with every declared deployment ID while holding the declaration guard, so no
     /// declaration mutation or node status acceptance can interleave with it. `read` may take the
     /// current-state lock but never the declaration guard.
-    fn with_declared_deployment_ids<T>(
+    fn with_declared_deployment_ids(
         &self,
-        read: impl FnOnce(&BTreeSet<String>) -> T,
-    ) -> Result<T, ApplicationRepositoryError>;
+        read: &mut dyn FnMut(&BTreeSet<String>),
+    ) -> Result<(), ApplicationRepositoryError>;
 }
 
 /// Apps-controller lifecycle generation allocator backed by durable manager records.
@@ -339,10 +339,10 @@ impl ApplicationDeclarationRepository for SiteRepository {
         self.application_snapshot().map_err(site_repository_error)
     }
 
-    fn with_declared_deployment_ids<T>(
+    fn with_declared_deployment_ids(
         &self,
-        read: impl FnOnce(&BTreeSet<String>) -> T,
-    ) -> Result<T, ApplicationRepositoryError> {
+        read: &mut dyn FnMut(&BTreeSet<String>),
+    ) -> Result<(), ApplicationRepositoryError> {
         self.with_application_deployments(|deployments| {
             read(
                 &deployments

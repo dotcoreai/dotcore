@@ -570,21 +570,22 @@ impl ApplicationDeclarationRepository for TestApplicationDeclarationRepository {
         })
     }
 
-    fn with_declared_deployment_ids<T>(
+    fn with_declared_deployment_ids(
         &self,
-        read: impl FnOnce(&std::collections::BTreeSet<String>) -> T,
-    ) -> Result<T, ApplicationRepositoryError> {
+        read: &mut dyn FnMut(&std::collections::BTreeSet<String>),
+    ) -> Result<(), ApplicationRepositoryError> {
         let state = self
             .state
             .lock()
             .map_err(|_| ApplicationRepositoryError::Unavailable)?;
-        Ok(read(
+        read(
             &state
                 .1
                 .iter()
                 .map(|deployment| deployment.application_deployment_id.clone())
                 .collect(),
-        ))
+        );
+        Ok(())
     }
 }
 
@@ -870,7 +871,7 @@ pub(super) fn manager_controller(
     desired: SiteRepository,
     current: FileCurrentState,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<SiteRepository, FileCurrentState> {
+) -> ApplicationController<FileCurrentState> {
     let mut local = application();
     local.application_id = "local-webui".to_owned();
     local.graph.as_mut().expect("graph").services[0].artifact = Some(local_artifact("open-webui"));
@@ -910,7 +911,7 @@ pub(super) fn node_target_capabilities() -> Arc<dyn TargetCapabilitySource> {
 }
 
 pub(super) async fn listed_state(
-    controller: &ApplicationController<SiteRepository, FileCurrentState>,
+    controller: &ApplicationController<FileCurrentState>,
     deployment_id: &str,
 ) -> ApplicationDeploymentState {
     controller
@@ -1212,9 +1213,11 @@ where
 }
 
 /// Owner-only apps controller over the platform catalog, for tests of owner operations alone.
-pub(super) fn owner_controller<D, S>(desired: D, current: S) -> ApplicationController<D, S>
+pub(super) fn owner_controller<S>(
+    desired: impl ApplicationDeclarationRepository + 'static,
+    current: S,
+) -> ApplicationController<S>
 where
-    D: ApplicationDeclarationRepository + 'static,
     S: CurrentApplicationRepository + ApplicationLifecycleGenerations + 'static,
 {
     ApplicationController::new(
@@ -1261,7 +1264,7 @@ pub(super) fn target_runtimes(
 /// owner operations and realization passes without a node view or status reports. The node
 /// records start out owning every deployment declared when the pair is built.
 pub(super) struct TestController<D, S> {
-    pub(super) owner: ApplicationController<D, S>,
+    pub(super) owner: ApplicationController<S>,
     pub(super) realizer: Arc<ApplicationRealizer>,
     pub(super) desired: D,
     pub(super) current: S,
@@ -2925,7 +2928,7 @@ pub(super) fn local_artifact(
 pub(super) fn controller_for_target_inventory(
     application: Application,
     inventory: TargetCapabilityInventory,
-) -> ApplicationController<TestApplicationDeclarationRepository, InMemoryCurrentState> {
+) -> ApplicationController<InMemoryCurrentState> {
     controller_for_application_and_target_source(
         application,
         TestApplicationDeclarationRepository::open(Path::new("."), "site-one")
@@ -2938,7 +2941,7 @@ pub(super) fn controller_for_application_and_target_source(
     application: Application,
     desired: TestApplicationDeclarationRepository,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
-) -> ApplicationController<TestApplicationDeclarationRepository, InMemoryCurrentState> {
+) -> ApplicationController<InMemoryCurrentState> {
     ApplicationController::new(
         Arc::new(
             CatalogBuilder::new()
