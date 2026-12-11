@@ -17,10 +17,9 @@ use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
     deployment::v1::ExactPlacement,
     model::v1::{
-        CreateUpstreamModelDeploymentRequest, EstimateLocalModelResourcesResponse,
-        LocalModelDeploymentConfiguration, ModelDeployment, ModelDeploymentDeclaration,
-        ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition,
-        UpstreamModelDesiredConfiguration,
+        CreateUpstreamModelDeploymentRequest, LocalModelDeploymentConfiguration, ModelDeployment,
+        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        ModelDeploymentLifecycleTransition, UpstreamModelDesiredConfiguration,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
 };
@@ -36,7 +35,7 @@ use dotcore_site::{
 use super::{
     declaration_error::ModelDeclarationRepositoryError,
     domain::ModelDeploymentExposureIntent,
-    planner::{self, ModelPlanner, PlanningInputs},
+    planner::{ModelPlanner, PlanningInputs},
 };
 use crate::{SecretGenerator, route_manager::RouteDeclarationRepository};
 
@@ -101,13 +100,9 @@ impl ModelDeclarationRepository {
         self.site.model_snapshot()
     }
 
-    pub(crate) fn planner(&self) -> &ModelPlanner {
-        &self.planner
-    }
-
     /// The planning inputs of one read: the site now, beside the given target observations and
     /// what `workloads` hold of each node's memory.
-    pub(crate) fn planning_inputs(
+    fn planning_inputs(
         &self,
         inventory: Option<TargetCapabilityInventory>,
         deployments: Vec<ModelDeployment>,
@@ -119,37 +114,6 @@ impl ModelDeclarationRepository {
             deployments,
             workloads,
         })
-    }
-
-    /// Evaluates advisory resources and derived engine parameter values for a local selection
-    /// without mutating site state, per hardware class. On a target, its facts in `inventory` pick
-    /// the one class, and the response previews the configuration on the target's memory beside
-    /// what `workloads` hold there; without one, every class the profile's configuration supports
-    /// is evaluated.
-    pub(crate) fn estimate_local_model_resources(
-        &self,
-        model_id: &str,
-        profile_id: &str,
-        supplied: &LocalModelDeploymentConfiguration,
-        target: Option<EstimateTarget<'_>>,
-    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
-        let Some(target) = target else {
-            return self.planner.estimate(model_id, profile_id, supplied, None);
-        };
-        let inputs = self.planning_inputs(
-            Some(target.inventory.clone()),
-            Vec::new(),
-            target.workloads.clone(),
-        )?;
-        self.planner.estimate(
-            model_id,
-            profile_id,
-            supplied,
-            Some(planner::EstimateTarget {
-                placement: target.placement,
-                inputs: &inputs,
-            }),
-        )
     }
 
     /// Accepts a local deployment on its exact placement, resolved beside what `workloads` already
@@ -194,24 +158,6 @@ impl ModelDeclarationRepository {
             )
             .map_err(composite_error)?;
         Ok(deployment)
-    }
-
-    /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
-    /// changing desired site state.
-    pub(crate) fn preview_local_model(
-        &self,
-        model_id: &str,
-        profile_id: &str,
-        placement: &ExactPlacement,
-        configuration: &LocalModelDeploymentConfiguration,
-        workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<
-        dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
-        ModelDeclarationRepositoryError,
-    > {
-        let inputs = self.retained_planning_inputs(workloads)?;
-        self.planner
-            .preview(&inputs, model_id, profile_id, placement, configuration)
     }
 
     pub(crate) fn load_upstream_model(
@@ -514,6 +460,65 @@ impl ModelDeclarationRepository {
     }
 
     #[cfg(test)]
+    pub(crate) fn planner(&self) -> &ModelPlanner {
+        &self.planner
+    }
+
+    #[cfg(test)]
+    /// Evaluates advisory resources and derived engine parameter values for a local selection
+    /// without mutating site state, per hardware class. On a target, its facts in `inventory` pick
+    /// the one class, and the response previews the configuration on the target's memory beside
+    /// what `workloads` hold there; without one, every class the profile's configuration supports
+    /// is evaluated.
+    pub(crate) fn estimate_local_model_resources(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        supplied: &LocalModelDeploymentConfiguration,
+        target: Option<EstimateTarget<'_>>,
+    ) -> Result<
+        dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
+        ModelDeclarationRepositoryError,
+    > {
+        let Some(target) = target else {
+            return self.planner.estimate(model_id, profile_id, supplied, None);
+        };
+        let inputs = self.planning_inputs(
+            Some(target.inventory.clone()),
+            Vec::new(),
+            target.workloads.clone(),
+        )?;
+        self.planner.estimate(
+            model_id,
+            profile_id,
+            supplied,
+            Some(super::planner::EstimateTarget {
+                placement: target.placement,
+                inputs: &inputs,
+            }),
+        )
+    }
+
+    #[cfg(test)]
+    /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
+    /// changing desired site state.
+    pub(crate) fn preview_local_model(
+        &self,
+        model_id: &str,
+        profile_id: &str,
+        placement: &ExactPlacement,
+        configuration: &LocalModelDeploymentConfiguration,
+        workloads: &crate::capacity::NodeWorkloads,
+    ) -> Result<
+        dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
+        ModelDeclarationRepositoryError,
+    > {
+        let inputs = self.retained_planning_inputs(workloads)?;
+        self.planner
+            .preview(&inputs, model_id, profile_id, placement, configuration)
+    }
+
+    #[cfg(test)]
     pub(crate) fn profile_compatibility(
         &self,
         model_id: Option<&str>,
@@ -534,6 +539,7 @@ impl ModelDeclarationRepository {
 /// The target a resource estimate is evaluated on: its placement, the target observations that
 /// select its hardware class and build its memory pools, and what the site's deployments hold of
 /// each node's memory.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct EstimateTarget<'a> {
     pub(crate) placement: &'a ExactPlacement,

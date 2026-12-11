@@ -6,7 +6,8 @@
 //! the desired-state boundary, record the accepted intent, and return the
 //! projected deployment. Accepted mutations stay authoritative in memory; the
 //! hosting node performs the runtime work from its next desired view, and the
-//! upstream reconciler is woken for upstream deployments.
+//! upstream reconciler is woken for upstream deployments. It also gathers the
+//! inputs of the planning reads the model service runs.
 
 use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::model::v1::{
@@ -15,20 +16,26 @@ use dotcore_proto::dotcore::model::v1::{
     ModelDeploymentStatus, UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{
-    node::target_inventory::TargetCapabilityInventory, repository::SiteRepositoryError,
+    node::target_inventory::TargetCapabilityInventory,
+    repository::{ModelSiteSnapshot, SiteRepositoryError},
 };
+use futures_util::future::BoxFuture;
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
 
 use crate::model::current_state::CurrentStateRepository;
+use crate::model::declaration_error::ModelDeclarationRepositoryError;
 use crate::model::deployment_state::{
     current_error, desired_error, loading_state, partial_current_error, pausing_state,
     resuming_state, start_requested_state, unloading_state, validate_id,
 };
 use crate::model::deployment_state::{desired_state, is_absent};
-use crate::model::lifecycle::ModelLifecycleController;
-use crate::model::lifecycle::ModelLifecycleError;
+use crate::model::lifecycle::{
+    ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
+    record_operation_result,
+};
 use crate::model::owner::DesiredDeploymentRepository;
 use crate::model::owner::ModelOwner;
+use crate::model::planner::PlanningInputs;
 use dotcore_domain::deployment::ModelDeploymentId;
 
 impl<D, S> ModelLifecycleController for crate::model::owner::InferenceController<D, S>
@@ -58,161 +65,6 @@ where
             if let Ok(response) = &result {
                 operation_span.record("deployment_count", response.deployments.len());
             }
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
-    }
-
-    fn preview_local_model(
-        &self,
-        request: dotcore_proto::dotcore::model::v1::CreateLocalModelDeploymentRequest,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
-        let inner = self.inner.clone();
-        let span = info_span!(
-            "model_preview",
-            operation = "model_preview",
-            model_id = %request.model_id,
-            profile_id = %request.profile_id,
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        let operation_span = span.clone();
-        async move {
-            let result = execute_preview(&inner, &request).await;
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
-    }
-
-    fn estimate_local_model_resources(
-        &self,
-        model_id: String,
-        profile_id: String,
-        configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        placement: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
-        let inner = self.inner.clone();
-        let span = info_span!(
-            "model_estimate_resources",
-            operation = "model_estimate_resources",
-            model_id = %model_id,
-            profile_id = %profile_id,
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        let operation_span = span.clone();
-        async move {
-            let result = execute_estimate(
-                &inner,
-                &model_id,
-                &profile_id,
-                &configuration,
-                placement.as_ref(),
-            )
-            .await;
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
-    }
-
-    fn list_profile_compatibility(
-        &self,
-        model_id: Option<String>,
-        target: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        scenario: Option<crate::model::sizing_scenario::SizingScenario>,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ListModelProfileCompatibilityResponse,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
-        let inner = self.inner.clone();
-        // The console polls this read, so its span stays at debug.
-        let span = debug_span!(
-            "model_profile_compatibility",
-            operation = "model_profile_compatibility",
-            model_id = model_id.as_deref().unwrap_or_default(),
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        let operation_span = span.clone();
-        async move {
-            let result = execute_profile_compatibility(
-                &inner,
-                model_id.as_deref(),
-                target.as_ref(),
-                scenario.as_ref(),
-            )
-            .await;
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
-    }
-
-    fn list_model_recommendations(
-        &self,
-        use_cases: Vec<dotcore_proto::dotcore::catalog::v1::UseCase>,
-        can_start_now: bool,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
-        let inner = self.inner.clone();
-        // The console polls this read, so its span stays at debug.
-        let span = debug_span!(
-            "model_recommendations",
-            operation = "model_recommendations",
-            can_start_now,
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        let operation_span = span.clone();
-        async move {
-            let result = execute_model_recommendations(&inner, &use_cases, can_start_now).await;
-            record_operation_result(&operation_span, &result);
-            result
-        }
-        .instrument(span)
-    }
-
-    fn list_catalog_support(
-        &self,
-    ) -> impl std::future::Future<
-        Output = Result<
-            dotcore_proto::dotcore::model::v1::ListCatalogSupportResponse,
-            crate::model::lifecycle::ModelLifecycleError,
-        >,
-    > + Send {
-        let inner = self.inner.clone();
-        // The console polls this read, so its span stays at debug.
-        let span = debug_span!(
-            "catalog_support",
-            operation = "catalog_support",
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        let operation_span = span.clone();
-        async move {
-            let result = inner
-                .desired
-                .catalog_support()
-                .map_err(ModelLifecycleError::from_model_repository);
             record_operation_result(&operation_span, &result);
             result
         }
@@ -446,6 +298,19 @@ where
     }
 }
 
+impl<D, S> ModelPlanningInputs for crate::model::owner::InferenceController<D, S>
+where
+    D: crate::model::owner::DesiredDeploymentRepository + 'static,
+    S: CurrentStateRepository + 'static,
+{
+    fn planning_inputs(
+        &self,
+        read: PlanningRead,
+    ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>> {
+        Box::pin(gather_planning_inputs(&self.inner, read))
+    }
+}
+
 async fn execute_list_deployments<D, S>(
     inner: &ModelOwner<D, S>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ListModelDeploymentsResponse, ModelLifecycleError>
@@ -457,72 +322,127 @@ where
     inner.public_projection()
 }
 
-async fn execute_preview<D, S>(
+/// Gathers the planning inputs of one read. A preview and an estimate on a target need fresh
+/// target observations and count every lane's memory; a preview also waits for the operation
+/// lock, so it sees what creations before it accepted. Compatibility and recommendations read
+/// without the lock or a retained inventory write, so polling never serializes with create and
+/// delete, and go on without observations.
+async fn gather_planning_inputs<D, S>(
     inner: &ModelOwner<D, S>,
-    request: &dotcore_proto::dotcore::model::v1::CreateLocalModelDeploymentRequest,
-) -> Result<
-    dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
-    ModelLifecycleError,
->
+    read: PlanningRead,
+) -> Result<PlanningInputs, ModelLifecycleError>
 where
     D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
-    let inventory = inner
-        .target_capabilities
-        .observe()
-        .await
-        .map_err(ModelLifecycleError::configuration_source)?;
-    inner.desired.replace_target_capabilities(inventory.clone());
-    let _operation = inner.operation.lock().await;
-    let workloads = site_workloads(inner, &inventory)?;
-    inner
-        .desired
-        .preview_local_model(request, &workloads)
-        .map_err(ModelLifecycleError::from_model_repository)
+    match read {
+        PlanningRead::Preview => {
+            let inventory = inner
+                .target_capabilities
+                .observe()
+                .await
+                .map_err(ModelLifecycleError::configuration_source)?;
+            inner.desired.replace_target_capabilities(inventory.clone());
+            let _operation = inner.operation.lock().await;
+            site_planning_inputs(inner, inventory)
+        }
+        PlanningRead::EstimateOnTarget => {
+            let inventory = inner
+                .target_capabilities
+                .observe()
+                .await
+                .map_err(ModelLifecycleError::configuration_source)?;
+            site_planning_inputs(inner, inventory)
+        }
+        PlanningRead::Compatibility => {
+            let inventory = inner
+                .target_capabilities
+                .observe()
+                .await
+                .inspect_err(|error| {
+                    warn!(
+                        error = %diagnostic_chain(error),
+                        "target observations are unavailable; profile compatibility reads every target as unknown"
+                    );
+                })
+                .ok();
+            lane_planning_inputs(inner, inventory)
+        }
+        PlanningRead::Recommendations => {
+            let inventory = inner
+                .target_capabilities
+                .observe()
+                .await
+                .inspect_err(|error| {
+                    warn!(
+                        error = %diagnostic_chain(error),
+                        "target observations are unavailable; model recommendations list nothing"
+                    );
+                })
+                .ok();
+            lane_planning_inputs(inner, inventory)
+        }
+    }
 }
 
-async fn execute_estimate<D, S>(
+/// Planning inputs counting what every lane's workloads hold of each node's memory, as
+/// [`estimate_workloads`] reads them.
+fn site_planning_inputs<D, S>(
     inner: &ModelOwner<D, S>,
-    model_id: &str,
-    profile_id: &str,
-    configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-    placement: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-) -> Result<
-    dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-    ModelLifecycleError,
->
+    inventory: TargetCapabilityInventory,
+) -> Result<PlanningInputs, ModelLifecycleError>
 where
     D: crate::model::owner::DesiredDeploymentRepository,
     S: CurrentStateRepository,
 {
-    // Like the compatibility read, an estimate reads observations and deployments without the
-    // operation lock or a retained inventory write; only an estimate on a target needs them.
-    let Some(placement) = placement else {
-        return inner
-            .desired
-            .estimate_local_model_resources(model_id, profile_id, configuration, None)
-            .map_err(ModelLifecycleError::from_model_repository);
-    };
-    let inventory = inner
-        .target_capabilities
-        .observe()
-        .await
-        .map_err(ModelLifecycleError::configuration_source)?;
-    let workloads = site_workloads(inner, &inventory)?;
-    inner
-        .desired
-        .estimate_local_model_resources(
-            model_id,
-            profile_id,
-            configuration,
-            Some(crate::model::repository::EstimateTarget {
-                placement,
-                inventory: &inventory,
-                workloads: &workloads,
-            }),
-        )
-        .map_err(ModelLifecycleError::from_model_repository)
+    let deployments = inner.public_projection()?.deployments;
+    let source = inner
+        .site_workloads
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let workloads = estimate_workloads(source.as_deref(), &inventory, || Ok(deployments.clone()))?;
+    Ok(PlanningInputs {
+        site: planning_site(inner)?,
+        inventory: Some(inventory),
+        deployments,
+        workloads,
+    })
+}
+
+/// Planning inputs counting only this lane's deployments in each node's memory.
+fn lane_planning_inputs<D, S>(
+    inner: &ModelOwner<D, S>,
+    inventory: Option<TargetCapabilityInventory>,
+) -> Result<PlanningInputs, ModelLifecycleError>
+where
+    D: crate::model::owner::DesiredDeploymentRepository,
+    S: CurrentStateRepository,
+{
+    // Deployments still starting claim their estimate, so memory they are about to take never
+    // reads as free.
+    let deployments = inner.public_projection()?.deployments;
+    // TODO: these advisory reads count only this lane's memory, while preview, estimate and
+    // creation count every lane's; whether they should count every lane is an open product
+    // question.
+    let workloads = crate::model::compatibility::node_workloads(&deployments, inventory.as_ref());
+    Ok(PlanningInputs {
+        site: planning_site(inner)?,
+        inventory,
+        deployments,
+        workloads,
+    })
+}
+
+/// The site's model declarations and execution targets a planning read sees.
+fn planning_site<D, S>(inner: &ModelOwner<D, S>) -> Result<ModelSiteSnapshot, ModelLifecycleError>
+where
+    D: crate::model::owner::DesiredDeploymentRepository,
+    S: CurrentStateRepository,
+{
+    inner.desired.declaration_snapshot().map_err(|error| {
+        ModelLifecycleError::from_model_repository(ModelDeclarationRepositoryError::Site(error))
+    })
 }
 
 /// What each node's deployments hold of its memory, read from the controller's site workload
@@ -567,71 +487,6 @@ fn estimate_workloads(
         &deployments()?,
         Some(inventory),
     ))
-}
-
-async fn execute_profile_compatibility<D, S>(
-    inner: &ModelOwner<D, S>,
-    model_id: Option<&str>,
-    target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-    scenario: Option<&crate::model::sizing_scenario::SizingScenario>,
-) -> Result<
-    dotcore_proto::dotcore::model::v1::ListModelProfileCompatibilityResponse,
-    ModelLifecycleError,
->
-where
-    D: crate::model::owner::DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    // Reads observations directly, without the operation lock or a retained inventory write, so
-    // polling never serializes with create and delete.
-    let inventory = inner
-        .target_capabilities
-        .observe()
-        .await
-        .inspect_err(|error| {
-            warn!(
-                error = %diagnostic_chain(error),
-                "target observations are unavailable; profile compatibility reads every target as unknown"
-            );
-        })
-        .ok();
-    // Deployments still starting claim their estimate, so memory they are about to take never
-    // reads as free.
-    let deployments = inner.public_projection()?.deployments;
-    let workloads = crate::model::compatibility::node_workloads(&deployments, inventory.as_ref());
-    inner
-        .desired
-        .profile_compatibility(model_id, target, scenario, inventory.as_ref(), &workloads)
-        .map_err(ModelLifecycleError::from_model_repository)
-}
-
-async fn execute_model_recommendations<D, S>(
-    inner: &ModelOwner<D, S>,
-    use_cases: &[dotcore_proto::dotcore::catalog::v1::UseCase],
-    can_start_now: bool,
-) -> Result<dotcore_proto::dotcore::model::v1::ListModelRecommendationsResponse, ModelLifecycleError>
-where
-    D: crate::model::owner::DesiredDeploymentRepository,
-    S: CurrentStateRepository,
-{
-    // Reads observations and deployments as the compatibility read does, without the operation
-    // lock or a retained inventory write.
-    let inventory = inner
-        .target_capabilities
-        .observe()
-        .await
-        .inspect_err(|error| {
-            warn!(
-                error = %diagnostic_chain(error),
-                "target observations are unavailable; model recommendations list nothing"
-            );
-        })
-        .ok();
-    let deployments = inner.public_projection()?.deployments;
-    inner
-        .desired
-        .model_recommendations(use_cases, can_start_now, inventory.as_ref(), &deployments)
-        .map_err(ModelLifecycleError::from_model_repository)
 }
 
 async fn execute_load<D, S>(
@@ -1290,52 +1145,6 @@ fn record_upstream_operation_result<T>(span: &Span, result: &Result<T, ModelLife
     );
 }
 
-fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleError>) {
-    match result {
-        Ok(_) => {
-            span.record("outcome", "success");
-        }
-        Err(error) => {
-            let cause = diagnostic_chain(error);
-            match error.category() {
-                crate::model::lifecycle::ModelLifecycleErrorCategory::InvalidArgument
-                | crate::model::lifecycle::ModelLifecycleErrorCategory::NotFound
-                | crate::model::lifecycle::ModelLifecycleErrorCategory::AlreadyExists
-                | crate::model::lifecycle::ModelLifecycleErrorCategory::FailedPrecondition => {
-                    span.record("outcome", "rejected");
-                    span.record("error_kind", "request");
-                    warn!(
-                        parent: span,
-                        error_kind = "request",
-                        error = %cause,
-                        "model request rejected"
-                    );
-                }
-                crate::model::lifecycle::ModelLifecycleErrorCategory::Configuration => {
-                    span.record("outcome", "failed");
-                    span.record("error_kind", "configuration");
-                    error!(
-                        parent: span,
-                        error_kind = "configuration",
-                        error = %cause,
-                        "model configuration failed"
-                    );
-                }
-                crate::model::lifecycle::ModelLifecycleErrorCategory::OutcomeUncertain => {
-                    span.record("outcome", "uncertain");
-                    span.record("error_kind", "outcome_uncertain");
-                    error!(
-                        parent: span,
-                        error_kind = "outcome_uncertain",
-                        error = %cause,
-                        "model outcome is uncertain"
-                    );
-                }
-            }
-        }
-    }
-}
-
 fn record_load_intent<D, S>(
     inner: &ModelOwner<D, S>,
     desired: &ModelDeploymentDeclaration,
@@ -1488,15 +1297,16 @@ mod tests {
         timing::Timing,
     };
     use dotcore_proto::dotcore::model::v1::{
-        CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
-        LocalModelDeploymentConfiguration, ModelDeploymentDesiredState, ModelDeploymentStatus,
-        ScalarResourceEstimate, UpstreamModelDesiredConfiguration,
+        CreateUpstreamModelDeploymentRequest, ModelDeploymentDesiredState, ModelDeploymentStatus,
+        UpstreamModelDesiredConfiguration,
     };
 
     use dotcore_domain::deployment::ModelDeploymentId;
 
     use crate::model::deployment_state::pausing_state;
-    use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+    use crate::model::lifecycle::{
+        ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
+    };
     use crate::model::owner::InferenceController;
     use crate::model::realizer::ModelRealizationInput;
     use crate::model::{
@@ -1630,105 +1440,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn rejected_preview_records_one_failure_event_with_the_cause() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
-        let current = TestCurrent::new(calls.clone());
-        let controller = InferenceController::new(
-            desired,
-            current,
-            crate::model::test_support::test_target_capability_source(),
-            Timing::test().model,
-            Arc::new(SystemClock),
-        )
-        .expect("controller");
-
-        let (result, records, _) = capture_records_async(|| {
-            controller.preview_local_model(CreateLocalModelDeploymentRequest {
-                model_id: "fixture-model".to_owned(),
-                profile_id: "fixture-profile".to_owned(),
-                placement: Some(test_placement()),
-                configuration: Some(LocalModelDeploymentConfiguration::default()),
-            })
-        })
-        .await;
-
-        assert!(matches!(
-            result,
-            Err(ModelLifecycleError::ModelRepository(_))
-        ));
-        let failure_events = failure_events(&records);
-        assert_eq!(failure_events.len(), 1, "{records:#?}");
-        assert!(
-            matches!(
-                failure_events.as_slice(),
-                [Record::Event { level, fields }]
-                    if level.as_str() == "ERROR"
-                        && fields.get("error_kind") == Some(&"\"configuration\"".to_owned())
-                        && fields.get("error")
-                            == Some(&"Catalog model state is invalid: local deployment preview is unavailable".to_owned())
-            ),
-            "{failure_events:#?}"
-        );
-        assert!(records.iter().any(|record| matches!(
-            record,
-            Record::SpanClosed { name, fields }
-                if name == "model_preview"
-                    && fields.get("model_id") == Some(&"fixture-model".to_owned())
-                    && fields.get("profile_id") == Some(&"fixture-profile".to_owned())
-                    && fields.get("outcome") == Some(&"\"failed\"".to_owned())
-        )));
-    }
-
-    #[tokio::test]
-    async fn rejected_estimate_records_one_failure_event_with_the_cause() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
-        let current = TestCurrent::new(calls.clone());
-        let controller = InferenceController::new(
-            desired.clone(),
-            current,
-            crate::model::test_support::test_target_capability_source(),
-            Timing::test().model,
-            Arc::new(SystemClock),
-        )
-        .expect("controller");
-        desired.fail_next(TestFailure::Failed);
-
-        let (result, records, _) = capture_records_async(|| {
-            controller.estimate_local_model_resources(
-                "fixture-model".to_owned(),
-                "fixture-profile".to_owned(),
-                LocalModelDeploymentConfiguration::default(),
-                None,
-            )
-        })
-        .await;
-
-        assert!(result.is_err());
-        let failure_events = failure_events(&records);
-        assert_eq!(failure_events.len(), 1, "{records:#?}");
-        assert!(
-            matches!(
-                failure_events.as_slice(),
-                [Record::Event { level, fields }]
-                    if level.as_str() == "ERROR"
-                        && fields.get("error_kind") == Some(&"\"configuration\"".to_owned())
-                        && fields.get("error")
-                            == Some(&"Desired site storage failed: site storage failed: injected desired write failure".to_owned())
-            ),
-            "{failure_events:#?}"
-        );
-        assert!(records.iter().any(|record| matches!(
-            record,
-            Record::SpanClosed { name, fields }
-                if name == "model_estimate_resources"
-                    && fields.get("model_id") == Some(&"fixture-model".to_owned())
-                    && fields.get("outcome") == Some(&"\"failed\"".to_owned())
-        )));
-    }
-
     fn failure_events(records: &[Record]) -> Vec<&Record> {
         records
             .iter()
@@ -1743,7 +1454,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resource_estimation_uses_only_the_pure_desired_catalog_boundary() {
+    async fn planning_reads_gather_without_changing_desired_or_current_state() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
         let current = TestCurrent::new(calls.clone());
@@ -1757,27 +1468,27 @@ mod tests {
         .expect("controller");
         let desired_before = desired.state.lock().expect("desired state").clone();
         let current_before = current.state.snapshot().expect("current state");
-        calls.lock().expect("calls").clear();
 
-        let estimates = controller
-            .estimate_local_model_resources(
-                "fixture-model".to_owned(),
-                "fixture-profile".to_owned(),
-                LocalModelDeploymentConfiguration::default(),
-                None,
-            )
-            .await
-            .expect("resource estimates");
+        for read in PLANNING_READS {
+            let inputs = controller
+                .planning_inputs(read)
+                .await
+                .expect("planning inputs");
 
-        assert_eq!(
-            estimates.hardware_class_estimates[0].estimates,
-            vec![ScalarResourceEstimate {
-                resource: "acceleratorMemory".to_owned(),
-                value: 112,
-                unit: "bytes".to_owned(),
-            }]
-        );
-        assert_eq!(*calls.lock().expect("calls"), ["desired estimate"]);
+            assert_eq!(
+                inputs.site,
+                desired.declaration_snapshot().expect("site"),
+                "{read:?}"
+            );
+            assert!(
+                inputs
+                    .inventory
+                    .as_ref()
+                    .and_then(|inventory| inventory.for_target("target-one"))
+                    .is_some(),
+                "{read:?}"
+            );
+        }
         assert_eq!(
             *desired.state.lock().expect("desired state"),
             desired_before
@@ -1787,6 +1498,119 @@ mod tests {
             current_before
         );
     }
+
+    #[tokio::test]
+    async fn only_a_preview_waits_for_the_operation_lock() {
+        use futures_util::FutureExt;
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let controller = InferenceController::new(
+            TestDesired::new(calls.clone()),
+            TestCurrent::new(calls),
+            crate::model::test_support::test_target_capability_source(),
+            Timing::test().model,
+            Arc::new(SystemClock),
+        )
+        .expect("controller");
+        let operation = controller.inner.operation.lock().await;
+
+        for read in [
+            PlanningRead::EstimateOnTarget,
+            PlanningRead::Compatibility,
+            PlanningRead::Recommendations,
+        ] {
+            assert!(
+                matches!(controller.planning_inputs(read).now_or_never(), Some(Ok(_))),
+                "{read:?}"
+            );
+        }
+        let mut preview = controller.planning_inputs(PlanningRead::Preview);
+        assert!((&mut preview).now_or_never().is_none());
+
+        drop(operation);
+        preview.await.expect("preview inputs after the lock");
+    }
+
+    #[tokio::test]
+    async fn unavailable_observations_fail_previews_and_target_estimates_but_not_advisory_reads() {
+        struct Unobservable;
+
+        impl dotcore_site::node::target_inventory::TargetCapabilitySource for Unobservable {
+            fn observe(
+                &self,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<
+                                dotcore_site::node::target_inventory::TargetCapabilityInventory,
+                                dotcore_site::node::target_inventory::TargetCapabilitySourceError,
+                            >,
+                        > + Send
+                        + '_,
+                >,
+            > {
+                Box::pin(std::future::ready(Err(
+                    dotcore_site::node::target_inventory::TargetCapabilitySourceError::Observation(
+                        anyhow::anyhow!("observations failed"),
+                    ),
+                )))
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let controller = InferenceController::new(
+            TestDesired::new(calls.clone()),
+            TestCurrent::new(calls),
+            Arc::new(Unobservable),
+            Timing::test().model,
+            Arc::new(SystemClock),
+        )
+        .expect("controller");
+
+        for read in [PlanningRead::Preview, PlanningRead::EstimateOnTarget] {
+            assert!(
+                matches!(
+                    controller.planning_inputs(read).await,
+                    Err(ModelLifecycleError::Configuration(_))
+                ),
+                "{read:?}"
+            );
+        }
+        for (read, warning) in [
+            (
+                PlanningRead::Compatibility,
+                "target observations are unavailable; profile compatibility reads every target as unknown",
+            ),
+            (
+                PlanningRead::Recommendations,
+                "target observations are unavailable; model recommendations list nothing",
+            ),
+        ] {
+            let (inputs, records, _) =
+                capture_records_async(|| controller.planning_inputs(read)).await;
+
+            assert_eq!(inputs.expect("advisory inputs").inventory, None, "{read:?}");
+            let warnings = records
+                .iter()
+                .filter(|record| {
+                    matches!(
+                        record,
+                        Record::Event { level, fields }
+                            if level.as_str() == "WARN"
+                                && fields.get("message") == Some(&warning.to_owned())
+                    )
+                })
+                .count();
+            assert_eq!(warnings, 1, "{read:?}: {records:#?}");
+        }
+    }
+
+    const PLANNING_READS: [PlanningRead; 4] = [
+        PlanningRead::Preview,
+        PlanningRead::EstimateOnTarget,
+        PlanningRead::Compatibility,
+        PlanningRead::Recommendations,
+    ];
 
     #[tokio::test]
     async fn upstream_http_preflight_failure_stays_source_less() {

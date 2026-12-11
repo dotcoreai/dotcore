@@ -8,16 +8,16 @@ use anyhow::anyhow;
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
 use dotcore_proto::dotcore::model::v1::{
-    CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
-    EstimateLocalModelResourcesResponse, ListCatalogSupportResponse, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse, ModelDeployment,
-    ResolvedLocalModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
+    CreateUpstreamModelDeploymentRequest, ListModelDeploymentsResponse, ModelDeployment,
+    UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
+use futures_util::future::BoxFuture;
+use tracing::{Span, error, warn};
 
 use crate::model::{
     ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationRepositoryError,
-    domain::ModelDeploymentExposureIntent, sizing_scenario::SizingScenario,
+    domain::ModelDeploymentExposureIntent, planner::PlanningInputs,
 };
 use crate::serving_state::ServingTargetsSource;
 
@@ -36,68 +36,6 @@ pub trait ModelLifecycleController: Send + Sync {
         exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
     ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
-
-    fn preview_local_model(
-        &self,
-        _request: CreateLocalModelDeploymentRequest,
-    ) -> impl Future<Output = Result<ResolvedLocalModelDeploymentSnapshot, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "local deployment preview is unavailable",
-        )))
-    }
-
-    fn estimate_local_model_resources(
-        &self,
-        _model_id: String,
-        _profile_id: String,
-        _configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _placement: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-    ) -> impl Future<Output = Result<EstimateLocalModelResourcesResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "local model resource estimation is unavailable",
-        )))
-    }
-
-    /// Reports which catalog model profiles can run on which configured model execution targets,
-    /// with each profile's sizing for an optional sizing scenario and its memory fit on them.
-    fn list_profile_compatibility(
-        &self,
-        _model_id: Option<String>,
-        _target: Option<dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        _scenario: Option<SizingScenario>,
-    ) -> impl Future<Output = Result<ListModelProfileCompatibilityResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "model profile compatibility is unavailable",
-        )))
-    }
-
-    /// Ranks the catalog's recommended model profiles for each of `use_cases` on the site's
-    /// configured model execution targets, naming the deployments already running them, and
-    /// keeping only what can start now when `can_start_now` is set. Advisory: it never changes
-    /// deployments, admission or placement.
-    fn list_model_recommendations(
-        &self,
-        _use_cases: Vec<dotcore_proto::dotcore::catalog::v1::UseCase>,
-        _can_start_now: bool,
-    ) -> impl Future<Output = Result<ListModelRecommendationsResponse, ModelLifecycleError>> + Send
-    {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "model recommendations are unavailable",
-        )))
-    }
-
-    /// Reports how well the catalog supports each model configuration on each hardware class, in
-    /// sizing work order, with its declared recommendation lists. Advisory, from the catalog alone.
-    fn list_catalog_support(
-        &self,
-    ) -> impl Future<Output = Result<ListCatalogSupportResponse, ModelLifecycleError>> + Send {
-        std::future::ready(Err(ModelLifecycleError::configuration(
-            "catalog support is unavailable",
-        )))
-    }
 
     fn load_upstream_model(
         &self,
@@ -134,6 +72,32 @@ pub trait ModelLifecycleController: Send + Sync {
     ) -> impl Future<Output = Result<ModelDeployment, ModelLifecycleError>> + Send;
 
     fn start_observer(&self) {}
+}
+
+/// The planning read whose inputs are gathered, which decides whether it needs fresh target
+/// observations and the operation lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanningRead {
+    /// A preview of a local deployment, gathered as a creation is.
+    Preview,
+
+    /// A resource estimate on one execution target.
+    EstimateOnTarget,
+
+    /// The profile compatibility read the console polls.
+    Compatibility,
+
+    /// The model recommendations read the console polls.
+    Recommendations,
+}
+
+/// Gathers the planning inputs of one planning read from the model owner: the site, the target
+/// observations, this lane's deployments and the memory the workloads hold.
+pub(crate) trait ModelPlanningInputs: Send + Sync {
+    fn planning_inputs(
+        &self,
+        read: PlanningRead,
+    ) -> BoxFuture<'_, Result<PlanningInputs, ModelLifecycleError>>;
 }
 
 /// Supplies private controller-published serving targets to the inference router.
@@ -484,6 +448,54 @@ pub(super) fn response_excerpt(body: &[u8]) -> String {
         })
         .collect::<String>();
     truncate_utf8_with_ellipsis(&normalize_whitespace(&visible), 512)
+}
+
+/// Records the outcome of one model operation on its span, with one event naming the cause of
+/// a failure at the level its category warrants.
+pub(crate) fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleError>) {
+    match result {
+        Ok(_) => {
+            span.record("outcome", "success");
+        }
+        Err(error) => {
+            let cause = dotcore_domain::diagnostic::diagnostic_chain(error);
+            match error.category() {
+                ModelLifecycleErrorCategory::InvalidArgument
+                | ModelLifecycleErrorCategory::NotFound
+                | ModelLifecycleErrorCategory::AlreadyExists
+                | ModelLifecycleErrorCategory::FailedPrecondition => {
+                    span.record("outcome", "rejected");
+                    span.record("error_kind", "request");
+                    warn!(
+                        parent: span,
+                        error_kind = "request",
+                        error = %cause,
+                        "model request rejected"
+                    );
+                }
+                ModelLifecycleErrorCategory::Configuration => {
+                    span.record("outcome", "failed");
+                    span.record("error_kind", "configuration");
+                    error!(
+                        parent: span,
+                        error_kind = "configuration",
+                        error = %cause,
+                        "model configuration failed"
+                    );
+                }
+                ModelLifecycleErrorCategory::OutcomeUncertain => {
+                    span.record("outcome", "uncertain");
+                    span.record("error_kind", "outcome_uncertain");
+                    error!(
+                        parent: span,
+                        error_kind = "outcome_uncertain",
+                        error = %cause,
+                        "model outcome is uncertain"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn normalize_whitespace(value: &str) -> String {

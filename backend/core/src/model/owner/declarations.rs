@@ -4,10 +4,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_proto::dotcore::model::v1::{
-    CreateLocalModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
-    EstimateLocalModelResourcesResponse, ListCatalogSupportResponse,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsResponse, ModelDeployment,
-    ModelDeploymentDeclaration, ResolvedLocalModelDeploymentSnapshot,
+    CreateUpstreamModelDeploymentRequest, ModelDeploymentDeclaration,
     UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{
@@ -18,7 +15,6 @@ use tokio::sync::Notify;
 
 use crate::model::{
     declaration_error::ModelDeclarationRepositoryError, domain::ModelDeploymentExposureIntent,
-    sizing_scenario::SizingScenario,
 };
 use crate::model::{lifecycle::ModelLifecycleError, realizer::ModelRealizationInput};
 
@@ -55,63 +51,6 @@ pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
         name: Option<&str>,
         workloads: &crate::capacity::NodeWorkloads,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationRepositoryError>;
-
-    /// Resolves a local deployment beside what `workloads` hold of each node's memory, without
-    /// accepting it.
-    fn preview_local_model(
-        &self,
-        _request: &CreateLocalModelDeploymentRequest,
-        _workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "local deployment preview is unavailable",
-        ))
-    }
-
-    fn estimate_local_model_resources(
-        &self,
-        _model_id: &str,
-        _profile_id: &str,
-        _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _target: Option<crate::model::repository::EstimateTarget<'_>>,
-    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "local model resource estimation is unavailable",
-        ))
-    }
-
-    fn profile_compatibility(
-        &self,
-        _model_id: Option<&str>,
-        _target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        _scenario: Option<&SizingScenario>,
-        _inventory: Option<&TargetCapabilityInventory>,
-        _workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "model profile compatibility is unavailable",
-        ))
-    }
-
-    fn model_recommendations(
-        &self,
-        _use_cases: &[dotcore_proto::dotcore::catalog::v1::UseCase],
-        _can_start_now: bool,
-        _inventory: Option<&TargetCapabilityInventory>,
-        _deployments: &[ModelDeployment],
-    ) -> Result<ListModelRecommendationsResponse, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "model recommendations are unavailable",
-        ))
-    }
-
-    fn catalog_support(
-        &self,
-    ) -> Result<ListCatalogSupportResponse, ModelDeclarationRepositoryError> {
-        Err(ModelDeclarationRepositoryError::InvalidState(
-            "catalog support is unavailable",
-        ))
-    }
 
     fn load_upstream_model(
         &self,
@@ -221,75 +160,6 @@ impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationR
             name,
             workloads,
         )
-    }
-
-    fn preview_local_model(
-        &self,
-        request: &CreateLocalModelDeploymentRequest,
-        workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationRepositoryError> {
-        let configuration =
-            request
-                .configuration
-                .as_ref()
-                .ok_or(ModelDeclarationRepositoryError::InvalidState(
-                    "local deployment preview has no configuration",
-                ))?;
-        self.preview_local_model(
-            &request.model_id,
-            &request.profile_id,
-            request
-                .placement
-                .as_ref()
-                .ok_or(ModelDeclarationRepositoryError::InvalidState(
-                    "local deployment preview has no exact placement",
-                ))?,
-            configuration,
-            workloads,
-        )
-    }
-
-    fn estimate_local_model_resources(
-        &self,
-        model_id: &str,
-        profile_id: &str,
-        configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        target: Option<crate::model::repository::EstimateTarget<'_>>,
-    ) -> Result<EstimateLocalModelResourcesResponse, ModelDeclarationRepositoryError> {
-        self.estimate_local_model_resources(model_id, profile_id, configuration, target)
-    }
-
-    fn profile_compatibility(
-        &self,
-        model_id: Option<&str>,
-        target: Option<&dotcore_proto::dotcore::deployment::v1::ExactPlacement>,
-        scenario: Option<&SizingScenario>,
-        inventory: Option<&TargetCapabilityInventory>,
-        workloads: &crate::capacity::NodeWorkloads,
-    ) -> Result<ListModelProfileCompatibilityResponse, ModelDeclarationRepositoryError> {
-        let inputs = self.planning_inputs(inventory.cloned(), Vec::new(), workloads.clone())?;
-        self.planner()
-            .profile_compatibility(&inputs, model_id, target, scenario)
-    }
-
-    fn model_recommendations(
-        &self,
-        use_cases: &[dotcore_proto::dotcore::catalog::v1::UseCase],
-        can_start_now: bool,
-        inventory: Option<&TargetCapabilityInventory>,
-        deployments: &[ModelDeployment],
-    ) -> Result<ListModelRecommendationsResponse, ModelDeclarationRepositoryError> {
-        let inputs =
-            self.planning_inputs(inventory.cloned(), deployments.to_vec(), Default::default())?;
-        Ok(self
-            .planner()
-            .recommendations(&inputs, use_cases, can_start_now))
-    }
-
-    fn catalog_support(
-        &self,
-    ) -> Result<ListCatalogSupportResponse, ModelDeclarationRepositoryError> {
-        Ok(self.planner().catalog_support())
     }
 
     fn load_upstream_model(

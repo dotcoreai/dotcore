@@ -678,7 +678,12 @@ async fn model_owner_for(
         timing,
         clock,
     )?;
-    Ok(ModelDeploymentService::new(controller, log_admission))
+    Ok(ModelDeploymentService::new(
+        controller.clone(),
+        crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+        Arc::new(controller),
+        log_admission,
+    ))
 }
 
 /// The execution targets of the manager's own SiteNode, which it realizes like any node.

@@ -306,43 +306,6 @@ impl DesiredDeploymentRepository for TestDesired {
         )
     }
 
-    fn estimate_local_model_resources(
-        &self,
-        _model_id: &str,
-        _profile_id: &str,
-        _configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        _target: Option<crate::model::repository::EstimateTarget<'_>>,
-    ) -> Result<
-        dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse,
-        ModelDeclarationRepositoryError,
-    > {
-        self.operation("desired estimate")?;
-        Ok(
-            dotcore_proto::dotcore::model::v1::EstimateLocalModelResourcesResponse {
-                hardware_class_estimates: vec![
-                    dotcore_proto::dotcore::model::v1::HardwareClassResourceEstimate {
-                        hardware_class_id: "fixture-class".to_owned(),
-                        estimates: vec![
-                            dotcore_proto::dotcore::model::v1::ScalarResourceEstimate {
-                                resource: "acceleratorMemory".to_owned(),
-                                value: 112,
-                                unit: "bytes".to_owned(),
-                            },
-                        ],
-                        derived_engine_parameter_values: None,
-                        launch_rejection: None,
-                        sizing_status: None,
-                        engine_release_choices: Vec::new(),
-                        resolved_engine_release_id: String::new(),
-                    },
-                ],
-                placement_preview: None,
-                memory_parameter_fits: Vec::new(),
-                ..Default::default()
-            },
-        )
-    }
-
     fn load_model(
         &self,
         model_id: &str,
