@@ -1011,7 +1011,7 @@ impl PlanningFixture {
         secrets: Arc<dyn SecretGenerator>,
     ) -> Self {
         Self {
-            repository: ModelDeclarationRepository::new(site, inventory.clone()),
+            repository: ModelDeclarationRepository::new(site),
             planner: ModelPlanner::new(catalog),
             inventory,
             secrets,
@@ -1027,11 +1027,7 @@ impl PlanningFixture {
         secrets: Arc<dyn SecretGenerator>,
     ) -> Self {
         Self {
-            repository: ModelDeclarationRepository::new_with_lifecycle(
-                site,
-                inventory.clone(),
-                lifecycle,
-            ),
+            repository: ModelDeclarationRepository::new_with_lifecycle(site, lifecycle),
             planner: ModelPlanner::new(catalog),
             inventory,
             secrets,

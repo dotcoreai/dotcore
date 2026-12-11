@@ -342,7 +342,6 @@ where
                 .observe()
                 .await
                 .map_err(ModelLifecycleError::configuration_source)?;
-            inner.desired.replace_target_capabilities(inventory.clone());
             let _operation = inner.operation.lock().await;
             site_planning_inputs(inner, inventory)
         }
@@ -488,7 +487,6 @@ where
         .observe_for_admission(&placement.execution_target_id)
         .await
         .map_err(ModelLifecycleError::configuration_source)?;
-    inner.desired.replace_target_capabilities(inventory.clone());
     let _operation = inner.operation.lock().await;
     // A claim resolved here takes only what deployments created before this one leave, even
     // those still starting.

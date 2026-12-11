@@ -448,7 +448,6 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
         Timing::test().model,
         Arc::new(SystemClock),
     )
-    .await
     .expect("model owner composition");
 
     assert_eq!(site_load_count(&configuration.site_paths), loads_before);

@@ -6,10 +6,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use dotcore_proto::dotcore::model::v1::{
     ModelDeploymentDeclaration, ModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
 };
-use dotcore_site::{
-    node::target_inventory::TargetCapabilityInventory,
-    repository::{ModelSiteSnapshot, SiteRepositoryError},
-};
+use dotcore_site::repository::{ModelSiteSnapshot, SiteRepositoryError};
 use tokio::sync::Notify;
 
 use crate::model::{
@@ -26,8 +23,6 @@ pub(crate) type DeclaredDeploymentIds<'a> =
 /// Implementations persist accepted declarations in the authoritative site. Node-local
 /// reconciliation receives only [`ModelRealizationInput`] and cannot call these methods.
 pub(crate) trait DesiredDeploymentRepository: ModelRealizationInput {
-    fn replace_target_capabilities(&self, _inventory: TargetCapabilityInventory) {}
-
     /// Runs `read` with every declared deployment ID while holding the declaration guard, so no
     /// declaration mutation can interleave with it.
     fn with_declared_deployment_ids(
@@ -119,10 +114,6 @@ impl ModelRealizationInput for crate::model::repository::ModelDeclarationReposit
 }
 
 impl DesiredDeploymentRepository for crate::model::repository::ModelDeclarationRepository {
-    fn replace_target_capabilities(&self, inventory: TargetCapabilityInventory) {
-        self.replace_target_capabilities(inventory);
-    }
-
     fn with_declared_deployment_ids(
         &self,
         read: &mut DeclaredDeploymentIds<'_>,

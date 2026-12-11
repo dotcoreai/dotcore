@@ -367,8 +367,7 @@ where
             log_admission.clone(),
             timing.model,
             Arc::clone(&clock),
-        )
-        .await?;
+        )?;
         let manager_host = bound_node_host(&bound_node)?;
         let publication_host = publication_host_for(
             &bound_node,
@@ -654,19 +653,15 @@ fn backend_clock(test_support: &BackendTestSupport) -> Arc<dyn Clock> {
 
 /// Composes the inference controller that owns model declarations, over the site's owner current
 /// state.
-async fn model_owner_for(
+fn model_owner_for(
     inputs: &CompleteCompositionInputs,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     log_admission: crate::management_logs::ManagementLogAdmission,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
 ) -> CompositionResult<SelectedModelService> {
-    let inventory = target_capabilities.observe().await.map_err(|error| {
-        CompositionError::composition_with_source("target capability observation failed", error)
-    })?;
     let desired = crate::model::repository::ModelDeclarationRepository::with_lifecycle(
         inputs.site_repository.clone(),
-        inventory,
         inputs.current.clone(),
     );
     let planner = crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog));

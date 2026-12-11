@@ -7,10 +7,7 @@
 //! Lifecycle generations are reserved durably before the site accepts the
 //! intent they number.
 
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, RwLock},
-};
+use std::collections::BTreeSet;
 
 use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
@@ -22,7 +19,6 @@ use dotcore_proto::dotcore::{
     },
 };
 use dotcore_site::{
-    node::target_inventory::TargetCapabilityInventory,
     repository::{
         DeploymentTeardownIdentity, ModelSiteSnapshot, ModelUnloadAcceptanceError,
         ScopedSiteMutationError, SiteRepository, SiteRepositoryError,
@@ -39,31 +35,18 @@ use crate::route_manager::RouteDeclarationRepository;
 pub struct ModelDeclarationRepository {
     site: SiteRepository,
     routes: RouteDeclarationRepository,
-    target_capabilities: Arc<RwLock<TargetCapabilityInventory>>,
     lifecycle: Option<FileCurrentState>,
 }
 
 impl ModelDeclarationRepository {
     /// Creates the repository over the site, reserving lifecycle generations in the owner's
     /// current state.
-    pub(crate) fn with_lifecycle(
-        site: SiteRepository,
-        target_capabilities: TargetCapabilityInventory,
-        lifecycle: FileCurrentState,
-    ) -> Self {
+    pub(crate) fn with_lifecycle(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
-            target_capabilities: Arc::new(RwLock::new(target_capabilities)),
             lifecycle: Some(lifecycle),
         }
-    }
-
-    pub(crate) fn replace_target_capabilities(&self, inventory: TargetCapabilityInventory) {
-        *self
-            .target_capabilities
-            .write()
-            .unwrap_or_else(|value| value.into_inner()) = inventory;
     }
 
     pub(crate) fn site_repository(&self) -> &SiteRepository {
@@ -388,28 +371,20 @@ impl ModelDeclarationRepository {
         }
     }
 
-    /// A repository without lifecycle records, holding `target_capabilities`.
+    /// A repository without lifecycle records.
     #[cfg(test)]
-    pub(crate) fn new(
-        site: SiteRepository,
-        target_capabilities: TargetCapabilityInventory,
-    ) -> Self {
+    pub(crate) fn new(site: SiteRepository) -> Self {
         Self {
             routes: RouteDeclarationRepository::new(site.clone()),
             site,
-            target_capabilities: Arc::new(RwLock::new(target_capabilities)),
             lifecycle: None,
         }
     }
 
     /// As [`Self::new`], reserving lifecycle generations in `lifecycle`.
     #[cfg(test)]
-    pub(crate) fn new_with_lifecycle(
-        site: SiteRepository,
-        target_capabilities: TargetCapabilityInventory,
-        lifecycle: FileCurrentState,
-    ) -> Self {
-        let mut repository = Self::new(site, target_capabilities);
+    pub(crate) fn new_with_lifecycle(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
+        let mut repository = Self::new(site);
         repository.lifecycle = Some(lifecycle);
         repository
     }
@@ -765,11 +740,7 @@ mod tests {
 
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
-        let failing = ModelDeclarationRepository::new_with_lifecycle(
-            failing_site,
-            two_node_target_capabilities(),
-            current.clone(),
-        );
+        let failing = ModelDeclarationRepository::new_with_lifecycle(failing_site, current.clone());
         assert!(failing.pause_model(&created.model_deployment_id).is_err());
         assert!(failing.resume_model(&created.model_deployment_id).is_err());
         drop(failing);
@@ -851,12 +822,8 @@ mod tests {
         let failing_site = SiteRepository::load_with_mutation_failure_for_test(&site_path)
             .expect("failure-injected site");
         assert!(matches!(
-            ModelDeclarationRepository::new_with_lifecycle(
-                failing_site.clone(),
-                fixture_target_capabilities(),
-                current.clone(),
-            )
-            .pause_model(&created.model_deployment_id),
+            ModelDeclarationRepository::new_with_lifecycle(failing_site.clone(), current.clone(),)
+                .pause_model(&created.model_deployment_id),
             Err(ModelDeclarationRepositoryError::Site(
                 SiteRepositoryError::Storage(SiteStorageError::Storage(_))
             ))
@@ -881,11 +848,7 @@ mod tests {
                 .lifecycle_generation,
             1
         );
-        let restarted = ModelDeclarationRepository::new_with_lifecycle(
-            restarted_site,
-            fixture_target_capabilities(),
-            reopened,
-        );
+        let restarted = ModelDeclarationRepository::new_with_lifecycle(restarted_site, reopened);
         let teardown = restarted
             .unload_model(&created.model_deployment_id)
             .expect("accepted teardown");
