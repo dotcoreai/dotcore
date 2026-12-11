@@ -44,6 +44,10 @@ use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 
 use self::lifecycle_gate::{LifecycleGate, lifecycle_gate};
+use self::observation_record::{
+    ObservationRecord, ObservationRecordInput, ResumeStartCheck, observation_record,
+    resume_start_check,
+};
 use self::workload_transition::{
     StaleWorkload, WorkloadTransition, WorkloadTransitionInput, workload_transition,
 };
@@ -57,9 +61,9 @@ use crate::model::deployment_state::{
     current_error, desired_error, downloading_state, failed_state, generation_state, is_absent,
     now, observation_identity, paused_state, pausing_state, previously_realized,
     realization_prepared_state, realization_startup_admitted_state, reconciled_generation,
-    register_observation_status, resolve_observation_status, resume_matches_generation,
-    resume_matches_lifecycle, resume_phase, resume_start_state, resume_start_uncertain_state,
-    runtime_startup_progress_state, unavailable_state, verification_progress_state,
+    register_observation_status, resolve_observation_status, resume_matches_lifecycle,
+    resume_start_state, resume_start_uncertain_state, runtime_startup_progress_state,
+    unavailable_state, verification_progress_state,
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
@@ -77,6 +81,7 @@ use crate::{
 
 mod crash;
 mod lifecycle_gate;
+mod observation_record;
 mod workload_transition;
 
 pub(super) use crash::CrashTracker;
@@ -2622,42 +2627,33 @@ where
             None,
             &observation,
         )?;
-        let (mut lifecycle, binding, operation, attempt_binding) = self
+        let (probed, binding, operation, attempt_binding) = self
             .fenced_status_from_observation(desired, &observation, true)
             .await?;
+        let workload_generation = launch.correlation.reconcile_generation;
         self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
             if let Some(attribution) = &self.accelerator_attribution {
                 attribution.observe(&desired.model_deployment_id, Some(target), &observation);
             }
-            if matches!(
-                observation,
-                WorkloadObservation::Starting(_) | WorkloadObservation::Running(_)
-            ) {
-                let record = self
-                    .state
-                    .snapshot()
-                    .map_err(current_error)?
-                    .model_deployments
-                    .into_iter()
-                    .find(|record| record.model_deployment_id == desired.model_deployment_id);
-                if record
-                    .as_ref()
-                    .and_then(|record| record.state.as_ref())
-                    .is_some_and(|state| {
-                        resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                            && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                            && resume_matches_generation(
-                                state,
-                                launch.correlation.reconcile_generation,
-                            )
-                    })
-                {
-                    self.persist_resume_activation(
-                        desired,
-                        ModelDeploymentActivationPhase::StartConfirmed,
-                        launch.correlation.reconcile_generation,
-                    )?;
-                }
+            let record = self
+                .state
+                .snapshot()
+                .map_err(current_error)?
+                .model_deployments
+                .into_iter()
+                .find(|record| record.model_deployment_id == desired.model_deployment_id);
+            let check = resume_start_check(
+                &observation,
+                record.as_ref().and_then(|record| record.state.as_ref()),
+                desired.lifecycle_generation,
+                workload_generation,
+            );
+            if check == ResumeStartCheck::Confirm {
+                self.persist_resume_activation(
+                    desired,
+                    ModelDeploymentActivationPhase::StartConfirmed,
+                    workload_generation,
+                )?;
             }
             Ok::<(), ModelLifecycleError>(())
         })??;
@@ -2672,12 +2668,12 @@ where
         let previous_lifecycle = previous_state
             .as_ref()
             .and_then(|state| ModelDeploymentStatus::try_from(state.status).ok());
-        let resume_uncertain = matches!(observation, WorkloadObservation::Stopped { .. })
-            && previous_state.as_ref().is_some_and(|state| {
-                resume_phase(state) == ModelDeploymentActivationPhase::StartInFlight
-                    && resume_matches_lifecycle(state, desired.lifecycle_generation)
-                    && resume_matches_generation(state, launch.correlation.reconcile_generation)
-            });
+        let resume_uncertain = resume_start_check(
+            &observation,
+            previous_state.as_ref(),
+            desired.lifecycle_generation,
+            workload_generation,
+        ) == ResumeStartCheck::Uncertain;
         if resume_uncertain {
             self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
                 self.persist_resume_uncertain(desired)
@@ -2688,9 +2684,8 @@ where
                 error_kind = "resume_start_uncertain",
                 "retained workload start outcome is uncertain",
             );
-            lifecycle = ModelDeploymentStatus::Failed;
         }
-        let crash_failed = match (crash, &observation) {
+        let crash_recorded = match (crash, &observation) {
             (
                 Some(failure),
                 WorkloadObservation::Stopped {
@@ -2712,88 +2707,135 @@ where
             }
             _ => false,
         };
-        if crash_failed {
-            lifecycle = ModelDeploymentStatus::Failed;
-        }
-        if lifecycle != ModelDeploymentStatus::Ready
-            && matches!(observation, WorkloadObservation::Running(_))
-        {
-            self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-                self.serving_targets_publisher
-                    .withdraw_deployment(&ModelDeploymentId(desired.model_deployment_id.clone()));
-            })?;
-        }
-        if !crash_failed && !resume_uncertain {
-            let execution_target = dotcore_runtime::ExecutionTarget {
-                managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
-                    |error| {
-                        ModelLifecycleError::Configuration(
-                            anyhow::Error::new(error)
-                                .context("execution target node identity is invalid"),
-                        )
-                    },
-                )?,
-                accelerator_device_ids: target.accelerator_device_ids.clone(),
-            };
-            self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
-                apply_observation(
-                    &self.state,
-                    desired,
-                    &observation,
-                    lifecycle,
-                    Some(&execution_target),
-                )
-            })??;
-        }
-        if previous_lifecycle != Some(lifecycle) {
-            info!(
-                event_kind = "model_lifecycle_transition",
-                deployment_id = %desired.model_deployment_id,
-                previous_state = ?previous_lifecycle,
-                next_state = ?lifecycle,
-                "model deployment lifecycle transitioned",
-            );
-        } else {
-            debug!(event_kind = "model_lifecycle_unchanged", deployment_id = %desired.model_deployment_id, state = ?lifecycle, "model deployment lifecycle unchanged");
-        }
-        let ready_transition =
-            lifecycle == ModelDeploymentStatus::Ready && previous_lifecycle != Some(lifecycle);
-        let ready_target = if lifecycle == ModelDeploymentStatus::Ready {
-            let workload = observation_identity(&observation).ok_or_else(|| {
-                configuration("Runtime returned no identity for a READY workload")
-            })?;
-            self.crashes
-                .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
-            self.start_resource_telemetry(
-                site,
-                desired,
-                target,
-                workload,
-                binding
-                    .as_ref()
-                    .and_then(|binding| binding.started_context().flatten()),
-                ready_transition,
-            );
-            Some(ReadyServingTarget {
-                deployment: desired,
-                target,
-                workload: workload.clone(),
-                binding: binding.ok_or_else(|| {
-                    configuration("READY workload has no resolved engine binding")
-                })?,
-            })
-        } else {
-            None
+        Ok(
+            match observation_record(ObservationRecordInput {
+                observation: &observation,
+                probed,
+                failure_recorded: resume_uncertain || crash_recorded,
+                previous: previous_lifecycle,
+            }) {
+                ObservationRecord::Failed { transitioned } => {
+                    log_lifecycle_transition(
+                        desired,
+                        previous_lifecycle,
+                        ModelDeploymentStatus::Failed,
+                        transitioned,
+                    );
+                    RecordedWorkloadObservation {
+                        pending: false,
+                        ready_transition: false,
+                        ready_target: None,
+                        operation,
+                    }
+                }
+                ObservationRecord::Ready { transitioned } => {
+                    self.apply_observed_status(
+                        desired,
+                        target,
+                        &observation,
+                        ModelDeploymentStatus::Ready,
+                        &operation,
+                        attempt_binding.as_ref(),
+                    )?;
+                    log_lifecycle_transition(
+                        desired,
+                        previous_lifecycle,
+                        ModelDeploymentStatus::Ready,
+                        transitioned,
+                    );
+                    let workload = observation_identity(&observation).ok_or_else(|| {
+                        configuration("Runtime returned no identity for a READY workload")
+                    })?;
+                    self.crashes
+                        .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
+                    self.start_resource_telemetry(
+                        site,
+                        desired,
+                        target,
+                        workload,
+                        binding
+                            .as_ref()
+                            .and_then(|binding| binding.started_context().flatten()),
+                        transitioned,
+                    );
+                    RecordedWorkloadObservation {
+                        pending: false,
+                        ready_transition: transitioned,
+                        ready_target: Some(ReadyServingTarget {
+                            deployment: desired,
+                            target,
+                            workload: workload.clone(),
+                            binding: binding.ok_or_else(|| {
+                                configuration("READY workload has no resolved engine binding")
+                            })?,
+                        }),
+                        operation,
+                    }
+                }
+                ObservationRecord::Recorded {
+                    status,
+                    withdraw,
+                    pending,
+                    transitioned,
+                } => {
+                    if withdraw {
+                        self.commit_status_operation(&operation, attempt_binding.as_ref(), || {
+                            self.serving_targets_publisher
+                                .withdraw_deployment(&ModelDeploymentId(
+                                    desired.model_deployment_id.clone(),
+                                ));
+                        })?;
+                    }
+                    self.apply_observed_status(
+                        desired,
+                        target,
+                        &observation,
+                        status,
+                        &operation,
+                        attempt_binding.as_ref(),
+                    )?;
+                    log_lifecycle_transition(desired, previous_lifecycle, status, transitioned);
+                    RecordedWorkloadObservation {
+                        pending,
+                        ready_transition: false,
+                        ready_target: None,
+                        operation,
+                    }
+                }
+            },
+        )
+    }
+
+    /// Records the engine's `observation` in `status` on its execution target, under `operation`.
+    fn apply_observed_status(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        observation: &WorkloadObservation,
+        status: ModelDeploymentStatus,
+        operation: &LifecycleOperationToken,
+        attempt_binding: Option<&crate::inference::EngineBinding>,
+    ) -> Result<(), ModelLifecycleError> {
+        let execution_target = dotcore_runtime::ExecutionTarget {
+            managed_node_id: dotcore_domain::SiteNodeId::parse(&target.site_node_id).map_err(
+                |error| {
+                    ModelLifecycleError::Configuration(
+                        anyhow::Error::new(error)
+                            .context("execution target node identity is invalid"),
+                    )
+                },
+            )?,
+            accelerator_device_ids: target.accelerator_device_ids.clone(),
         };
-        Ok(RecordedWorkloadObservation {
-            pending: matches!(
-                lifecycle,
-                ModelDeploymentStatus::Loading | ModelDeploymentStatus::Unloading
-            ),
-            ready_transition,
-            ready_target,
-            operation,
-        })
+        self.commit_status_operation(operation, attempt_binding, || {
+            apply_observation(
+                &self.state,
+                desired,
+                observation,
+                status,
+                Some(&execution_target),
+            )
+        })?
     }
 
     /// Starts resource telemetry for a ready Docker or native realization, or a simulated one with
@@ -3289,6 +3331,26 @@ where
 }
 
 /// Reports the observer entering or leaving the wait for a desired view from the site manager.
+/// Logs whether a deployment's recorded status changed from `previous` to `lifecycle`.
+fn log_lifecycle_transition(
+    desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    previous: Option<ModelDeploymentStatus>,
+    lifecycle: ModelDeploymentStatus,
+    transitioned: bool,
+) {
+    if transitioned {
+        info!(
+            event_kind = "model_lifecycle_transition",
+            deployment_id = %desired.model_deployment_id,
+            previous_state = ?previous,
+            next_state = ?lifecycle,
+            "model deployment lifecycle transitioned",
+        );
+    } else {
+        debug!(event_kind = "model_lifecycle_unchanged", deployment_id = %desired.model_deployment_id, state = ?lifecycle, "model deployment lifecycle unchanged");
+    }
+}
+
 fn emit_desired_view_wait(span: &Span, waiting: bool) {
     if waiting {
         warn!(
