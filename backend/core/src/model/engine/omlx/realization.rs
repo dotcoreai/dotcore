@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
     },
 };
 
-use crate::model::engine::realization::ResolvedEngineSelection;
+use crate::model::engine::option_realization::ResolvedEngineSelection;
 
 pub(crate) const SEMANTICS_VERSION: u32 = 1;
 

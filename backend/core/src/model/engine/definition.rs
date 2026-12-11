@@ -24,7 +24,7 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
     EngineSettings, basalt, llama_cpp, ninfer, omlx,
-    realization::ResolvedEngineSelection,
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     startup_facts::StartupFactExtractor,
     startup_refusal::StartupRefusal,

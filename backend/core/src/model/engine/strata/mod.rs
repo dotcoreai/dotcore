@@ -41,7 +41,7 @@ use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 use super::{
     EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
-    realization::ResolvedEngineSelection,
+    option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
     thinking,
 };

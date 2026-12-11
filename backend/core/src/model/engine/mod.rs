@@ -5,8 +5,8 @@ mod declaration;
 mod definition;
 pub(crate) mod engine_pin;
 mod instruction_roles;
+mod option_realization;
 mod probe;
-mod realization;
 mod registry;
 pub mod resolved_launch;
 mod speculative_draft;
@@ -23,7 +23,7 @@ pub use declaration::EngineFacade;
 pub(crate) use definition::{
     CustomArgumentConflict, custom_argument_flag, unsigned_parameter_range,
 };
-pub(crate) use realization::{realize_model, validate_snapshot};
+pub(crate) use option_realization::{realize_model, validate_snapshot};
 pub(crate) use registry::{
     EngineIntegrationError, EngineIntegrationRegistry, EngineTransportFactories,
 };
