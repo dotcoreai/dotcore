@@ -267,18 +267,11 @@ struct SiteFixture {
 
 impl SiteFixture {
     fn new() -> Self {
-        static SEQUENCE: OnceLock<Mutex<u64>> = OnceLock::new();
-        let mut sequence = SEQUENCE
-            .get_or_init(|| Mutex::new(0))
-            .lock()
-            .expect("fixture sequence lock");
-        let value = *sequence;
-        *sequence += 1;
-        let root = canonical_temp_dir().join(format!(
-            "dotcore-initial-startup-{}-{value}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).expect("fixture root");
+        let root = tempfile::Builder::new()
+            .prefix("dotcore-initial-startup-")
+            .tempdir_in(canonical_temp_dir())
+            .expect("fixture root")
+            .keep();
         Self { root }
     }
 }

@@ -2622,13 +2622,14 @@ pub(crate) fn install_manager_trust(root: &Path) {
     ManagerTrust::create(root, &site).expect("install manager fixture trust");
 }
 
+/// A fixture path that doesn't exist yet, for callers that create the folder themselves. It sits
+/// inside a fresh folder the fixture owns, so its name is unique and its removal takes the folder
+/// with it.
 fn temporary_uncreated_fixture(prefix: &str) -> TemporaryFixture {
+    let owned = unique_fixture_folder(prefix);
     TemporaryFixture {
-        path: canonical_temp_dir().join(format!(
-            "{prefix}-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        )),
+        path: owned.join("site"),
+        owned,
     }
 }
 
@@ -3139,8 +3140,10 @@ impl Drop for RunningBackend {
     }
 }
 
+/// A site folder for one test, removed on drop with the folder that owns it.
 pub struct TemporaryFixture {
     path: PathBuf,
+    owned: PathBuf,
 }
 
 impl Deref for TemporaryFixture {
@@ -3159,7 +3162,7 @@ impl AsRef<Path> for TemporaryFixture {
 
 impl Drop for TemporaryFixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        let _ = fs::remove_dir_all(&self.owned);
         let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
         let _ = fs::remove_file(lock_path);
     }
@@ -3169,11 +3172,7 @@ impl Drop for TemporaryFixture {
 pub const FIXTURE_HARDWARE_CLASS: &str = "catalog/hardware-classes/fixture-nvidia.yaml";
 
 pub fn temporary_fixture() -> TemporaryFixture {
-    let root = canonical_temp_dir().join(format!(
-        "dotcore-integration-fixture-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = unique_fixture_folder("dotcore-integration-fixture");
     let source = workspace_root().join("backend/fixtures/simulated-site");
     for directory in [
         "catalog/models",
@@ -3201,7 +3200,10 @@ pub fn temporary_fixture() -> TemporaryFixture {
     .expect("Engine fixture");
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     install_manager_trust(&root);
-    TemporaryFixture { path: root }
+    TemporaryFixture {
+        path: root.clone(),
+        owned: root,
+    }
 }
 
 /// Simulated models with no ready or stop delays and with transition gates; run it with the
@@ -3415,11 +3417,7 @@ pub fn temporary_real_hardware_fixture() -> TemporaryFixture {
 }
 
 pub fn temporary_simulated_docker_fixture() -> TemporaryFixture {
-    let root = canonical_temp_dir().join(format!(
-        "dotcore-simulated-docker-fixture-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = unique_fixture_folder("dotcore-simulated-docker-fixture");
     let source = workspace_root().join("backend/fixtures/simulated-docker-site");
     for directory in [
         "catalog/models",
@@ -3456,7 +3454,10 @@ pub fn temporary_simulated_docker_fixture() -> TemporaryFixture {
     );
     fs::write(site_path, configured).expect("simulated-docker site identity");
     install_manager_trust(&root);
-    TemporaryFixture { path: root }
+    TemporaryFixture {
+        path: root.clone(),
+        owned: root,
+    }
 }
 
 /// Returns a copy of the master catalog whose Docker-delivered application services name
@@ -3613,6 +3614,17 @@ pub fn canonical_temp_dir() -> std::path::PathBuf {
     std::fs::canonicalize(std::env::temp_dir()).expect("canonical temporary directory")
 }
 
+/// Creates a fresh folder with a unique name under the canonical temporary directory and leaves its
+/// removal to the caller. Each fixture gets one, so a folder another test process left behind is
+/// never reused.
+fn unique_fixture_folder(prefix: &str) -> PathBuf {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir_in(canonical_temp_dir())
+        .expect("fixture folder")
+        .keep()
+}
+
 /// Creates a temporary directory under the canonical system temporary directory, removed on drop.
 pub fn canonical_tempdir() -> std::io::Result<tempfile::TempDir> {
     tempfile::tempdir_in(canonical_temp_dir())
@@ -3664,6 +3676,55 @@ mod tests {
         assert!(site.contains("readyDelayMillis: 0"));
         assert!(site.contains("stopDelayMillis: 0"));
         assert!(!site.contains("readyDelayMillis: '2000'"));
+    }
+
+    #[tokio::test]
+    async fn a_new_fixture_never_reuses_a_folder_an_earlier_test_process_left() {
+        // Folders an earlier process could leave under the former pid-and-counter names, each
+        // with an owner state.pb and no node store.
+        let leftovers = (0..4)
+            .map(|sequence| {
+                let leftover = canonical_temp_dir().join(format!(
+                    "dotcore-integration-fixture-{}-{sequence}",
+                    std::process::id()
+                ));
+                fs::create_dir_all(&leftover).expect("leftover fixture folder");
+                fs::write(leftover.join("state.pb"), b"stale").expect("stale owner state");
+                leftover
+            })
+            .collect::<Vec<_>>();
+
+        let fixture = temporary_fast_fixture();
+        let fresh = !leftovers.iter().any(|leftover| leftover == &*fixture.path)
+            && !fixture.join("state.pb").exists();
+        let backend = RunningBackend::start(configuration(&fixture)).await;
+        backend.stop().await;
+        for leftover in &leftovers {
+            fs::remove_dir_all(leftover).expect("remove leftover fixture folder");
+        }
+
+        assert!(
+            fresh,
+            "fixture {} reused a leftover folder",
+            fixture.display()
+        );
+    }
+
+    #[test]
+    fn a_dropped_fixture_removes_its_folder() {
+        let fixture = temporary_fast_fixture();
+        let created = fixture.path.clone();
+        let uncreated = temporary_uncreated_fixture("dotcore-support-test");
+        let owner = uncreated.owned.clone();
+        fs::create_dir(&uncreated.path).expect("create the uncreated fixture path");
+
+        assert_eq!(
+            (created.exists(), owner.exists(), uncreated.path.parent()),
+            (true, true, Some(owner.as_path()))
+        );
+        drop(fixture);
+        drop(uncreated);
+        assert_eq!((created.exists(), owner.exists()), (false, false));
     }
 
     #[test]
