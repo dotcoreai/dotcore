@@ -486,6 +486,7 @@ describe("desired site and current-state contracts", () => {
       "state",
       "reconciled_lifecycle_generation",
       "recovery_barrier",
+      "workload_process",
     ]);
 
     const desiredContract = JSON.stringify([
