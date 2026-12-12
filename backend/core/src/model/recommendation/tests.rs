@@ -7,9 +7,9 @@ use dotcore_proto::dotcore::{
     catalog::v1::UseCase,
     deployment::v1::ExactPlacement,
     model::v1::{
-        ModelDeployment, ModelDeploymentIntent, ModelDeploymentSnapshot, ModelDeploymentState,
-        ModelDeploymentStatus, ResolvedLocalModelDeploymentSnapshot, ResolvedSelectedTarget,
-        ResolvedSizing, model_deployment_snapshot,
+        ModelDeployment, ModelDeploymentIntent, ModelDeploymentSnapshot,
+        ResolvedLocalModelDeploymentSnapshot, ResolvedSelectedTarget, ResolvedSizing,
+        model_deployment_snapshot,
     },
     observation::v1::AcceleratorMemoryArchitecture,
     site::v1::{
@@ -22,6 +22,9 @@ use dotcore_site::node::target_inventory::{
 };
 
 use super::{RecommendationFit, UseCaseRecommendations, recommend_models};
+use crate::model::memory_evidence::{
+    MemoryEvidence, NodeReport, Process, ProjectedDeployment, Reading,
+};
 
 use RecommendationFit::{FitsNow, NeedsMemoryFreed, Unknown, Unreachable};
 use UseCase::{ChatAssistant, Coding, ImageGeneration};
@@ -48,6 +51,14 @@ enum Occupancy {
 
     /// One failed deployment of the model and profile on the site's first machine, using nothing.
     Failed(&'static str, &'static str),
+
+    /// One deployment of the model and profile that should run on the site's first machine, but
+    /// that no current status from it covers, so it claims its estimate.
+    Uncovered(&'static str, &'static str),
+
+    /// One deployment of the model and profile being paused on the site's first machine, which
+    /// still reports it loaded and using its estimate.
+    Pausing(&'static str, &'static str),
 
     /// One deployment of unknown size still downloading on the site's first machine.
     StartingUnsized,
@@ -623,6 +634,36 @@ fn can_start_now_keeps_deployed_and_fitting_targets_with_deployed_rows_first() {
                 ("small/q4", 32_768, vec![("x32", FitsNow, None, 131_072)]),
             ],
         },
+        // A deployment no current node status covers names its row first and claims its
+        // estimate, leaving the same room as one running there.
+        Case {
+            machines: &["x32"],
+            occupancy: Occupancy::Uncovered("mid", "q4"),
+            use_case: Coding,
+            rows: vec![
+                (
+                    "mid/q4",
+                    32_768,
+                    vec![("x32", FitsNow, Some("mid-q4"), 131_072)],
+                ),
+                ("x-only/x", 32_768, vec![("x32", FitsNow, None, 131_072)]),
+                ("big/q4", 32_768, vec![("x32", FitsNow, None, 81_920)]),
+                ("small/q4", 32_768, vec![("x32", FitsNow, None, 131_072)]),
+            ],
+        },
+        // A deployment being paused still holds its memory until its node confirms the pause,
+        // but no longer runs its profile, so it names no row.
+        Case {
+            machines: &["x32"],
+            occupancy: Occupancy::Pausing("mid", "q4"),
+            use_case: Coding,
+            rows: vec![
+                ("x-only/x", 32_768, vec![("x32", FitsNow, None, 131_072)]),
+                ("big/q4", 32_768, vec![("x32", FitsNow, None, 81_920)]),
+                ("mid/q4", 32_768, vec![("x32", FitsNow, None, 131_072)]),
+                ("small/q4", 32_768, vec![("x32", FitsNow, None, 131_072)]),
+            ],
+        },
         // Unknown free memory keeps only the starting deployment's row.
         Case {
             machines: &["uni128"],
@@ -810,7 +851,7 @@ fn site(
 ) -> (
     Vec<ExecutionTarget>,
     dotcore_site::node::target_inventory::TargetCapabilityInventory,
-    Vec<ModelDeployment>,
+    Vec<ProjectedDeployment>,
 ) {
     let now = SystemTime::now();
     let described = machines
@@ -830,18 +871,23 @@ fn site(
         Occupancy::Idle | Occupancy::Stale => (Vec::new(), Vec::new()),
         Occupancy::Running(model, profile)
         | Occupancy::Filling(model, profile)
-        | Occupancy::StaleRunning(model, profile) => {
+        | Occupancy::StaleRunning(model, profile)
+        | Occupancy::Pausing(model, profile) => {
             let bytes = if matches!(occupancy, Occupancy::Filling(..)) {
                 30_000_000_000
             } else {
                 default_estimate(model)
+            };
+            let loaded = MemoryEvidence {
+                should_run: !matches!(occupancy, Occupancy::Pausing(..)),
+                ..reported(Process::Loaded)
             };
             (
                 vec![deployment(
                     first,
                     architecture,
                     (model, profile),
-                    ModelDeploymentStatus::Ready,
+                    loaded,
                     Some(bytes),
                 )],
                 vec![MachineWorkload {
@@ -855,7 +901,23 @@ fn site(
                 first,
                 architecture,
                 (model, profile),
-                ModelDeploymentStatus::Failed,
+                MemoryEvidence {
+                    confirmed_stop: true,
+                    ..reported(Process::Stopped)
+                },
+                Some(default_estimate(model)),
+            )],
+            Vec::new(),
+        ),
+        Occupancy::Uncovered(model, profile) => (
+            vec![deployment(
+                first,
+                architecture,
+                (model, profile),
+                MemoryEvidence {
+                    report: None,
+                    ..reported(Process::Loaded)
+                },
                 Some(default_estimate(model)),
             )],
             Vec::new(),
@@ -865,7 +927,7 @@ fn site(
                 first,
                 architecture,
                 ("small", "q4"),
-                ModelDeploymentStatus::Downloading,
+                reported(Process::Starting),
                 None,
             )],
             Vec::new(),
@@ -939,45 +1001,58 @@ fn target(name: &str, description: &MachineDescription) -> ExecutionTarget {
 }
 
 /// A local deployment of a model and profile on `target`, whose devices have `architecture`
-/// memory, sized at `bytes` of accelerator memory when known.
+/// memory, sized at `bytes` of accelerator memory when known, with the node `evidence` that
+/// decides how it holds memory.
 fn deployment(
     target: &ExecutionTarget,
     architecture: AcceleratorMemoryArchitecture,
     (model_id, profile_id): (&str, &str),
-    status: ModelDeploymentStatus,
+    evidence: MemoryEvidence,
     bytes: Option<u64>,
-) -> ModelDeployment {
-    ModelDeployment {
-        model_deployment_id: format!("{model_id}-{profile_id}"),
-        intent: Some(ModelDeploymentIntent {
-            placement: Some(ExactPlacement {
-                site_node_id: target.site_node_id.clone(),
-                execution_target_id: target.execution_target_id.clone(),
+) -> ProjectedDeployment {
+    ProjectedDeployment {
+        deployment: ModelDeployment {
+            model_deployment_id: format!("{model_id}-{profile_id}"),
+            intent: Some(ModelDeploymentIntent {
+                placement: Some(ExactPlacement {
+                    site_node_id: target.site_node_id.clone(),
+                    execution_target_id: target.execution_target_id.clone(),
+                }),
+                ..Default::default()
+            }),
+            snapshot: Some(ModelDeploymentSnapshot {
+                source: Some(model_deployment_snapshot::Source::Local(
+                    ResolvedLocalModelDeploymentSnapshot {
+                        model_id: model_id.to_owned(),
+                        profile_id: profile_id.to_owned(),
+                        selected_target: Some(ResolvedSelectedTarget {
+                            accelerator_memory_architecture: architecture as i32,
+                            ..Default::default()
+                        }),
+                        sizing: bytes.map(|bytes| ResolvedSizing {
+                            accelerator_memory_bytes: Some(bytes),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
             }),
             ..Default::default()
+        },
+        memory: Some(evidence),
+    }
+}
+
+/// Evidence of a deployment that should run, whose node reports its `process` and attributes
+/// no memory to it.
+fn reported(process: Process) -> MemoryEvidence {
+    MemoryEvidence {
+        should_run: true,
+        confirmed_stop: false,
+        report: Some(NodeReport {
+            process,
+            reading: Reading::NotMeasurable,
         }),
-        snapshot: Some(ModelDeploymentSnapshot {
-            source: Some(model_deployment_snapshot::Source::Local(
-                ResolvedLocalModelDeploymentSnapshot {
-                    model_id: model_id.to_owned(),
-                    profile_id: profile_id.to_owned(),
-                    selected_target: Some(ResolvedSelectedTarget {
-                        accelerator_memory_architecture: architecture as i32,
-                        ..Default::default()
-                    }),
-                    sizing: bytes.map(|bytes| ResolvedSizing {
-                        accelerator_memory_bytes: Some(bytes),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            )),
-        }),
-        state: Some(ModelDeploymentState {
-            status: status as i32,
-            ..Default::default()
-        }),
-        ..Default::default()
     }
 }
 

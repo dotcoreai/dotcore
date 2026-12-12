@@ -567,6 +567,7 @@ async fn node_model_for(
         target_capabilities,
         engine_integrations: sources.engine_integrations,
         accelerator_attribution: Some(accelerator_attribution.clone()),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     // Created once at startup so status reporting reads the same view the lazily built realizer
     // publishes, before and across realizer construction.
@@ -609,6 +610,7 @@ async fn node_model_for(
         sources.state.clone(),
         serving_targets_source.clone(),
         accelerator_attribution,
+        composition.workload_processes.clone(),
     ));
     let lifecycle = NodeModelLifecycle::new();
     let start = ModelRealizerStart {

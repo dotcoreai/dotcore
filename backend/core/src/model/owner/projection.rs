@@ -7,11 +7,17 @@ use std::{
 
 use dotcore_catalog::shared_parameters::TOTAL_CONTEXT_PARAMETER_ID;
 use dotcore_proto::dotcore::{
-    deployment::v1::AcceleratorMemoryObservation,
-    model::v1::{
-        ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentIntent, ModelDeploymentState,
-        ModelDeploymentStatus, StartedContext, StartedContextAdvisory,
-        model_deployment_snapshot::Source as ModelDeploymentSource,
+    deployment::v1::{AcceleratorMemoryObservation, accelerator_memory_observation},
+    model::{
+        private::v1::{
+            ModelDeploymentStatus as NodeModelDeploymentStatus, ModelLifecycleObservation,
+        },
+        v1::{
+            CurrentModelDeployment, ModelDeployment, ModelDeploymentDeclaration,
+            ModelDeploymentDesiredState, ModelDeploymentIntent, ModelDeploymentState,
+            ModelDeploymentStatus, ModelWorkloadProcess, StartedContext, StartedContextAdvisory,
+            model_deployment_snapshot::Source as ModelDeploymentSource,
+        },
     },
     site::v1::ExecutionTarget,
 };
@@ -24,7 +30,9 @@ use dotcore_site::{
     view::desired::view_rejection_message,
 };
 
-use crate::hardware::attribution::{node_status_unavailable, not_applicable};
+use crate::hardware::attribution::{
+    PROCESS_MEMORY_PENDING, node_status_unavailable, not_applicable,
+};
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
 use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
@@ -33,6 +41,7 @@ use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
     current_state::{CurrentStateRepository, retain_start_steps},
     engine::started_context::{overcommit_message, started_overcommit},
+    memory_evidence::{MemoryEvidence, NodeReport, Process, ProjectedDeployment, Reading},
     repository::ModelDeclarationRepository,
 };
 
@@ -73,6 +82,16 @@ impl DeploymentProjection {
 
     /// Projects every declared deployment.
     pub(crate) fn deployments(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
+        Ok(self
+            .projected()?
+            .into_iter()
+            .map(|projected| projected.deployment)
+            .collect())
+    }
+
+    /// Projects every declared deployment with the node evidence that decides how it holds
+    /// memory, from the same read.
+    pub(crate) fn projected(&self) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
         let current = self.state.snapshot().map_err(current_error)?;
         project_snapshot(&desired, current.model_deployments, &self.node_status)
@@ -93,15 +112,17 @@ impl DeploymentProjection {
     ) -> Result<ModelDeployment, ModelLifecycleError> {
         let site = self.desired.declaration_snapshot().map_err(desired_error)?;
         let evidence = node_status_evidence(std::slice::from_ref(desired), &self.node_status);
-        let node = evidence.get(desired.model_deployment_id.as_str());
+        let report = evidence
+            .get(desired.model_deployment_id.as_str())
+            .and_then(|node| node.report.as_ref());
         let mut deployment = desired_deployment(desired, state.clone())?;
         deployment.accelerator_memory = accelerator_memory(
             desired,
             &state,
             placed_target(&site.execution_targets, desired),
-            node,
+            report,
         );
-        project_started_context(&mut deployment, desired, node);
+        project_started_context(&mut deployment, desired, report);
         Ok(deployment)
     }
 
@@ -169,13 +190,22 @@ impl crate::model::owner::ModelOwner {
     pub(super) fn public_projection(&self) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
         self.projection.deployments()
     }
+
+    /// Projects every deployment with the node evidence that decides how it holds memory.
+    pub(super) fn projected_deployments(
+        &self,
+    ) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
+        self.projection.projected()
+    }
 }
 
+/// Projects every declared deployment from its declaration, its retained record and its hosting
+/// node's evidence, beside the facts that decide how it holds memory.
 fn project_snapshot(
     desired_snapshot: &ModelSiteSnapshot,
-    current: Vec<dotcore_proto::dotcore::model::v1::CurrentModelDeployment>,
+    current: Vec<CurrentModelDeployment>,
     node_status: &ManagerNodeControlCoordinator,
-) -> Result<Vec<ModelDeployment>, ModelLifecycleError> {
+) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
     let records = current
         .into_iter()
         .map(|value| (value.model_deployment_id.clone(), value))
@@ -220,32 +250,117 @@ fn project_snapshot(
                     }
                 }
             };
+            let report = node.and_then(|node| node.report.as_ref());
             let mut deployment = desired_deployment(desired, state.clone())?;
             deployment.accelerator_memory = accelerator_memory(
                 desired,
                 &state,
                 placed_target(&desired_snapshot.execution_targets, desired),
-                node,
+                report,
             );
-            project_started_context(&mut deployment, desired, node);
-            Ok::<_, ModelLifecycleError>(deployment)
+            project_started_context(&mut deployment, desired, report);
+            Ok::<_, ModelLifecycleError>(ProjectedDeployment {
+                deployment,
+                memory: node.map(|_| memory_evidence(desired, record, report)),
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(deployments)
 }
 
-/// Projects one deployment's accelerator memory as its hosting node reported it.
+/// The facts that decide how a node-hosted deployment holds memory: its intent, whether the
+/// node's own retained record confirms its process stopped at its declared generation, paused, or
+/// failed with no process left, and what the node's current `report` of it says of its process
+/// and memory.
+fn memory_evidence(
+    desired: &ModelDeploymentDeclaration,
+    record: Option<&CurrentModelDeployment>,
+    report: Option<&NodeModelDeploymentStatus>,
+) -> MemoryEvidence {
+    // Only the node writes a record with its reconciled generation, and the record is retained,
+    // so a confirmation outlives the node's status.
+    let confirmed_stop = record.is_some_and(|record| {
+        record.reconciled_lifecycle_generation == Some(desired.lifecycle_generation)
+            && record
+                .state
+                .as_ref()
+                .is_some_and(|state| match state.status() {
+                    ModelDeploymentStatus::Paused => true,
+                    ModelDeploymentStatus::Failed => {
+                        record.workload_process() == ModelWorkloadProcess::Absent
+                    }
+                    _ => false,
+                })
+    });
+    MemoryEvidence {
+        should_run: desired.desired_state() == ModelDeploymentDesiredState::Present,
+        confirmed_stop,
+        report: report.map(|report| NodeReport {
+            process: reported_process(report),
+            reading: reported_reading(report.accelerator_memory.as_ref()),
+        }),
+    }
+}
+
+/// Where a reported deployment's process is, from its lifecycle. A ready engine is loaded
+/// whether or not it serves yet. An unavailable or failed lifecycle doesn't say whether the
+/// process is left, so the node's report of it decides: gone when the node reports none;
+/// otherwise an unavailable one counts as loaded and a failed one as starting, so neither frees
+/// memory the process may still hold. A lifecycle the manager can't read counts as starting.
+fn reported_process(report: &NodeModelDeploymentStatus) -> Process {
+    let absent = report.workload_process() == ModelWorkloadProcess::Absent;
+    match ModelLifecycleObservation::try_from(report.lifecycle) {
+        Ok(
+            ModelLifecycleObservation::Ready
+            | ModelLifecycleObservation::Pausing
+            | ModelLifecycleObservation::Stopping,
+        ) => Process::Loaded,
+        Ok(ModelLifecycleObservation::Paused) => Process::Stopped,
+        Ok(ModelLifecycleObservation::Unavailable | ModelLifecycleObservation::Failed)
+            if absent =>
+        {
+            Process::Stopped
+        }
+        Ok(ModelLifecycleObservation::Unavailable) => Process::Loaded,
+        Ok(ModelLifecycleObservation::Failed) => Process::Starting,
+        Ok(
+            ModelLifecycleObservation::Queued
+            | ModelLifecycleObservation::Preparing
+            | ModelLifecycleObservation::Downloading
+            | ModelLifecycleObservation::Loading
+            | ModelLifecycleObservation::WarmingUp
+            | ModelLifecycleObservation::Reconciling
+            | ModelLifecycleObservation::Unspecified,
+        )
+        | Err(_) => Process::Starting,
+    }
+}
+
+/// What a node's reading of a reported deployment's memory says.
+fn reported_reading(memory: Option<&AcceleratorMemoryObservation>) -> Reading {
+    match memory.and_then(|memory| memory.result.as_ref()) {
+        Some(accelerator_memory_observation::Result::Available(_)) => Reading::Measured,
+        Some(accelerator_memory_observation::Result::Unavailable(unavailable))
+            if unavailable.code == PROCESS_MEMORY_PENDING =>
+        {
+            Reading::Pending
+        }
+        _ => Reading::NotMeasurable,
+    }
+}
+
+/// Projects one deployment's accelerator memory as its node's current `report` gives it.
 fn accelerator_memory(
     desired: &ModelDeploymentDeclaration,
     state: &ModelDeploymentState,
     target: Option<&ExecutionTarget>,
-    node: Option<&ModelStatusEvidence>,
+    report: Option<&NodeModelDeploymentStatus>,
 ) -> Option<AcceleratorMemoryObservation> {
     Some(node_hosted_projection(
         desired,
         state,
         target,
-        node.and_then(|node| node.accelerator_memory.clone()),
+        report.and_then(|report| report.accelerator_memory.clone()),
     ))
 }
 
@@ -267,29 +382,31 @@ fn node_hosted_projection(
     }
 }
 
-/// Projects the context the hosting node reports its engine started with, whether it is
-/// overcommitted, and the advisory of a by-context deployment whose engine holds less total context
-/// than it resolved.
+/// Projects the context the hosting node's current `report` says its engine started with,
+/// whether it is overcommitted, and the advisory of a by-context deployment whose engine holds less
+/// total context than it resolved.
 fn project_started_context(
     deployment: &mut ModelDeployment,
     desired: &ModelDeploymentDeclaration,
-    node: Option<&ModelStatusEvidence>,
+    report: Option<&NodeModelDeploymentStatus>,
 ) {
-    deployment.started_context = node.and_then(|node| node.started_context).map(|started| {
-        let local = desired
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| match &snapshot.source {
-                Some(ModelDeploymentSource::Local(local)) => Some(local),
-                _ => None,
-            });
-        StartedContext {
-            overcommit: local
-                .and_then(|local| started_overcommit(local, &started))
-                .map(overcommit_message),
-            ..started
-        }
-    });
+    deployment.started_context = report
+        .and_then(|report| report.started_context)
+        .map(|started| {
+            let local = desired
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| match &snapshot.source {
+                    Some(ModelDeploymentSource::Local(local)) => Some(local),
+                    _ => None,
+                });
+            StartedContext {
+                overcommit: local
+                    .and_then(|local| started_overcommit(local, &started))
+                    .map(overcommit_message),
+                ..started
+            }
+        });
     deployment.started_context_advisory = started_context_advisory(
         desired,
         deployment
@@ -469,6 +586,7 @@ mod tests {
     use super::desired_deployment;
     use crate::model::{
         engine::started_context::overcommit_message,
+        memory_evidence::{NodeReport, Process, ProjectedDeployment, Reading},
         owner::InferenceController,
         test_support::{
             TestCurrent, TestDesired, current_deployment, test_desired_deployment,
@@ -672,7 +790,7 @@ mod tests {
             listed_statuses(&listed),
             [(ModelDeploymentStatus::Unavailable, "Unavailable")]
         );
-        let projected = &listed[0];
+        let projected = &listed[0].deployment;
         assert_eq!(projected.model_deployment_id, "paused");
         assert_eq!(
             projected.desired_state,
@@ -746,6 +864,7 @@ mod tests {
         );
         assert_eq!(
             projected[0]
+                .deployment
                 .state
                 .as_ref()
                 .and_then(|state| state.progress.as_ref())
@@ -780,6 +899,7 @@ mod tests {
         let memory = |coordinator: &ManagerNodeControlCoordinator| {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")[0]
+                .deployment
                 .accelerator_memory
                 .clone()
         };
@@ -851,10 +971,10 @@ mod tests {
             super::project_snapshot(&snapshot, records.clone(), coordinator)
                 .expect("list projection")
                 .into_iter()
-                .map(|deployment| {
+                .map(|projected| {
                     (
-                        deployment.started_context,
-                        deployment.started_context_advisory,
+                        projected.deployment.started_context,
+                        projected.deployment.started_context_advisory,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -882,6 +1002,389 @@ mod tests {
             ]
         );
         assert_eq!(projected(&test_node_status_source()), [(None, None); 4]);
+    }
+
+    #[test]
+    fn the_projection_decides_memory_evidence_from_the_node_evidence_and_its_own_records() {
+        use dotcore_proto::dotcore::model::{
+            private::v1::{ModelBindingReadiness, ModelLifecycleObservation},
+            v1::{ModelDeploymentState, ModelWorkloadProcess},
+        };
+
+        use crate::hardware::attribution::{not_applicable, unavailable};
+        use crate::model::deployment_state::{
+            engine_startup_failed_state, loading_state, resume_start_uncertain_state,
+            teardown_failed_state,
+        };
+
+        use ModelDeploymentDesiredState::{Paused, Present, Teardown};
+        use ModelLifecycleObservation as Lifecycle;
+        use ModelWorkloadProcess::{Absent, Present as Running, Unspecified};
+        let snapshot = node_snapshot(vec![
+            node_deployment("ready", 1, Present),
+            node_deployment("unbound", 1, Present),
+            node_deployment("loading", 1, Present),
+            node_deployment("stopped", 1, Present),
+            node_deployment("unavailable-running", 1, Present),
+            node_deployment("unavailable-unknown", 1, Present),
+            node_deployment("starting", 2, Present),
+            node_deployment("pausing", 2, Paused),
+            node_deployment("paused", 2, Paused),
+            node_deployment("failed-running", 2, Present),
+            node_deployment("failed-earlier", 3, Present),
+            node_deployment("teardown-failed", 2, Teardown),
+            node_deployment("failed-restarted", 2, Present),
+        ]);
+        let status =
+            |id: &str, generation, lifecycle: Lifecycle, process: ModelWorkloadProcess, memory| {
+                PrivateModelDeploymentStatus {
+                    model_deployment_id: id.to_owned(),
+                    lifecycle_generation: generation,
+                    lifecycle: lifecycle as i32,
+                    workload_process: process as i32,
+                    binding_readiness: if lifecycle == Lifecycle::Ready && id != "unbound" {
+                        ModelBindingReadiness::Ready as i32
+                    } else {
+                        ModelBindingReadiness::NotReady as i32
+                    },
+                    accelerator_memory: Some(memory),
+                    ..Default::default()
+                }
+            };
+        // Failure codes say nothing of the process; the node's report of it decides.
+        let startup_failed = engine_startup_failed_state(&loading_state(), None, Vec::new());
+        let teardown_failed = teardown_failed_state(None);
+        let start_uncertain = resume_start_uncertain_state(&loading_state());
+        let failed_status =
+            |id: &str, state: &ModelDeploymentState, process| PrivateModelDeploymentStatus {
+                failure: state.failure.clone(),
+                ..status(id, 2, Lifecycle::Failed, process, not_applicable())
+            };
+        let failed_record =
+            |id: &str, state: &ModelDeploymentState, process: ModelWorkloadProcess| {
+                CurrentModelDeployment {
+                    state: Some(state.clone()),
+                    workload_process: process as i32,
+                    ..node_record(id, ModelDeploymentStatus::Failed, Some(2))
+                }
+            };
+        let pending = unavailable("WORKLOAD_PROCESS_MEMORY_PENDING", "pending");
+        let not_observed = || unavailable("PROCESS_NOT_OBSERVED", "not observed");
+        let statuses = vec![
+            status("ready", 1, Lifecycle::Ready, Running, reported_memory()),
+            // Its engine is ready but serves nothing yet.
+            status("unbound", 1, Lifecycle::Ready, Running, pending),
+            status("loading", 1, Lifecycle::Loading, Running, not_applicable()),
+            status("stopped", 1, Lifecycle::Unavailable, Absent, not_observed()),
+            status(
+                "unavailable-running",
+                1,
+                Lifecycle::Unavailable,
+                Running,
+                not_observed(),
+            ),
+            // A node that hasn't discovered its workloads yet, as just after it restarts.
+            status(
+                "unavailable-unknown",
+                1,
+                Lifecycle::Unavailable,
+                Unspecified,
+                not_observed(),
+            ),
+            // Reports of the generation before a start or pause the node hasn't acknowledged say
+            // nothing of the declared one.
+            status("starting", 1, Lifecycle::Paused, Absent, not_applicable()),
+            status("pausing", 1, Lifecycle::Ready, Running, reported_memory()),
+            status("paused", 2, Lifecycle::Paused, Absent, not_applicable()),
+            failed_status("failed-running", &startup_failed, Running),
+            failed_status("teardown-failed", &teardown_failed, Absent),
+            failed_status("failed-restarted", &start_uncertain, Unspecified),
+        ];
+        let records = || {
+            vec![
+                node_record("ready", ModelDeploymentStatus::Ready, Some(1)),
+                node_record("unbound", ModelDeploymentStatus::Unavailable, Some(1)),
+                node_record("loading", ModelDeploymentStatus::Loading, Some(1)),
+                node_record("stopped", ModelDeploymentStatus::Unavailable, Some(1)),
+                node_record(
+                    "unavailable-running",
+                    ModelDeploymentStatus::Unavailable,
+                    Some(1),
+                ),
+                node_record(
+                    "unavailable-unknown",
+                    ModelDeploymentStatus::Unavailable,
+                    Some(1),
+                ),
+                node_record("starting", ModelDeploymentStatus::Loading, None),
+                node_record("pausing", ModelDeploymentStatus::Pausing, None),
+                node_record("paused", ModelDeploymentStatus::Paused, Some(2)),
+                failed_record("failed-running", &startup_failed, Running),
+                // A failure of an earlier generation confirms nothing of the declared one.
+                CurrentModelDeployment {
+                    workload_process: Absent as i32,
+                    ..node_record("failed-earlier", ModelDeploymentStatus::Failed, Some(2))
+                },
+                failed_record("teardown-failed", &teardown_failed, Absent),
+                // The record keeps the answer the node gave for this generation before it
+                // restarted.
+                failed_record("failed-restarted", &start_uncertain, Absent),
+            ]
+        };
+        let evidence = |coordinator: &ManagerNodeControlCoordinator| {
+            super::project_snapshot(&snapshot, records(), coordinator)
+                .expect("list projection")
+                .into_iter()
+                .map(|projected| {
+                    let memory = projected.memory.expect("node-hosted evidence");
+                    (
+                        projected.deployment.model_deployment_id,
+                        memory.should_run,
+                        memory.confirmed_stop,
+                        memory.report,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let reported = |process, reading| Some(NodeReport { process, reading });
+        let row = |id: &str, should_run, confirmed_stop, report| {
+            (id.to_owned(), should_run, confirmed_stop, report)
+        };
+
+        assert_eq!(
+            evidence(&node_coordinator_reporting(Some(statuses))),
+            [
+                row(
+                    "ready",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::Measured)
+                ),
+                row(
+                    "unbound",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::Pending)
+                ),
+                row(
+                    "loading",
+                    true,
+                    false,
+                    reported(Process::Starting, Reading::NotMeasurable)
+                ),
+                row(
+                    "stopped",
+                    true,
+                    false,
+                    reported(Process::Stopped, Reading::NotMeasurable)
+                ),
+                row(
+                    "unavailable-running",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::NotMeasurable)
+                ),
+                row(
+                    "unavailable-unknown",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::NotMeasurable)
+                ),
+                row("starting", true, false, None),
+                row("pausing", false, false, None),
+                row(
+                    "paused",
+                    false,
+                    true,
+                    reported(Process::Stopped, Reading::NotMeasurable)
+                ),
+                row(
+                    "failed-running",
+                    true,
+                    false,
+                    reported(Process::Starting, Reading::NotMeasurable)
+                ),
+                row("failed-earlier", true, false, None),
+                row(
+                    "teardown-failed",
+                    false,
+                    true,
+                    reported(Process::Stopped, Reading::NotMeasurable)
+                ),
+                row(
+                    "failed-restarted",
+                    true,
+                    true,
+                    reported(Process::Starting, Reading::NotMeasurable)
+                ),
+            ]
+        );
+
+        // Without a status, only the node's retained confirmations remain.
+        assert_eq!(
+            evidence(&node_coordinator(None)),
+            [
+                row("ready", true, false, None),
+                row("unbound", true, false, None),
+                row("loading", true, false, None),
+                row("stopped", true, false, None),
+                row("unavailable-running", true, false, None),
+                row("unavailable-unknown", true, false, None),
+                row("starting", true, false, None),
+                row("pausing", false, false, None),
+                row("paused", false, true, None),
+                row("failed-running", true, false, None),
+                row("failed-earlier", true, false, None),
+                row("teardown-failed", false, true, None),
+                row("failed-restarted", true, true, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paused_deployment_claims_its_estimate_until_its_node_confirms_the_pause_then_nothing() {
+        use dotcore_proto::dotcore::model::private::v1::{
+            ModelBindingReadiness, ModelLifecycleObservation,
+        };
+
+        use crate::capacity::{Segment, SegmentSource, WorkloadKey};
+        use crate::hardware::attribution::not_applicable;
+        use crate::model::test_support::{attributed_memory, device_pool};
+
+        const GIB: u64 = 1 << 30;
+        const RESERVED: u64 = 512 * 1024 * 1024;
+        // Sized at 3 GiB, first running at generation 1, then paused at generation 2.
+        let (target, inventory, snapshot) = sized_on_gpu(
+            node_deployment("model", 2, ModelDeploymentDesiredState::Paused),
+            false,
+        );
+        let report = |generation, lifecycle: ModelLifecycleObservation, memory| {
+            PrivateModelDeploymentStatus {
+                model_deployment_id: "model".to_owned(),
+                lifecycle_generation: generation,
+                lifecycle: lifecycle as i32,
+                binding_readiness: ModelBindingReadiness::NotReady as i32,
+                accelerator_memory: Some(memory),
+                ..Default::default()
+            }
+        };
+        let preview = |record, coordinator: &ManagerNodeControlCoordinator, used_bytes| {
+            let projected = super::project_snapshot(&snapshot, vec![record], coordinator)
+                .expect("list projection")
+                .remove(0);
+            device_pool(&target, &inventory, projected, used_bytes)
+        };
+
+        // The pause is accepted, and the node still reports generation 1 with its measured use.
+        // Nothing current covers generation 2, so the deployment claims its whole estimate, and
+        // the use still measured counts as other use until the node confirms the pause.
+        assert_eq!(
+            preview(
+                node_record("model", ModelDeploymentStatus::Pausing, None),
+                &node_coordinator_reporting(Some(vec![report(
+                    1,
+                    ModelLifecycleObservation::Ready,
+                    attributed_memory("worker-node", 3 * GIB),
+                )])),
+                RESERVED + 3 * GIB,
+            ),
+            (
+                Some(3 * GIB),
+                vec![Segment {
+                    source: SegmentSource::Claimed,
+                    workload: Some(WorkloadKey::inference("model")),
+                    bytes: 3 * GIB,
+                }]
+            )
+        );
+
+        // The node confirms the pause: the deployment claims nothing.
+        let confirmed = node_record("model", ModelDeploymentStatus::Paused, Some(2));
+        assert_eq!(
+            preview(
+                confirmed.clone(),
+                &node_coordinator_reporting(Some(vec![report(
+                    2,
+                    ModelLifecycleObservation::Paused,
+                    not_applicable(),
+                )])),
+                RESERVED,
+            ),
+            (Some(0), Vec::new())
+        );
+
+        // The node then goes silent: the confirmation stands, and it still claims nothing.
+        assert_eq!(
+            preview(confirmed, &node_coordinator(None), RESERVED),
+            (Some(0), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_claimed_while_running_deployment_keeps_its_claim_while_its_process_exists() {
+        use dotcore_proto::dotcore::model::{
+            private::v1::{ModelBindingReadiness, ModelLifecycleObservation},
+            v1::ModelWorkloadProcess,
+        };
+
+        use crate::capacity::{Segment, SegmentSource, WorkloadKey};
+        use crate::model::test_support::{attributed_memory, device_pool};
+
+        const GIB: u64 = 1 << 30;
+        const RESERVED: u64 = 512 * 1024 * 1024;
+        // Sized at 3 GiB and claimed while running, as a full GPU deployment is.
+        let (target, inventory, snapshot) = sized_on_gpu(
+            node_deployment("model", 1, ModelDeploymentDesiredState::Present),
+            true,
+        );
+        // The node reports its engine unavailable, with 2 GiB still measured for it.
+        let preview = |process: ModelWorkloadProcess| {
+            let coordinator =
+                node_coordinator_reporting(Some(vec![PrivateModelDeploymentStatus {
+                    model_deployment_id: "model".to_owned(),
+                    lifecycle_generation: 1,
+                    lifecycle: ModelLifecycleObservation::Unavailable as i32,
+                    workload_process: process as i32,
+                    binding_readiness: ModelBindingReadiness::NotReady as i32,
+                    accelerator_memory: Some(attributed_memory("worker-node", 2 * GIB)),
+                    ..Default::default()
+                }]));
+            let record = CurrentModelDeployment {
+                workload_process: process as i32,
+                ..node_record("model", ModelDeploymentStatus::Unavailable, Some(1))
+            };
+            let projected = super::project_snapshot(&snapshot, vec![record], &coordinator)
+                .expect("list projection")
+                .remove(0);
+            device_pool(&target, &inventory, projected, RESERVED + 2 * GIB)
+        };
+        let measured = Segment {
+            source: SegmentSource::Measured,
+            workload: Some(WorkloadKey::inference("model")),
+            bytes: 2 * GIB,
+        };
+
+        // Its process exists: it counts the larger of its estimate and its measured use.
+        assert_eq!(
+            preview(ModelWorkloadProcess::Present),
+            (
+                Some(GIB),
+                vec![
+                    measured.clone(),
+                    Segment {
+                        source: SegmentSource::Claimed,
+                        workload: Some(WorkloadKey::inference("model")),
+                        bytes: GIB,
+                    }
+                ]
+            )
+        );
+
+        // Its process is gone: only the use still measured for it counts.
+        assert_eq!(
+            preview(ModelWorkloadProcess::Absent),
+            (Some(0), vec![measured])
+        );
     }
 
     /// Sets the unsigned engine parameter `parameter_id` of a snapshot to `value`.
@@ -945,9 +1448,94 @@ mod tests {
         record
     }
 
+    /// Sizes `deployment` at 3 GiB on a dedicated GPU, claimed while running when
+    /// `claim_while_running` is set, and places it alone on a Docker target of `worker-node`, whose
+    /// NVIDIA `GPU-0` holds 32 GiB. Returns the target, its capabilities and the snapshot.
+    fn sized_on_gpu(
+        mut deployment: ModelDeploymentDeclaration,
+        claim_while_running: bool,
+    ) -> (
+        ExecutionTarget,
+        dotcore_site::node::target_inventory::TargetCapabilityInventory,
+        ModelSiteSnapshot,
+    ) {
+        use dotcore_proto::dotcore::{
+            model::v1::ResolvedSizing, observation::v1::AcceleratorMemoryArchitecture,
+        };
+        use dotcore_site::node::target_inventory::{
+            NodeAcceleratorObservation, RuntimePlatformObservation, TargetCapabilityReconciler,
+        };
+
+        const GIB: u64 = 1 << 30;
+        let target = ExecutionTarget {
+            accelerator_device_ids: vec!["0".to_owned()],
+            platform: Some(dotcore_domain::ExecutionPlatform::linux_amd64().to_oci_platform()),
+            runtime_binding: Some(
+                crate::model::engine::test_support::docker_model_runtime_binding(),
+            ),
+            ..node_target("worker-target")
+        };
+        let inventory = TargetCapabilityReconciler::reconcile_now(
+            [&target],
+            [RuntimePlatformObservation::available(
+                "worker-target",
+                dotcore_domain::ExecutionPlatform::linux_amd64(),
+            )],
+            [
+                NodeAcceleratorObservation::nvidia("worker-node", "580.173.02")
+                    .with_device_memory("GPU-0", Some(32 * GIB), None)
+                    .with_host_memory(64 * GIB, 64 * GIB),
+            ],
+        );
+        match deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        {
+            Some(ModelDeploymentSource::Local(local)) => {
+                local.sizing = Some(ResolvedSizing {
+                    accelerator_memory_bytes: Some(3 * GIB),
+                    claim_while_running,
+                    ..Default::default()
+                });
+                local
+                    .selected_target
+                    .as_mut()
+                    .expect("selected target")
+                    .accelerator_memory_architecture =
+                    AcceleratorMemoryArchitecture::Dedicated as i32;
+            }
+            _ => panic!("fixture snapshot is local"),
+        }
+        let snapshot = ModelSiteSnapshot {
+            execution_targets: vec![target.clone()],
+            ..node_snapshot(vec![deployment])
+        };
+        (target, inventory, snapshot)
+    }
+
     /// Builds a coordinator holding a Connected `worker-node`. Its accepted status, if any, lists
     /// `reported` deployment generations against a view that a later publication has replaced.
     fn node_coordinator(reported: Option<&[(&str, u64)]>) -> ManagerNodeControlCoordinator {
+        node_coordinator_reporting(reported.map(|reported| {
+            reported
+                .iter()
+                .map(|(id, lifecycle_generation)| PrivateModelDeploymentStatus {
+                    model_deployment_id: (*id).to_owned(),
+                    lifecycle_generation: *lifecycle_generation,
+                    accelerator_memory: Some(reported_memory()),
+                    started_context: Some(reported_started_context()),
+                    ..Default::default()
+                })
+                .collect()
+        }))
+    }
+
+    /// Builds a coordinator holding a Connected `worker-node`. Its accepted status, if any, lists
+    /// the `reported` deployment statuses against a view that a later publication has replaced.
+    fn node_coordinator_reporting(
+        reported: Option<Vec<PrivateModelDeploymentStatus>>,
+    ) -> ManagerNodeControlCoordinator {
         let session = ManagerSession::parse("a".repeat(32)).expect("manager session");
         let incarnation = NodeIncarnation::parse("1".repeat(32)).expect("incarnation");
         let coordinator = ManagerNodeControlCoordinator::on_system_clock(session.clone());
@@ -992,17 +1580,7 @@ mod tests {
                 .expect("published view")
         };
         let view = publish("worker-target");
-        if let Some(reported) = reported {
-            let deployments = reported
-                .iter()
-                .map(|(id, lifecycle_generation)| PrivateModelDeploymentStatus {
-                    model_deployment_id: (*id).to_owned(),
-                    lifecycle_generation: *lifecycle_generation,
-                    accelerator_memory: Some(reported_memory()),
-                    started_context: Some(reported_started_context()),
-                    ..Default::default()
-                })
-                .collect();
+        if let Some(deployments) = reported {
             coordinator
                 .accept_status(
                     "worker-node",
@@ -1148,11 +1726,11 @@ mod tests {
         }
     }
 
-    fn listed_statuses(listed: &[super::ModelDeployment]) -> Vec<(ModelDeploymentStatus, &str)> {
+    fn listed_statuses(listed: &[ProjectedDeployment]) -> Vec<(ModelDeploymentStatus, &str)> {
         listed
             .iter()
-            .map(|deployment| {
-                let state = deployment.state.as_ref().expect("state");
+            .map(|projected| {
+                let state = projected.deployment.state.as_ref().expect("state");
                 (
                     ModelDeploymentStatus::try_from(state.status).expect("status"),
                     state.status_message.as_str(),

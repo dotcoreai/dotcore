@@ -27,7 +27,7 @@ use dotcore_proto::dotcore::{
     },
     model::v1::{
         ModelDeploymentDesiredState, ModelDeploymentFailure, ModelDeploymentLifecycleTransition,
-        ModelDeploymentSnapshot, ModelDeploymentStatus,
+        ModelDeploymentSnapshot, ModelDeploymentStatus, ModelWorkloadProcess,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{ModelRuntimeBinding, execution_target, model_runtime_binding},
@@ -557,8 +557,13 @@ async fn protected_launch_values_never_leave_the_node_in_a_realization_failure()
         .as_ref()
         .expect("placement")
         .site_node_id;
-    let status =
-        crate::model::realizer::deployment_status(node_id, &deployment, Some(&record), None);
+    let status = crate::model::realizer::deployment_status(
+        node_id,
+        &deployment,
+        Some(&record),
+        None,
+        ModelWorkloadProcess::Unspecified,
+    );
 
     let failure = status.failure.as_ref().expect("reported failure");
     assert_eq!(
@@ -1663,6 +1668,7 @@ async fn reconciliation_from(
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     calls.lock().expect("calls").clear();
     let mut reconciled = true;
@@ -1770,6 +1776,7 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
 
     assert!(matches!(
@@ -1841,6 +1848,7 @@ async fn node_pass_never_treats_changed_or_newly_declared_workloads_as_orphans()
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
+                workload_processes: crate::model::realizer::WorkloadProcesses::default(),
             },
             serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
             shutdown: tokio_util::sync::CancellationToken::new(),
@@ -1946,6 +1954,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     calls.lock().expect("calls").clear();
 
@@ -2739,6 +2748,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     let controller = super::super::ModelRealizer {
         inner: Arc::new(inner),
@@ -3350,6 +3360,28 @@ async fn an_engine_stop_held_before_the_deployment_was_ever_ready_fails_it_at_on
     );
 }
 
+#[tokio::test]
+async fn a_failed_deployment_reports_its_engine_gone_once_a_pass_finds_it_exited() {
+    let harness = CrashHarness::new();
+    harness.retain_status(ModelDeploymentStatus::Failed);
+    let before_discovery = harness.workload_process();
+
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    harness.reconcile().await;
+    let running = harness.workload_process();
+    let failed_revision = harness.record_revision();
+    harness.observe(harness.stopped(1));
+    harness.reconcile().await;
+    let exited = harness.workload_process();
+
+    assert_eq!(before_discovery, ModelWorkloadProcess::Unspecified);
+    assert_eq!(running, ModelWorkloadProcess::Present);
+    assert_eq!(exited, ModelWorkloadProcess::Absent);
+    assert_eq!(harness.status(), ModelDeploymentStatus::Failed as i32);
+    assert_eq!(harness.record_revision(), failed_revision);
+    assert!(runtime_calls(&harness.calls).is_empty());
+}
+
 /// How long the test timing policy has an engine report it stopped before the stop counts.
 const STOP_CONFIRMATION: Duration = Timing::test().model.engine_stop_confirmation;
 
@@ -3561,6 +3593,14 @@ impl CrashHarness {
             .expect("current state")
             .model_deployments[0]
             .record_revision
+    }
+
+    /// Whether the deployment's workload process exists, as the realizer last discovered it.
+    fn workload_process(&self) -> ModelWorkloadProcess {
+        self.controller
+            .inner
+            .workload_processes
+            .process("deployment")
     }
 }
 
@@ -3822,6 +3862,7 @@ impl EffectHarness {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         };
         let harness = Self {
             desired,
@@ -4332,6 +4373,7 @@ fn sweep_controller(
         timing: Timing::test().model,
         clock,
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     super::super::ModelRealizer {
         inner: Arc::new(inner),
@@ -4444,6 +4486,7 @@ async fn simulated_download_precedes_runtime_creation_clears_progress_and_skips_
             },
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("controller");
@@ -4532,6 +4575,7 @@ async fn simulated_start_without_a_download_passes_the_download_and_engine_steps
             artifacts: ArtifactDependencies::default(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("controller");
@@ -4616,6 +4660,7 @@ async fn teardown_deletes_the_deployment_storage_that_pause_keeps_and_leaves_sha
             artifacts: ArtifactDependencies::default(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("controller");
@@ -4742,6 +4787,7 @@ async fn teardown_after_a_relaunch_that_failed_before_its_workload_deletes_only_
             artifacts: ArtifactDependencies::default(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("controller");
@@ -4803,6 +4849,7 @@ async fn restarted_simulated_download_clears_stale_progress_without_replaying() 
             artifacts: ArtifactDependencies::default(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("restarted controller");
@@ -4877,6 +4924,7 @@ async fn pausing_simulated_download_cancels_late_progress_and_resume_does_not_re
             artifacts: ArtifactDependencies::default(),
             engine_integrations: crate::model::test_support::test_engine_integrations(),
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("controller");
@@ -5185,6 +5233,7 @@ async fn download_progress_clears_restart_state_and_finishes_before_engine_acqui
                         total: Some(body.len() as u64),
                     },
                 )),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             None,
         )
@@ -5353,6 +5402,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
     calls.lock().expect("calls").clear();
@@ -5577,6 +5627,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
 
@@ -5757,6 +5808,7 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
 
     inner.reconcile().await.expect("replacement reconciliation");
@@ -5876,6 +5928,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
 
@@ -5962,6 +6015,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
     calls.lock().expect("calls").clear();
@@ -6312,6 +6366,7 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         timing: Timing::test().model,
         clock: Arc::new(SystemClock),
         crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
     };
     let mut changes = inner.workload_lifecycle.subscribe("deployment");
 
@@ -6568,6 +6623,7 @@ impl RepairFixture {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         };
         RepairFixture {
             inner,
@@ -6707,6 +6763,7 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
 
@@ -6852,6 +6909,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
 
@@ -6997,6 +7055,7 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
             timing: Timing::test().model,
             clock: Arc::new(SystemClock),
             crashes: super::CrashTracker::new(Timing::test().deployment.crash_window),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }),
     };
     let reconciliation = tokio::spawn({
@@ -7676,6 +7735,7 @@ where
             artifacts: ArtifactDependencies::default(),
             engine_integrations,
             accelerator_attribution: None,
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         },
     )
     .expect("leased controller");

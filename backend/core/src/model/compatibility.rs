@@ -21,9 +21,8 @@ use dotcore_proto::dotcore::{
     model::v1::{
         ListModelProfileCompatibilityResponse, LocalModelDeploymentAdvisory,
         LocalModelDeploymentConfiguration, ModelCompatibilityReason, ModelCompatibilityReasonCode,
-        ModelCompatibilityStatus, ModelDeployment, ModelDeploymentStatus,
-        ModelProfileCompatibility, StartingTotalContextSource, TargetCompatibility,
-        model_deployment_snapshot,
+        ModelCompatibilityStatus, ModelProfileCompatibility, StartingTotalContextSource,
+        TargetCompatibility, model_deployment_snapshot,
     },
     site::v1::ExecutionTarget,
 };
@@ -34,7 +33,6 @@ use crate::{
     capacity::{
         Estimate, NodeWorkloads, StartingTotalContext, Workload, WorkloadKey, WorkloadPhase,
     },
-    hardware::attribution::PROCESS_MEMORY_PENDING,
     hardware::selection::{
         HardwareClassSelectionError, SelectedTargetCapabilities, TargetCapabilitySelectionError,
         select_last_observed_target_capabilities, select_target_capabilities,
@@ -45,6 +43,7 @@ use crate::{
             EngineIntegrationRegistry, engine_artifact_kinds, started_context::overcommit_message,
         },
         engine_artifact_selection::{EngineArtifactSelectionError, engine_artifact_kind},
+        memory_evidence::ProjectedDeployment,
         resolution::{
             ModelLaunchResolutionError, apply_profile_defaults,
             resolve_local_launch_on_selected_target, select_profile_configuration,
@@ -300,19 +299,17 @@ pub(crate) fn evaluate_profile(
 }
 
 /// Returns the local deployments of each node as workloads holding its memory, in deployment
-/// order: each with its resolved estimate on its target's devices and its node's host memory, and
-/// the accelerator memory its node attributes to it. Deployments queued, preparing, downloading,
-/// loading or warming up are starting and claim their estimate, an unknown size without a
-/// resolved estimate, and so do ready ones whose memory no reading has measured yet; other ready
-/// ones count their measured use, or the larger of it and their estimate when their snapshot
-/// claims it while running, and the others only what is attributed to them.
+/// order: each with its resolved estimate on its target's devices and its node's host memory, the
+/// accelerator memory its node attributes to it, and the phase its node evidence decides, which
+/// says whether it claims its estimate, holds its measured use or holds only what is attributed
+/// to it. A deployment no node hosts holds nothing.
 pub(crate) fn node_workloads(
-    deployments: &[ModelDeployment],
+    deployments: &[ProjectedDeployment],
     inventory: Option<&TargetCapabilityInventory>,
 ) -> NodeWorkloads {
     let mut workloads = NodeWorkloads::new();
-    for deployment in deployments {
-        let Some(phase) = workload_phase(deployment) else {
+    for ProjectedDeployment { deployment, memory } in deployments {
+        let Some(phase) = memory.map(|evidence| evidence.phase()) else {
             continue;
         };
         let memory = deployment
@@ -382,40 +379,6 @@ pub(crate) fn node_workloads(
             });
     }
     workloads
-}
-
-/// The phase a model deployment's workload is in, or none without a lifecycle state. Deployments
-/// queued, preparing, downloading, loading or warming up are starting, and so are ready ones whose
-/// memory no reading has measured yet; other ready ones are ready, and the rest are in another
-/// phase.
-pub(crate) fn workload_phase(deployment: &ModelDeployment) -> Option<WorkloadPhase> {
-    let status = deployment.state.as_ref()?.status();
-    let memory = deployment
-        .accelerator_memory
-        .as_ref()
-        .and_then(|memory| memory.result.as_ref());
-    Some(match status {
-        ModelDeploymentStatus::Queued
-        | ModelDeploymentStatus::Preparing
-        | ModelDeploymentStatus::Downloading
-        | ModelDeploymentStatus::Loading
-        | ModelDeploymentStatus::WarmingUp => WorkloadPhase::Starting,
-        // Its estimate counts until a reading measures it, rather than offering memory the next
-        // reading will show in use.
-        ModelDeploymentStatus::Ready if memory_pending(memory) => WorkloadPhase::Starting,
-        ModelDeploymentStatus::Ready => WorkloadPhase::Ready,
-        _ => WorkloadPhase::Other,
-    })
-}
-
-/// Whether a deployment's accelerator memory has no reading yet only because none was taken since
-/// its process started.
-fn memory_pending(memory: Option<&accelerator_memory_observation::Result>) -> bool {
-    matches!(
-        memory,
-        Some(accelerator_memory_observation::Result::Unavailable(unavailable))
-            if unavailable.code == PROCESS_MEMORY_PENDING
-    )
 }
 
 /// The compatibility read's status of one checked target.
@@ -725,6 +688,7 @@ mod tests {
     };
     use crate::{
         model::engine::test_support::unsigned_parameter_values,
+        model::test_support::attributed_memory,
         model::{
             engine_artifact_selection::EngineArtifactSelectionError,
             resolution::ModelLaunchResolutionError,
@@ -732,25 +696,19 @@ mod tests {
     };
 
     #[test]
-    fn local_deployments_hold_their_node_memory_by_phase_and_claim_it_until_ready() {
-        use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
+    fn local_deployments_hold_their_node_memory_in_the_phase_their_evidence_decides() {
+        use dotcore_proto::dotcore::model::v1::model_deployment_snapshot;
 
         use crate::capacity::{Estimate, Workload, WorkloadKey, WorkloadPhase};
+        use crate::model::memory_evidence::{Process, ProjectedDeployment, Reading};
 
         let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             ExecutionPlatform::linux_amd64(),
         );
-        let deployment = |status: ModelDeploymentStatus, attributed: Option<(&str, u64)>| {
-            sized_deployment(
-                &target,
-                status,
-                attributed.map(|(node, bytes)| attributed_memory(node, bytes)),
-            )
-        };
-        let workload = |status: ModelDeploymentStatus, phase, attributed: Option<u64>| Workload {
-            key: WorkloadKey::inference(status.as_str_name()),
+        let workload = |id: &str, phase, attributed: Option<u64>| Workload {
+            key: WorkloadKey::inference(id),
             phase,
-            // Only starting and ready deployments are expected to hold memory.
+            // Only deployments that claim or are ready are expected to hold memory.
             expects_use: phase != WorkloadPhase::Other,
             claim_while_running: false,
             memory_architecture: MemoryArchitecture::Dedicated,
@@ -761,53 +719,72 @@ mod tests {
             },
             attributed: attributed.map(|bytes| [("GPU-0".to_owned(), bytes)].into()),
         };
-        let mut unsized_deployment = deployment(ModelDeploymentStatus::Downloading, None);
+        let mut unsized_deployment = sized_deployment(&target, "unsized", None, uncovered());
         if let Some(model_deployment_snapshot::Source::Local(local)) = unsized_deployment
+            .deployment
             .snapshot
             .as_mut()
             .and_then(|snapshot| snapshot.source.as_mut())
         {
             local.sizing = None;
         }
+        let upstream = ProjectedDeployment {
+            memory: None,
+            ..sized_deployment(&target, "upstream", None, uncovered())
+        };
 
         let workloads = node_workloads(
             &[
-                deployment(ModelDeploymentStatus::Queued, None),
-                deployment(
-                    ModelDeploymentStatus::Loading,
-                    Some((&target.site_node_id, GIB)),
+                sized_deployment(
+                    &target,
+                    "loading",
+                    Some(attributed_memory(&target.site_node_id, GIB)),
+                    reported(Process::Starting, Reading::Measured),
                 ),
                 // Use reported on another node never counts as this deployment's.
-                deployment(ModelDeploymentStatus::WarmingUp, Some(("other-node", GIB))),
-                deployment(ModelDeploymentStatus::Ready, None),
-                deployment(ModelDeploymentStatus::Paused, None),
-                deployment(ModelDeploymentStatus::Failed, None),
-                deployment(ModelDeploymentStatus::Unavailable, None),
+                sized_deployment(
+                    &target,
+                    "elsewhere",
+                    Some(attributed_memory("other-node", GIB)),
+                    reported(Process::Starting, Reading::Measured),
+                ),
+                sized_deployment(
+                    &target,
+                    "ready",
+                    None,
+                    reported(Process::Loaded, Reading::NotMeasurable),
+                ),
+                sized_deployment(&target, "paused", None, confirmed_stop()),
+                sized_deployment(
+                    &target,
+                    "stopped",
+                    None,
+                    reported(Process::Stopped, Reading::NotMeasurable),
+                ),
+                sized_deployment(&target, "uncovered", None, uncovered()),
                 // Not sized, it still claims, of a size nothing knows.
                 unsized_deployment,
+                // No node hosts it, so it holds nothing.
+                upstream,
             ],
             Some(&inventory),
         );
 
-        use ModelDeploymentStatus::{
-            Downloading, Failed, Loading, Paused, Queued, Ready, Unavailable, WarmingUp,
-        };
-        use WorkloadPhase::{Other, Starting};
+        use WorkloadPhase::{Other, Ready, Starting};
         assert_eq!(
             workloads,
             [(
                 target.site_node_id.clone(),
                 vec![
-                    workload(Queued, Starting, None),
-                    workload(Loading, Starting, Some(GIB)),
-                    workload(WarmingUp, Starting, None),
-                    workload(Ready, WorkloadPhase::Ready, None),
-                    workload(Paused, Other, None),
-                    workload(Failed, Other, None),
-                    workload(Unavailable, Other, None),
+                    workload("loading", Starting, Some(GIB)),
+                    workload("elsewhere", Starting, None),
+                    workload("ready", Ready, None),
+                    workload("paused", Other, None),
+                    workload("stopped", Other, None),
+                    workload("uncovered", Starting, None),
                     Workload {
                         estimate: Estimate::default(),
-                        ..workload(Downloading, Starting, None)
+                        ..workload("unsized", Starting, None)
                     },
                 ],
             )]
@@ -817,22 +794,29 @@ mod tests {
 
     #[test]
     fn a_deployment_resolved_as_claimed_while_running_is_claimed_while_running() {
-        use dotcore_proto::dotcore::model::v1::{ModelDeploymentStatus, model_deployment_snapshot};
+        use dotcore_proto::dotcore::model::v1::model_deployment_snapshot;
+
+        use crate::model::memory_evidence::{Process, Reading};
 
         let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             ExecutionPlatform::linux_amd64(),
         );
         let deployment = |id: &str, claim_while_running: bool| {
-            let mut deployment = sized_deployment(&target, ModelDeploymentStatus::Ready, None);
-            if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
+            let mut projected = sized_deployment(
+                &target,
+                id,
+                None,
+                reported(Process::Loaded, Reading::Measured),
+            );
+            if let Some(model_deployment_snapshot::Source::Local(local)) = projected
+                .deployment
                 .snapshot
                 .as_mut()
                 .and_then(|snapshot| snapshot.source.as_mut())
             {
                 local.sizing.as_mut().expect("sizing").claim_while_running = claim_while_running;
             }
-            deployment.model_deployment_id = id.to_owned();
-            deployment
+            projected
         };
 
         let workloads = node_workloads(
@@ -853,107 +837,219 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_deployment_keeps_its_claim_until_its_memory_is_measured() {
-        use dotcore_proto::dotcore::{
-            deployment::v1::AcceleratorMemoryObservation, model::v1::ModelDeploymentStatus,
-        };
-        use dotcore_site::node::target_inventory::{
-            CapabilityObservation, DeviceMemoryFacts, HostMemoryFacts, NodeMemoryFacts,
-        };
+    fn each_decision_row_counts_its_exact_bytes_in_the_pool() {
+        use dotcore_proto::dotcore::deployment::v1::AcceleratorMemoryObservation;
 
-        use crate::{
-            capacity::{NodeHardware, Segment, SegmentSource, TargetCapacity, WorkloadKey},
-            hardware::attribution::unavailable,
-        };
+        use crate::capacity::{Segment, SegmentSource, WorkloadKey};
+        use crate::model::memory_evidence::{MemoryEvidence, Process, Reading};
 
         const RESERVED: u64 = 512 * 1024 * 1024;
         let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             ExecutionPlatform::linux_amd64(),
         );
-        // The ready deployment's device pool when the GPU reads `used_bytes`, holding one segment.
-        let pool = |memory: AcceleratorMemoryObservation, used_bytes: u64| {
-            let workloads = node_workloads(
-                &[sized_deployment(
-                    &target,
-                    ModelDeploymentStatus::Ready,
-                    Some(memory),
-                )],
-                Some(&inventory),
-            );
-            let hardware =
-                NodeHardware::observed(&CapabilityObservation::Available(NodeMemoryFacts {
-                    devices: vec![DeviceMemoryFacts {
-                        device_id: "GPU-0".to_owned(),
-                        model: String::new(),
-                        vendor_index: Some(0),
-                        total_bytes: Some(32 * GIB),
-                        used_bytes: Some(used_bytes),
-                        working_set_limit_bytes: None,
-                    }],
-                    host: Some(HostMemoryFacts {
-                        total_bytes: 64 * GIB,
-                        available_bytes: 60 * GIB,
+        let node = target.site_node_id.clone();
+        // The deployment's pool when the GPU reads `used_bytes`.
+        let pool = |evidence: MemoryEvidence,
+                    memory: Option<AcceleratorMemoryObservation>,
+                    growing: bool,
+                    used_bytes: u64| {
+            let mut projected = sized_deployment(&target, "model", memory, evidence);
+            if growing {
+                set_claim_while_running(&mut projected);
+            }
+            crate::model::test_support::device_pool(&target, &inventory, projected, used_bytes)
+        };
+        let segments = |segments: &[(SegmentSource, u64)]| {
+            segments
+                .iter()
+                .map(|&(source, bytes)| Segment {
+                    source,
+                    workload: Some(WorkloadKey::inference("model")),
+                    bytes,
+                })
+                .collect::<Vec<_>>()
+        };
+        let measured = |bytes| Some(attributed_memory(&node, bytes));
+        use SegmentSource::{Claimed, Estimated, Measured};
+
+        // Row 1: a confirmed stop holds only use still measured for it, claimed while running
+        // or not, and stays at no claim once no current status covers it.
+        assert_eq!(
+            pool(
+                MemoryEvidence {
+                    report: Some(crate::model::memory_evidence::NodeReport {
+                        process: Process::Stopped,
+                        reading: Reading::Measured,
                     }),
-                }));
-            let capacity = TargetCapacity::for_target(
-                dotcore_domain::MemoryArchitecture::Dedicated,
-                &hardware,
-                Some(&["GPU-0".to_owned()]),
+                    ..confirmed_stop()
+                },
+                measured(GIB),
+                true,
+                5 * GIB
+            ),
+            (Some(0), segments(&[(Measured, GIB)]))
+        );
+        assert_eq!(
+            pool(confirmed_stop(), None, true, 5 * GIB),
+            (Some(0), Vec::new())
+        );
+
+        // Row 2: nothing current covers it, so its whole estimate is claimed beside what the GPU
+        // reads, claimed while running or not, even where its memory reads not applicable (a
+        // Docker target without devices).
+        for growing in [false, true] {
+            assert_eq!(
+                pool(uncovered(), None, growing, 5 * GIB),
+                (Some(3 * GIB), segments(&[(Claimed, 3 * GIB)]))
+            );
+        }
+        assert_eq!(
+            pool(
+                uncovered(),
+                Some(crate::hardware::attribution::not_applicable()),
+                false,
+                5 * GIB
+            ),
+            (Some(3 * GIB), segments(&[(Claimed, 3 * GIB)]))
+        );
+
+        // Row 3: starting, it claims its estimate less what is measured of it.
+        assert_eq!(
+            pool(
+                reported(Process::Starting, Reading::Measured),
+                measured(GIB),
+                false,
+                RESERVED + GIB
+            ),
+            (
+                Some(2 * GIB),
+                segments(&[(Measured, GIB), (Claimed, 2 * GIB)])
             )
-            .with_workloads(&workloads[&target.site_node_id]);
-            let pool = capacity
-                .accelerator_pools()
-                .next()
-                .expect("device pool")
-                .occupancy
-                .clone();
-            (pool.claimed_bytes(), pool.workloads)
+        );
+
+        // Row 4: loaded, its engine ready without serving yet, before a reading shows it: its
+        // whole estimate stays claimed beside the reserved memory.
+        assert_eq!(
+            pool(
+                reported(Process::Loaded, Reading::Pending),
+                None,
+                false,
+                RESERVED
+            ),
+            (Some(3 * GIB), segments(&[(Claimed, 3 * GIB)]))
+        );
+
+        // Row 5: measured, it counts its measured use; claimed while running, such as full GPU
+        // reported loaded but not serving, it keeps the larger of estimate and measured use.
+        assert_eq!(
+            pool(
+                reported(Process::Loaded, Reading::Measured),
+                measured(3 * GIB),
+                false,
+                RESERVED + 3 * GIB
+            ),
+            (Some(0), segments(&[(Measured, 3 * GIB)]))
+        );
+        assert_eq!(
+            pool(
+                reported(Process::Loaded, Reading::Measured),
+                measured(2 * GIB),
+                true,
+                5 * GIB
+            ),
+            (Some(GIB), segments(&[(Measured, 2 * GIB), (Claimed, GIB)]))
+        );
+
+        // Row 6: nothing can measure it, so its estimate stands for its share of the measured
+        // use; claimed while running, it keeps claiming the rest of its estimate.
+        assert_eq!(
+            pool(
+                reported(Process::Loaded, Reading::NotMeasurable),
+                None,
+                false,
+                GIB
+            ),
+            (Some(0), segments(&[(Estimated, GIB)]))
+        );
+        assert_eq!(
+            pool(
+                reported(Process::Loaded, Reading::NotMeasurable),
+                None,
+                true,
+                GIB
+            ),
+            (
+                Some(2 * GIB),
+                segments(&[(Estimated, GIB), (Claimed, 2 * GIB)])
+            )
+        );
+
+        // Row 7: its process stopped, it claims nothing, even claimed while running, and counts
+        // only use still measured for it.
+        assert_eq!(
+            pool(
+                reported(Process::Stopped, Reading::NotMeasurable),
+                None,
+                true,
+                5 * GIB
+            ),
+            (Some(0), Vec::new())
+        );
+        assert_eq!(
+            pool(
+                reported(Process::Stopped, Reading::Measured),
+                measured(GIB),
+                true,
+                5 * GIB
+            ),
+            (Some(0), segments(&[(Measured, GIB)]))
+        );
+    }
+
+    #[test]
+    fn a_deployment_being_paused_counts_until_its_node_confirms_the_pause() {
+        use crate::capacity::{Segment, SegmentSource, WorkloadKey};
+        use crate::model::memory_evidence::{MemoryEvidence, Process, Reading};
+
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let node = target.site_node_id.clone();
+        let pausing = |evidence: MemoryEvidence| MemoryEvidence {
+            should_run: false,
+            ..evidence
+        };
+        let pool = |evidence, memory| {
+            crate::model::test_support::device_pool(
+                &target,
+                &inventory,
+                sized_deployment(&target, "pausing", memory, evidence),
+                5 * GIB,
+            )
         };
         let segment = |source, bytes| {
             vec![Segment {
                 source,
-                workload: Some(WorkloadKey::inference("MODEL_DEPLOYMENT_STATUS_READY")),
+                workload: Some(WorkloadKey::inference("pausing")),
                 bytes,
             }]
         };
 
-        // Ready before a reading shows it: the reading holds only the reserved memory and the
-        // whole estimate stays claimed beside it.
+        // Its node still reports it loaded: it counts its measured use.
         assert_eq!(
             pool(
-                unavailable("WORKLOAD_PROCESS_MEMORY_PENDING", "pending"),
-                RESERVED
-            ),
-            (Some(3 * GIB), segment(SegmentSource::Claimed, 3 * GIB))
-        );
-
-        // Measured, the claim ends and its use is what the reading attributes to it.
-        assert_eq!(
-            pool(
-                attributed_memory(&target.site_node_id, 3 * GIB),
-                RESERVED + 3 * GIB
+                pausing(reported(Process::Loaded, Reading::Measured)),
+                Some(attributed_memory(&node, 3 * GIB))
             ),
             (Some(0), segment(SegmentSource::Measured, 3 * GIB))
         );
-
-        // Not observed by a reading that should show it, the claim ends too: the estimate stands
-        // only for what the reading measures.
+        // No current status covers it: its pause isn't confirmed, so it claims its estimate.
         assert_eq!(
-            pool(
-                unavailable("PROCESS_NOT_OBSERVED", "not observed"),
-                RESERVED
-            ),
-            (Some(0), segment(SegmentSource::Estimated, RESERVED))
+            pool(pausing(uncovered()), None),
+            (Some(3 * GIB), segment(SegmentSource::Claimed, 3 * GIB))
         );
-
-        // A reading that failed is not pending, so the claim ends rather than counting twice.
-        assert_eq!(
-            pool(
-                unavailable("WORKLOAD_PROCESS_MEMORY_UNAVAILABLE", "no reading"),
-                RESERVED
-            ),
-            (Some(0), segment(SegmentSource::Estimated, RESERVED))
-        );
+        // Confirmed, it claims nothing, even once its node goes silent.
+        assert_eq!(pool(pausing(confirmed_stop()), None), (Some(0), Vec::new()));
     }
 
     #[test]
@@ -1876,20 +1972,20 @@ mod tests {
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
-    /// A local deployment on `target` in `status`, named after it, whose dedicated estimate is
-    /// 3 GiB of accelerator memory and 1 GiB of host memory, with the accelerator memory its node
-    /// reports.
+    /// A local deployment `id` on `target` with the node `evidence` that decides how it holds
+    /// memory, whose dedicated estimate is 3 GiB of accelerator memory and 1 GiB of host memory,
+    /// with the accelerator memory its node reports.
     fn sized_deployment(
         target: &ExecutionTarget,
-        status: dotcore_proto::dotcore::model::v1::ModelDeploymentStatus,
+        id: &str,
         accelerator_memory: Option<
             dotcore_proto::dotcore::deployment::v1::AcceleratorMemoryObservation,
         >,
-    ) -> dotcore_proto::dotcore::model::v1::ModelDeployment {
+        evidence: crate::model::memory_evidence::MemoryEvidence,
+    ) -> crate::model::memory_evidence::ProjectedDeployment {
         use dotcore_proto::dotcore::{
             model::v1::{
-                ModelDeployment, ModelDeploymentIntent, ModelDeploymentState, ResolvedSizing,
-                model_deployment_snapshot,
+                ModelDeployment, ModelDeploymentIntent, ResolvedSizing, model_deployment_snapshot,
             },
             observation::v1::AcceleratorMemoryArchitecture,
         };
@@ -1908,43 +2004,61 @@ mod tests {
             .as_mut()
             .expect("selected target")
             .accelerator_memory_architecture = AcceleratorMemoryArchitecture::Dedicated as i32;
-        ModelDeployment {
-            model_deployment_id: status.as_str_name().to_owned(),
-            intent: Some(ModelDeploymentIntent {
-                placement: Some(placement(target)),
+        crate::model::memory_evidence::ProjectedDeployment {
+            deployment: ModelDeployment {
+                model_deployment_id: id.to_owned(),
+                intent: Some(ModelDeploymentIntent {
+                    placement: Some(placement(target)),
+                    ..Default::default()
+                }),
+                snapshot: Some(snapshot),
+                accelerator_memory,
                 ..Default::default()
-            }),
-            snapshot: Some(snapshot),
-            state: Some(ModelDeploymentState {
-                status: status as i32,
-                ..Default::default()
-            }),
-            accelerator_memory,
-            ..Default::default()
+            },
+            memory: Some(evidence),
         }
     }
 
-    /// Accelerator memory a node attributes on its `GPU-0`.
-    fn attributed_memory(
-        node: &str,
-        bytes: u64,
-    ) -> dotcore_proto::dotcore::deployment::v1::AcceleratorMemoryObservation {
-        use dotcore_proto::dotcore::deployment::v1::{
-            AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
-            accelerator_memory_observation,
-        };
+    /// Makes a projected deployment claim its estimate while it runs.
+    fn set_claim_while_running(projected: &mut crate::model::memory_evidence::ProjectedDeployment) {
+        use dotcore_proto::dotcore::model::v1::model_deployment_snapshot;
 
-        AcceleratorMemoryObservation {
-            result: Some(accelerator_memory_observation::Result::Available(
-                AcceleratorMemoryUsageSet {
-                    devices: vec![AcceleratorMemoryDeviceUsage {
-                        managed_node_id: node.to_owned(),
-                        device_id: "GPU-0".to_owned(),
-                        used_memory_bytes: bytes,
-                    }],
-                },
-            )),
-            ..Default::default()
+        if let Some(model_deployment_snapshot::Source::Local(local)) = projected
+            .deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        {
+            local.sizing.as_mut().expect("sizing").claim_while_running = true;
+        }
+    }
+
+    /// Evidence of a deployment that should run and that no current node status covers.
+    fn uncovered() -> crate::model::memory_evidence::MemoryEvidence {
+        crate::model::memory_evidence::MemoryEvidence {
+            should_run: true,
+            confirmed_stop: false,
+            report: None,
+        }
+    }
+
+    /// Evidence of a deployment that should run, reported with `process` and `reading`.
+    fn reported(
+        process: crate::model::memory_evidence::Process,
+        reading: crate::model::memory_evidence::Reading,
+    ) -> crate::model::memory_evidence::MemoryEvidence {
+        crate::model::memory_evidence::MemoryEvidence {
+            report: Some(crate::model::memory_evidence::NodeReport { process, reading }),
+            ..uncovered()
+        }
+    }
+
+    /// Evidence of a deployment its node confirmed paused, with no current status covering it.
+    fn confirmed_stop() -> crate::model::memory_evidence::MemoryEvidence {
+        crate::model::memory_evidence::MemoryEvidence {
+            should_run: false,
+            confirmed_stop: true,
+            report: None,
         }
     }
 }

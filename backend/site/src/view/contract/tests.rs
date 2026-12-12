@@ -27,7 +27,7 @@ use dotcore_proto::{
             },
             v1::{
                 ModelDeploymentDeclaration, ModelDeploymentFailure,
-                ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
+                ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelWorkloadProcess,
                 ResolvedLocalModelDeploymentSnapshot, model_deployment_snapshot,
             },
         },
@@ -1334,6 +1334,7 @@ fn status_report() -> NodeControllerStatus {
                         resolved_launch_identities: Vec::new(),
                         accelerator_memory: Some(node_memory("worker-one")),
                         started_context: None,
+                        workload_process: ModelWorkloadProcess::Unspecified as i32,
                     }],
                     cleanup_evidence: vec![ModelCleanupEvidence {
                         model_deployment_id: "model-gone".to_owned(),

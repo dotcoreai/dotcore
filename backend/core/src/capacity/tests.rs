@@ -687,6 +687,122 @@ fn a_whole_pool_claim_leaves_out_a_claim_of_unknown_size_and_names_its_workload(
 }
 
 #[test]
+fn a_whole_pool_claim_on_a_stale_device_reading_takes_its_total_less_the_known_claims() {
+    let workload = |key: &str, phase, bytes, claim_while_running| Workload {
+        key: WorkloadKey::inference(key),
+        phase,
+        expects_use: true,
+        memory_architecture: Dedicated,
+        device_ids: vec!["GPU-a".to_owned()],
+        estimate: Estimate {
+            accelerator_bytes: bytes,
+            host_bytes: None,
+        },
+        claim_while_running,
+        attributed: None,
+    };
+    let stale = capacity(Dedicated, Some(24 * GIB), None);
+
+    // A starting claim and a claim held while running both come off the device's total, with no
+    // headroom, as before any claim.
+    assert_eq!(
+        whole_pool_claim(&stale.clone().with_workloads(&[
+            workload("starting", WorkloadPhase::Starting, Some(10 * GIB), false),
+            workload("growing", WorkloadPhase::Ready, Some(6 * GIB), true),
+        ])),
+        Some(WholePoolClaim {
+            bytes: 8 * GIB,
+            margin_bytes: None,
+            unknown_claim: None,
+        })
+    );
+
+    // A ready workload without such a claim has no measured use to count, so nothing comes off.
+    assert_eq!(
+        whole_pool_claim(&stale.clone().with_workloads(&[workload(
+            "ready",
+            WorkloadPhase::Ready,
+            Some(6 * GIB),
+            false
+        )])),
+        Some(WholePoolClaim {
+            bytes: 24 * GIB,
+            margin_bytes: None,
+            unknown_claim: None,
+        })
+    );
+
+    // A claim of unknown size is still left out and named.
+    assert_eq!(
+        whole_pool_claim(&stale.with_workloads(&[
+            workload("known", WorkloadPhase::Starting, Some(10 * GIB), false),
+            workload("unknown", WorkloadPhase::Starting, None, false),
+        ])),
+        Some(WholePoolClaim {
+            bytes: 14 * GIB,
+            margin_bytes: None,
+            unknown_claim: Some(WorkloadKey::inference("unknown")),
+        })
+    );
+}
+
+#[test]
+fn a_whole_pool_claim_across_a_read_device_and_a_stale_one_takes_the_smaller_room_on_each() {
+    let device = |id: &str, used_bytes| DeviceMemory {
+        device: PoolDevice {
+            id: id.to_owned(),
+            ..PoolDevice::default()
+        },
+        total_bytes: Some(24 * GIB),
+        used_bytes,
+        working_set_limit_bytes: None,
+    };
+    let target = |used_on_a, claims: &[Workload]| {
+        let node = NodeHardware {
+            devices: vec![device("GPU-a", Some(used_on_a)), device("GPU-b", None)],
+            host: Some(HostMemory {
+                total_bytes: HOST,
+                available_bytes: Some(HOST),
+            }),
+        };
+        let device_ids = ["GPU-a".to_owned(), "GPU-b".to_owned()];
+        TargetCapacity::for_target(Dedicated, &node, Some(&device_ids)).with_workloads(claims)
+    };
+    let starting_on_b = Workload {
+        key: WorkloadKey::inference("starting"),
+        phase: WorkloadPhase::Starting,
+        expects_use: true,
+        memory_architecture: Dedicated,
+        device_ids: vec!["GPU-b".to_owned()],
+        estimate: Estimate {
+            accelerator_bytes: Some(10 * GIB),
+            host_bytes: None,
+        },
+        claim_while_running: false,
+        attributed: None,
+    };
+    let claim = |bytes| {
+        Some(WholePoolClaim {
+            bytes,
+            margin_bytes: None,
+            unknown_claim: None,
+        })
+    };
+
+    // The read device has less room: its free memory less its headroom, on each device.
+    assert_eq!(
+        whole_pool_claim(&target(16 * GIB, &[])),
+        claim(2 * (8 * GIB - 24 * GIB / 100))
+    );
+
+    // The stale device has less room: its total less the claim known there, on each device.
+    assert_eq!(
+        whole_pool_claim(&target(4 * GIB, &[starting_on_b])),
+        claim(2 * 14 * GIB)
+    );
+}
+
+#[test]
 fn a_not_sized_deployment_claims_the_whole_pool_until_measured_then_its_measured_use() {
     const TOTAL: u64 = 32_607 * MIB;
     let description = described("rtx-5090");

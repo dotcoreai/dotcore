@@ -61,6 +61,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["sizing_scenario"],
     &["advisory"],
     &["placement_preview"],
+    &["memory_evidence"],
     &["compatibility"],
     &["recommendation"],
     &["declaration_error"],

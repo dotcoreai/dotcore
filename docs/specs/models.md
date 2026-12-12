@@ -49,8 +49,8 @@ flowchart TB
   resume sleeping ones ([scheduling](scheduling.md)).
 - The capacity component judges whether a configuration fits and previews its memory use
   ([machines](machines.md)).
-- The hosting node runs a deployment and reports its status, readiness and attributed memory
-  ([sites](sites.md), [runtime](runtime.md)).
+- The hosting node runs a deployment and reports its status, readiness, attributed memory and
+  whether its workload process exists ([sites](sites.md), [runtime](runtime.md)).
 - The controller publishes serving eligibility to the route manager and serving targets to the
   inference router ([inference](inference.md)).
 

@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 use tracing::warn;
 
 use crate::model::lifecycle::{ModelLifecycleController, ModelLifecycleError};
+use crate::model::memory_evidence::ProjectedDeployment;
 use crate::model::owner::DeploymentProjection;
 
 /// Pause, resume and state reads of model deployments, as the model scheduler needs them.
@@ -48,6 +49,10 @@ pub(crate) struct DeploymentState {
 
     /// What the controller last observed of the deployment, such as loading or failed.
     pub(crate) status: ModelDeploymentStatus,
+
+    /// Whether its node confirmed its process stopped for the current intent, so it holds no
+    /// memory. The confirmation stays true when the node goes silent.
+    pub(crate) stopped: bool,
 }
 
 /// A lifecycle request or read that failed.
@@ -116,11 +121,11 @@ impl DeploymentLifecycle for ControllerLifecycle {
     ) -> Result<BTreeMap<ModelDeploymentId, DeploymentState>, LifecycleError> {
         let deployments = self
             .projection
-            .deployments()
+            .projected()
             .map_err(LifecycleError::Controller)?;
         Ok(deployments
             .into_iter()
-            .map(|deployment| {
+            .map(|ProjectedDeployment { deployment, memory }| {
                 let desired = ModelDeploymentDesiredState::try_from(deployment.desired_state)
                     .unwrap_or(ModelDeploymentDesiredState::Unspecified);
                 let status = deployment
@@ -129,7 +134,11 @@ impl DeploymentLifecycle for ControllerLifecycle {
                     .unwrap_or(ModelDeploymentStatus::Unspecified);
                 (
                     ModelDeploymentId(deployment.model_deployment_id),
-                    DeploymentState { desired, status },
+                    DeploymentState {
+                        desired,
+                        status,
+                        stopped: memory.is_some_and(|memory| memory.confirmed_stop),
+                    },
                 )
             })
             .collect())

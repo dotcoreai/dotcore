@@ -13,7 +13,7 @@ use dotcore_proto::dotcore::{
     deployment::v1::ExactPlacement,
     model::v1::{
         EstimateLocalModelResourcesResponse, ListCatalogSupportResponse,
-        ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration, ModelDeployment,
+        ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
         ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelRecommendationFit,
         RecommendedModelProfile, RecommendedProfileTarget, ResolvedLocalModelDeploymentSnapshot,
@@ -28,6 +28,7 @@ use dotcore_site::{
 
 use super::{
     declaration_error::{ModelDeclarationError, launch_resolution_error},
+    memory_evidence::ProjectedDeployment,
     recommendation::{RecommendationFit, UseCaseRecommendations, recommend_models},
     sizing_scenario::SizingScenario,
 };
@@ -44,12 +45,13 @@ pub(crate) struct ModelPlanner {
 }
 
 /// What one planning read sees: the site's model declarations and execution targets, the target
-/// capabilities observed for it when there are any, this lane's deployments, and what the
-/// workloads of each node hold of its memory.
+/// capabilities observed for it when there are any, this lane's deployments with the node
+/// evidence that decides how each holds memory, and what the workloads of each node hold of its
+/// memory.
 pub(crate) struct PlanningInputs {
     pub(crate) site: ModelSiteSnapshot,
     pub(crate) inventory: Option<TargetCapabilityInventory>,
-    pub(crate) deployments: Vec<ModelDeployment>,
+    pub(crate) deployments: Vec<ProjectedDeployment>,
     pub(crate) workloads: NodeWorkloads,
 }
 

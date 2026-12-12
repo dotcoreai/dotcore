@@ -6,7 +6,8 @@ use dotcore_proto::dotcore::model::v1::{
     CurrentModelDeployment, ModelDeploymentActivation, ModelDeploymentActivationPhase,
     ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentFailure,
     ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
-    ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps, ObservedPlacement,
+    ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps, ModelWorkloadProcess,
+    ObservedPlacement,
 };
 use dotcore_proto::google::protobuf::Timestamp;
 use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
@@ -161,6 +162,7 @@ pub(super) fn apply_crash_failure(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(failed(previous)),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|value| value.record_revision),
         )
@@ -276,6 +278,7 @@ fn apply_status(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(next_state),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|value| value.record_revision),
         )
@@ -870,6 +873,21 @@ pub(super) fn unloading_state(previous: Option<&ModelDeploymentState>) -> ModelD
     state.progress = None;
     state.observed_placements.clear();
     state.updated_at = Some(now());
+    state
+}
+
+/// Failed state of a teardown the runtime could not finish, so the workload may still run.
+pub(super) fn teardown_failed_state(
+    previous: Option<&ModelDeploymentState>,
+) -> ModelDeploymentState {
+    let mut state = unloading_state(previous);
+    state.status = ModelDeploymentStatus::Failed as i32;
+    state.status_message = "teardown failed".to_owned();
+    state.failure = Some(ModelDeploymentFailure {
+        code: "runtime_teardown_failed".to_owned(),
+        message: "Runtime teardown failed. Retry the unload or inspect runtime state.".to_owned(),
+        diagnostics: Vec::new(),
+    });
     state
 }
 

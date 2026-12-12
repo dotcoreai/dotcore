@@ -276,7 +276,7 @@ mod tests {
         },
         model::v1::{
             CurrentModelDeployment, ModelDeploymentDesiredState, ModelDeploymentState,
-            ModelDeploymentStatus, ObservedPlacement,
+            ModelDeploymentStatus, ModelWorkloadProcess, ObservedPlacement,
         },
         site::store::v1::SiteCurrentState,
     };
@@ -1085,6 +1085,7 @@ mod tests {
                 status_message: "Loading".to_owned(),
                 ..Default::default()
             }),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 

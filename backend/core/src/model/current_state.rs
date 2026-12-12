@@ -346,7 +346,9 @@ fn invalid_progress(progress: &ModelDeploymentProgress) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use dotcore_proto::dotcore::model::v1::{ModelDeploymentState, ObservedPlacement};
+    use dotcore_proto::dotcore::model::v1::{
+        ModelDeploymentState, ModelWorkloadProcess, ObservedPlacement,
+    };
     use dotcore_proto::dotcore::site::store::v1::SiteCurrentState;
     use dotcore_site::store::{FileCurrentState, InMemoryCurrentState};
 
@@ -563,6 +565,7 @@ mod tests {
                 }],
                 ..Default::default()
             }),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 

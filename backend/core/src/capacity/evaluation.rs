@@ -140,8 +140,8 @@ pub(crate) struct WholePoolClaim {
 
 /// The whole-pool claim of a deployment on the target: on either memory architecture, what is
 /// free now less the headroom the largest fit leaves. On dedicated memory that is the smallest
-/// device's room on each of its devices, since an estimate splits evenly across them; when a
-/// device's use isn't read, the smallest device's total stands for its free memory. On unified
+/// device's room on each of its devices, since an estimate splits evenly across them; a device
+/// whose use isn't read counts its total as free, less what other workloads claim there. On unified
 /// memory it is the host memory free now less the host reserve, at most the devices' working-set
 /// limit, since an engine there sizes itself against that limit and can't see other processes'
 /// use. A claim of unknown size is left out and named. Absent when the reading doesn't give the
@@ -153,15 +153,18 @@ pub(crate) fn whole_pool_claim(target: &TargetCapacity) -> Option<WholePoolClaim
     match target.accelerator_pool_kind() {
         PoolKind::Device => {
             let devices = target.accelerator_pools().count() as u64;
-            let free = target
+            let per_device = target
                 .accelerator_pools()
-                .map(|pool| Policy::FREE_NOW.claimable_bytes(pool))
-                .collect::<Option<Vec<_>>>()
-                .and_then(|claimable| claimable.into_iter().min());
-            let per_device = match free {
-                Some(bytes) => bytes,
-                None => target.accelerator_total_bytes()?,
-            };
+                .map(|pool| {
+                    // Missing use never counts as zero, but the claims known there still count.
+                    Policy::FREE_NOW.claimable_bytes(pool).or_else(|| {
+                        let total = pool.total_bytes?;
+                        Some(total.saturating_sub(pool.occupancy.known_claimed_bytes))
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .min()?;
             Some(WholePoolClaim {
                 bytes: per_device.saturating_mul(devices),
                 margin_bytes: None,

@@ -26,7 +26,7 @@ use dotcore_proto::dotcore::{
         v1::{
             CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
-            ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps,
+            ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps, ModelWorkloadProcess,
         },
     },
     site::private::v1::{ControllerStatusReceipt, controller_status_receipt},
@@ -408,7 +408,8 @@ fn validate_complete_status(
 
 /// Builds the owner record a node status stands for: the node's lifecycle, status message,
 /// failure summary, start steps, and Downloading progress as the node recorded them, so a
-/// node-hosted record reads like a record the realizer writes in this process.
+/// node-hosted record reads like a record the realizer writes in this process. It also keeps the
+/// node's report of whether the workload process exists.
 ///
 /// Two observations are the owner's own: a Reconciling node has no observation for this
 /// generation and reads as Loading without start steps, and a Ready record without a Ready
@@ -423,6 +424,10 @@ pub(super) fn current_record(
     let readiness = ModelBindingReadiness::try_from(status.binding_readiness).map_err(|_| {
         ModelLifecycleError::configuration("node model binding readiness is invalid")
     })?;
+    let workload_process =
+        ModelWorkloadProcess::try_from(status.workload_process).map_err(|_| {
+            ModelLifecycleError::configuration("node model workload process is invalid")
+        })?;
     let public_status = match lifecycle {
         ModelLifecycleObservation::Queued => ModelDeploymentStatus::Queued,
         ModelLifecycleObservation::Preparing => ModelDeploymentStatus::Preparing,
@@ -491,6 +496,7 @@ pub(super) fn current_record(
         record_revision: 0,
         state: Some(state),
         recovery_barrier: None,
+        workload_process: workload_process as i32,
     })
 }
 
@@ -528,7 +534,9 @@ fn stored_progress(progress: &ModelPreparationProgress) -> ModelDeploymentProgre
 /// report leaves `state.pb` untouched. A change of stored progress alone waits until the retained
 /// record is as old as the node progress interval of `timing`. Written records keep the retained
 /// `started_at` (else the current wall time of `clock`) and get that wall time as `updated_at`;
-/// timestamps never take part in the comparison. Returns whether any record was written.
+/// timestamps never take part in the comparison. A report that doesn't know whether the workload
+/// process exists keeps the retained answer for the same reconciled generation. Returns whether
+/// any record was written.
 fn commit_changed_records(
     state: &impl CurrentStateRepository,
     records: Vec<CurrentModelDeployment>,
@@ -547,6 +555,16 @@ fn commit_changed_records(
         .into_iter()
         .filter_map(|mut record| {
             let current = retained.get(record.model_deployment_id.as_str());
+            // A node has no answer before it discovers its workloads, as after a restart; its
+            // last answer for the same generation stands in until it does.
+            if let Some(current) = current.filter(|current| {
+                record.workload_process() == ModelWorkloadProcess::Unspecified
+                    && current.reconciled_lifecycle_generation.is_some()
+                    && current.reconciled_lifecycle_generation
+                        == record.reconciled_lifecycle_generation
+            }) {
+                record.workload_process = current.workload_process;
+            }
             if current.is_some_and(|current| {
                 comparable(current, true) == comparable(&record, true)
                     || (only_progress_differs(current, &record)
@@ -881,6 +899,73 @@ mod tests {
                 status_message: "Reconciling".to_owned(),
                 ..Default::default()
             })
+        );
+    }
+
+    #[test]
+    fn node_records_keep_the_reported_workload_process() {
+        for process in [
+            ModelWorkloadProcess::Unspecified,
+            ModelWorkloadProcess::Present,
+            ModelWorkloadProcess::Absent,
+        ] {
+            let mut reported = status("model-one", 3);
+            reported.workload_process = process as i32;
+
+            let record = current_record(&reported).expect("node record");
+
+            assert_eq!(record.workload_process(), process);
+        }
+    }
+
+    #[test]
+    fn an_unknown_workload_process_keeps_the_retained_answer_of_the_same_generation_only() {
+        let directory = crate::test_support::canonical_tempdir().expect("manager state directory");
+        let current = FileCurrentState::open(directory.path().join("site.yaml"), "site-one")
+            .expect("manager current state");
+        let failed = |generation, process: ModelWorkloadProcess| {
+            let mut failed = status("model-one", generation);
+            failed.lifecycle = ModelLifecycleObservation::Failed as i32;
+            failed.binding_readiness = ModelBindingReadiness::Absent as i32;
+            failed.workload_process = process as i32;
+            current_record(&failed).expect("failed record")
+        };
+        let retained = || {
+            let record = current.snapshot().expect("state").model_deployments[0].clone();
+            (
+                record.reconciled_lifecycle_generation,
+                record.workload_process(),
+                record.record_revision,
+            )
+        };
+        assert!(commit(&current, vec![failed(3, ModelWorkloadProcess::Absent)]).expect("absent"));
+        assert_eq!(retained(), (Some(3), ModelWorkloadProcess::Absent, 1));
+
+        // The node restarted and hasn't discovered its workloads yet: nothing changed.
+        assert!(
+            !commit(&current, vec![failed(3, ModelWorkloadProcess::Unspecified)])
+                .expect("unknown at the same generation")
+        );
+        assert_eq!(retained(), (Some(3), ModelWorkloadProcess::Absent, 1));
+
+        // A later generation's unknown answer says nothing of the earlier one.
+        assert!(
+            commit(&current, vec![failed(4, ModelWorkloadProcess::Unspecified)])
+                .expect("unknown at a later generation")
+        );
+        assert_eq!(retained(), (Some(4), ModelWorkloadProcess::Unspecified, 2));
+    }
+
+    #[test]
+    fn an_invalid_workload_process_rejects_the_status() {
+        let mut invalid = status("model-one", 3);
+        invalid.workload_process = 99;
+
+        let error = current_record(&invalid).expect_err("invalid workload process");
+
+        assert_eq!(
+            error.to_string(),
+            "Model lifecycle configuration failed: node model workload process is invalid"
         );
     }
 
@@ -1663,6 +1748,7 @@ mod tests {
                     record_revision: 0,
                     state: Some(pausing.clone()),
                     recovery_barrier: None,
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 None,
             )
@@ -2021,6 +2107,7 @@ applicationDeployments: []
             reconciled_lifecycle_generation: Some(3),
             state: Some(local.clone()),
             recovery_barrier: None,
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         };
         let declaration = declaration("model-one", 3);
         let status = crate::model::realizer::deployment_status(
@@ -2032,6 +2119,7 @@ applicationDeployments: []
             &declaration,
             Some(&record),
             None,
+            ModelWorkloadProcess::Unspecified,
         );
         current_record(&status)
             .expect("node-hosted record")
@@ -2063,6 +2151,7 @@ applicationDeployments: []
             resolved_launch_identities: Vec::new(),
             accelerator_memory: None,
             started_context: None,
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 

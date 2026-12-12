@@ -16,7 +16,7 @@ use dotcore_domain::{clock::Clock, timing::ModelTiming};
 #[cfg(test)]
 use dotcore_domain::{clock::SystemClock, timing::Timing};
 use dotcore_proto::dotcore::{
-    model::v1::{CurrentModelDeployment, ModelDeploymentLifecycleTransition},
+    model::v1::{CurrentModelDeployment, ModelDeploymentLifecycleTransition, ModelWorkloadProcess},
     site::v1::Site,
 };
 use dotcore_site::{
@@ -90,6 +90,10 @@ fn build_realizer(
             }
         }
     }
+    // Status reports know which deployments have a process from the startup discovery on.
+    dependencies
+        .workload_processes
+        .observe(observations.iter().map(|target| &target.observation));
     let realizer = super::ModelRealizer {
         inner: Arc::new(ModelRealizerInner {
             results,
@@ -112,6 +116,7 @@ fn build_realizer(
             serving_targets_publisher,
             serving_targets_source,
             accelerator_attribution,
+            workload_processes: dependencies.workload_processes,
             shutdown: dependencies.shutdown,
             timing: dependencies.timing,
             clock: dependencies.clock,
@@ -161,6 +166,7 @@ pub(super) fn missing_current_records(
                 state: Some(unloading_state(
                     existing.and_then(|record| record.state.as_ref()),
                 )),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             });
             continue;
         }
@@ -213,6 +219,7 @@ pub(super) fn missing_current_records(
             record_revision: 0,
             recovery_barrier: None,
             state: Some(initial_state),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         });
     }
     Ok(missing)
@@ -252,6 +259,7 @@ impl ModelRealizer {
                 target_capabilities: node.composition.target_capabilities,
                 engine_integrations: node.composition.engine_integrations,
                 accelerator_attribution: node.composition.accelerator_attribution,
+                workload_processes: node.composition.workload_processes,
                 serving_targets: node.serving_targets,
                 shutdown: node.shutdown,
                 preparation_logs: node.preparation_logs,
@@ -296,6 +304,7 @@ impl ModelRealizer {
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
+                workload_processes: crate::model::realizer::WorkloadProcesses::default(),
             },
         )
     }
@@ -336,6 +345,7 @@ impl ModelRealizer {
                 target_capabilities: composition.target_capabilities,
                 engine_integrations: composition.engine_integrations,
                 accelerator_attribution: composition.accelerator_attribution,
+                workload_processes: composition.workload_processes,
                 serving_targets: LocalServingTargetsPublisher::new().0,
                 shutdown: tokio_util::sync::CancellationToken::new(),
                 preparation_logs,
@@ -395,6 +405,10 @@ pub(crate) struct ModelControllerDependencies {
     /// Memory attribution and resource telemetry of the realized deployments; shared with the
     /// node's status reporting on a hosting node.
     pub(crate) accelerator_attribution: Option<crate::model::realizer::AcceleratorAttribution>,
+
+    /// Whether each realized deployment has a workload process, as the realizer's last discovery
+    /// saw it; shared with the node's status reporting.
+    pub(crate) workload_processes: crate::model::realizer::WorkloadProcesses,
 }
 
 struct ControllerDependencies {
@@ -402,6 +416,7 @@ struct ControllerDependencies {
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
     accelerator_attribution: Option<crate::model::realizer::AcceleratorAttribution>,
+    workload_processes: crate::model::realizer::WorkloadProcesses,
     serving_targets: LocalServingTargetsPublisher,
     shutdown: tokio_util::sync::CancellationToken,
     preparation_logs: crate::deployment_logs::PreparationLogs,
@@ -469,7 +484,7 @@ mod tests {
     use dotcore_domain::{clock::SystemClock, timing::Timing};
     use dotcore_proto::dotcore::model::v1::{
         ModelDeploymentActivation, ModelDeploymentActivationPhase, ModelDeploymentDesiredState,
-        ModelDeploymentLifecycleTransition, ModelDeploymentStatus,
+        ModelDeploymentLifecycleTransition, ModelDeploymentStatus, ModelWorkloadProcess,
     };
     use dotcore_runtime::WorkloadObservation;
     use dotcore_site::{
@@ -823,6 +838,7 @@ mod tests {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(crate::model::deployment_state::unloading_state(None)),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 None,
             )
@@ -897,6 +913,7 @@ mod tests {
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
+                workload_processes: crate::model::realizer::WorkloadProcesses::default(),
             },
             serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
             shutdown: tokio_util::sync::CancellationToken::new(),
@@ -941,6 +958,7 @@ mod tests {
                 artifacts: ArtifactDependencies::default(),
                 engine_integrations: crate::model::test_support::test_engine_integrations(),
                 accelerator_attribution: None,
+                workload_processes: crate::model::realizer::WorkloadProcesses::default(),
             },
         )
         .expect("restarted controller");
@@ -957,10 +975,22 @@ mod tests {
 
     #[test]
     fn paused_restart_reconstructs_safe_missing_current_state_without_loading_or_ready() {
-        for (observation, lifecycle) in [
-            ("stopped", ModelDeploymentStatus::Paused),
-            ("absent", ModelDeploymentStatus::Paused),
-            ("active", ModelDeploymentStatus::Pausing),
+        for (observation, lifecycle, process) in [
+            (
+                "stopped",
+                ModelDeploymentStatus::Paused,
+                ModelWorkloadProcess::Absent,
+            ),
+            (
+                "absent",
+                ModelDeploymentStatus::Paused,
+                ModelWorkloadProcess::Absent,
+            ),
+            (
+                "active",
+                ModelDeploymentStatus::Pausing,
+                ModelWorkloadProcess::Present,
+            ),
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desired = TestDesired::new(calls.clone());
@@ -981,7 +1011,7 @@ mod tests {
                 _ => unreachable!(),
             };
 
-            crate::model::realizer::ModelRealizer::for_test(
+            let realizer = crate::model::realizer::ModelRealizer::for_test(
                 desired.clone(),
                 current.clone(),
                 test_runtime_target(),
@@ -1001,6 +1031,11 @@ mod tests {
                     .expect("reconstructed state")
                     .status,
                 lifecycle as i32
+            );
+            // Status reports know the process from the startup discovery, before any pass.
+            assert_eq!(
+                realizer.inner.workload_processes.process("deployment"),
+                process
             );
         }
     }

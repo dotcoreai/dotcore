@@ -38,7 +38,7 @@ use dotcore_proto::dotcore::{
     application::v1::CreateApplicationDeploymentRequest,
     capacity::v1::{
         MemoryPool, MemoryPoolKind, MemoryPoolPreview, MemorySegment, MemorySegmentSource,
-        NodeMemoryState, PlacementPreview, memory_segment,
+        NodeMemory, NodeMemoryState, PlacementPreview, memory_segment,
     },
     catalog::v1::{ParameterValue, ParameterValues, parameter_value},
     deployment::v1::{MemoryFit, accelerator_memory_observation},
@@ -164,6 +164,7 @@ async fn a_node_on_a_declared_machine_never_reads_real_hardware_and_its_models_t
 async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_artifacts() {
     let root = support::temporary_fast_fixture();
     let machine = support::declare_fixture_machine(&root, &["mac-64g"]);
+    support::configure_observation_interval(&root, 1);
     for (path, contents) in support::DARWIN_NIX_ENGINE_CATALOG {
         let path = root.join("catalog").join(path);
         fs::create_dir_all(path.parent().expect("catalog directory")).expect("catalog directory");
@@ -179,6 +180,8 @@ async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_
     .await;
     let address = backend.management_address();
 
+    // The idle machine is reported before the deployment exists, so its claim reaches capacity.
+    support::wait_for_listed_hardware(address, "fixture-node", render(&machine, &[])).await;
     let deployment_id = backend
         .model_client()
         .create_model_deployment(CreateModelDeploymentRequest {
@@ -221,7 +224,33 @@ async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_
         Some(execution_target::RuntimeBinding::ModelRuntime(binding))
             if matches!(binding.adapter, Some(model_runtime_binding::Adapter::SimulatedRuntime(_)))
     ));
-    support::wait_for_listed_hardware(address, "fixture-node", render(&machine, &[])).await;
+
+    // The model is not sized, so it claims the Mac's whole working-set limit and its launch expects
+    // half of it, which the machine then reports as used; only a reading taken after the launch
+    // shows it.
+    let deployment = wait_for_deployment(&backend, &deployment_id, |_| true).await;
+    let Some(model_deployment_snapshot::Source::Local(snapshot)) =
+        deployment.snapshot.and_then(|snapshot| snapshot.source)
+    else {
+        panic!("a local snapshot");
+    };
+    let claim = snapshot
+        .sizing
+        .and_then(|sizing| sizing.accelerator_memory_bytes)
+        .expect("a resolved accelerator sizing");
+    assert_eq!(claim, 48 * GIB);
+    support::wait_for_listed_hardware(
+        address,
+        "fixture-node",
+        render(
+            &machine,
+            &[MachineWorkload {
+                gpu_bytes: BTreeMap::from([("apple-gpu-0".to_owned(), claim / 2)]),
+                host_bytes: 0,
+            }],
+        ),
+    )
+    .await;
 
     // Nothing evaluated, built or downloaded the engine, and no artifact reached the cache.
     let nix_events = support::retained_json_records(&root)
@@ -788,13 +817,14 @@ async fn a_full_gpu_deployment_created_while_another_starts_claims_only_what_it_
     .await;
 
     // The sized probe is held before loading, so only its claim holds its 2 GiB.
-    deploy_probe(&backend, "probe-model").await;
+    let probe_id = deploy_probe(&backend, "probe-model").await;
     tokio::time::timeout(
         support::CONVERGENCE_DEADLINE,
         simulation.wait_for_preparation_gate(),
     )
     .await
     .expect("the probe reaches preparation");
+    wait_for_claim(&backend, &probe_id).await;
     let deployment_id =
         deploy_unsized(&backend, None, None, support::hidden_model_exposure()).await;
 
@@ -856,6 +886,7 @@ async fn a_full_gpu_deployment_on_a_gpu_other_deployments_fill_is_refused_and_cr
     )
     .await
     .expect("the probe reaches preparation");
+    wait_for_claim(&backend, &probe_id).await;
     let refusal = create_unsized(
         &backend,
         Some(MemoryMode::FullGpu(FullGpuMemoryMode {})),
@@ -1706,8 +1737,48 @@ async fn wait_for_node_memory(
     pools: &[MemoryPool],
     step: &str,
 ) {
+    wait_for_fixture_node(watch, step, |node| {
+        node.pools.iter().all(|pool| pool.unmeasured.is_empty())
+            && node
+                .pools
+                .iter()
+                .map(|pool| pool.pool.clone().unwrap_or_default())
+                .eq(pools.iter().cloned())
+    })
+    .await;
+}
+
+/// Waits until the manager's node memory shows `deployment_id`'s estimate claimed on the fixture
+/// node. That needs the manager to have accepted a status of the node listing the deployment, so
+/// a capacity read or a full GPU creation after it counts the claim. Opens its own watch, which
+/// starts from the current state.
+async fn wait_for_claim(backend: &support::RunningBackend, deployment_id: &str) {
+    let mut watch = watch_node_memory(backend).await;
+    wait_for_fixture_node(&mut watch, "the deployment's claim", |node| {
+        node.pools
+            .iter()
+            .filter_map(|pool| pool.pool.as_ref())
+            .flat_map(|pool| &pool.segments)
+            .any(|segment| {
+                segment.source() == MemorySegmentSource::Claimed
+                    && segment.owner
+                        == Some(memory_segment::Owner::ModelDeploymentId(
+                            deployment_id.to_owned(),
+                        ))
+            })
+    })
+    .await;
+}
+
+/// Follows the node memory watch until the fresh, available fixture node satisfies `reached`,
+/// and reports the last payload otherwise.
+async fn wait_for_fixture_node(
+    watch: &mut tonic::Streaming<WatchResourcesResponse>,
+    step: &str,
+    reached: impl Fn(&NodeMemory) -> bool,
+) {
     let mut last = None;
-    let reached = tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+    let found = tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
         loop {
             let response = watch
                 .message()
@@ -1725,22 +1796,15 @@ async fn wait_for_node_memory(
                 .nodes
                 .iter()
                 .find(|node| node.site_node_id == "fixture-node");
-            if node.is_some_and(|node| {
-                node.state() == NodeMemoryState::Available
-                    && node.pools.iter().all(|pool| pool.unmeasured.is_empty())
-                    && node
-                        .pools
-                        .iter()
-                        .map(|pool| pool.pool.clone().unwrap_or_default())
-                        .eq(pools.iter().cloned())
-            }) {
+            if node.is_some_and(|node| node.state() == NodeMemoryState::Available && reached(node))
+            {
                 return;
             }
             last = Some(memory);
         }
     })
     .await;
-    assert!(reached.is_ok(), "{step}: last node memory {last:?}");
+    assert!(found.is_ok(), "{step}: last node memory {last:?}");
 }
 
 /// Deploys the probe model on the declared `machine` and reads the largest fits of the probe,
@@ -1825,6 +1889,7 @@ async fn claims_count_a_starting_deployment_once(
     )
     .await
     .expect("the deployment reaches preparation");
+    wait_for_claim(&backend, &deployment_id).await;
     support::wait_for_listed_hardware(address, "fixture-node", render(&description, &[])).await;
     assert_eq!(
         largest_fit(Some((1, &deployment_id))).await,

@@ -58,7 +58,10 @@ mod tests {
             ApplicationDeploymentState, ApplicationLifecycleState, ApplicationReadinessState,
             CurrentApplicationDeployment,
         },
-        model::v1::{CurrentModelDeployment, ModelDeploymentState, ModelDeploymentStatus},
+        model::v1::{
+            CurrentModelDeployment, ModelDeploymentState, ModelDeploymentStatus,
+            ModelWorkloadProcess,
+        },
     };
 
     use super::InMemoryCurrentState;
@@ -136,6 +139,7 @@ mod tests {
                 status_message: "Loading".to_owned(),
                 ..Default::default()
             }),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 }

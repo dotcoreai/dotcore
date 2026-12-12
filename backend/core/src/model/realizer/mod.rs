@@ -30,6 +30,7 @@ mod serving_targets;
 mod teardown;
 #[cfg(test)]
 mod test_support;
+mod workload_process;
 
 pub(crate) use accelerator_memory::AcceleratorAttribution;
 pub(crate) use construction::{
@@ -41,6 +42,7 @@ pub(crate) use node_logs::NodeModelLogs;
 pub(crate) use node_view::deployment_status;
 pub(crate) use node_view::{NodeModelStatus, NodeViewModelInput};
 pub(crate) use ports::{ModelRealizationInput, ModelRealizationResults};
+pub(crate) use workload_process::WorkloadProcesses;
 
 /// Node-local model realizer: drives its node's runtime workloads to match the installed view.
 pub(crate) struct ModelRealizer {
@@ -87,6 +89,10 @@ struct ModelRealizerInner {
     serving_targets_publisher: LocalServingTargetsPublisher,
     serving_targets_source: LocalServingTargetsSource,
     accelerator_attribution: Option<accelerator_memory::AcceleratorAttribution>,
+
+    /// Whether each deployment has a workload process at the last discovery, shared with the
+    /// node's status reporting.
+    workload_processes: WorkloadProcesses,
 
     /// Cancelled when the realizer's owner shuts it down, cancelling node-local work in flight
     /// such as a development engine evaluation.

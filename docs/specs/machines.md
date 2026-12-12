@@ -164,31 +164,40 @@ What is in use in a pool.
 
 - Measured use, attributed per deployment where workload controllers attribute it, other use, and
   claims.
-- A starting local model deployment claims its resolved estimate until it's ready and measured, less
-  the use already measured for it.
-- A deployment resolved as claimed while running keeps counting the larger of its estimate and its
-  measured use for its whole life. Full GPU deployments do, and so do engine paths that keep growing
-  after ready.
-- On unified memory that estimate is the accelerator and host estimates together, sized to cover
-  the workload's total memory use ([catalog](catalog.md#sizing)). Where measured use covers only
-  accelerator memory, as on a GB10, this counts host use twice; whole-pool claims carry no host
-  estimate.
+- A local model deployment holds memory from when its start is accepted. What it holds counts by
+  what its node currently reports of it, until its node confirms it paused, removed, or failed in a
+  way that ended its process; a confirmation stays true when the node goes silent:
+  - Nothing current: it claims its resolved estimate. Missing use never counts as zero.
+  - Its process starting, or not measured yet: it claims its estimate, less the use measured for
+    it.
+  - Its process loaded and measured: it counts its measured use. Where nothing can measure it, its
+    estimate stands for its share of the pool's measured use.
+  - Its process gone: only use still measured for it.
+- A node's confirmation of a pause, removal or failure is lifecycle evidence; memory still comes
+  only from current reports.
+- A deployment resolved as claimed while running counts the larger of its estimate and its measured
+  use while its process is loaded, reported or not. Full GPU deployments do, and so do engine paths
+  that keep growing after ready.
+- On unified memory a deployment's estimate is the accelerator and host estimates together, sized
+  to cover the workload's total memory use ([catalog](catalog.md#sizing)). Where measured use
+  covers only accelerator memory, as on a GB10, this counts host use twice; whole-pool claims carry
+  no host estimate.
 - A **whole-pool claim** is all the memory the target's pools can give the deployment, with one
   definition on both memory architectures: the memory free there, after what runs and what other
   deployments claim, less the headroom fit keeps. That is the smallest dedicated GPU's room on each
   GPU it uses, or the host memory less the host pool's headroom on unified memory, where it covers
-  the workload's total memory use, its processes included. A dedicated GPU whose use
-  isn't freshly read counts its total as free. Another workload's claim of unknown size is left out
-  and named. A not-sized deployment by context claims it until it's measured. It makes fit read
-  "nothing else fits here" and blocks nothing.
+  the workload's total memory use, its processes included. A dedicated GPU whose use isn't freshly
+  read counts its total as free, less what other deployments claim there. Another workload's claim
+  of unknown size is left out and named. A not-sized deployment by context claims it until it's
+  measured. It makes fit read "nothing else fits here" and blocks nothing.
 - The whole-pool claim is fixed at creation, not read again at each start. A deployment paused, then
   resumed after other workloads started, keeps its claim, so its pool can read over its total.
 - Application deployments occupy pools by the GPU memory attributed to them, in the host pool on
   unified GPUs. They carry no estimate and claim nothing.
-- A sleeping model deployment ([scheduling](scheduling.md#scheduling-rule)) is outside occupancy: it
-  has no measured use and no claim until it wakes. Fit never refuses a wake
-  ([scheduling](scheduling.md#waking-a-swap-group-member)), so a deployment started while another
-  sleeps can make the next wake fail.
+- A sleeping model deployment ([scheduling](scheduling.md#scheduling-rule)) is outside occupancy once
+  its node confirms the pause: it has no measured use and no claim until it wakes. Fit never refuses
+  a wake ([scheduling](scheduling.md#waking-a-swap-group-member)), so a deployment started while
+  another sleeps can make the next wake fail.
 
 ### Demand
 

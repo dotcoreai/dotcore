@@ -322,7 +322,7 @@ impl FakeLifecycle {
     }
 
     /// Sets the desired state of every deployment in `deployment_ids`, keeping its observed
-    /// status.
+    /// status. A changed intent is a new generation its node hasn't confirmed a stop of.
     pub(crate) fn set_all<'a>(
         &self,
         deployment_ids: impl IntoIterator<Item = &'a str>,
@@ -332,24 +332,43 @@ impl FakeLifecycle {
         for deployment_id in deployment_ids {
             states
                 .entry(deployment_id.to_owned())
-                .and_modify(|state| state.desired = desired)
+                .and_modify(|state| {
+                    if state.desired != desired {
+                        state.desired = desired;
+                        state.stopped = false;
+                    }
+                })
                 .or_insert(DeploymentState {
                     desired,
                     status: ModelDeploymentStatus::Unspecified,
+                    stopped: false,
                 });
         }
     }
 
     /// Sets the observed status of `deployment_id` and tells status observers, as a node report
-    /// would.
+    /// would: a reported failure, or a reported pause of a paused deployment, confirms its stop.
     pub(crate) fn set_status(&self, deployment_id: &str, status: ModelDeploymentStatus) {
         if let Some(state) = self.states.lock().expect("states").get_mut(deployment_id) {
             state.status = status;
+            state.stopped = match status {
+                ModelDeploymentStatus::Failed => true,
+                ModelDeploymentStatus::Paused => {
+                    state.desired == ModelDeploymentDesiredState::Paused
+                }
+                _ => false,
+            };
         }
-        let observers = self.status_observers.lock().expect("observers").clone();
-        for observer in observers {
-            observer();
+        self.notify_status_observers();
+    }
+
+    /// Makes `deployment_id`'s node silent: its status reads unavailable, and a stop the node
+    /// confirmed stays confirmed.
+    pub(crate) fn silence(&self, deployment_id: &str) {
+        if let Some(state) = self.states.lock().expect("states").get_mut(deployment_id) {
+            state.status = ModelDeploymentStatus::Unavailable;
         }
+        self.notify_status_observers();
     }
 
     /// Removes `deployment_id`, as a finished teardown does.
@@ -414,6 +433,13 @@ impl FakeLifecycle {
     /// Waits until `count` resumes were requested and returns them.
     pub(crate) async fn until_resumes(&self, count: usize) -> Vec<(String, Instant)> {
         until_recorded(&self.resumes, count, "resumes").await
+    }
+
+    fn notify_status_observers(&self) {
+        let observers = self.status_observers.lock().expect("observers").clone();
+        for observer in observers {
+            observer();
+        }
     }
 
     /// Withdraws `deployment_id`'s serving target, keeping every other one.

@@ -361,7 +361,8 @@ mod tests {
             deployment::v1::ExactPlacement,
             inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
             model::{
-                private::v1::ModelControllerStatusSection, v1::ModelDeploymentLifecycleTransition,
+                private::v1::ModelControllerStatusSection,
+                v1::{ModelDeploymentLifecycleTransition, ModelWorkloadProcess},
             },
             site::private::v1::{
                 ControllerStatusSection, NodeControllerStatus, NodeControllerStatusAcceptance,
@@ -1342,6 +1343,7 @@ mod tests {
             resolved_launch_identities: Vec::new(),
             accelerator_memory: None,
             started_context: None,
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 

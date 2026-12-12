@@ -2,9 +2,9 @@
 //! desired view.
 //!
 //! Each report describes every installed model assignment from the node record that reconciled
-//! its exact lifecycle generation, the live serving view, and the node's own accelerator
-//! observations, with unacknowledged cleanup evidence standing in for its teardown. Reported
-//! values are cut to the site's status contract sizes.
+//! its exact lifecycle generation, the live serving view, the node's own accelerator
+//! observations, and whether its workload process exists, with unacknowledged cleanup evidence
+//! standing in for its teardown. Reported values are cut to the site's status contract sizes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,6 +22,7 @@ use dotcore_proto::dotcore::{
         v1::{
             CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentStatus,
+            ModelWorkloadProcess,
         },
     },
     site::{store::v1::NodeModelCleanupEvidence, v1::ExecutionTarget},
@@ -42,7 +43,10 @@ use dotcore_site::{
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{accelerator_memory::AcceleratorAttribution, metrics::HostedAcceleratorMemory};
+use super::{
+    accelerator_memory::AcceleratorAttribution, metrics::HostedAcceleratorMemory,
+    workload_process::WorkloadProcesses,
+};
 use crate::model::current_state::{CurrentStateRepository, CurrentStateSnapshot};
 use crate::model::realizer::ModelRealizationInput;
 use crate::serving_state::{LocalServingTarget, LocalServingTargetsSource};
@@ -75,7 +79,8 @@ impl ModelRealizationInput for NodeViewModelInput {
 }
 
 /// Builds the model section of one SiteNode's status reports from its installed view, its node
-/// store, its live serving targets, and its accelerator observations.
+/// store, its live serving targets, its accelerator observations, and its realizer's discovery of
+/// workload processes.
 pub(crate) struct NodeModelStatus {
     node_id: String,
     projected: AcceptedModelOwnerInput,
@@ -85,6 +90,10 @@ pub(crate) struct NodeModelStatus {
     /// Attributes accelerator memory to each reported deployment from the node's own
     /// observations, sharing the identities the node's model realizer records.
     accelerator_memory: AcceleratorAttribution,
+
+    /// Whether each deployment has a workload process, as the node's model realizer last
+    /// discovered it.
+    workload_processes: WorkloadProcesses,
 }
 
 impl NodeModelStatus {
@@ -94,6 +103,7 @@ impl NodeModelStatus {
         state: FileNodeState,
         serving_targets: LocalServingTargetsSource,
         accelerator_memory: AcceleratorAttribution,
+        workload_processes: WorkloadProcesses,
     ) -> Self {
         Self {
             node_id: node_id.into(),
@@ -101,6 +111,7 @@ impl NodeModelStatus {
             state,
             serving_targets,
             accelerator_memory,
+            workload_processes,
         }
     }
 
@@ -198,6 +209,8 @@ impl NodeModelStatusOwner for NodeModelStatus {
                     live_targets
                         .get(declaration.model_deployment_id.as_str())
                         .copied(),
+                    self.workload_processes
+                        .process(&declaration.model_deployment_id),
                 );
                 status.accelerator_memory = Some(self.accelerator_memory_status(
                     declaration,
@@ -343,11 +356,15 @@ impl InstalledAssignments {
 /// progress are reported as recorded, cut to the contract sizes, and its observed placements keep
 /// only the rows the manager accepts from `node_id`. The realizer removes protected launch values before
 /// it records any text, so none can leave the node here.
+///
+/// Whether the deployment's workload process exists comes from the realizer's runtime discovery,
+/// never from the record, and is reported whatever the record says.
 pub(crate) fn deployment_status(
     node_id: &str,
     declaration: &ModelDeploymentDeclaration,
     record: Option<&CurrentModelDeployment>,
     live_target: Option<&LocalServingTarget>,
+    workload_process: ModelWorkloadProcess,
 ) -> PrivateModelDeploymentStatus {
     let observation = record
         .filter(|record| {
@@ -363,6 +380,7 @@ pub(crate) fn deployment_status(
         placement: declaration.placement.clone(),
         realization_generation: None,
         lifecycle: ModelLifecycleObservation::Reconciling as i32,
+        workload_process: workload_process as i32,
         status_message: String::new(),
         preparation_progress: None,
         binding_readiness: ModelBindingReadiness::Absent as i32,
