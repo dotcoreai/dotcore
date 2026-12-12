@@ -32,9 +32,9 @@ use dotcore_proto::dotcore::{
         EstimateLocalModelResourcesResponse, ListModelProfileCompatibilityResponse,
         LocalModelDeploymentConfiguration, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelDeploymentStep,
-        OpenAiCompatibleEndpointConfiguration, ResolvedLocalModelDeploymentSnapshot,
-        UpstreamModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
-        UpstreamModelInputCapabilities,
+        ModelWorkloadProcess, OpenAiCompatibleEndpointConfiguration,
+        ResolvedLocalModelDeploymentSnapshot, UpstreamModelDeploymentSnapshot,
+        UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{
@@ -1010,6 +1010,7 @@ pub(super) fn current_deployment(id: &str) -> CurrentModelDeployment {
         record_revision: 0,
         recovery_barrier: None,
         state: Some(loading_state()),
+        workload_process: ModelWorkloadProcess::Unspecified as i32,
     }
 }
 

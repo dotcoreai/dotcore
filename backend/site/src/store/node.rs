@@ -669,7 +669,10 @@ mod tests {
     use std::{collections::BTreeSet, fs};
 
     use dotcore_proto::dotcore::{
-        model::v1::{CurrentModelDeployment, ModelDeploymentState, ModelDeploymentStatus},
+        model::v1::{
+            CurrentModelDeployment, ModelDeploymentState, ModelDeploymentStatus,
+            ModelWorkloadProcess,
+        },
         site::store::v1::{NodeCurrentState, NodeModelCleanupEvidence},
     };
     use prost::Message;
@@ -928,6 +931,7 @@ mod tests {
                 status_message: "Loading".to_owned(),
                 ..Default::default()
             }),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }
     }
 }

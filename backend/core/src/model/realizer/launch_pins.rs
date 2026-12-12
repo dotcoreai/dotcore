@@ -34,7 +34,7 @@ use dotcore_proto::dotcore::{
     deployment::v1::NodeResolvedLaunchIdentity,
     model::v1::{
         CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentFailure, ModelDeploymentStatus,
+        ModelDeploymentFailure, ModelDeploymentStatus, ModelWorkloadProcess,
     },
     site::store::v1::NodeResolvedLaunchIdentities,
 };
@@ -408,6 +408,7 @@ impl ModelRealizerInner {
                 status_message,
                 failure,
             )),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         };
         let expected = record.as_ref().map(|record| record.record_revision);
         self.commit_operation(operation, || self.state.upsert(failed, expected))?
@@ -1683,6 +1684,7 @@ mod tests {
                         target_capabilities: test_target_capability_source(),
                         engine_integrations: test_engine_integrations(),
                         accelerator_attribution: None,
+                        workload_processes: crate::model::realizer::WorkloadProcesses::default(),
                     },
                     serving_targets: ServingTargetsPublisher::new().0,
                     shutdown: self.shutdown.clone(),

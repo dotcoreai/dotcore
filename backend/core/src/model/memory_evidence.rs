@@ -25,7 +25,7 @@ pub(crate) struct MemoryEvidence {
     pub(crate) should_run: bool,
 
     /// Whether its node confirmed its process stopped at its declared generation: paused, or
-    /// failed in a way that ended it. The confirmation stays true when the node goes silent.
+    /// failed with no process left. The confirmation stays true when the node goes silent.
     pub(crate) confirmed_stop: bool,
 
     /// What its node's current status reports of it; absent when no current status covers it.
@@ -70,13 +70,14 @@ pub(crate) struct NodeReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Process {
     /// Not known to be loaded: queued, preparing, downloading, loading or warming up, or failed
-    /// in a way that may leave it running.
+    /// while its process may still run.
     Starting,
 
-    /// Loaded: its engine is ready, serving or not, or it is pausing or stopping.
+    /// Loaded: its engine is ready, serving or not, pausing or stopping, or unable to serve while
+    /// its process may still run.
     Loaded,
 
-    /// Gone: the node reports it stopped, paused, or failed in a way that ended it.
+    /// Gone: the node reports it paused, or reports no process left for it.
     Stopped,
 }
 

@@ -9,7 +9,7 @@
 use dotcore_proto::{
     dotcore::model::v1::{
         CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentStatus,
+        ModelDeploymentStatus, ModelWorkloadProcess,
     },
     google::protobuf::Timestamp,
 };
@@ -98,6 +98,7 @@ pub(super) fn startup_admission(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(state),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             expected_revision: record.record_revision,
         })),
@@ -248,6 +249,7 @@ mod tests {
                         record_revision: 0,
                         recovery_barrier: None,
                         state: realization_startup_admitted_state_at(pending.state.as_ref(), NOW),
+                        workload_process: ModelWorkloadProcess::Unspecified as i32,
                     },
                     expected_revision: REVISION,
                 })),

@@ -15,7 +15,8 @@ use dotcore_domain::timing::ReconcileOutcome;
 use dotcore_proto::dotcore::{
     model::v1::{
         CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentStatus, model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
+        ModelDeploymentStatus, ModelWorkloadProcess,
+        model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{ModelRuntimeBinding, execution_target, model_runtime_binding},
 };
@@ -858,6 +859,7 @@ impl AcquisitionControllerHarness {
                         record_revision: 0,
                         recovery_barrier: None,
                         state: Some(state),
+                        workload_process: ModelWorkloadProcess::Unspecified as i32,
                     },
                     None,
                 )
@@ -936,6 +938,7 @@ impl AcquisitionControllerHarness {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(state),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 Some(existing.record_revision),
             )

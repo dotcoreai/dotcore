@@ -47,6 +47,8 @@ use dotcore_site::{
     },
 };
 
+use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
+
 use super::*;
 use crate::model::realizer::{
     accelerator_memory::{
@@ -203,6 +205,7 @@ fn status_reports_ready_only_from_a_live_target_serving_the_declared_generation(
             resolved_launch_identities: Vec::new(),
             accelerator_memory: Some(not_applicable_memory()),
             started_context: Some(started_context()),
+            workload_process: ModelWorkloadProcess::Unspecified as i32,
         }]
     );
     assert_eq!(
@@ -358,6 +361,55 @@ fn a_failed_record_reports_its_recorded_failure_summary() {
 }
 
 #[test]
+fn a_failed_record_reports_whether_its_workload_process_exists_from_discovery() {
+    use ModelLifecycleObservation::Failed;
+
+    let fixture = StatusFixture::new(vec![assigned(
+        "model-one",
+        ModelDeploymentDesiredState::Present,
+        3,
+    )]);
+    fixture.record("model-one", ModelDeploymentStatus::Failed, Some(3));
+    let engine = ObservedWorkload {
+        correlation: dotcore_runtime::WorkloadCorrelation {
+            owner_id: "model-one".to_owned(),
+            reconcile_generation: 3,
+        },
+        ..workload("worker-one", "engine-one", 41, 7)
+    };
+    let reported = |fixture: &StatusFixture| {
+        let status = fixture.status();
+        (
+            status.deployments[0].lifecycle(),
+            status.deployments[0].workload_process(),
+        )
+    };
+
+    let before_discovery = reported(&fixture);
+    fixture
+        .workload_processes
+        .observe([&WorkloadObservation::Running(engine.clone())]);
+    let running = reported(&fixture);
+    fixture
+        .workload_processes
+        .observe([&WorkloadObservation::Stopped {
+            workload: engine,
+            exit_status: Some(1),
+        }]);
+    let exited = reported(&fixture);
+    fixture.workload_processes.observe([]);
+    let removed = reported(&fixture);
+
+    assert_eq!(
+        before_discovery,
+        (Failed, ModelWorkloadProcess::Unspecified)
+    );
+    assert_eq!(running, (Failed, ModelWorkloadProcess::Present));
+    assert_eq!(exited, (Failed, ModelWorkloadProcess::Absent));
+    assert_eq!(removed, (Failed, ModelWorkloadProcess::Absent));
+}
+
+#[test]
 fn pausing_record_is_reported_as_pausing_until_the_stop_is_confirmed() {
     let fixture = StatusFixture::new(vec![assigned(
         "model-one",
@@ -491,10 +543,23 @@ fn recorded_start_steps_are_reported_only_for_the_assigned_generation() {
             ..Default::default()
         }),
         recovery_barrier: None,
+        workload_process: ModelWorkloadProcess::Unspecified as i32,
     };
 
-    let assigned = deployment_status("worker-one", &declaration, Some(&record(2)), None);
-    let earlier = deployment_status("worker-one", &declaration, Some(&record(1)), None);
+    let assigned = deployment_status(
+        "worker-one",
+        &declaration,
+        Some(&record(2)),
+        None,
+        ModelWorkloadProcess::Unspecified,
+    );
+    let earlier = deployment_status(
+        "worker-one",
+        &declaration,
+        Some(&record(1)),
+        None,
+        ModelWorkloadProcess::Unspecified,
+    );
 
     assert_eq!(
         assigned.lifecycle,
@@ -813,6 +878,7 @@ struct StatusFixture {
     serving_targets: LocalServingTargetsPublisher,
     source: LocalServingTargetsSource,
     attribution: AcceleratorAttribution,
+    workload_processes: WorkloadProcesses,
     status: Arc<NodeModelStatus>,
 }
 
@@ -849,7 +915,14 @@ impl StatusFixture {
             dotcore_domain::test_support::canonical_tempdir().expect("node state directory");
         let state = open_node_state(&directory);
         let (serving_targets, source) = LocalServingTargetsPublisher::new();
-        let status = node_status(&authority, &state, &source, &attribution);
+        let workload_processes = WorkloadProcesses::default();
+        let status = node_status(
+            &authority,
+            &state,
+            &source,
+            &attribution,
+            &workload_processes,
+        );
         Self {
             directory,
             authority,
@@ -857,6 +930,7 @@ impl StatusFixture {
             serving_targets,
             source,
             attribution,
+            workload_processes,
             status,
         }
     }
@@ -870,12 +944,19 @@ impl StatusFixture {
             serving_targets,
             source,
             attribution,
+            workload_processes,
             status,
         } = self;
         drop(status);
         drop(state);
         let state = open_node_state(&directory);
-        let status = node_status(&authority, &state, &source, &attribution);
+        let status = node_status(
+            &authority,
+            &state,
+            &source,
+            &attribution,
+            &workload_processes,
+        );
         Self {
             directory,
             authority,
@@ -883,6 +964,7 @@ impl StatusFixture {
             serving_targets,
             source,
             attribution,
+            workload_processes,
             status,
         }
     }
@@ -948,6 +1030,7 @@ fn node_status(
     state: &FileNodeState,
     source: &LocalServingTargetsSource,
     attribution: &AcceleratorAttribution,
+    workload_processes: &WorkloadProcesses,
 ) -> Arc<NodeModelStatus> {
     Arc::new(NodeModelStatus::new(
         "worker-one",
@@ -955,6 +1038,7 @@ fn node_status(
         state.clone(),
         source.clone(),
         attribution.clone(),
+        workload_processes.clone(),
     ))
 }
 
@@ -1261,8 +1345,15 @@ fn local_status(
             ..Default::default()
         }),
         recovery_barrier: None,
+        workload_process: ModelWorkloadProcess::Unspecified as i32,
     };
-    deployment_status("worker-one", &declaration, Some(&record), None)
+    deployment_status(
+        "worker-one",
+        &declaration,
+        Some(&record),
+        None,
+        ModelWorkloadProcess::Unspecified,
+    )
 }
 
 fn not_applicable_memory() -> AcceleratorMemoryObservation {

@@ -20,7 +20,7 @@ use dotcore_domain::{
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome, ReconcileSchedule},
 };
 use dotcore_proto::dotcore::model::v1::{
-    CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus,
+    CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus, ModelWorkloadProcess,
 };
 use dotcore_site::repository::SiteRepositoryError;
 use futures_util::StreamExt;
@@ -206,6 +206,7 @@ impl UpstreamReconciler {
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(loading_state()),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             })
             .collect::<Vec<_>>();
         if missing.is_empty() {
@@ -518,6 +519,7 @@ impl UpstreamReconciler {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(deployment_status_state(lifecycle, None, None)),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 existing.map(|record| record.record_revision),
             )

@@ -9,7 +9,7 @@
 use dotcore_proto::{
     dotcore::model::v1::{
         CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentStatus, ModelLifecycleRecoveryBarrier,
+        ModelDeploymentStatus, ModelLifecycleRecoveryBarrier, ModelWorkloadProcess,
     },
     google::protobuf::Timestamp,
 };
@@ -124,6 +124,7 @@ pub(super) fn lifecycle_gate<'a>(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(resuming_state_at(desired.lifecycle_generation, now)),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             expected_revision: record.record_revision,
         }));
@@ -486,6 +487,7 @@ mod tests {
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(resuming_state_at(lifecycle_generation, NOW)),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             expected_revision: REVISION,
         }

@@ -13,7 +13,7 @@ use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::model::v1::{
     CreateUpstreamModelDeploymentRequest, CurrentModelDeployment, ModelDeployment,
     ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentState,
-    ModelDeploymentStatus, UpstreamModelDesiredConfiguration,
+    ModelDeploymentStatus, ModelWorkloadProcess, UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
@@ -1124,6 +1124,7 @@ fn record_intent(
                             record_revision: 0,
                             recovery_barrier: None,
                             state: Some(state.clone()),
+                            workload_process: ModelWorkloadProcess::Unspecified as i32,
                         },
                         existing.map(|record| record.record_revision),
                     )
@@ -1162,7 +1163,7 @@ mod tests {
     };
     use dotcore_proto::dotcore::model::v1::{
         CreateUpstreamModelDeploymentRequest, ModelDeploymentDesiredState, ModelDeploymentStatus,
-        UpstreamModelDesiredConfiguration,
+        ModelWorkloadProcess, UpstreamModelDesiredConfiguration,
     };
 
     use dotcore_domain::deployment::ModelDeploymentId;
@@ -2423,6 +2424,7 @@ mod tests {
                         record_revision: 0,
                         recovery_barrier: None,
                         state: Some(previous),
+                        workload_process: ModelWorkloadProcess::Unspecified as i32,
                     },
                     Some(revision),
                 )
@@ -2472,6 +2474,7 @@ mod tests {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(paused),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 Some(revision),
             )

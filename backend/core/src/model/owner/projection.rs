@@ -15,7 +15,7 @@ use dotcore_proto::dotcore::{
         v1::{
             CurrentModelDeployment, ModelDeployment, ModelDeploymentDeclaration,
             ModelDeploymentDesiredState, ModelDeploymentIntent, ModelDeploymentState,
-            ModelDeploymentStatus, StartedContext, StartedContextAdvisory,
+            ModelDeploymentStatus, ModelWorkloadProcess, StartedContext, StartedContextAdvisory,
             model_deployment_snapshot::Source as ModelDeploymentSource,
         },
     },
@@ -35,9 +35,7 @@ use crate::hardware::attribution::{
 };
 use crate::inference::memory_mode::MemoryMode;
 use crate::inference::unsigned_parameter_value;
-use crate::model::deployment_state::{
-    configuration, current_error, desired_error, desired_state, failure_stops_workload,
-};
+use crate::model::deployment_state::{configuration, current_error, desired_error, desired_state};
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
@@ -271,8 +269,9 @@ fn project_snapshot(
 }
 
 /// The facts that decide how a node-hosted deployment holds memory: its intent, whether the
-/// node's own retained record confirms its process stopped at its declared generation, paused or
-/// failed for good, and what the node's current `report` of it says of its process and memory.
+/// node's own retained record confirms its process stopped at its declared generation, paused, or
+/// failed with no process left, and what the node's current `report` of it says of its process
+/// and memory.
 fn memory_evidence(
     desired: &ModelDeploymentDeclaration,
     record: Option<&CurrentModelDeployment>,
@@ -287,7 +286,9 @@ fn memory_evidence(
                 .as_ref()
                 .is_some_and(|state| match state.status() {
                     ModelDeploymentStatus::Paused => true,
-                    ModelDeploymentStatus::Failed => failure_stops_workload(state.failure.as_ref()),
+                    ModelDeploymentStatus::Failed => {
+                        record.workload_process() == ModelWorkloadProcess::Absent
+                    }
                     _ => false,
                 })
     });
@@ -302,24 +303,25 @@ fn memory_evidence(
 }
 
 /// Where a reported deployment's process is, from its lifecycle. A ready engine is loaded
-/// whether or not it serves yet; an unavailable one is reported without its process, which may
-/// have stopped. A failure that may leave the process running, or a lifecycle the manager can't
-/// read, counts as starting, so it never frees memory.
+/// whether or not it serves yet. An unavailable or failed lifecycle doesn't say whether the
+/// process is left, so the node's report of it decides: gone when the node reports none;
+/// otherwise an unavailable one counts as loaded and a failed one as starting, so neither frees
+/// memory the process may still hold. A lifecycle the manager can't read counts as starting.
 fn reported_process(report: &NodeModelDeploymentStatus) -> Process {
+    let absent = report.workload_process() == ModelWorkloadProcess::Absent;
     match ModelLifecycleObservation::try_from(report.lifecycle) {
         Ok(
             ModelLifecycleObservation::Ready
             | ModelLifecycleObservation::Pausing
             | ModelLifecycleObservation::Stopping,
         ) => Process::Loaded,
-        Ok(ModelLifecycleObservation::Unavailable | ModelLifecycleObservation::Paused) => {
-            Process::Stopped
-        }
-        Ok(ModelLifecycleObservation::Failed)
-            if failure_stops_workload(report.failure.as_ref()) =>
+        Ok(ModelLifecycleObservation::Paused) => Process::Stopped,
+        Ok(ModelLifecycleObservation::Unavailable | ModelLifecycleObservation::Failed)
+            if absent =>
         {
             Process::Stopped
         }
+        Ok(ModelLifecycleObservation::Unavailable) => Process::Loaded,
         Ok(ModelLifecycleObservation::Failed) => Process::Starting,
         Ok(
             ModelLifecycleObservation::Queued
@@ -1006,7 +1008,7 @@ mod tests {
     fn the_projection_decides_memory_evidence_from_the_node_evidence_and_its_own_records() {
         use dotcore_proto::dotcore::model::{
             private::v1::{ModelBindingReadiness, ModelLifecycleObservation},
-            v1::ModelDeploymentState,
+            v1::{ModelDeploymentState, ModelWorkloadProcess},
         };
 
         use crate::hardware::attribution::{not_applicable, unavailable};
@@ -1017,64 +1019,86 @@ mod tests {
 
         use ModelDeploymentDesiredState::{Paused, Present, Teardown};
         use ModelLifecycleObservation as Lifecycle;
+        use ModelWorkloadProcess::{Absent, Present as Running, Unspecified};
         let snapshot = node_snapshot(vec![
             node_deployment("ready", 1, Present),
             node_deployment("unbound", 1, Present),
             node_deployment("loading", 1, Present),
             node_deployment("stopped", 1, Present),
+            node_deployment("unavailable-running", 1, Present),
+            node_deployment("unavailable-unknown", 1, Present),
             node_deployment("starting", 2, Present),
             node_deployment("pausing", 2, Paused),
             node_deployment("paused", 2, Paused),
-            node_deployment("failed", 2, Present),
+            node_deployment("failed-running", 2, Present),
             node_deployment("failed-earlier", 3, Present),
             node_deployment("teardown-failed", 2, Teardown),
-            node_deployment("start-uncertain", 2, Present),
+            node_deployment("failed-restarted", 2, Present),
         ]);
         let status =
-            |id: &str, generation, lifecycle: Lifecycle, memory| PrivateModelDeploymentStatus {
-                model_deployment_id: id.to_owned(),
-                lifecycle_generation: generation,
-                lifecycle: lifecycle as i32,
-                binding_readiness: if lifecycle == Lifecycle::Ready && id != "unbound" {
-                    ModelBindingReadiness::Ready as i32
-                } else {
-                    ModelBindingReadiness::NotReady as i32
-                },
-                accelerator_memory: Some(memory),
-                ..Default::default()
+            |id: &str, generation, lifecycle: Lifecycle, process: ModelWorkloadProcess, memory| {
+                PrivateModelDeploymentStatus {
+                    model_deployment_id: id.to_owned(),
+                    lifecycle_generation: generation,
+                    lifecycle: lifecycle as i32,
+                    workload_process: process as i32,
+                    binding_readiness: if lifecycle == Lifecycle::Ready && id != "unbound" {
+                        ModelBindingReadiness::Ready as i32
+                    } else {
+                        ModelBindingReadiness::NotReady as i32
+                    },
+                    accelerator_memory: Some(memory),
+                    ..Default::default()
+                }
             };
-        // A failure ends the process only when its engine stopped or never ran.
+        // Failure codes say nothing of the process; the node's report of it decides.
         let startup_failed = engine_startup_failed_state(&loading_state(), None, Vec::new());
         let teardown_failed = teardown_failed_state(None);
         let start_uncertain = resume_start_uncertain_state(&loading_state());
-        let failed_status = |id: &str, state: &ModelDeploymentState| PrivateModelDeploymentStatus {
-            failure: state.failure.clone(),
-            ..status(id, 2, Lifecycle::Failed, not_applicable())
-        };
-        let failed_record = |id: &str, state: &ModelDeploymentState| CurrentModelDeployment {
-            state: Some(state.clone()),
-            ..node_record(id, ModelDeploymentStatus::Failed, Some(2))
-        };
+        let failed_status =
+            |id: &str, state: &ModelDeploymentState, process| PrivateModelDeploymentStatus {
+                failure: state.failure.clone(),
+                ..status(id, 2, Lifecycle::Failed, process, not_applicable())
+            };
+        let failed_record =
+            |id: &str, state: &ModelDeploymentState, process: ModelWorkloadProcess| {
+                CurrentModelDeployment {
+                    state: Some(state.clone()),
+                    workload_process: process as i32,
+                    ..node_record(id, ModelDeploymentStatus::Failed, Some(2))
+                }
+            };
         let pending = unavailable("WORKLOAD_PROCESS_MEMORY_PENDING", "pending");
+        let not_observed = || unavailable("PROCESS_NOT_OBSERVED", "not observed");
         let statuses = vec![
-            status("ready", 1, Lifecycle::Ready, reported_memory()),
+            status("ready", 1, Lifecycle::Ready, Running, reported_memory()),
             // Its engine is ready but serves nothing yet.
-            status("unbound", 1, Lifecycle::Ready, pending),
-            status("loading", 1, Lifecycle::Loading, not_applicable()),
+            status("unbound", 1, Lifecycle::Ready, Running, pending),
+            status("loading", 1, Lifecycle::Loading, Running, not_applicable()),
+            status("stopped", 1, Lifecycle::Unavailable, Absent, not_observed()),
             status(
-                "stopped",
+                "unavailable-running",
                 1,
                 Lifecycle::Unavailable,
-                unavailable("PROCESS_NOT_OBSERVED", "not observed"),
+                Running,
+                not_observed(),
+            ),
+            // A node that hasn't discovered its workloads yet, as just after it restarts.
+            status(
+                "unavailable-unknown",
+                1,
+                Lifecycle::Unavailable,
+                Unspecified,
+                not_observed(),
             ),
             // Reports of the generation before a start or pause the node hasn't acknowledged say
             // nothing of the declared one.
-            status("starting", 1, Lifecycle::Paused, not_applicable()),
-            status("pausing", 1, Lifecycle::Ready, reported_memory()),
-            status("paused", 2, Lifecycle::Paused, not_applicable()),
-            failed_status("failed", &startup_failed),
-            failed_status("teardown-failed", &teardown_failed),
-            failed_status("start-uncertain", &start_uncertain),
+            status("starting", 1, Lifecycle::Paused, Absent, not_applicable()),
+            status("pausing", 1, Lifecycle::Ready, Running, reported_memory()),
+            status("paused", 2, Lifecycle::Paused, Absent, not_applicable()),
+            failed_status("failed-running", &startup_failed, Running),
+            failed_status("teardown-failed", &teardown_failed, Absent),
+            failed_status("failed-restarted", &start_uncertain, Unspecified),
         ];
         let records = || {
             vec![
@@ -1082,14 +1106,29 @@ mod tests {
                 node_record("unbound", ModelDeploymentStatus::Unavailable, Some(1)),
                 node_record("loading", ModelDeploymentStatus::Loading, Some(1)),
                 node_record("stopped", ModelDeploymentStatus::Unavailable, Some(1)),
+                node_record(
+                    "unavailable-running",
+                    ModelDeploymentStatus::Unavailable,
+                    Some(1),
+                ),
+                node_record(
+                    "unavailable-unknown",
+                    ModelDeploymentStatus::Unavailable,
+                    Some(1),
+                ),
                 node_record("starting", ModelDeploymentStatus::Loading, None),
                 node_record("pausing", ModelDeploymentStatus::Pausing, None),
                 node_record("paused", ModelDeploymentStatus::Paused, Some(2)),
-                failed_record("failed", &startup_failed),
+                failed_record("failed-running", &startup_failed, Running),
                 // A failure of an earlier generation confirms nothing of the declared one.
-                node_record("failed-earlier", ModelDeploymentStatus::Failed, Some(2)),
-                failed_record("teardown-failed", &teardown_failed),
-                failed_record("start-uncertain", &start_uncertain),
+                CurrentModelDeployment {
+                    workload_process: Absent as i32,
+                    ..node_record("failed-earlier", ModelDeploymentStatus::Failed, Some(2))
+                },
+                failed_record("teardown-failed", &teardown_failed, Absent),
+                // The record keeps the answer the node gave for this generation before it
+                // restarted.
+                failed_record("failed-restarted", &start_uncertain, Absent),
             ]
         };
         let evidence = |coordinator: &ManagerNodeControlCoordinator| {
@@ -1139,6 +1178,18 @@ mod tests {
                     false,
                     reported(Process::Stopped, Reading::NotMeasurable)
                 ),
+                row(
+                    "unavailable-running",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::NotMeasurable)
+                ),
+                row(
+                    "unavailable-unknown",
+                    true,
+                    false,
+                    reported(Process::Loaded, Reading::NotMeasurable)
+                ),
                 row("starting", true, false, None),
                 row("pausing", false, false, None),
                 row(
@@ -1148,22 +1199,22 @@ mod tests {
                     reported(Process::Stopped, Reading::NotMeasurable)
                 ),
                 row(
-                    "failed",
+                    "failed-running",
                     true,
-                    true,
-                    reported(Process::Stopped, Reading::NotMeasurable)
+                    false,
+                    reported(Process::Starting, Reading::NotMeasurable)
                 ),
                 row("failed-earlier", true, false, None),
                 row(
                     "teardown-failed",
                     false,
-                    false,
-                    reported(Process::Starting, Reading::NotMeasurable)
+                    true,
+                    reported(Process::Stopped, Reading::NotMeasurable)
                 ),
                 row(
-                    "start-uncertain",
+                    "failed-restarted",
                     true,
-                    false,
+                    true,
                     reported(Process::Starting, Reading::NotMeasurable)
                 ),
             ]
@@ -1177,28 +1228,23 @@ mod tests {
                 row("unbound", true, false, None),
                 row("loading", true, false, None),
                 row("stopped", true, false, None),
+                row("unavailable-running", true, false, None),
+                row("unavailable-unknown", true, false, None),
                 row("starting", true, false, None),
                 row("pausing", false, false, None),
                 row("paused", false, true, None),
-                row("failed", true, true, None),
+                row("failed-running", true, false, None),
                 row("failed-earlier", true, false, None),
-                row("teardown-failed", false, false, None),
-                row("start-uncertain", true, false, None),
+                row("teardown-failed", false, true, None),
+                row("failed-restarted", true, true, None),
             ]
         );
     }
 
     #[test]
     fn a_paused_deployment_claims_its_estimate_until_its_node_confirms_the_pause_then_nothing() {
-        use dotcore_proto::dotcore::{
-            model::{
-                private::v1::{ModelBindingReadiness, ModelLifecycleObservation},
-                v1::ResolvedSizing,
-            },
-            observation::v1::AcceleratorMemoryArchitecture,
-        };
-        use dotcore_site::node::target_inventory::{
-            NodeAcceleratorObservation, RuntimePlatformObservation, TargetCapabilityReconciler,
+        use dotcore_proto::dotcore::model::private::v1::{
+            ModelBindingReadiness, ModelLifecycleObservation,
         };
 
         use crate::capacity::{Segment, SegmentSource, WorkloadKey};
@@ -1207,51 +1253,11 @@ mod tests {
 
         const GIB: u64 = 1 << 30;
         const RESERVED: u64 = 512 * 1024 * 1024;
-        let target = ExecutionTarget {
-            accelerator_device_ids: vec!["0".to_owned()],
-            platform: Some(dotcore_domain::ExecutionPlatform::linux_amd64().to_oci_platform()),
-            runtime_binding: Some(
-                crate::model::engine::test_support::docker_model_runtime_binding(),
-            ),
-            ..node_target("worker-target")
-        };
-        let inventory = TargetCapabilityReconciler::reconcile_now(
-            [&target],
-            [RuntimePlatformObservation::available(
-                "worker-target",
-                dotcore_domain::ExecutionPlatform::linux_amd64(),
-            )],
-            [
-                NodeAcceleratorObservation::nvidia("worker-node", "580.173.02")
-                    .with_device_memory("GPU-0", Some(32 * GIB), None)
-                    .with_host_memory(64 * GIB, 64 * GIB),
-            ],
-        );
         // Sized at 3 GiB, first running at generation 1, then paused at generation 2.
-        let mut paused = node_deployment("model", 2, ModelDeploymentDesiredState::Paused);
-        match paused
-            .snapshot
-            .as_mut()
-            .and_then(|snapshot| snapshot.source.as_mut())
-        {
-            Some(ModelDeploymentSource::Local(local)) => {
-                local.sizing = Some(ResolvedSizing {
-                    accelerator_memory_bytes: Some(3 * GIB),
-                    ..Default::default()
-                });
-                local
-                    .selected_target
-                    .as_mut()
-                    .expect("selected target")
-                    .accelerator_memory_architecture =
-                    AcceleratorMemoryArchitecture::Dedicated as i32;
-            }
-            _ => panic!("fixture snapshot is local"),
-        }
-        let snapshot = ModelSiteSnapshot {
-            execution_targets: vec![target.clone()],
-            ..node_snapshot(vec![paused])
-        };
+        let (target, inventory, snapshot) = sized_on_gpu(
+            node_deployment("model", 2, ModelDeploymentDesiredState::Paused),
+            false,
+        );
         let report = |generation, lifecycle: ModelLifecycleObservation, memory| {
             PrivateModelDeploymentStatus {
                 model_deployment_id: "model".to_owned(),
@@ -1314,6 +1320,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_claimed_while_running_deployment_keeps_its_claim_while_its_process_exists() {
+        use dotcore_proto::dotcore::model::{
+            private::v1::{ModelBindingReadiness, ModelLifecycleObservation},
+            v1::ModelWorkloadProcess,
+        };
+
+        use crate::capacity::{Segment, SegmentSource, WorkloadKey};
+        use crate::model::test_support::{attributed_memory, device_pool};
+
+        const GIB: u64 = 1 << 30;
+        const RESERVED: u64 = 512 * 1024 * 1024;
+        // Sized at 3 GiB and claimed while running, as a full GPU deployment is.
+        let (target, inventory, snapshot) = sized_on_gpu(
+            node_deployment("model", 1, ModelDeploymentDesiredState::Present),
+            true,
+        );
+        // The node reports its engine unavailable, with 2 GiB still measured for it.
+        let preview = |process: ModelWorkloadProcess| {
+            let coordinator =
+                node_coordinator_reporting(Some(vec![PrivateModelDeploymentStatus {
+                    model_deployment_id: "model".to_owned(),
+                    lifecycle_generation: 1,
+                    lifecycle: ModelLifecycleObservation::Unavailable as i32,
+                    workload_process: process as i32,
+                    binding_readiness: ModelBindingReadiness::NotReady as i32,
+                    accelerator_memory: Some(attributed_memory("worker-node", 2 * GIB)),
+                    ..Default::default()
+                }]));
+            let record = CurrentModelDeployment {
+                workload_process: process as i32,
+                ..node_record("model", ModelDeploymentStatus::Unavailable, Some(1))
+            };
+            let projected = super::project_snapshot(&snapshot, vec![record], &coordinator)
+                .expect("list projection")
+                .remove(0);
+            device_pool(&target, &inventory, projected, RESERVED + 2 * GIB)
+        };
+        let measured = Segment {
+            source: SegmentSource::Measured,
+            workload: Some(WorkloadKey::inference("model")),
+            bytes: 2 * GIB,
+        };
+
+        // Its process exists: it counts the larger of its estimate and its measured use.
+        assert_eq!(
+            preview(ModelWorkloadProcess::Present),
+            (
+                Some(GIB),
+                vec![
+                    measured.clone(),
+                    Segment {
+                        source: SegmentSource::Claimed,
+                        workload: Some(WorkloadKey::inference("model")),
+                        bytes: GIB,
+                    }
+                ]
+            )
+        );
+
+        // Its process is gone: only the use still measured for it counts.
+        assert_eq!(
+            preview(ModelWorkloadProcess::Absent),
+            (Some(0), vec![measured])
+        );
+    }
+
     /// Sets the unsigned engine parameter `parameter_id` of a snapshot to `value`.
     fn set_unsigned(
         local: &mut ResolvedLocalModelDeploymentSnapshot,
@@ -1373,6 +1446,72 @@ mod tests {
         state.status = status as i32;
         state.status_message = crate::model::deployment_state::status_message(status).to_owned();
         record
+    }
+
+    /// Sizes `deployment` at 3 GiB on a dedicated GPU, claimed while running when
+    /// `claim_while_running` is set, and places it alone on a Docker target of `worker-node`, whose
+    /// NVIDIA `GPU-0` holds 32 GiB. Returns the target, its capabilities and the snapshot.
+    fn sized_on_gpu(
+        mut deployment: ModelDeploymentDeclaration,
+        claim_while_running: bool,
+    ) -> (
+        ExecutionTarget,
+        dotcore_site::node::target_inventory::TargetCapabilityInventory,
+        ModelSiteSnapshot,
+    ) {
+        use dotcore_proto::dotcore::{
+            model::v1::ResolvedSizing, observation::v1::AcceleratorMemoryArchitecture,
+        };
+        use dotcore_site::node::target_inventory::{
+            NodeAcceleratorObservation, RuntimePlatformObservation, TargetCapabilityReconciler,
+        };
+
+        const GIB: u64 = 1 << 30;
+        let target = ExecutionTarget {
+            accelerator_device_ids: vec!["0".to_owned()],
+            platform: Some(dotcore_domain::ExecutionPlatform::linux_amd64().to_oci_platform()),
+            runtime_binding: Some(
+                crate::model::engine::test_support::docker_model_runtime_binding(),
+            ),
+            ..node_target("worker-target")
+        };
+        let inventory = TargetCapabilityReconciler::reconcile_now(
+            [&target],
+            [RuntimePlatformObservation::available(
+                "worker-target",
+                dotcore_domain::ExecutionPlatform::linux_amd64(),
+            )],
+            [
+                NodeAcceleratorObservation::nvidia("worker-node", "580.173.02")
+                    .with_device_memory("GPU-0", Some(32 * GIB), None)
+                    .with_host_memory(64 * GIB, 64 * GIB),
+            ],
+        );
+        match deployment
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        {
+            Some(ModelDeploymentSource::Local(local)) => {
+                local.sizing = Some(ResolvedSizing {
+                    accelerator_memory_bytes: Some(3 * GIB),
+                    claim_while_running,
+                    ..Default::default()
+                });
+                local
+                    .selected_target
+                    .as_mut()
+                    .expect("selected target")
+                    .accelerator_memory_architecture =
+                    AcceleratorMemoryArchitecture::Dedicated as i32;
+            }
+            _ => panic!("fixture snapshot is local"),
+        }
+        let snapshot = ModelSiteSnapshot {
+            execution_targets: vec![target.clone()],
+            ..node_snapshot(vec![deployment])
+        };
+        (target, inventory, snapshot)
     }
 
     /// Builds a coordinator holding a Connected `worker-node`. Its accepted status, if any, lists

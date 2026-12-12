@@ -6,7 +6,8 @@ use dotcore_proto::dotcore::model::v1::{
     CurrentModelDeployment, ModelDeploymentActivation, ModelDeploymentActivationPhase,
     ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentFailure,
     ModelDeploymentProgress, ModelDeploymentProgressUnit, ModelDeploymentState,
-    ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps, ObservedPlacement,
+    ModelDeploymentStatus, ModelDeploymentStep, ModelDeploymentSteps, ModelWorkloadProcess,
+    ObservedPlacement,
 };
 use dotcore_proto::google::protobuf::Timestamp;
 use dotcore_runtime::{ObservedWorkload, WorkloadObservation};
@@ -161,6 +162,7 @@ pub(super) fn apply_crash_failure(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(failed(previous)),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|value| value.record_revision),
         )
@@ -276,6 +278,7 @@ fn apply_status(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(next_state),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|value| value.record_revision),
         )
@@ -935,25 +938,6 @@ pub(super) fn failed_state(
     state.updated_at = Some(now());
     state.failure = Some(failure);
     state
-}
-
-/// Whether a deployment that failed with `failure` has no workload process left: its engine
-/// stopped during startup or crashed for good, or it never ran. Any other failure, such as a
-/// teardown the runtime could not finish, a start whose outcome is uncertain, or an engine left
-/// running unserved, may leave the process running.
-pub(super) fn failure_stops_workload(failure: Option<&ModelDeploymentFailure>) -> bool {
-    failure.is_some_and(|failure| {
-        matches!(
-            failure.code.as_str(),
-            "engine_startup_failed"
-                | "engine_insufficient_memory"
-                | "engine_unsupported_operating_system"
-                | "engine_crashed_repeatedly"
-                | "engine_image_acquisition_failed"
-                | "runtime_realization_failed"
-                | "resume_recovery_required"
-        )
-    })
 }
 
 pub(super) fn deployment_status_state(

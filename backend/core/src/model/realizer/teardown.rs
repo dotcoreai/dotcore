@@ -12,7 +12,7 @@ use dotcore_domain::{diagnostic::diagnostic_chain, timing::ReconcileOutcome};
 use dotcore_proto::dotcore::{
     model::v1::{
         CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus,
-        model_deployment_snapshot,
+        ModelWorkloadProcess, model_deployment_snapshot,
     },
     site::v1::Site,
 };
@@ -458,6 +458,7 @@ fn ensure_unloading_state(
                 state: Some(unloading_state(
                     existing.as_ref().and_then(|record| record.state.as_ref()),
                 )),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|record| record.record_revision),
         )
@@ -484,6 +485,7 @@ pub(super) fn record_teardown_failure(
                 record_revision: 0,
                 recovery_barrier: None,
                 state: Some(next),
+                workload_process: ModelWorkloadProcess::Unspecified as i32,
             },
             existing.map(|record| record.record_revision),
         )
@@ -1161,6 +1163,7 @@ mod tests {
                     ),
                     engine_integrations: crate::model::test_support::test_engine_integrations(),
                     accelerator_attribution: None,
+                    workload_processes: crate::model::realizer::WorkloadProcesses::default(),
                 },
                 serving_targets: crate::serving_state::ServingTargetsPublisher::new().0,
                 shutdown: tokio_util::sync::CancellationToken::new(),
@@ -1440,6 +1443,7 @@ mod tests {
             crashes: crate::model::realizer::reconciliation::CrashTracker::new(
                 Timing::test().deployment.crash_window,
             ),
+            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
         }
     }
 }

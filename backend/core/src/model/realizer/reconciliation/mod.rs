@@ -26,7 +26,7 @@ use dotcore_domain::{
 };
 use dotcore_proto::dotcore::model::v1::{
     CurrentModelDeployment, ModelDeploymentActivationPhase, ModelDeploymentFailure,
-    ModelDeploymentStatus,
+    ModelDeploymentStatus, ModelWorkloadProcess,
 };
 use dotcore_runtime::{
     RuntimeBackendError, WorkloadAssetMaterialization, WorkloadObservation,
@@ -1362,6 +1362,7 @@ impl ModelRealizerInner {
                         record_revision: 0,
                         recovery_barrier: None,
                         state: Some(state),
+                        workload_process: ModelWorkloadProcess::Unspecified as i32,
                     },
                     existing.map(|record| record.record_revision),
                 )
@@ -1392,6 +1393,13 @@ impl ModelRealizerInner {
             mut observations,
             orphans,
         } = self.pass_snapshot().await?;
+        // The snapshot holds every discovered workload, so this replaces what status reports read.
+        self.workload_processes.observe(
+            observations
+                .values()
+                .chain(orphans.values())
+                .map(|target| &target.observation),
+        );
         self.crashes.retain(
             &site
                 .model_deployments
@@ -1862,6 +1870,7 @@ impl ModelRealizerInner {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(state),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 existing.map(|record| record.record_revision),
             )
@@ -2425,6 +2434,7 @@ impl ModelRealizerInner {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(state),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 existing.map(|record| record.record_revision),
             )
@@ -2775,6 +2785,7 @@ impl ModelRealizerInner {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(resume_start_state(previous, phase, generation)),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 Some(record.record_revision),
             )
@@ -2811,6 +2822,7 @@ impl ModelRealizerInner {
                     record_revision: 0,
                     recovery_barrier: None,
                     state: Some(resume_start_uncertain_state(previous)),
+                    workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 Some(record.record_revision),
             )
