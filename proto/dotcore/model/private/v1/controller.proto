@@ -53,6 +53,9 @@ message ModelDeploymentStatus {
   // Current lifecycle observation without launch values or runtime-native handles.
   ModelLifecycleObservation lifecycle = 5;
 
+  // Whether the deployment's workload process exists; unspecified before the node observes it.
+  dotcore.model.v1.ModelWorkloadProcess workload_process = 19;
+
   // Status explanation the hosting node records, at most 512 bytes; empty while reconciling.
   string status_message = 14;
 

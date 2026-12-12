@@ -21,6 +21,9 @@ message CurrentModelDeployment {
 
   // Durable barrier preventing an ambiguous legacy lifecycle action from running.
   ModelLifecycleRecoveryBarrier recovery_barrier = 4;
+
+  // The node's workload process report as the manager keeps it; unspecified in the node's store.
+  ModelWorkloadProcess workload_process = 6;
 }
 
 // Durable reason that an explicit pause and Resume is required before activation.
@@ -30,6 +33,18 @@ message ModelLifecycleRecoveryBarrier {
 
   // Stable non-sensitive reason code.
   string reason = 2;
+}
+
+// Whether a deployment's workload process exists, as its hosting node last observed it.
+enum ModelWorkloadProcess {
+  // The node has not observed its workloads yet.
+  MODEL_WORKLOAD_PROCESS_UNSPECIFIED = 0;
+
+  // A workload process exists for the deployment, loaded or in transition.
+  MODEL_WORKLOAD_PROCESS_PRESENT = 1;
+
+  // No workload process exists for the deployment.
+  MODEL_WORKLOAD_PROCESS_ABSENT = 2;
 }
 
 // Rich controller-owned operational state. Runtime failures change this state,
