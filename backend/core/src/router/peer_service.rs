@@ -1123,6 +1123,9 @@ pub(crate) mod test_support {
 
         Passthrough,
 
+        /// The engine refuses with `status` and an error body carrying `message`.
+        EngineRefusal(u16, &'static str),
+
         /// Ends the attempt with its own cancellation, as a node reports one the router's
         /// local state does not hold.
         CancelledBy(RequestCancellationReason),
@@ -1218,6 +1221,7 @@ pub(crate) mod test_support {
                 }
                 Script::Complete
                 | Script::Passthrough
+                | Script::EngineRefusal(..)
                 | Script::Stream(_)
                 | Script::StreamThenFail(_)
                 | Script::StreamThenAwaitCancellation(_) => {
@@ -1249,6 +1253,13 @@ pub(crate) mod test_support {
                 match &self.script {
                     Script::Complete => Ok(ChatResponse::Complete(completion())),
                     Script::Passthrough => Ok(ChatResponse::Passthrough(passthrough())),
+                    Script::EngineRefusal(status, message) => {
+                        Ok(ChatResponse::Passthrough(InferencePassthroughResponse {
+                            status: *status,
+                            headers: vec![("x-engine-host".to_owned(), "gpu-host-1".to_owned())],
+                            body: format!(r#"{{"error":{{"message":"{message}"}}}}"#).into_bytes(),
+                        }))
+                    }
                     Script::Stream(events) => {
                         Ok(ChatResponse::Stream(scripted_stream(events, None)))
                     }

@@ -344,7 +344,7 @@ impl UpstreamReconciler {
                 minimum_retry,
                 sharing_site,
             } = probe;
-            let _operation = self.operation.lock().await;
+            let operation = self.operation.lock().await;
             if !self
                 .current_upstream_probe(&deployment, &cancellation)
                 .map_err(desired_error)?
@@ -389,6 +389,10 @@ impl UpstreamReconciler {
                 "upstream model health probe completed",
             );
             self.record_upstream_lifecycle(&deployment, next_lifecycle, sharing_site)?;
+            drop(operation);
+            // Each result is published as it arrives, so a probe still waiting on an unreachable
+            // sharing site never holds back the other deployments' routes.
+            self.sync_upstream_serving_targets(upstreams).await?;
         }
         Ok(())
     }
@@ -766,7 +770,12 @@ async fn run_observer(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use dotcore_domain::{
         clock::{ManualClock, SystemClock},
@@ -800,7 +809,7 @@ mod tests {
             valid_upstream_desired_deployment,
         },
         upstream_verification::{
-            HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
+            HealthDependencies, ScriptedVerificationHttp, StableHealthJitter, VerificationHttp,
             VerificationObservation, VerificationRequest, VerificationTransportError,
         },
     };
@@ -1545,6 +1554,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upstream_stuck_on_an_unreachable_sharing_site_doesnt_hold_back_another() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        {
+            let mut site = desired.state.lock().expect("desired state");
+            site.model_deployments.push(friend_desired_deployment());
+            site.model_deployments.push(upstream_desired_deployment());
+        }
+        let transport = FakeTailcatTransport::default();
+        transport.set(FRIEND_ADDRESS, connected_tunnel());
+        let verification = Arc::new(StuckTunnelVerificationHttp::default());
+        let controller = InferenceController::new_with_upstream(
+            desired,
+            TestCurrent::new(calls),
+            verification.clone(),
+            Arc::new(transport),
+            Arc::new(ManualClock::new()),
+        )
+        .expect("model owner");
+        let sources = controller.serving_targets();
+        let published = Arc::new(tokio::sync::Notify::new());
+        let notify = Arc::clone(&published);
+        sources.register_change_observer(Arc::new(move || notify.notify_one()));
+
+        let pass = tokio::spawn({
+            let controller = controller.clone();
+            async move { controller.inner.upstream.reconcile().await }
+        });
+        let ready_ids = || {
+            let mut ids = sources
+                .snapshot()
+                .targets
+                .iter()
+                .map(|target| target.deployment_id().0.clone())
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while ready_ids() != ["deployment"] {
+                published.notified().await;
+            }
+        })
+        .await
+        .expect("the reachable upstream is published while the other is stuck");
+        assert!(!pass.is_finished(), "the stuck probe still holds its pass");
+
+        verification.release_tunnel.notify_one();
+        pass.await.expect("pass task").expect("pass");
+        assert_eq!(ready_ids(), ["deployment", "friend"]);
+    }
+
+    #[tokio::test]
     async fn a_busy_sharing_site_keeps_the_model_ready_and_paces_probes_by_its_retry_after() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
@@ -1721,6 +1783,39 @@ mod tests {
         SharingSiteObservation {
             connection: connection as i32,
             ..Default::default()
+        }
+    }
+
+    /// Answers every direct endpoint at once and holds each tunnel request until released.
+    #[derive(Default)]
+    struct StuckTunnelVerificationHttp {
+        release_tunnel: tokio::sync::Notify,
+    }
+
+    impl VerificationHttp for StuckTunnelVerificationHttp {
+        fn verify(
+            &self,
+            request: VerificationRequest,
+            _cancellation: CancellationToken,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<VerificationObservation, VerificationTransportError>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async move {
+                if request.url.host_str() == Some("127.0.0.1") {
+                    self.release_tunnel.notified().await;
+                    Ok(listing("ready"))
+                } else {
+                    Ok(VerificationObservation {
+                        status: 200,
+                        minimum_retry: None,
+                        body: br#"{}"#.to_vec(),
+                    })
+                }
+            })
         }
     }
 

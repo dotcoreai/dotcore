@@ -241,6 +241,8 @@ route from entry to dispatch.
   for any other name never wakes, holds or reaches anything. The router resolves and admits by that
   identity, through holds and fallback, and dispatches only a local member of that route.
 - Answers carry the shared name, never the route's own name.
+- An engine's client error reaches the friend as is, since it describes their own request; an
+  engine's server error is replaced by a fixed message, so your host's details never leave.
 - Normal wake rules apply: a request through a share wakes a sleeping member and, in a swap group,
   may pause your other running members ([waking a sleeping route](#waking-a-sleeping-route)).
   Sharing a route tells you so.

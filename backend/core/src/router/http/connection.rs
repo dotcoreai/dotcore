@@ -476,11 +476,14 @@ async fn serve_route<W: AsyncWrite + Unpin>(
             ) => {
                 break (
                     cancellation_response(target_cancellation.reason()).unwrap_or_else(|| {
-                        crate::router::openai::upstream(
-                            response.status,
-                            response.headers,
-                            response.body,
-                        )
+                        match shared {
+                            Some(shared) => shared.engine_refusal(response),
+                            None => crate::router::openai::upstream(
+                                response.status,
+                                response.headers,
+                                response.body,
+                            ),
+                        }
                     }),
                     target_cancellation,
                     None,

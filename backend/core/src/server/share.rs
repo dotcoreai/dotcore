@@ -459,6 +459,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_engine_client_error_reaches_the_friend_and_a_server_error_is_replaced() {
+        let message = |response: &Response| response.json()["error"]["message"].clone();
+        let refused = |status, text| async move {
+            let sharing = Sharing::start(Script::EngineRefusal(status, text)).await;
+            sharing.exchange(sharing.chat("friend-chat", false)).await
+        };
+
+        let client = refused(400, "Context of 9000 tokens exceeds the 8192 limit.").await;
+        let server = refused(500, "CUDA failed at /srv/engines/llama/ggml-cuda.cu:1234").await;
+
+        assert_eq!(
+            (client.status, message(&client)),
+            (
+                400,
+                serde_json::json!("Context of 9000 tokens exceeds the 8192 limit.")
+            )
+        );
+        assert_eq!(
+            (server.status, message(&server)),
+            (
+                502,
+                serde_json::json!("The inference engine rejected the request.")
+            )
+        );
+        assert!(!server.body.contains("/srv/engines"), "{server:?}");
+        assert!(!server.headers.contains_key("x-engine-host"), "{server:?}");
+    }
+
+    #[tokio::test]
     async fn slow_request_headers_are_cut_at_the_header_deadline() {
         let sharing = Sharing::start(Script::Complete).await;
 

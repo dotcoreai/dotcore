@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
     access::{AccessManager, SHARE_VERSION, ShareGrant},
+    inference::InferencePassthroughResponse,
     router::{
         openai::OpenAiResponse,
         selection::{
@@ -200,6 +201,17 @@ impl<'a> SharedRoute<'a> {
     /// The name the request's answer carries.
     pub(super) fn name(self) -> &'a str {
         self.shared_name
+    }
+
+    /// Answers an engine's unsuccessful response to the friend. A client error describes the
+    /// friend's own request, so it passes through; any other status can carry the owner's host
+    /// details, so it is replaced by a fixed message with the same public status.
+    pub(super) fn engine_refusal(self, response: InferencePassthroughResponse) -> OpenAiResponse {
+        if (400..500).contains(&response.status) {
+            crate::router::openai::upstream(response.status, response.headers, response.body)
+        } else {
+            crate::router::openai::upstream(response.status, Vec::new(), Vec::new())
+        }
     }
 
     /// Whether `lease` may serve the request: a member of the shared route running on this site's
