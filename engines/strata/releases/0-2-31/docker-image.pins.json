@@ -1,0 +1,11 @@
+{
+  "AMD64_IMAGE": "ghcr.io/niko1221/strata@sha256:3cd8edf30584af9e583feac2ce80c552691ca070839b07231601576717fb794d",
+  "CONTROL_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.31/strata-control-0.1.80-linux-aarch64.tar.gz",
+  "CONTROL_CHECKSUM": "sha256:1c1e542e9b56ea06cb6076e4e378726bd6d3e9e20a95a8af7571e6e323c493c8",
+  "ENGINE_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.25/strata-engine-0.1.73-linux-aarch64-cuda-cuda13.tar.gz",
+  "ENGINE_CHECKSUM": "sha256:a2fb03996e0b85e6b3dcf0f4e237c2308154a5a78faf730b33844385be1ec40d",
+  "ENGINE_VERSION": "0.1.73",
+  "INKLING_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.25/strata-inkling-0.1.73-linux-aarch64-cuda-cuda13.tar.gz",
+  "INKLING_CHECKSUM": "sha256:2219da3fea2c41d72d721ff148ac1d555a6f1dffd005b6abd071435263b0d23b",
+  "INKLING_VERSION": "0.1.73"
+}
