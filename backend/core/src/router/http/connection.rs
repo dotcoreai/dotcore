@@ -6,6 +6,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
+use dotcore_domain::real_time;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{OwnedSemaphorePermit, watch},
@@ -14,12 +15,13 @@ use tracing::{Instrument, Span, debug, field, info, warn};
 
 use super::{
     errors::{ConnectionError, OpenAiBodyReadError},
-    policy::RequestHeadPolicy,
+    policy::{RequestAccess, RequestHeadPolicy},
     request::{path_component, read_openai_request_body, read_openai_request_head},
     response::{
         ResponseWrite, cancellation_answer, write_cancelled_before_headers, write_openai_response,
         write_openai_response_cancellable,
     },
+    share::SharedRoute,
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
     watchers::RequestWatchers,
 };
@@ -28,14 +30,20 @@ use crate::{
         ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
         InferenceResponse,
     },
-    router::{hold::Admission, metrics::RequestOutcome},
+    router::{
+        cancellation::RequestCancellationReason,
+        hold::Admission,
+        metrics::RequestOutcome,
+        selection::{RouteSelector, TargetSelectionError},
+    },
 };
 
 /// Serves one inference connection over its read and write halves: reads its request, routes it
 /// and writes the answer, each phase bounded by `timeout` as the module describes.
 ///
-/// `policy` judges the request head before its body is read; a refusal is answered and the body
-/// is never read. The response ends on close, so the caller closes the halves afterwards.
+/// `policy` bounds how long the head may take and judges it before the body is read: a refusal
+/// is answered and the body is never read, and an admitted request reaches only what the policy
+/// allows. The response ends on close, so the caller closes the halves afterwards.
 pub(crate) async fn handle_inference_connection<R, W>(
     mut reader: R,
     mut writer: W,
@@ -51,13 +59,24 @@ where
     let mut watchers = RequestWatchers::new();
     let mut cancellation = watchers.subscribe();
     watchers.start_timeout(timeout);
-    let head = match read_openai_request_head(&mut reader, &mut cancellation).await {
+    let head = read_openai_request_head(&mut reader, &mut cancellation);
+    let head =
+        match policy.header_deadline() {
+            Some(deadline) => real_time::bound(deadline, head).await.unwrap_or(Err(
+                OpenAiBodyReadError::Cancelled(RequestCancellationReason::RequestTimedOut),
+            )),
+            None => head.await,
+        };
+    let head = match head {
         Ok(head) => head,
         Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
-    if let Err(response) = policy.check(&head) {
-        return watchers.finish_write(write_openai_response(&mut writer, response).await);
-    }
+    let access = match policy.check(&head) {
+        Ok(access) => access,
+        Err(response) => {
+            return watchers.finish_write(write_openai_response(&mut writer, response).await);
+        }
+    };
     let body = match read_openai_request_body(&mut reader, &head, &mut cancellation).await {
         Ok(body) => body,
         Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
@@ -65,48 +84,80 @@ where
     watchers.start_client(reader);
     let path = path_component(&head.path).to_owned();
     let span = tracing::info_span!("inference_request", operation = "inference_request", method = %head.method, route = %path, route_classification = route_classification(&path), model_id = field::Empty, status = field::Empty, outcome = field::Empty, cancellation_reason = field::Empty, error_kind = field::Empty);
-    let response = match span.in_scope(|| crate::router::openai::decode(&head.method, &path, &body))
-    {
-        Ok(crate::router::openai::OpenAiRequest::Models) => {
+    let decoded = span.in_scope(|| crate::router::openai::decode(&head.method, &path, &body));
+    let response = match (decoded, &access) {
+        (Ok(crate::router::openai::OpenAiRequest::Models), RequestAccess::AnyRoute) => {
             crate::router::openai::models(router.available_models())
         }
-        Ok(crate::router::openai::OpenAiRequest::Chat(request)) => {
-            return serve_route(
-                OpenAiRoute::Chat(ChatRoute::Completions),
-                &mut writer,
-                &router,
-                InferenceRequest::Chat(request),
-                cancellation,
-                &span,
-                &mut watchers,
-            )
-            .await;
+        (Ok(crate::router::openai::OpenAiRequest::Models), RequestAccess::SharedRoute(shared)) => {
+            shared.models(&router)
         }
-        Ok(crate::router::openai::OpenAiRequest::Responses(request, namespaces)) => {
+        (Ok(crate::router::openai::OpenAiRequest::Chat(request)), access) => {
+            let shared = match access {
+                RequestAccess::AnyRoute => Ok(None),
+                RequestAccess::SharedRoute(shared) => {
+                    shared.admit_chat(&request.model_id).map(Some)
+                }
+            };
+            match shared {
+                Ok(shared) => {
+                    return serve_route(
+                        OpenAiRoute::Chat(ChatRoute::Completions),
+                        &mut writer,
+                        &router,
+                        InferenceRequest::Chat(request),
+                        shared,
+                        cancellation,
+                        &span,
+                        &mut watchers,
+                    )
+                    .await;
+                }
+                Err(response) => {
+                    log_request_rejected(&span, &response);
+                    response
+                }
+            }
+        }
+        (
+            Ok(crate::router::openai::OpenAiRequest::Responses(request, namespaces)),
+            RequestAccess::AnyRoute,
+        ) => {
             return serve_route(
                 OpenAiRoute::Chat(ChatRoute::Responses(&namespaces)),
                 &mut writer,
                 &router,
                 InferenceRequest::Chat(request),
+                None,
                 cancellation,
                 &span,
                 &mut watchers,
             )
             .await;
         }
-        Ok(crate::router::openai::OpenAiRequest::SystemOne(request)) => {
+        (Ok(crate::router::openai::OpenAiRequest::SystemOne(request)), RequestAccess::AnyRoute) => {
             return serve_route(
                 OpenAiRoute::Decision(DecisionRoute::SystemOne),
                 &mut writer,
                 &router,
                 InferenceRequest::Decision(request),
+                None,
                 cancellation,
                 &span,
                 &mut watchers,
             )
             .await;
         }
-        Err(response) => {
+        // A share's policy admits only discovery and chat; this guards the endpoints it never
+        // admits.
+        (
+            Ok(
+                crate::router::openai::OpenAiRequest::Responses(..)
+                | crate::router::openai::OpenAiRequest::SystemOne(_),
+            ),
+            RequestAccess::SharedRoute(_),
+        ) => super::share::not_found(),
+        (Err(response), _) => {
             log_request_rejected(&span, &response);
             response
         }
@@ -142,11 +193,18 @@ async fn answer_read_failure<W: AsyncWrite + Unpin>(
     }
 }
 
+/// Serves one request on its route and writes the answer. A `shared` request is kept to its
+/// shared route by identity, through holds and fallback, and answered under its shared name.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one request's parts and the connection's writer, watchers and span"
+)]
 async fn serve_route<W: AsyncWrite + Unpin>(
     route: OpenAiRoute<'_>,
     writer: &mut W,
     router: &crate::router::selection::InferenceRouter,
     request: InferenceRequest,
+    shared: Option<SharedRoute<'_>>,
     mut cancellation: watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
     >,
@@ -160,18 +218,37 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         InferenceRequest::Decision(_) => false,
     };
     let mut meter = router.meter(request.kind());
-    let admission = match span.in_scope(|| router.resolve_route(&request)) {
+    let selector = shared.map_or(RouteSelector::Named, |shared| shared.selector());
+    let admission = match span.in_scope(|| router.resolve_route(&request, selector)) {
         Ok((routes, resolved)) => {
             meter.resolved(&resolved.inference_route_id);
             router
-                .admit_or_hold(routes, resolved, &request, &mut cancellation, &mut meter)
+                .admit_or_hold(
+                    routes,
+                    resolved,
+                    &request,
+                    selector,
+                    &mut cancellation,
+                    &mut meter,
+                )
                 .instrument(span.clone())
                 .await
         }
         Err(error) => Admission::Refused(error),
     };
     let mut lease = match admission {
+        Admission::Admitted(lease) if !shared.is_none_or(|shared| shared.admits(&lease, span)) => {
+            let result =
+                write_openai_response(writer, crate::router::openai::route_unavailable()).await;
+            meter.finish(RequestOutcome::Rejected);
+            return watchers.finish_write(result);
+        }
         Admission::Admitted(lease) => *lease,
+        Admission::Refused(TargetSelectionError::NotFound) if shared.is_some() => {
+            let result = write_openai_response(writer, super::share::not_found()).await;
+            meter.finish(RequestOutcome::Rejected);
+            return watchers.finish_write(result);
+        }
         Admission::Refused(error) => {
             warn!(
                 parent: span,
@@ -219,6 +296,8 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         let route_snapshot = lease.route_snapshot();
         let admitted_route = lease.route();
         let admitted_route_name = admitted_route.name.clone();
+        // A shared request's answer carries its shared name, never the route's own.
+        let answer_name = shared.map_or(admitted_route_name.as_str(), |shared| shared.name());
         let fallback_group_index = lease.fallback_group_index();
         let attempt_index = attempted_deployments.len();
         let deployment_id = lease.deployment_id().to_owned();
@@ -244,9 +323,9 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         .await;
         // A decision answer is encoded once, for both its attempt outcome and its response.
         let decision = match &attempt {
-            Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => Some(
-                decision_response(route, &request, result, &admitted_route_name),
-            ),
+            Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => {
+                Some(decision_response(route, &request, result, answer_name))
+            }
             _ => None,
         };
         end_answered_attempt(&mut meter, route, decision.as_ref(), &attempt);
@@ -260,6 +339,13 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                     &attempted_deployments,
                 )
             }) {
+                Ok(next) if !shared.is_none_or(|shared| shared.admits(&next, span)) => {
+                    break (
+                        crate::router::openai::route_unavailable(),
+                        target_cancellation,
+                        None,
+                    );
+                }
                 Ok(next) => {
                     log_fallback_selected(span, &admitted_route_name, &next);
                     meter.fallback();
@@ -306,7 +392,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                 }
                 break (
                     cancellation_response(target_cancellation.reason())
-                        .unwrap_or_else(|| chat_route.completion(result, &admitted_route_name)),
+                        .unwrap_or_else(|| chat_route.completion(result, answer_name)),
                     target_cancellation,
                     None,
                 );
@@ -330,7 +416,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                         writer,
                         events,
                         target_cancellation.clone(),
-                        admitted_route_name.clone(),
+                        answer_name.to_owned(),
                         include_usage,
                         &mut |event| meter.observe(event),
                     )

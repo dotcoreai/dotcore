@@ -154,7 +154,7 @@ fn request_head_debug_redacts_the_authorization_value() {
 async fn a_chat_streams_over_a_duplex_stream() {
     let router = MeteredRouter::start().await;
     let (mut client, handler) = router
-        .serve_over_duplex(chat_request(true), &AllowAll)
+        .serve_over_duplex(chat_request(true), &super::PublicListenerPolicy)
         .await;
     let mut upstream = router.next_upstream_call().await;
 
@@ -196,7 +196,9 @@ async fn a_duplicate_authorization_or_content_length_is_answered_with_400() {
 
     for (headers, message) in cases {
         let request = format!("POST /v1/models HTTP/1.1\r\n{headers}\r\n{{}}");
-        let (mut client, handler) = router.serve_over_duplex(request, &AllowAll).await;
+        let (mut client, handler) = router
+            .serve_over_duplex(request, &super::PublicListenerPolicy)
+            .await;
         let mut received = Vec::new();
         tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
             .await
@@ -2397,26 +2399,18 @@ impl RouterClient {
     }
 }
 
-/// A policy that admits every request.
-struct AllowAll;
-
-impl RequestHeadPolicy for AllowAll {
-    fn check(
-        &self,
-        _head: &OpenAiRequestHead,
-    ) -> Result<(), crate::router::openai::OpenAiResponse> {
-        Ok(())
-    }
-}
-
 /// A policy that refuses every request with a 403.
 struct DenyAll;
 
 impl RequestHeadPolicy for DenyAll {
+    fn header_deadline(&self) -> Option<Duration> {
+        None
+    }
+
     fn check(
         &self,
         _head: &OpenAiRequestHead,
-    ) -> Result<(), crate::router::openai::OpenAiResponse> {
+    ) -> Result<super::policy::RequestAccess, crate::router::openai::OpenAiResponse> {
         Err(crate::router::openai::error(
             403,
             "invalid_request_error",

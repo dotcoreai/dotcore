@@ -27,6 +27,7 @@ pub struct Timing {
     pub private: PrivateTiming,
     pub terminal: TerminalTiming,
     pub scheduling: SchedulingTiming,
+    pub sharing: SharingTiming,
 }
 
 impl Timing {
@@ -136,6 +137,14 @@ impl Timing {
                 waiting_requests_per_deployment: 16,
                 waiting_requests_total: 32,
             },
+            sharing: SharingTiming {
+                header_deadline: Duration::from_secs(10),
+                request_timeout: Duration::from_secs(10 * 60),
+                retry_after: Duration::from_secs(5),
+                connections: 8,
+                chat_requests_per_share: 2,
+                listings_per_share: 2,
+            },
         }
     }
 
@@ -212,6 +221,20 @@ impl Timing {
             || scheduling.waiting_requests_per_deployment > scheduling.waiting_requests_total
         {
             return Err(TimingError::SchedulingWaitingRequests);
+        }
+        let sharing = &self.sharing;
+        if sharing.header_deadline.is_zero()
+            || sharing.header_deadline >= sharing.request_timeout
+            || sharing.retry_after.is_zero()
+            || scheduling.wait_limit >= sharing.request_timeout
+        {
+            return Err(TimingError::SharingDeadlines);
+        }
+        if sharing.chat_requests_per_share == 0
+            || sharing.listings_per_share == 0
+            || sharing.chat_requests_per_share + sharing.listings_per_share > sharing.connections
+        {
+            return Err(TimingError::SharingLimits);
         }
         Ok(())
     }
@@ -328,6 +351,12 @@ impl Timing {
                 wait_limit: Duration::from_secs(20),
                 ..production.scheduling
             },
+            // A test client sends its headers at once; one that never does is cut soon.
+            sharing: SharingTiming {
+                header_deadline: Duration::from_millis(500),
+                retry_after: Duration::from_secs(1),
+                ..production.sharing
+            },
         }
     }
 
@@ -392,6 +421,18 @@ pub enum TimingError {
          deployment than in total"
     )]
     SchedulingWaitingRequests,
+
+    #[error(
+        "the share entry point's header deadline must be nonzero and end before its request \
+         timeout, which must outlast the wait limit, and a retry pause must be nonzero"
+    )]
+    SharingDeadlines,
+
+    #[error(
+        "each share must be able to serve a chat request and a model listing at once within the \
+         share entry point's connections"
+    )]
+    SharingLimits,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -668,6 +709,32 @@ pub struct SchedulingTiming {
     pub waiting_requests_total: usize,
 }
 
+/// Deadlines and limits of the share entry point, which serves model shares to other sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingTiming {
+    /// Longest a connection may take to send its request headers before it is cut.
+    pub header_deadline: Duration,
+
+    /// Longest reading a request, with any hold while a sleeping model wakes, may take; and again
+    /// generating its answer from admission on.
+    pub request_timeout: Duration,
+
+    /// Pause a request refused over a limit is told to wait before it tries again, rounded up to
+    /// whole seconds.
+    pub retry_after: Duration,
+
+    /// Most connections served at once over every share; well below the requests that may wait
+    /// for one waking deployment, so shared requests never take all of their places.
+    pub connections: usize,
+
+    /// Most chat requests one share serves at once.
+    pub chat_requests_per_share: usize,
+
+    /// Most model listings one share serves at once, apart from its chat requests so a busy share
+    /// still answers the receiving site's health check.
+    pub listings_per_share: usize,
+}
+
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
 /// doubling after each such attempt up to the longest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -903,6 +970,50 @@ mod tests {
         assert_eq!(
             beyond_total.check(),
             Err(TimingError::SchedulingWaitingRequests)
+        );
+    }
+
+    #[test]
+    fn share_entry_point_deadlines_and_limits_keep_their_relations() {
+        let checked = |change: fn(&mut Timing)| {
+            let mut timing = Timing::test();
+            change(&mut timing);
+            timing.check()
+        };
+        let deadlines = Err(TimingError::SharingDeadlines);
+        let limits = Err(TimingError::SharingLimits);
+
+        assert_eq!(
+            checked(|timing| timing.sharing.header_deadline = Duration::ZERO),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.header_deadline = timing.sharing.request_timeout),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.request_timeout = timing.scheduling.wait_limit),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.retry_after = Duration::ZERO),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.chat_requests_per_share = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.listings_per_share = 0),
+            limits
+        );
+        assert_eq!(checked(|timing| timing.sharing.connections = 3), limits);
+
+        let production = Timing::production();
+        assert!(
+            production.sharing.connections * 2
+                <= production.scheduling.waiting_requests_per_deployment,
+            "shared requests leave most places to wait for a waking deployment to others"
         );
     }
 

@@ -122,6 +122,11 @@ impl WakeSignals {
         }
     }
 
+    /// Whether `deployment_id` is waking now.
+    pub(crate) fn is_waking(&self, deployment_id: &ModelDeploymentId) -> bool {
+        self.board.is_waking(deployment_id)
+    }
+
     /// The deployments a wake signal may pick, as the model scheduler publishes them.
     pub(crate) fn wakeable(&self) -> WakeableDeployments {
         WakeableDeployments(self.board.wakeable.subscribe())

@@ -129,6 +129,10 @@ struct ManagerBackendServices {
     /// The model scheduler's decision task, stopped with this composition.
     scheduler_task: SchedulerTask,
     inference_router: InferenceRouter,
+
+    /// The share entry point, serving the connections a tunnel hands it.
+    #[expect(dead_code, reason = "the tailcat transport hands it connections")]
+    share_listener: crate::server::ShareListener,
     site_service: Arc<SiteService>,
     diagnostic_service: crate::diagnostic::SiteDiagnosticService,
     metrics_service: crate::metrics::MetricsService,
@@ -681,7 +685,8 @@ async fn manager_node_for(
 }
 
 /// Composes the manager's public services over its owners and its own node: diagnostics, the
-/// inference router, the model scheduler, model shares, node memory and the resource watch.
+/// inference router, the model scheduler, model shares and their entry point, node memory and the
+/// resource watch.
 fn manager_services_for(
     foundation: &ManagerFoundation,
     owners: &ManagerOwners,
@@ -754,6 +759,8 @@ fn manager_services_for(
     .map_err(|error| {
         CompositionError::composition_with_source("Access manager composition", error)
     })?;
+    let share_listener =
+        crate::server::ShareListener::new(inference_router.clone(), access.clone(), timing.sharing);
     let resource_watch = crate::resource_watch::ResourceWatchHub::new(
         foundation
             .node_control
@@ -779,6 +786,7 @@ fn manager_services_for(
         model_share_service: crate::access::ModelShareService::new(access),
         scheduler_task: scheduler.start(),
         inference_router,
+        share_listener,
         site_service,
         diagnostic_service,
         metrics_service: crate::metrics::MetricsService::new(foundation.metric_store.clone()),

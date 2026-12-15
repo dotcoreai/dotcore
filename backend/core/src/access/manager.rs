@@ -67,10 +67,6 @@ impl AccessManager {
     }
 
     /// The grant a presented share token holds: none for an unknown, revoked or wrong token.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by the share entry point and by tests")
-    )]
     pub(crate) fn authorize(&self, presented: &str) -> Option<ShareGrant> {
         let model_share_id = token::share_id(presented)?;
         let active = self.shared.active();
@@ -84,10 +80,6 @@ impl AccessManager {
 
     /// Counts one chat request through `grant`'s share. Its first use is written to the site in
     /// the background, so the request never waits on storage.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by the share entry point and by tests")
-    )]
     pub(crate) fn record_chat_request(&self, grant: &ShareGrant) {
         let used_at = self.shared.clock.wall_now();
         let first_use = {
@@ -220,12 +212,23 @@ pub(crate) struct ShareGrant {
 impl ShareGrant {
     /// The route a request naming `requested_model` may reach: the shared route when it names the
     /// shared name, none otherwise.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by the share entry point and by tests")
-    )]
     pub(crate) fn route_for(&self, requested_model: &str) -> Option<&str> {
         (requested_model == self.shared_name).then_some(self.inference_route_id.as_str())
+    }
+
+    /// The share the token belongs to.
+    pub(crate) fn model_share_id(&self) -> &str {
+        &self.model_share_id
+    }
+
+    /// The shared route's identity.
+    pub(crate) fn inference_route_id(&self) -> &str {
+        &self.inference_route_id
+    }
+
+    /// The name the receiving site calls the shared route by.
+    pub(crate) fn shared_name(&self) -> &str {
+        &self.shared_name
     }
 }
 

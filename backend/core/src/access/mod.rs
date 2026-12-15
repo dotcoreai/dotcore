@@ -3,8 +3,9 @@
 //!
 //! It owns the shares, stored through the site store, and answers the one decision the share
 //! entry point enforces: which route a presented share token allows, if any. It also encodes the
-//! share string a receiving site adds a friend's model from. The route manager and the router
-//! never see shares.
+//! share string a receiving site adds a friend's model from, and the version both sites speak at
+//! the share entry point. The route manager never sees shares, and the router only the one route
+//! a share allows.
 
 mod address;
 mod manager;
@@ -12,8 +13,12 @@ mod repository;
 mod service;
 mod share_string;
 mod token;
+mod version;
 
+#[cfg(test)]
+pub(crate) use address::FixedShareAddress;
 pub(crate) use address::NoShareAddress;
-pub(crate) use manager::AccessManager;
+pub(crate) use manager::{AccessManager, ShareGrant};
 pub(crate) use service::ModelShareService;
 pub use share_string::ShareString;
+pub(crate) use version::{SHARE_VERSION, SHARE_VERSION_HEADER};
