@@ -419,8 +419,9 @@ configurations:
             - parameterId: "precision"
               string: "fp8"
   - configurationId: "strata-nvidia-cuda"
-    # The Inkling engine places its experts itself and takes no expert budgets.
-    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    # The Inkling engine places its experts and context itself and takes no expert budgets or KV
+    # resident setting.
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"
@@ -595,8 +596,9 @@ configurations:
             - parameterId: "precision"
               string: "fp16"
   - configurationId: "strata-nvidia-gb10"
-    # The Inkling engine places its experts itself and takes no expert budgets.
-    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    # The Inkling engine places its experts and context itself and takes no expert budgets or KV
+    # resident setting.
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"

@@ -27,8 +27,8 @@ parameterSchema:
   parameterGroups:
     - groupId: "host-memory"
       displayName: "Host memory"
-      description: "Host memory the engine uses, in addition to accelerator memory, to keep context it can reuse."
-      summary: "Host memory that keeps context the model can reuse later."
+      description: "Host memory the engine uses, in addition to accelerator memory, to hold context: context it can reuse later, and context moved out of accelerator memory."
+      summary: "Host memory that holds context beside accelerator memory."
     - groupId: "expert-memory"
       displayName: "Expert memory"
       description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
@@ -85,6 +85,18 @@ parameterSchema:
         unit: "MiB"
         defaultValue: "0"
         memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "kv-resident-tokens"
+      displayName: "KV resident tokens"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Keeps each request's whole context in page-locked host memory and only this many tokens of it in accelerator memory, which frees accelerator memory at long context. It costs host memory for every request's full context and decodes a few percent slower at short context. Basalt raises a value below its floor for the model to that floor. The freed memory holds more experts only if you raise expert accelerator memory too. It runs by context only, since in full GPU it would turn off the context pool Basalt grows; 0 turns it off."
+      summary: "Keeps context in host memory, only this many tokens in accelerator memory; 0 turns it off."
+      # Basalt keeps this many cells of each attention layer in accelerator memory, raises a smaller
+      # value to the model's floor, and keeps every cell there with 0. It sets no maximum.
+      unsignedInteger:
+        minimum: "0"
+        unit: "tokens"
+        defaultValue: "0"
     - parameterId: "expert-vram-mib"
       displayName: "Expert accelerator memory"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"

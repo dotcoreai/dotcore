@@ -115,6 +115,12 @@ configurations:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertHostMib", "expertVramMib", "marginBytes"]
       parameters:
         kvBytesPerToken: 13728
+        # KV resident, from Strata's own setup and not measured: each request keeps the larger of
+        # the setting and the engine's floor in GPU memory, and the 12 attention layers and the
+        # draft layer keep a pinned host copy of its whole context, at the same bytes per token.
+        # Strata keeps a context below that window whole in GPU memory with no copy; the estimate
+        # counts the window and the copy anyway.
+        kvResidentFloorTokens: 4096
       derivedParameters:
         # Fixed budgets keep both memories independent of what is free at start.
         expert-vram-mib: "${expertVramMib}"
@@ -126,15 +132,17 @@ configurations:
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * ${total-context}
+            + ${kvBytesPerToken} * if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
         # The engine pins at most the expert host memory; the other experts are read from disk.
+        # KV resident adds the pinned copy of every request's whole context.
         hostMemory:
           unit: bytes
           equation: >-
             ${expert-host-memory-mib} * MiB
+            + if(${kv-resident-tokens} > 0, 1, 0) * ${kvBytesPerToken} * ${total-context}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         evidence: { level: FITTED, engineReleaseId: "strata-0-2-21", date: "2026-11-25" }
@@ -190,8 +198,9 @@ configurations:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
   # The split GGUFs on the GB10, with the arm64 build. Upstream runs only IQ3_S and NVFP4 there.
   - configurationId: "strata-nvidia-gb10"
-    # The GPU's expert cache already holds the experts in host memory.
-    excludedEngineParameterIds: ["expert-host-memory-mib"]
+    # The GPU's expert cache already holds the experts in host memory, and KV resident would move
+    # context between the same memory.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "iq3-s"
@@ -266,6 +275,8 @@ configurations:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertHostMib", "expertVramMib", "marginBytes"]
       parameters:
         kvBytesPerToken: 13728
+        # KV resident, as in the split GGUF configuration.
+        kvResidentFloorTokens: 4096
       derivedParameters:
         expert-vram-mib: "${expertVramMib}"
         expert-host-memory-mib: "${expertHostMib}"
@@ -275,14 +286,16 @@ configurations:
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * ${total-context}
+            + ${kvBytesPerToken} * if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
+        # KV resident adds the pinned copy of every request's whole context.
         hostMemory:
           unit: bytes
           equation: >-
             ${expert-host-memory-mib} * MiB
+            + if(${kv-resident-tokens} > 0, 1, 0) * ${kvBytesPerToken} * ${total-context}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-16" }
@@ -333,8 +346,9 @@ configurations:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
   # The NVFP4 pack on the GB10, with the arm64 build.
   - configurationId: "strata-nvfp4-nvidia-gb10"
-    # The GPU's expert cache already holds the experts in host memory.
-    excludedEngineParameterIds: ["expert-host-memory-mib"]
+    # The GPU's expert cache already holds the experts in host memory, and KV resident would move
+    # context between the same memory.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "nvfp4"

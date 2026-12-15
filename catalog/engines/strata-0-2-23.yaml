@@ -21,6 +21,10 @@ parameterSchema:
       displayName: "Expert memory"
       description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
       summary: "Where the model keeps its experts; faster memory runs it faster."
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to hold context moved out of accelerator memory."
+      summary: "Host memory that holds context beside accelerator memory."
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
@@ -80,6 +84,21 @@ parameterSchema:
         minimum: "0"
         unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "kv-resident-tokens"
+      displayName: "KV resident tokens"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Keeps each request's whole context in page-locked host memory and only this many tokens of it in accelerator memory, which frees accelerator memory at long context. It costs host memory for every request's full context and decodes a few percent slower at short context. Strata raises a value below its floor to that floor. By context, the freed memory holds more experts only if you raise expert accelerator memory too; in full GPU the engine's expert cache takes it. 0 turns it off."
+      summary: "Keeps context in host memory, only this many tokens in accelerator memory; 0 turns it off."
+      # As Strata's own setup describes the engine, which isn't public: it keeps this many cells of
+      # each attention layer in accelerator memory and raises a smaller value to its floor; with 0
+      # every cell stays there. Its setup sets no maximum.
+      # TODO: in full GPU the host estimate leaves out this copy of the context, since the parameter
+      # names no memory pool and the equations don't run there.
+      unsignedInteger:
+        minimum: "0"
+        unit: "tokens"
+        defaultValue: "0"
 # The deployment's own folder for the tokenizer extracted from the model, Strata's run configuration
 # and its engine log; the wrapper rebuilds whatever is missing.
 storageBindings:
