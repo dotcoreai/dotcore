@@ -10,7 +10,8 @@
 //! By context the plan bounds Basalt's memory: the expert cache gets exactly the whole slots its
 //! accelerator budget holds, the experts' host copy gets its budget where the configuration keeps
 //! one, and every request holds its whole context from the start, so the total context is the
-//! derived total and no other. In full GPU Basalt sizes its cache and grows one context pool
+//! derived total and no other. Keeping context in host memory, which turns off the pool Basalt
+//! grows, runs by context only. In full GPU Basalt sizes its cache and grows one context pool
 //! itself, so it takes no total context there. Custom arguments are refused, since the server hands
 //! unknown words to its engine. It also checks that a retained plan exactly matches the plan its
 //! resolved state would produce, and that image input is offered exactly while vision is on.
@@ -59,6 +60,9 @@ pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
 const INIT_BINARY: &str = "tini";
 /// Engine parameter bounding the host conversation cache, in MiB; 0 leaves it off.
 pub(super) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";
+/// Engine parameter keeping each request's context in host memory with only this many tokens in
+/// accelerator memory; 0 leaves it off.
+pub(super) const KV_RESIDENT_PARAMETER_ID: &str = "kv-resident-tokens";
 const SERVER_BINARY: &str = "basalt";
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 /// Most expert cache slots Basalt counts, as a 32-bit signed number.
@@ -147,6 +151,16 @@ pub(crate) fn translate(
         unsigned_parameter(snapshot, CONVERSATION_CACHE_PARAMETER_ID).filter(|cache| *cache > 0)
     {
         arguments.extend(literals(["--conversation-cache-mib", &cache.to_string()]));
+    }
+    if let Some(tokens) =
+        unsigned_parameter(snapshot, KV_RESIDENT_PARAMETER_ID).filter(|tokens| *tokens > 0)
+    {
+        // The setting turns off the pool Basalt grows in full GPU, whose size is the only report
+        // of the total context there.
+        if mode == MemoryMode::FullGpu {
+            return Err(BasaltPlanError::KvResidentFullGpu);
+        }
+        arguments.extend(literals(["--kv-resident", &tokens.to_string()]));
     }
     if mode == MemoryMode::ByContext {
         arguments.extend(memory_bound_arguments(snapshot, fixed)?);
@@ -530,6 +544,13 @@ pub(crate) enum BasaltPlanError {
     },
 
     #[error(
+        "Basalt keeps context in host memory with engine parameter \"kv-resident-tokens\" only \
+         by context: in full GPU mode the setting turns off the context pool Basalt grows and \
+         reports; set it to 0, or deploy by context"
+    )]
+    KvResidentFullGpu,
+
+    #[error(
         "Basalt takes no custom arguments, but got {0:?}; its server hands unknown arguments to \
          its engine, where they could change options Dotcore sets"
     )]
@@ -732,6 +753,42 @@ mod tests {
             want.extend(expected.iter().map(|flag| (*flag).to_owned()));
             assert_eq!(argv(&plan), want, "cache {cache:?}");
         }
+    }
+
+    #[test]
+    fn the_kv_resident_flag_is_emitted_only_above_zero_and_only_by_context() {
+        let baseline =
+            argv(&translate(&by_context(131_072, 4, 17_283, Some(8_192))).expect("plan"));
+        for (tokens, expected) in [
+            (None, &[][..]),
+            (Some(0), &[][..]),
+            (Some(20_480), &["--kv-resident", "20480"][..]),
+        ] {
+            let mut local = by_context(131_072, 4, 17_283, Some(8_192));
+            if let Some(tokens) = tokens {
+                with_parameter(&mut local, KV_RESIDENT_PARAMETER_ID, tokens);
+            }
+
+            let argv = argv(&translate(&local).expect("plan"));
+
+            // The memory bounds come last: the expert cache, the elastic setting, the host budget.
+            let (head, bounds) = baseline.split_at(baseline.len() - 5);
+            let mut want = head.to_vec();
+            want.extend(expected.iter().map(|flag| (*flag).to_owned()));
+            want.extend_from_slice(bounds);
+            assert_eq!(argv, want, "tokens {tokens:?}");
+        }
+
+        let mut full_gpu = local(local_model_snapshot("qwen4-35b-a3b"));
+        with_parameter(&mut full_gpu, KV_RESIDENT_PARAMETER_ID, 0);
+        translate(&full_gpu).expect("full GPU with the setting off");
+        with_parameter(&mut full_gpu, KV_RESIDENT_PARAMETER_ID, 20_480);
+        assert_eq!(
+            translate(&full_gpu).expect_err("full GPU").to_string(),
+            "Basalt keeps context in host memory with engine parameter \"kv-resident-tokens\" only \
+             by context: in full GPU mode the setting turns off the context pool Basalt grows and \
+             reports; set it to 0, or deploy by context"
+        );
     }
 
     #[test]
@@ -1019,6 +1076,23 @@ mod tests {
             panic!("local snapshot");
         };
         local
+    }
+
+    /// Sets one engine parameter of the deployment, replacing any value it had.
+    fn with_parameter(
+        local: &mut ResolvedLocalModelDeploymentSnapshot,
+        parameter_id: &str,
+        value: u64,
+    ) {
+        let values = local
+            .engine_parameter_values
+            .get_or_insert_with(Default::default);
+        values
+            .values
+            .retain(|value| value.parameter_id != parameter_id);
+        values
+            .values
+            .extend(parameter_values([(parameter_id, value)]).values);
     }
 
     /// The plan's arguments, with a binding shown as `<binding id>`.

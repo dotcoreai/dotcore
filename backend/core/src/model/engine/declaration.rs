@@ -37,8 +37,11 @@ impl EngineDeclarationValidator for EngineFacade {
             Some(definition) => {
                 let mut errors =
                     definition.validate_model_configuration(model, configuration, engine);
-                errors
-                    .extend(definition.validate_hardware_support(configuration, hardware_classes));
+                errors.extend(definition.validate_hardware_support(
+                    configuration,
+                    hardware_classes,
+                    engine,
+                ));
                 errors.extend(configuration_maximum_context_problems(
                     model,
                     configuration,
@@ -126,6 +129,16 @@ pub(crate) fn classes_outside_vendors<'a>(
         })
         .map(|hardware_class| hardware_class.hardware_class_id.as_str())
         .collect()
+}
+
+/// Whether the release's parameter schema declares the parameter.
+pub(crate) fn release_declares(engine: &EngineRelease, parameter_id: &str) -> bool {
+    engine.parameter_schema.as_ref().is_some_and(|schema| {
+        schema
+            .parameters
+            .iter()
+            .any(|definition| definition.parameter_id == parameter_id)
+    })
 }
 
 /// Returns the ids of the configuration's options whose model option is a KV cache precision

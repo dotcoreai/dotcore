@@ -76,6 +76,7 @@ impl EngineDefinition for LlamaCpp {
         &self,
         configuration: &ModelEngineConfiguration,
         hardware_classes: &[&HardwareClass],
+        _engine: &EngineRelease,
     ) -> Vec<anyhow::Error> {
         declaration::validate_hardware_support(configuration, hardware_classes)
     }

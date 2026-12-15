@@ -3,8 +3,8 @@
 //! A release must declare well-formed unsigned-integer or secret parameters, Linux artifacts only,
 //! and the deployment's data folder Strata's start wrapper writes to. A configuration must bind
 //! model artifacts shaped as its engine path says, with the draft layer or tokenizer it names, run
-//! on exactly one NVIDIA accelerator, and keep exactly the release parameters its engine path
-//! launches with. Only the Inkling engine realizes options: a vision option with its vision file,
+//! on exactly one NVIDIA accelerator, keep exactly the release parameters its engine path
+//! launches with, and leave out the expert host memory and KV resident settings on unified memory. Only the Inkling engine realizes options: a vision option with its vision file,
 //! which alone makes image input available, a DFlash switch with its drafter file, and a KV cache
 //! precision option.
 
@@ -44,10 +44,10 @@ use dotcore_proto::dotcore::{
 
 use dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture;
 
-use super::plan::KV_CACHE_PRECISIONS;
+use super::plan::{KV_CACHE_PRECISIONS, KV_RESIDENT_PARAMETER_ID};
 use crate::model::engine::{
     EngineSettings,
-    declaration::{classes_outside_vendors, offered_kv_cache_precisions},
+    declaration::{classes_outside_vendors, offered_kv_cache_precisions, release_declares},
     split_gguf::split_gguf_entry,
 };
 
@@ -119,10 +119,13 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
 }
 
 /// Accepts supported hardware classes that select only NVIDIA accelerators. Selectors match
-/// single-device targets only, so Strata runs on exactly one NVIDIA accelerator.
+/// single-device targets only, so Strata runs on exactly one NVIDIA accelerator. A configuration
+/// with an expert host memory budget, or one keeping context in host memory, runs on dedicated
+/// memory only.
 pub(crate) fn validate_hardware_support(
     configuration: &ModelEngineConfiguration,
     hardware_classes: &[&HardwareClass],
+    engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = classes_outside_vendors(hardware_classes, &[Accelerator::Nvidia])
         .into_iter()
@@ -134,28 +137,34 @@ pub(crate) fn validate_hardware_support(
         })
         .collect::<Vec<_>>();
 
+    let unified = hardware_classes.iter().filter(|class| {
+        class.selector.as_ref().is_some_and(|selector| {
+            selector.memory_architecture() == AcceleratorMemoryArchitecture::Unified
+        })
+    });
     // On unified memory the accelerator's expert cache already holds the experts in host memory,
     // so a pinned copy would hold them twice.
     if configured_fixed_settings(configuration)
         .and_then(super::main_engine)
         .is_some_and(|main| !main.expert_host_memory_mib_parameter_id.is_empty())
     {
-        errors.extend(
-            hardware_classes
-                .iter()
-                .filter(|class| {
-                    class.selector.as_ref().is_some_and(|selector| {
-                        selector.memory_architecture() == AcceleratorMemoryArchitecture::Unified
-                    })
-                })
-                .map(|class| {
-                    anyhow::anyhow!(
-                        "configuration {:?} hardware class {:?} shares host memory with the accelerator, which takes no expert host memory; exclude that parameter",
-                        configuration.configuration_id,
-                        class.hardware_class_id
-                    )
-                }),
-        );
+        errors.extend(unified.clone().map(|class| {
+            anyhow::anyhow!(
+                "configuration {:?} hardware class {:?} shares host memory with the accelerator, which takes no expert host memory; exclude that parameter",
+                configuration.configuration_id,
+                class.hardware_class_id
+            )
+        }));
+    }
+    // Moving context from accelerator memory to host memory gains nothing when they are the same.
+    if release_declares(engine, KV_RESIDENT_PARAMETER_ID) {
+        errors.extend(unified.map(|class| {
+            anyhow::anyhow!(
+                "configuration {:?} hardware class {:?} shares host memory with the accelerator, so keeping context in host memory frees nothing; exclude {KV_RESIDENT_PARAMETER_ID:?}",
+                configuration.configuration_id,
+                class.hardware_class_id
+            )
+        }));
     }
     errors
 }
@@ -280,8 +289,8 @@ fn validate_parameters(
     }
 }
 
-/// Checks the main engine's expert parameter references and returns them, as they reach the launch
-/// plan.
+/// Checks the main engine's expert parameter references and the KV resident setting the release
+/// declares, and returns them, as they reach the launch plan.
 fn validate_main_engine_parameters<'a>(
     configuration: &ModelEngineConfiguration,
     declared: &BTreeSet<&str>,
@@ -309,6 +318,16 @@ fn validate_main_engine_parameters<'a>(
             "configuration {:?} runs a single GGUF, whose engine path takes no expert host memory; exclude that parameter",
             configuration.configuration_id
         ));
+    }
+    // Only the pack path's engine keeps context in host memory, as Strata's own setup offers it.
+    if declared.contains(KV_RESIDENT_PARAMETER_ID) {
+        if matches!(main.model_files, Some(ModelFiles::SingleGguf(_))) {
+            errors.push(anyhow::anyhow!(
+                "configuration {:?} runs a single GGUF, whose engine path doesn't keep context in host memory; exclude {KV_RESIDENT_PARAMETER_ID:?}",
+                configuration.configuration_id
+            ));
+        }
+        references.push(KV_RESIDENT_PARAMETER_ID);
     }
     references
 }
@@ -1389,14 +1408,60 @@ mod tests {
         let nvidia = vendor_hardware_class("nvidia");
         let apple = vendor_hardware_class("apple");
 
-        assert!(validate_hardware_support(&configuration(), &[&nvidia]).is_empty());
+        assert!(validate_hardware_support(&configuration(), &[&nvidia], &release()).is_empty());
         assert_eq!(
             messages(validate_hardware_support(
                 &configuration(),
-                &[&nvidia, &apple]
+                &[&nvidia, &apple],
+                &release()
             )),
             [
                 "configuration \"strata-nvidia\" hardware class \"apple\" must select only NVIDIA accelerators for Strata"
+            ]
+        );
+    }
+
+    #[test]
+    fn kv_resident_runs_on_the_pack_path_on_dedicated_memory_only() {
+        let mut unified = vendor_hardware_class("nvidia");
+        unified.hardware_class_id = "nvidia-unified".to_owned();
+        unified
+            .selector
+            .as_mut()
+            .expect("selector")
+            .memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+        let mut release = release();
+        let schema = release.parameter_schema.as_mut().expect("schema");
+        let mut kv_resident = schema.parameters[0].clone();
+        kv_resident.parameter_id = KV_RESIDENT_PARAMETER_ID.to_owned();
+        schema.parameters.push(kv_resident);
+        let mut pack_on_unified = split_gguf_configuration();
+        main_engine(&mut pack_on_unified)
+            .expert_host_memory_mib_parameter_id
+            .clear();
+
+        assert!(
+            validate_model_configuration(&model(), &split_gguf_configuration(), &release)
+                .is_empty()
+        );
+        assert_eq!(
+            messages(validate_hardware_support(
+                &pack_on_unified,
+                &[&unified],
+                &release
+            )),
+            [
+                "configuration \"strata-fixture-split-gguf\" hardware class \"nvidia-unified\" shares host memory with the accelerator, so keeping context in host memory frees nothing; exclude \"kv-resident-tokens\""
+            ]
+        );
+        assert_eq!(
+            messages(validate_model_configuration(
+                &model(),
+                &configuration(),
+                &release
+            )),
+            [
+                "configuration \"strata-nvidia\" runs a single GGUF, whose engine path doesn't keep context in host memory; exclude \"kv-resident-tokens\""
             ]
         );
     }
@@ -1412,15 +1477,20 @@ mod tests {
             .memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
         let nvidia = vendor_hardware_class("nvidia");
 
-        assert!(validate_hardware_support(&split_gguf_configuration(), &[&nvidia]).is_empty());
-        assert!(validate_hardware_support(&configuration(), &[&unified]).is_empty());
         assert!(
-            validate_hardware_support(&inkling_configuration(), &[&nvidia, &unified]).is_empty()
+            validate_hardware_support(&split_gguf_configuration(), &[&nvidia], &release())
+                .is_empty()
+        );
+        assert!(validate_hardware_support(&configuration(), &[&unified], &release()).is_empty());
+        assert!(
+            validate_hardware_support(&inkling_configuration(), &[&nvidia, &unified], &release())
+                .is_empty()
         );
         assert_eq!(
             messages(validate_hardware_support(
                 &split_gguf_configuration(),
-                &[&nvidia, &unified]
+                &[&nvidia, &unified],
+                &release()
             )),
             [
                 "configuration \"strata-fixture-split-gguf\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert host memory; exclude that parameter"

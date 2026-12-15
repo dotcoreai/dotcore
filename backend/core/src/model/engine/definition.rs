@@ -71,11 +71,13 @@ pub(crate) trait EngineDefinition: Send + Sync {
     ) -> Vec<anyhow::Error>;
 
     /// Checks the accelerator vendors the configuration's supported hardware classes select
-    /// against the vendors the engine runs on.
+    /// against the vendors the engine runs on, and the parameters the configuration keeps from the
+    /// release against the memory those classes have.
     fn validate_hardware_support(
         &self,
         configuration: &ModelEngineConfiguration,
         hardware_classes: &[&HardwareClass],
+        engine: &EngineRelease,
     ) -> Vec<anyhow::Error>;
 
     /// Writes a request's thinking choice as the chat template settings the engine takes. Most
