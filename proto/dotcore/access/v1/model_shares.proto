@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package dotcore.access.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Management API for model shares, owned by the identity and access manager. The console and dotc
+// call it; reads are served from memory with no calls to nodes.
+service ModelShareService {
+  rpc ListModelShares(ListModelSharesRequest) returns (ListModelSharesResponse);
+  rpc CreateModelShare(CreateModelShareRequest) returns (CreateModelShareResponse);
+  rpc RevokeModelShare(RevokeModelShareRequest) returns (RevokeModelShareResponse);
+}
+
+// Requests every model share, active and revoked, newest first.
+message ListModelSharesRequest {}
+
+// Returns every model share with its usage, newest first.
+message ListModelSharesResponse {
+  // The model shares, newest first.
+  repeated ModelShareView shares = 1;
+}
+
+// Shares one inference route with another Dotcore site. Refused when the route is missing or has
+// an upstream member.
+message CreateModelShareRequest {
+  // The route to share, by identity.
+  string inference_route_id = 1;
+
+  // The name the receiving site calls the route by; empty takes the route's current name.
+  string shared_name = 2;
+
+  // Who the share is for, in the operator's words.
+  string shared_with = 3;
+}
+
+// Returns the new share and its share string, the only time the share string is ever returned.
+message CreateModelShareResponse {
+  // The new active model share.
+  ModelShareView share = 1;
+
+  // What the receiving site needs to add the model: this site's tailcat address, the share token,
+  // the shared name and who it's from. A bearer secret; never stored or returned again.
+  string share_string = 2;
+}
+
+// Revokes one model share. Revoking is terminal; revoking a revoked share changes nothing.
+message RevokeModelShareRequest {
+  // The model share to revoke, by identity.
+  string model_share_id = 1;
+}
+
+// Returns the revoked model share.
+message RevokeModelShareResponse {
+  // The revoked model share.
+  ModelShareView share = 1;
+}
+
+// One model share with how it has been used since the site manager started.
+message ModelShareView {
+  // The model share, without its token hash.
+  ModelShare share = 1;
+
+  // Chat requests through the share since the site manager started.
+  ModelShareUsage usage = 2;
+}
+
+// A site's revocable grant letting one other Dotcore site call one of its inference routes, held by
+// the route's identity. Stored in site.yaml; never changes what it grants.
+message ModelShare {
+  // Stable opaque identity, never reused within the site; the first part of the share token.
+  string model_share_id = 1;
+
+  // The one route the share grants, by identity, so it follows the route's renames and members.
+  string inference_route_id = 2;
+
+  // The name the receiving site calls the route by, fixed when the share is created.
+  string shared_name = 3;
+
+  // Who the share is for, in the operator's words.
+  string shared_with = 4;
+
+  // Lowercase hexadecimal SHA-256 of the share token, which verifies a presented token.
+  string token_sha256 = 5;
+
+  // When the share was created.
+  google.protobuf.Timestamp created_at = 6;
+
+  // When a chat request first came through the share; absent until then.
+  optional google.protobuf.Timestamp first_used_at = 7;
+
+  // When the share was revoked; absent while it is active.
+  optional google.protobuf.Timestamp revoked_at = 8;
+}
+
+// How a model share has been used since the site manager started, counting chat requests only.
+message ModelShareUsage {
+  // When the last chat request came through the share; absent when none has since the start.
+  optional google.protobuf.Timestamp last_used_at = 1;
+
+  // Chat requests through the share since the site manager started.
+  uint64 request_count = 2;
+}
