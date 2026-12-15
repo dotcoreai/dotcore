@@ -76,6 +76,68 @@ message ModelDeploymentState {
 
   // Ordered start steps and the current one; absent unless the deployment is starting.
   ModelDeploymentSteps steps = 9;
+
+  // What a friend's model's sharing site showed at the last health check; absent for other
+  // deployments and before the first check.
+  SharingSiteObservation sharing_site = 10;
+}
+
+// A friend's model as its sharing site showed it at one health check. The model facts are the
+// sharing site's claims, shown as observed and never trusted as configuration.
+message SharingSiteObservation {
+  // Whether the sharing site answered, and why not.
+  SharingSiteConnection connection = 1;
+
+  // The model's state on the sharing site; unspecified unless connected.
+  SharedModelState shared_model_state = 2;
+
+  // Context per request the sharing site reports; absent when it reports none or isn't connected.
+  optional uint64 context_per_request = 3;
+
+  // Whether the sharing site reports image input for the model.
+  bool image_input = 4;
+}
+
+// How a health check reached a friend's model's sharing site.
+enum SharingSiteConnection {
+  // No check has run.
+  SHARING_SITE_CONNECTION_UNSPECIFIED = 0;
+
+  // The tunnel to the sharing site is still connecting.
+  SHARING_SITE_CONNECTION_CONNECTING = 1;
+
+  // The sharing site can't be reached.
+  SHARING_SITE_CONNECTION_OFFLINE = 2;
+
+  // The sharing site refused the share token: the share was revoked.
+  SHARING_SITE_CONNECTION_REVOKED = 3;
+
+  // The two sites run Dotcore versions that can't share; the older side needs an update.
+  SHARING_SITE_CONNECTION_VERSION_MISMATCH = 4;
+
+  // The sharing site answered with an error or an answer this site can't read.
+  SHARING_SITE_CONNECTION_FAILED = 5;
+
+  // The sharing site answered and listed the shared model.
+  SHARING_SITE_CONNECTION_CONNECTED = 6;
+}
+
+// A shared model's state on its sharing site.
+enum SharedModelState {
+  // The sharing site reported no state, or wasn't reached.
+  SHARED_MODEL_STATE_UNSPECIFIED = 0;
+
+  // The model takes requests now.
+  SHARED_MODEL_STATE_READY = 1;
+
+  // The model is asleep; a request wakes it.
+  SHARED_MODEL_STATE_SLEEPING = 2;
+
+  // The model is starting.
+  SHARED_MODEL_STATE_STARTING = 3;
+
+  // The model can't take requests.
+  SHARED_MODEL_STATE_UNAVAILABLE = 4;
 }
 
 // Controller-owned state of an explicit Resume operation, not a runtime identity.

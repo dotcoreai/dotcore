@@ -63,9 +63,13 @@ message CreateModelDeploymentRequest {
 
     // Source-specific request for an upstream model deployment.
     CreateUpstreamModelDeploymentRequest upstream = 2;
+
+    // A friend's model: an upstream deployment reaching another site through its share string.
+    CreateSharedModelDeploymentRequest shared = 5;
   }
 
-  // Required caller-selected public exposure accepted with the deployment.
+  // Caller-selected public exposure accepted with the deployment; required, except for a friend's
+  // model, where it defaults to a route named after the shared name.
   ModelDeploymentExposure exposure = 3;
 
   // Optional user-facing name for the deployment.
@@ -116,6 +120,13 @@ message CreateUpstreamModelDeploymentRequest {
 
   // Generation-scoped private target configuration.
   UpstreamModelDesiredConfiguration desired_configuration = 2;
+}
+
+// Requests a friend's model from the share string the sharing site's operator sent. Creation
+// waits for the tunnel to the sharing site and checks the share works before saving anything.
+message CreateSharedModelDeploymentRequest {
+  // The share string; a credential, never echoed in errors.
+  string share_string = 1;
 }
 
 // Selects the public exposure created with one model deployment.

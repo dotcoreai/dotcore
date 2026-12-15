@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/model/v1/state.proto.
  */
 export const file_dotcore_model_v1_state: GenFile = /*@__PURE__*/
-  fileDesc("Chxkb3Rjb3JlL21vZGVsL3YxL3N0YXRlLnByb3RvEhBkb3Rjb3JlLm1vZGVsLnYxIuQCChZDdXJyZW50TW9kZWxEZXBsb3ltZW50EhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSFwoPcmVjb3JkX3JldmlzaW9uGAIgASgEEjUKBXN0YXRlGAMgASgLMiYuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTdGF0ZRIsCh9yZWNvbmNpbGVkX2xpZmVjeWNsZV9nZW5lcmF0aW9uGAUgASgESACIAQESSQoQcmVjb3ZlcnlfYmFycmllchgEIAEoCzIvLmRvdGNvcmUubW9kZWwudjEuTW9kZWxMaWZlY3ljbGVSZWNvdmVyeUJhcnJpZXISQAoQd29ya2xvYWRfcHJvY2VzcxgGIAEoDjImLmRvdGNvcmUubW9kZWwudjEuTW9kZWxXb3JrbG9hZFByb2Nlc3NCIgogX3JlY29uY2lsZWRfbGlmZWN5Y2xlX2dlbmVyYXRpb24iTQodTW9kZWxMaWZlY3ljbGVSZWNvdmVyeUJhcnJpZXISHAoUbGlmZWN5Y2xlX2dlbmVyYXRpb24YASABKAQSDgoGcmVhc29uGAIgASgJIvkDChRNb2RlbERlcGxveW1lbnRTdGF0ZRI3CgZzdGF0dXMYASABKA4yJy5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFN0YXR1cxIWCg5zdGF0dXNfbWVzc2FnZRgCIAEoCRI/CgphY3RpdmF0aW9uGAMgASgLMisuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRBY3RpdmF0aW9uEi4KCnN0YXJ0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjkKB2ZhaWx1cmUYBiABKAsyKC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudEZhaWx1cmUSQAoTb2JzZXJ2ZWRfcGxhY2VtZW50cxgHIAMoCzIjLmRvdGNvcmUubW9kZWwudjEuT2JzZXJ2ZWRQbGFjZW1lbnQSOwoIcHJvZ3Jlc3MYCCABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFByb2dyZXNzEjUKBXN0ZXBzGAkgASgLMiYuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTdGVwcyK0AQoZTW9kZWxEZXBsb3ltZW50QWN0aXZhdGlvbhI/CgVwaGFzZRgBIAEoDjIwLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50QWN0aXZhdGlvblBoYXNlEiAKE3dvcmtsb2FkX2dlbmVyYXRpb24YAiABKARIAIgBARIcChRsaWZlY3ljbGVfZ2VuZXJhdGlvbhgDIAEoBEIWChRfd29ya2xvYWRfZ2VuZXJhdGlvbiJdChRNb2RlbERlcGxveW1lbnRTdGVwcxI0CgVzdGVwcxgBIAMoDjIlLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50U3RlcBIPCgdjdXJyZW50GAIgASgNIqkBChdNb2RlbERlcGxveW1lbnRQcm9ncmVzcxIUCgdwZXJjZW50GAEgASgNSACIAQESEQoJY29tcGxldGVkGAIgASgEEhIKBXRvdGFsGAMgASgESAGIAQESOwoEdW5pdBgEIAEoDjItLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50UHJvZ3Jlc3NVbml0QgoKCF9wZXJjZW50QggKBl90b3RhbCJMChZNb2RlbERlcGxveW1lbnRGYWlsdXJlEgwKBGNvZGUYASABKAkSDwoHbWVzc2FnZRgCIAEoCRITCgtkaWFnbm9zdGljcxgDIAMoCSJMChFPYnNlcnZlZFBsYWNlbWVudBIXCg9tYW5hZ2VkX25vZGVfaWQYASABKAkSHgoWYWNjZWxlcmF0b3JfZGV2aWNlX2lkcxgCIAMoCSqFAQoUTW9kZWxXb3JrbG9hZFByb2Nlc3MSJgoiTU9ERUxfV09SS0xPQURfUFJPQ0VTU19VTlNQRUNJRklFRBAAEiIKHk1PREVMX1dPUktMT0FEX1BST0NFU1NfUFJFU0VOVBABEiEKHU1PREVMX1dPUktMT0FEX1BST0NFU1NfQUJTRU5UEAIq9wEKHk1vZGVsRGVwbG95bWVudEFjdGl2YXRpb25QaGFzZRIxCi1NT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfVU5TUEVDSUZJRUQQABI0CjBNT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfQVdBSVRJTkdfU1RBUlQQARI1CjFNT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfU1RBUlRfSU5fRkxJR0hUEAISNQoxTU9ERUxfREVQTE9ZTUVOVF9BQ1RJVkFUSU9OX1BIQVNFX1NUQVJUX0NPTkZJUk1FRBADKpQCChNNb2RlbERlcGxveW1lbnRTdGVwEiUKIU1PREVMX0RFUExPWU1FTlRfU1RFUF9VTlNQRUNJRklFRBAAEiwKKE1PREVMX0RFUExPWU1FTlRfU1RFUF9DSEVDS0lOR19BUlRJRkFDVFMQARIvCitNT0RFTF9ERVBMT1lNRU5UX1NURVBfRE9XTkxPQURJTkdfQVJUSUZBQ1RTEAISKgomTU9ERUxfREVQTE9ZTUVOVF9TVEVQX1BSRVBBUklOR19FTkdJTkUQAxIiCh5NT0RFTF9ERVBMT1lNRU5UX1NURVBfU1RBUlRJTkcQBBInCiNNT0RFTF9ERVBMT1lNRU5UX1NURVBfTE9BRElOR19NT0RFTBAFKncKG01vZGVsRGVwbG95bWVudFByb2dyZXNzVW5pdBIuCipNT0RFTF9ERVBMT1lNRU5UX1BST0dSRVNTX1VOSVRfVU5TUEVDSUZJRUQQABIoCiRNT0RFTF9ERVBMT1lNRU5UX1BST0dSRVNTX1VOSVRfQllURVMQASrhAwoVTW9kZWxEZXBsb3ltZW50U3RhdHVzEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOU1BFQ0lGSUVEEAASIgoeTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUVVFVUVEEAISJQohTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUFJFUEFSSU5HEAMSIwofTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfTE9BRElORxAEEiYKIk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1dBUk1JTkdfVVAQBRIhCh1NT0RFTF9ERVBMT1lNRU5UX1NUQVRVU19SRUFEWRAGEiUKIU1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOTE9BRElORxAHEiIKHk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX0ZBSUxFRBAIEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOQVZBSUxBQkxFEAkSIwofTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUEFVU0lORxAKEiIKHk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1BBVVNFRBALEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX0RPV05MT0FESU5HEAxiBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("Chxkb3Rjb3JlL21vZGVsL3YxL3N0YXRlLnByb3RvEhBkb3Rjb3JlLm1vZGVsLnYxIuQCChZDdXJyZW50TW9kZWxEZXBsb3ltZW50EhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSFwoPcmVjb3JkX3JldmlzaW9uGAIgASgEEjUKBXN0YXRlGAMgASgLMiYuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTdGF0ZRIsCh9yZWNvbmNpbGVkX2xpZmVjeWNsZV9nZW5lcmF0aW9uGAUgASgESACIAQESSQoQcmVjb3ZlcnlfYmFycmllchgEIAEoCzIvLmRvdGNvcmUubW9kZWwudjEuTW9kZWxMaWZlY3ljbGVSZWNvdmVyeUJhcnJpZXISQAoQd29ya2xvYWRfcHJvY2VzcxgGIAEoDjImLmRvdGNvcmUubW9kZWwudjEuTW9kZWxXb3JrbG9hZFByb2Nlc3NCIgogX3JlY29uY2lsZWRfbGlmZWN5Y2xlX2dlbmVyYXRpb24iTQodTW9kZWxMaWZlY3ljbGVSZWNvdmVyeUJhcnJpZXISHAoUbGlmZWN5Y2xlX2dlbmVyYXRpb24YASABKAQSDgoGcmVhc29uGAIgASgJIrkEChRNb2RlbERlcGxveW1lbnRTdGF0ZRI3CgZzdGF0dXMYASABKA4yJy5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFN0YXR1cxIWCg5zdGF0dXNfbWVzc2FnZRgCIAEoCRI/CgphY3RpdmF0aW9uGAMgASgLMisuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRBY3RpdmF0aW9uEi4KCnN0YXJ0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjkKB2ZhaWx1cmUYBiABKAsyKC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudEZhaWx1cmUSQAoTb2JzZXJ2ZWRfcGxhY2VtZW50cxgHIAMoCzIjLmRvdGNvcmUubW9kZWwudjEuT2JzZXJ2ZWRQbGFjZW1lbnQSOwoIcHJvZ3Jlc3MYCCABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFByb2dyZXNzEjUKBXN0ZXBzGAkgASgLMiYuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTdGVwcxI+CgxzaGFyaW5nX3NpdGUYCiABKAsyKC5kb3Rjb3JlLm1vZGVsLnYxLlNoYXJpbmdTaXRlT2JzZXJ2YXRpb24i5AEKFlNoYXJpbmdTaXRlT2JzZXJ2YXRpb24SOwoKY29ubmVjdGlvbhgBIAEoDjInLmRvdGNvcmUubW9kZWwudjEuU2hhcmluZ1NpdGVDb25uZWN0aW9uEj4KEnNoYXJlZF9tb2RlbF9zdGF0ZRgCIAEoDjIiLmRvdGNvcmUubW9kZWwudjEuU2hhcmVkTW9kZWxTdGF0ZRIgChNjb250ZXh0X3Blcl9yZXF1ZXN0GAMgASgESACIAQESEwoLaW1hZ2VfaW5wdXQYBCABKAhCFgoUX2NvbnRleHRfcGVyX3JlcXVlc3QitAEKGU1vZGVsRGVwbG95bWVudEFjdGl2YXRpb24SPwoFcGhhc2UYASABKA4yMC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudEFjdGl2YXRpb25QaGFzZRIgChN3b3JrbG9hZF9nZW5lcmF0aW9uGAIgASgESACIAQESHAoUbGlmZWN5Y2xlX2dlbmVyYXRpb24YAyABKARCFgoUX3dvcmtsb2FkX2dlbmVyYXRpb24iXQoUTW9kZWxEZXBsb3ltZW50U3RlcHMSNAoFc3RlcHMYASADKA4yJS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFN0ZXASDwoHY3VycmVudBgCIAEoDSKpAQoXTW9kZWxEZXBsb3ltZW50UHJvZ3Jlc3MSFAoHcGVyY2VudBgBIAEoDUgAiAEBEhEKCWNvbXBsZXRlZBgCIAEoBBISCgV0b3RhbBgDIAEoBEgBiAEBEjsKBHVuaXQYBCABKA4yLS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFByb2dyZXNzVW5pdEIKCghfcGVyY2VudEIICgZfdG90YWwiTAoWTW9kZWxEZXBsb3ltZW50RmFpbHVyZRIMCgRjb2RlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSEwoLZGlhZ25vc3RpY3MYAyADKAkiTAoRT2JzZXJ2ZWRQbGFjZW1lbnQSFwoPbWFuYWdlZF9ub2RlX2lkGAEgASgJEh4KFmFjY2VsZXJhdG9yX2RldmljZV9pZHMYAiADKAkqhQEKFE1vZGVsV29ya2xvYWRQcm9jZXNzEiYKIk1PREVMX1dPUktMT0FEX1BST0NFU1NfVU5TUEVDSUZJRUQQABIiCh5NT0RFTF9XT1JLTE9BRF9QUk9DRVNTX1BSRVNFTlQQARIhCh1NT0RFTF9XT1JLTE9BRF9QUk9DRVNTX0FCU0VOVBACKqsCChVTaGFyaW5nU2l0ZUNvbm5lY3Rpb24SJwojU0hBUklOR19TSVRFX0NPTk5FQ1RJT05fVU5TUEVDSUZJRUQQABImCiJTSEFSSU5HX1NJVEVfQ09OTkVDVElPTl9DT05ORUNUSU5HEAESIwofU0hBUklOR19TSVRFX0NPTk5FQ1RJT05fT0ZGTElORRACEiMKH1NIQVJJTkdfU0lURV9DT05ORUNUSU9OX1JFVk9LRUQQAxIsCihTSEFSSU5HX1NJVEVfQ09OTkVDVElPTl9WRVJTSU9OX01JU01BVENIEAQSIgoeU0hBUklOR19TSVRFX0NPTk5FQ1RJT05fRkFJTEVEEAUSJQohU0hBUklOR19TSVRFX0NPTk5FQ1RJT05fQ09OTkVDVEVEEAYqugEKEFNoYXJlZE1vZGVsU3RhdGUSIgoeU0hBUkVEX01PREVMX1NUQVRFX1VOU1BFQ0lGSUVEEAASHAoYU0hBUkVEX01PREVMX1NUQVRFX1JFQURZEAESHwobU0hBUkVEX01PREVMX1NUQVRFX1NMRUVQSU5HEAISHwobU0hBUkVEX01PREVMX1NUQVRFX1NUQVJUSU5HEAMSIgoeU0hBUkVEX01PREVMX1NUQVRFX1VOQVZBSUxBQkxFEAQq9wEKHk1vZGVsRGVwbG95bWVudEFjdGl2YXRpb25QaGFzZRIxCi1NT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfVU5TUEVDSUZJRUQQABI0CjBNT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfQVdBSVRJTkdfU1RBUlQQARI1CjFNT0RFTF9ERVBMT1lNRU5UX0FDVElWQVRJT05fUEhBU0VfU1RBUlRfSU5fRkxJR0hUEAISNQoxTU9ERUxfREVQTE9ZTUVOVF9BQ1RJVkFUSU9OX1BIQVNFX1NUQVJUX0NPTkZJUk1FRBADKpQCChNNb2RlbERlcGxveW1lbnRTdGVwEiUKIU1PREVMX0RFUExPWU1FTlRfU1RFUF9VTlNQRUNJRklFRBAAEiwKKE1PREVMX0RFUExPWU1FTlRfU1RFUF9DSEVDS0lOR19BUlRJRkFDVFMQARIvCitNT0RFTF9ERVBMT1lNRU5UX1NURVBfRE9XTkxPQURJTkdfQVJUSUZBQ1RTEAISKgomTU9ERUxfREVQTE9ZTUVOVF9TVEVQX1BSRVBBUklOR19FTkdJTkUQAxIiCh5NT0RFTF9ERVBMT1lNRU5UX1NURVBfU1RBUlRJTkcQBBInCiNNT0RFTF9ERVBMT1lNRU5UX1NURVBfTE9BRElOR19NT0RFTBAFKncKG01vZGVsRGVwbG95bWVudFByb2dyZXNzVW5pdBIuCipNT0RFTF9ERVBMT1lNRU5UX1BST0dSRVNTX1VOSVRfVU5TUEVDSUZJRUQQABIoCiRNT0RFTF9ERVBMT1lNRU5UX1BST0dSRVNTX1VOSVRfQllURVMQASrhAwoVTW9kZWxEZXBsb3ltZW50U3RhdHVzEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOU1BFQ0lGSUVEEAASIgoeTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUVVFVUVEEAISJQohTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUFJFUEFSSU5HEAMSIwofTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfTE9BRElORxAEEiYKIk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1dBUk1JTkdfVVAQBRIhCh1NT0RFTF9ERVBMT1lNRU5UX1NUQVRVU19SRUFEWRAGEiUKIU1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOTE9BRElORxAHEiIKHk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX0ZBSUxFRBAIEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX1VOQVZBSUxBQkxFEAkSIwofTU9ERUxfREVQTE9ZTUVOVF9TVEFUVVNfUEFVU0lORxAKEiIKHk1PREVMX0RFUExPWU1FTlRfU1RBVFVTX1BBVVNFRBALEicKI01PREVMX0RFUExPWU1FTlRfU1RBVFVTX0RPV05MT0FESU5HEAxiBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * Current state for one desired model deployment. It contains observations and
@@ -168,6 +168,14 @@ export type ModelDeploymentState = Message<"dotcore.model.v1.ModelDeploymentStat
    * @generated from field: dotcore.model.v1.ModelDeploymentSteps steps = 9;
    */
   steps?: ModelDeploymentSteps | undefined;
+
+  /**
+   * What a friend's model's sharing site showed at the last health check; absent for other
+   * deployments and before the first check.
+   *
+   * @generated from field: dotcore.model.v1.SharingSiteObservation sharing_site = 10;
+   */
+  sharingSite?: SharingSiteObservation | undefined;
 };
 
 /**
@@ -176,6 +184,49 @@ export type ModelDeploymentState = Message<"dotcore.model.v1.ModelDeploymentStat
  */
 export const ModelDeploymentStateSchema: GenMessage<ModelDeploymentState> = /*@__PURE__*/
   messageDesc(file_dotcore_model_v1_state, 2);
+
+/**
+ * A friend's model as its sharing site showed it at one health check. The model facts are the
+ * sharing site's claims, shown as observed and never trusted as configuration.
+ *
+ * @generated from message dotcore.model.v1.SharingSiteObservation
+ */
+export type SharingSiteObservation = Message<"dotcore.model.v1.SharingSiteObservation"> & {
+  /**
+   * Whether the sharing site answered, and why not.
+   *
+   * @generated from field: dotcore.model.v1.SharingSiteConnection connection = 1;
+   */
+  connection: SharingSiteConnection;
+
+  /**
+   * The model's state on the sharing site; unspecified unless connected.
+   *
+   * @generated from field: dotcore.model.v1.SharedModelState shared_model_state = 2;
+   */
+  sharedModelState: SharedModelState;
+
+  /**
+   * Context per request the sharing site reports; absent when it reports none or isn't connected.
+   *
+   * @generated from field: optional uint64 context_per_request = 3;
+   */
+  contextPerRequest?: bigint | undefined;
+
+  /**
+   * Whether the sharing site reports image input for the model.
+   *
+   * @generated from field: bool image_input = 4;
+   */
+  imageInput: boolean;
+};
+
+/**
+ * Describes the message dotcore.model.v1.SharingSiteObservation.
+ * Use `create(SharingSiteObservationSchema)` to create a new message.
+ */
+export const SharingSiteObservationSchema: GenMessage<SharingSiteObservation> = /*@__PURE__*/
+  messageDesc(file_dotcore_model_v1_state, 3);
 
 /**
  * Controller-owned state of an explicit Resume operation, not a runtime identity.
@@ -210,7 +261,7 @@ export type ModelDeploymentActivation = Message<"dotcore.model.v1.ModelDeploymen
  * Use `create(ModelDeploymentActivationSchema)` to create a new message.
  */
 export const ModelDeploymentActivationSchema: GenMessage<ModelDeploymentActivation> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_state, 3);
+  messageDesc(file_dotcore_model_v1_state, 4);
 
 /**
  * The ordered steps of one deployment start and the step it is on.
@@ -238,7 +289,7 @@ export type ModelDeploymentSteps = Message<"dotcore.model.v1.ModelDeploymentStep
  * Use `create(ModelDeploymentStepsSchema)` to create a new message.
  */
 export const ModelDeploymentStepsSchema: GenMessage<ModelDeploymentSteps> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_state, 4);
+  messageDesc(file_dotcore_model_v1_state, 5);
 
 /**
  * Measurable progress for the current deployment status.
@@ -280,7 +331,7 @@ export type ModelDeploymentProgress = Message<"dotcore.model.v1.ModelDeploymentP
  * Use `create(ModelDeploymentProgressSchema)` to create a new message.
  */
 export const ModelDeploymentProgressSchema: GenMessage<ModelDeploymentProgress> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_state, 5);
+  messageDesc(file_dotcore_model_v1_state, 6);
 
 /**
  * A controller-owned failure summary without backend-private diagnostic identity.
@@ -315,7 +366,7 @@ export type ModelDeploymentFailure = Message<"dotcore.model.v1.ModelDeploymentFa
  * Use `create(ModelDeploymentFailureSchema)` to create a new message.
  */
 export const ModelDeploymentFailureSchema: GenMessage<ModelDeploymentFailure> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_state, 6);
+  messageDesc(file_dotcore_model_v1_state, 7);
 
 /**
  * Publicly attributable observed placement. It intentionally omits runtime
@@ -344,7 +395,7 @@ export type ObservedPlacement = Message<"dotcore.model.v1.ObservedPlacement"> & 
  * Use `create(ObservedPlacementSchema)` to create a new message.
  */
 export const ObservedPlacementSchema: GenMessage<ObservedPlacement> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_state, 7);
+  messageDesc(file_dotcore_model_v1_state, 8);
 
 /**
  * Whether a deployment's workload process exists, as its hosting node last observed it.
@@ -379,6 +430,116 @@ export enum ModelWorkloadProcess {
  */
 export const ModelWorkloadProcessSchema: GenEnum<ModelWorkloadProcess> = /*@__PURE__*/
   enumDesc(file_dotcore_model_v1_state, 0);
+
+/**
+ * How a health check reached a friend's model's sharing site.
+ *
+ * @generated from enum dotcore.model.v1.SharingSiteConnection
+ */
+export enum SharingSiteConnection {
+  /**
+   * No check has run.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The tunnel to the sharing site is still connecting.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_CONNECTING = 1;
+   */
+  CONNECTING = 1,
+
+  /**
+   * The sharing site can't be reached.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_OFFLINE = 2;
+   */
+  OFFLINE = 2,
+
+  /**
+   * The sharing site refused the share token: the share was revoked.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_REVOKED = 3;
+   */
+  REVOKED = 3,
+
+  /**
+   * The two sites run Dotcore versions that can't share; the older side needs an update.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_VERSION_MISMATCH = 4;
+   */
+  VERSION_MISMATCH = 4,
+
+  /**
+   * The sharing site answered with an error or an answer this site can't read.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_FAILED = 5;
+   */
+  FAILED = 5,
+
+  /**
+   * The sharing site answered and listed the shared model.
+   *
+   * @generated from enum value: SHARING_SITE_CONNECTION_CONNECTED = 6;
+   */
+  CONNECTED = 6,
+}
+
+/**
+ * Describes the enum dotcore.model.v1.SharingSiteConnection.
+ */
+export const SharingSiteConnectionSchema: GenEnum<SharingSiteConnection> = /*@__PURE__*/
+  enumDesc(file_dotcore_model_v1_state, 1);
+
+/**
+ * A shared model's state on its sharing site.
+ *
+ * @generated from enum dotcore.model.v1.SharedModelState
+ */
+export enum SharedModelState {
+  /**
+   * The sharing site reported no state, or wasn't reached.
+   *
+   * @generated from enum value: SHARED_MODEL_STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The model takes requests now.
+   *
+   * @generated from enum value: SHARED_MODEL_STATE_READY = 1;
+   */
+  READY = 1,
+
+  /**
+   * The model is asleep; a request wakes it.
+   *
+   * @generated from enum value: SHARED_MODEL_STATE_SLEEPING = 2;
+   */
+  SLEEPING = 2,
+
+  /**
+   * The model is starting.
+   *
+   * @generated from enum value: SHARED_MODEL_STATE_STARTING = 3;
+   */
+  STARTING = 3,
+
+  /**
+   * The model can't take requests.
+   *
+   * @generated from enum value: SHARED_MODEL_STATE_UNAVAILABLE = 4;
+   */
+  UNAVAILABLE = 4,
+}
+
+/**
+ * Describes the enum dotcore.model.v1.SharedModelState.
+ */
+export const SharedModelStateSchema: GenEnum<SharedModelState> = /*@__PURE__*/
+  enumDesc(file_dotcore_model_v1_state, 2);
 
 /**
  * Durable progress of an explicit Resume operation.
@@ -419,7 +580,7 @@ export enum ModelDeploymentActivationPhase {
  * Describes the enum dotcore.model.v1.ModelDeploymentActivationPhase.
  */
 export const ModelDeploymentActivationPhaseSchema: GenEnum<ModelDeploymentActivationPhase> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_state, 1);
+  enumDesc(file_dotcore_model_v1_state, 3);
 
 /**
  * One step of starting a model deployment.
@@ -474,7 +635,7 @@ export enum ModelDeploymentStep {
  * Describes the enum dotcore.model.v1.ModelDeploymentStep.
  */
 export const ModelDeploymentStepSchema: GenEnum<ModelDeploymentStep> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_state, 2);
+  enumDesc(file_dotcore_model_v1_state, 4);
 
 /**
  * Unit for measurable model deployment progress.
@@ -501,7 +662,7 @@ export enum ModelDeploymentProgressUnit {
  * Describes the enum dotcore.model.v1.ModelDeploymentProgressUnit.
  */
 export const ModelDeploymentProgressUnitSchema: GenEnum<ModelDeploymentProgressUnit> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_state, 3);
+  enumDesc(file_dotcore_model_v1_state, 5);
 
 /**
  * The current controller-owned model deployment status.
@@ -598,5 +759,5 @@ export enum ModelDeploymentStatus {
  * Describes the enum dotcore.model.v1.ModelDeploymentStatus.
  */
 export const ModelDeploymentStatusSchema: GenEnum<ModelDeploymentStatus> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_state, 4);
+  enumDesc(file_dotcore_model_v1_state, 6);
 
