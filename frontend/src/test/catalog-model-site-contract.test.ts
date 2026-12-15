@@ -119,6 +119,7 @@ describe("separate catalog and model read contracts", () => {
       "CreateLocalModelDeploymentRequest",
       "LocalModelDeploymentConfiguration",
       "CreateUpstreamModelDeploymentRequest",
+      "CreateSharedModelDeploymentRequest",
       "ModelDeploymentExposure",
       "DirectRouteExposure",
       "HiddenDeploymentExposure",
@@ -365,7 +366,7 @@ describe("separate catalog and model read contracts", () => {
     ).toEqual(["upstream_model_template"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "CreateModelDeploymentRequest")),
-    ).toEqual(["local", "upstream", "exposure", "model_deployment_name"]);
+    ).toEqual(["local", "upstream", "shared", "exposure", "model_deployment_name"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "CreateModelDeploymentResponse")),
     ).toEqual(["deployment"]);
@@ -428,6 +429,7 @@ describe("desired site and current-state contracts", () => {
       "console_settings",
       "scheduling_rules",
       "scheduling_rule_identity_allocator",
+      "model_shares",
     ]);
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",
