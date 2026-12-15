@@ -10,7 +10,7 @@
 mod identity;
 mod receiving;
 mod sharing;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_relay;
 
 pub(crate) use receiving::TailcatClients;
@@ -21,7 +21,7 @@ const SHARE_PORT: u16 = 80;
 
 /// The relays tunnels meet through: the public tailcat relays, unless a relay map names others.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Relays {
+pub struct Relays {
     map_url: Option<String>,
 }
 
@@ -32,7 +32,7 @@ impl Relays {
     }
 
     /// The relays the map at `url` lists.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn from_map(url: String) -> Self {
         Self { map_url: Some(url) }
     }

@@ -536,13 +536,14 @@ where
             metric_buckets,
             upstream_transport: settings.upstream_transport(crate::tailcat::TailcatClients::new(
                 trust_root.clone(),
-                crate::tailcat::Relays::public(),
+                settings.relays(),
                 timing.sharing,
             )),
             tailcat_server: crate::tailcat::TailcatServer::new(
                 trust_root,
-                crate::tailcat::Relays::public(),
+                settings.relays(),
                 timing.sharing,
+                Arc::clone(&clock),
             ),
             clock,
         },

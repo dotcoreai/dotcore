@@ -3,13 +3,14 @@
 //!
 //! The server starts in the background on the first active share and keeps retrying while the
 //! network or the relay can't be reached, so a site never waits on it to start or serve locally.
-//! It stops when the last share goes. Each connection to the share port reaches the share entry
+//! It stops a grace period after the last share goes, so receiving sites hear that their share
+//! was revoked rather than finding the site offline. Each connection to the share port reaches the share entry
 //! point with the key of the site that opened it. The address comes from the stored identity, so
 //! shares can be created while the server still connects.
 
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
-use dotcore_domain::{real_time, timing::SharingTiming};
+use dotcore_domain::{clock::Clock, real_time, timing::SharingTiming};
 use tailcat::{Server, TcpHandler, runtime::CONNECTION_INFO};
 use tokio::{
     io::DuplexStream,
@@ -41,20 +42,27 @@ pub(crate) struct TailcatServer {
 
 impl TailcatServer {
     /// A server keeping its identity in the trust folder at `trust_root`, meeting receiving sites
-    /// through `relays`.
-    pub(crate) fn new(trust_root: PathBuf, relays: Relays, timing: SharingTiming) -> Self {
+    /// through `relays`, and timing its stop on `clock`.
+    pub(crate) fn new(
+        trust_root: PathBuf,
+        relays: Relays,
+        timing: SharingTiming,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             shared: Arc::new(ServerShared {
                 folder: IdentityFolder::new(trust_root),
                 relays,
                 timing,
+                clock,
                 identity: Mutex::new(None),
             }),
         }
     }
 
-    /// Runs the tunnel server in the background whenever `sharing` holds, handing each run's
-    /// connections to `serve` until the run stops. Dropping the task stops the server.
+    /// Runs the tunnel server in the background whenever `sharing` holds, and for a grace period
+    /// after it stops holding, handing each run's connections to `serve` until the run stops.
+    /// Dropping the task stops the server.
     pub(crate) fn start<F, Fut>(&self, sharing: watch::Receiver<bool>, serve: F) -> SharingTask
     where
         F: Fn(ShareConnections, StopServing) -> Fut + Send + Sync + 'static,
@@ -85,12 +93,13 @@ impl TailcatServer {
                 event_kind = "tailcat_server_started",
                 "tailcat server started for model shares"
             );
-            let mut stopping = sharing.clone();
             serve(
                 ReceiverStream::new(accepted),
-                Box::pin(async move {
-                    let _ = stopping.wait_for(|active| !*active).await;
-                }),
+                Box::pin(unshared_for(
+                    sharing.clone(),
+                    Arc::clone(&self.shared.clock),
+                    self.shared.timing.revoked_share_grace,
+                )),
             )
             .await;
             server.close().await;
@@ -153,6 +162,7 @@ struct ServerShared {
     folder: IdentityFolder,
     relays: Relays,
     timing: SharingTiming,
+    clock: Arc<dyn Clock>,
 
     /// The site's identity once read or created, so it is created at most once per process.
     identity: Mutex<Option<Arc<ServerIdentity>>>,
@@ -167,6 +177,27 @@ impl ServerShared {
         let created = Arc::new(self.folder.server(&self.relays).await?);
         *identity = Some(Arc::clone(&created));
         Ok(created)
+    }
+}
+
+/// Completes once the site has had no active share for `grace` in a row; a share made active
+/// again meanwhile starts the grace over at its next end.
+async fn unshared_for(mut sharing: watch::Receiver<bool>, clock: Arc<dyn Clock>, grace: Duration) {
+    loop {
+        if sharing.wait_for(|active| !*active).await.is_err() {
+            return;
+        }
+        debug!(
+            event_kind = "tailcat_server_grace",
+            grace_ms = grace.as_millis(),
+            "no active model share; tailcat server keeps serving for the revocation grace"
+        );
+        tokio::select! {
+            () = clock.sleep(grace) => return,
+            shared = sharing.wait_for(|active| *active) => if shared.is_err() {
+                return;
+            },
+        }
     }
 }
 
@@ -202,7 +233,10 @@ fn share_port(
 mod tests {
     use std::time::Duration;
 
-    use dotcore_domain::timing::Timing;
+    use dotcore_domain::{
+        clock::{ManualClock, SystemClock},
+        timing::Timing,
+    };
     use tokio::sync::watch;
 
     use super::*;
@@ -220,13 +254,23 @@ mod tests {
         let trust = tempfile::tempdir().expect("trust folder");
         let timing = Timing::test().sharing;
         // A site that shared before has its identity; the network then goes away.
-        let address = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing)
-            .address()
-            .await
-            .expect("address");
+        let address = TailcatServer::new(
+            trust.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        )
+        .address()
+        .await
+        .expect("address");
         relay.set_online(false);
 
-        let server = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let server = TailcatServer::new(
+            trust.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let (_sharing, active) = watch::channel(true);
         let (entry_point, served) = serving_entry_point();
         let _task = server.start(active, entry_point);
@@ -246,27 +290,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_server_runs_only_while_the_site_shares() {
+    async fn the_server_runs_while_the_site_shares_and_through_the_revocation_grace() {
         let relay = LocalRelay::start().await;
         let trust = tempfile::tempdir().expect("trust folder");
+        let timing = Timing::test().sharing;
+        let clock = ManualClock::new();
         let server = TailcatServer::new(
             trust.path().to_owned(),
             relay.relays(),
-            Timing::test().sharing,
+            timing,
+            Arc::new(clock.clone()),
         );
         let (sharing, active) = watch::channel(false);
         let (entry_point, served) = serving_entry_point();
         let _task = server.start(active, entry_point);
+        let recipient = tempfile::tempdir().expect("recipient trust folder");
+        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let endpoint = UpstreamEndpoint::Tailcat(server.address().await.expect("address"));
 
         let before = served.runs();
         sharing.send_replace(true);
         served.wait_for_runs(1, 0).await;
         sharing.send_replace(false);
+        // Receiving sites still reach the site until the grace ends.
+        let during_grace = get(&clients.wait_connected(&endpoint).await).await;
+        let runs_during_grace = served.runs();
+        clock.advance(timing.revoked_share_grace);
         served.wait_for_runs(1, 1).await;
         sharing.send_replace(true);
         served.wait_for_runs(2, 1).await;
 
         assert_eq!(before, (0, 0));
+        assert_eq!(
+            (during_grace.as_str(), runs_during_grace),
+            ("shared", (1, 0))
+        );
         assert!(
             !trust.path().join("tailcat-client.json").exists(),
             "a sharing site needs no receiving key"
@@ -278,7 +336,12 @@ mod tests {
         let relay = LocalRelay::start().await;
         let trust = tempfile::tempdir().expect("trust folder");
         let timing = Timing::test().sharing;
-        let first = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let first = TailcatServer::new(
+            trust.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let (_sharing, active) = watch::channel(true);
         let (entry_point, _) = serving_entry_point();
         let task = first.start(active.clone(), entry_point);
@@ -289,7 +352,12 @@ mod tests {
         let before = get(&clients.wait_connected(&endpoint).await).await;
 
         drop(task);
-        let restarted = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let restarted = TailcatServer::new(
+            trust.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let (entry_point, served) = serving_entry_point();
         let _task = restarted.start(active, entry_point);
         let restarted_address = restarted.address().await.expect("address");
@@ -302,5 +370,9 @@ mod tests {
         assert_eq!(before, "shared");
         assert_eq!(after, "shared");
         assert_eq!(served.peers()[0], clients.public_key().await);
+    }
+
+    fn system_clock() -> Arc<dyn Clock> {
+        Arc::new(SystemClock)
     }
 }

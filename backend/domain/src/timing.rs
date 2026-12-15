@@ -152,6 +152,7 @@ impl Timing {
                 },
                 tunnel_ping_interval: Duration::from_secs(15),
                 tunnel_idle: Duration::from_secs(20 * 60),
+                revoked_share_grace: Duration::from_secs(3 * 60),
             },
         }
     }
@@ -253,6 +254,13 @@ impl Timing {
             || sharing.tunnel_idle <= self.model.upstream_healthy_interval
         {
             return Err(TimingError::SharingTunnel);
+        }
+        // A ready receiving site probes within twice the healthy interval, jitter included; one
+        // probe that fails on the way runs again after the first retry pause.
+        if sharing.revoked_share_grace
+            < self.model.upstream_healthy_interval * 2 + self.model.upstream_retry.initial
+        {
+            return Err(TimingError::SharingRevokedGrace);
         }
         Ok(())
     }
@@ -466,6 +474,12 @@ pub enum TimingError {
          longer than the longest pause between two upstream probes"
     )]
     SharingTunnel,
+
+    #[error(
+        "a sharing site must keep serving after its last share is revoked until every receiving \
+         site's next health check, and its retry after one failed probe, has heard it"
+    )]
+    SharingRevokedGrace,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -784,6 +798,11 @@ pub struct SharingTiming {
 
     /// Longest a tunnel to another site stays open while nothing reaches through it.
     pub tunnel_idle: Duration,
+
+    /// How long this site's tunnel keeps serving after its last active share is revoked, so each
+    /// receiving site's next health check hears the revocation instead of finding the site
+    /// offline.
+    pub revoked_share_grace: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1088,6 +1107,12 @@ mod tests {
         assert_eq!(
             checked(|timing| timing.sharing.tunnel_idle = timing.model.upstream_healthy_interval),
             tunnel
+        );
+        assert_eq!(
+            checked(|timing| {
+                timing.sharing.revoked_share_grace = timing.model.upstream_healthy_interval * 2
+            }),
+            Err(TimingError::SharingRevokedGrace)
         );
         assert_eq!(Timing::production().check(), Ok(()));
 

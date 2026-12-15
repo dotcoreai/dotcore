@@ -302,7 +302,12 @@ mod tests {
         let owner = tempfile::tempdir().expect("sharing site trust folder");
         let friend = tempfile::tempdir().expect("receiving site trust folder");
         let timing = Timing::test().sharing;
-        let server = TailcatServer::new(owner.path().to_owned(), relay.relays(), timing);
+        let server = TailcatServer::new(
+            owner.path().to_owned(),
+            relay.relays(),
+            timing,
+            Arc::new(dotcore_domain::clock::SystemClock),
+        );
         let clients = TailcatClients::new(friend.path().to_owned(), relay.relays(), timing);
         let listener = sharing.listener.clone();
         let (_sharing, active) = watch::channel(true);

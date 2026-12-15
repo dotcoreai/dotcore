@@ -736,6 +736,10 @@ pub struct BackendTestOverrides {
     /// Upstream transport reaching tailcat addresses through tunnels the test controls, instead
     /// of a site without tailcat.
     pub upstream_transport: Option<crate::upstream_transport::FakeTailcatTransport>,
+
+    /// Relays the site's tailcat tunnels meet through, such as a local test relay, instead of the
+    /// public tailcat relays.
+    pub relays: Option<crate::tailcat::Relays>,
 }
 
 #[cfg(feature = "test-support")]
@@ -815,6 +819,16 @@ impl BackendSettings {
         return self.overrides.docker_factory.clone();
         #[cfg(not(feature = "test-support"))]
         None
+    }
+
+    /// The relays the site's tailcat tunnels meet through: the public ones unless a test names
+    /// others.
+    pub(super) fn relays(&self) -> crate::tailcat::Relays {
+        #[cfg(feature = "test-support")]
+        if let Some(relays) = &self.overrides.relays {
+            return relays.clone();
+        }
+        crate::tailcat::Relays::public()
     }
 
     /// How the site manager reaches upstream endpoints: a test's fake tunnels, else `tailcat`.

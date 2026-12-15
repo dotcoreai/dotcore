@@ -156,6 +156,7 @@ impl ProcessSettings {
             docker_factory: None,
             metric_recorder: None,
             upstream_transport: None,
+            relays: None,
         };
         (options, overrides)
     }

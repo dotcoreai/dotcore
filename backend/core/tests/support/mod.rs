@@ -3106,6 +3106,16 @@ impl RunningBackend {
         )
     }
 
+    pub fn share_client(
+        &self,
+    ) -> dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
+        tonic::transport::Channel,
+    > {
+        dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient::new(
+            self.channel.clone(),
+        )
+    }
+
     pub fn site_client(&self) -> SiteServiceClient<tonic::transport::Channel> {
         SiteServiceClient::new(self.channel.clone())
     }

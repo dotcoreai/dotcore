@@ -14,10 +14,11 @@ use std::{
 
 use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
-    testing::{FakeTailcatTransport, FakeTunnel, ManualClock, ShareString, Timing},
+    testing::{FakeTailcatTransport, FakeTunnel, LocalRelay, ManualClock, ShareString, Timing},
 };
 use dotcore_domain::{deployment::secret::SecretValue, timing::ModelTiming};
 use dotcore_proto::dotcore::{
+    access::v1::{CreateModelShareRequest, ListModelSharesRequest, RevokeModelShareRequest},
     catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
     inference::v1::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
@@ -27,13 +28,15 @@ use dotcore_proto::dotcore::{
         CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest,
         CreateUpstreamModelDeploymentRequest, DirectRouteExposure, ModelDeployment,
         ModelDeploymentExposure, ModelDeploymentMetadata, ModelDeploymentStatus,
-        OpenAiCompatibleEndpointConfiguration, RemoveModelDeploymentRequest, SharedModelState,
-        SharingSiteConnection, SharingSiteObservation, UpdateModelDeploymentMetadataRequest,
-        UpdateModelDeploymentRequest, UpstreamModelDesiredConfiguration,
-        UpstreamModelInputCapabilities, create_model_deployment_request, model_deployment_exposure,
+        OpenAiCompatibleEndpointConfiguration, PauseModelRequest, RemoveModelDeploymentRequest,
+        ResumeModelRequest, SharedModelState, SharingSiteConnection, SharingSiteObservation,
+        UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
+        UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
+        create_model_deployment_request, model_deployment_exposure,
     },
 };
 use dotcore_proto::google::protobuf::FieldMask;
+use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -53,12 +56,20 @@ const CREDENTIAL: &str = "fixture-secret-do-not-log";
 const SHARE_ADDRESS: &str = "tailcat-address-do-not-log";
 const SHARE_TOKEN: &str = "share-1.token-do-not-log";
 const SHARED_MODEL: &str = "gemma";
+/// The name a sharing site shows its shared model under, apart from its own route name.
+const SHARED_LOCAL_MODEL: &str = "friends-fixture-model";
+/// The tunnel port sharing sites serve shares on.
+const SHARE_PORT: u16 = 80;
 const ONE_PIXEL_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAAAAAAEAAFlScNgAAAAAElFTkSuQmCC";
 const PUBLIC_MODEL: &str = "scripted-model";
 const PRIVATE_MODEL: &str = "upstream-private-model";
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(15);
 const LEASE_CONTINUITY_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Bounds a wait that crosses a real tunnel: a tunnel's own checks wait up to 10 s, and a dial up
+/// to 20 s.
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Post-outage recovery bound. A withdrawn upstream returns to service only
 /// when the controller's next scheduled probe runs, so the wait spans the 10 s
@@ -107,6 +118,17 @@ impl field::Visit for CredentialVisitor {
     }
 }
 
+/// Credentials a test learns while it runs, such as a share string a site creates.
+static LEARNED_CREDENTIALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Guards `credential` like the fixed ones from now on.
+fn guard_credential(credential: &str) {
+    LEARNED_CREDENTIALS
+        .lock()
+        .expect("learned credentials")
+        .push(credential.to_owned());
+}
+
 fn assert_observability_redacted(value: &str) {
     for credential in [CREDENTIAL, SHARE_ADDRESS, SHARE_TOKEN] {
         assert!(
@@ -114,6 +136,12 @@ fn assert_observability_redacted(value: &str) {
             "credential leaked into a trace or log record"
         );
     }
+    let leaked = LEARNED_CREDENTIALS
+        .lock()
+        .expect("learned credentials")
+        .iter()
+        .any(|credential| value.contains(credential.as_str()));
+    assert!(!leaked, "credential leaked into a trace or log record");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1661,7 +1689,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         SHARE_ADDRESS,
         FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
     );
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let configuration = support::configuration(&fixture);
     // Health checks of a ready model run only when the test advances this clock.
     let clock = ManualClock::new();
@@ -1874,6 +1902,319 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     );
     restarted.stop().await;
     upstream.stop().await;
+}
+
+/// Two sites share a model for real: the sharing site serves it on simulated inference and its
+/// tunnel server, the receiving site reaches it through its own tunnel, and both meet only at a
+/// relay on the test host.
+#[tokio::test]
+async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_revoked() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let owner_fixture = support::temporary_fast_fixture();
+    fs::set_permissions(
+        owner_fixture.join("site.yaml"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .expect("Site permissions");
+    let owner = support::RunningBackend::start_with_overrides(
+        support::configuration(&owner_fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            simulated_runtime: Some(SimulatedRuntimeTestSupport::with_stop_failures(0)),
+            relays: Some(relay.relays()),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
+    let receiving_fixture = upstream_fixture();
+    // Health checks of the friend's model run only when the test advances this clock.
+    let clock = ManualClock::new();
+    let receiving = support::RunningBackend::start_with_overrides(
+        support::configuration(&receiving_fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            clock: Some(Arc::new(clock.clone())),
+            relays: Some(relay.relays()),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
+    let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
+
+    // The sharing site runs two models and shares one under a name of its own.
+    let mut owner_models = owner.model_client();
+    let local = owner_models
+        .create_model_deployment(local_creation_request("fixture-model".to_owned()))
+        .await
+        .expect("shared local model")
+        .into_inner()
+        .deployment
+        .expect("shared local deployment");
+    let unshared = owner_models
+        .create_model_deployment(CreateModelDeploymentRequest {
+            exposure: Some(direct_exposure("unshared-model")),
+            ..local_creation_request("fixture-model".to_owned())
+        })
+        .await
+        .expect("unshared local model")
+        .into_inner()
+        .deployment
+        .expect("unshared local deployment");
+    wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Ready).await;
+    wait_for_lifecycle(&mut owner_models, &unshared, ModelDeploymentStatus::Ready).await;
+    let shared_route = wait_for_eligible_route_members(&owner, "fixture-model")
+        .await
+        .into_iter()
+        .filter_map(|view| view.route)
+        .find(|route| route.name == "fixture-model")
+        .expect("shared route");
+    let mut shares = owner.share_client();
+    let created = shares
+        .create_model_share(CreateModelShareRequest {
+            inference_route_id: shared_route.inference_route_id.clone(),
+            shared_name: SHARED_LOCAL_MODEL.to_owned(),
+            shared_with: "friend".to_owned(),
+        })
+        .await
+        .expect("share created")
+        .into_inner();
+    guard_credential(&created.share_string);
+    let share = ShareString::parse(&created.share_string).expect("share string");
+    guard_credential(share.address.expose());
+    guard_credential(share.token.expose());
+    let model_share_id = created
+        .share
+        .and_then(|view| view.share)
+        .expect("created share")
+        .model_share_id;
+
+    // The receiving site adds the friend's model from the share string alone.
+    let mut receiving_models = receiving.model_client();
+    let added = receiving_models
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: created.share_string.clone(),
+                },
+            )),
+            ..Default::default()
+        })
+        .await
+        .expect("friend's model added")
+        .into_inner()
+        .deployment
+        .expect("friend's deployment");
+    let ready = wait_for_lifecycle_with_timeout(
+        &mut receiving_models,
+        &added,
+        ModelDeploymentStatus::Ready,
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    assert_eq!(
+        ready.state.and_then(|state| state.sharing_site),
+        Some(friends_model_observation(SharedModelState::Ready))
+    );
+    assert!(
+        relay.connections() >= 2,
+        "both sites meet at the local relay, never at public ones"
+    );
+
+    // A streamed answer comes back whole, under the shared name.
+    let streamed = request_at_with_timeout(
+        receiving.inference_address(),
+        "POST",
+        "/v1/chat/completions",
+        format!(
+            r#"{{"model":"{SHARED_LOCAL_MODEL}","messages":[{{"role":"user","content":"hello"}}],"stream":true}}"#
+        )
+        .as_bytes(),
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    assert_eq!(streamed.status, 200);
+    assert_eq!(
+        streamed_answer(&streamed.body),
+        (
+            vec![SHARED_LOCAL_MODEL.to_owned()],
+            "Simulated response.".to_owned()
+        )
+    );
+    let listed = shares
+        .list_model_shares(ListModelSharesRequest {})
+        .await
+        .expect("share list")
+        .into_inner()
+        .shares;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|view| {
+                let share = view.share.as_ref().expect("listed share");
+                (
+                    share.model_share_id.clone(),
+                    share.inference_route_id.clone(),
+                    share.shared_name.clone(),
+                    share.shared_with.clone(),
+                    share.first_used_at.is_some(),
+                    share.revoked_at.is_some(),
+                    view.usage.as_ref().map(|usage| usage.request_count),
+                )
+            })
+            .collect::<Vec<_>>(),
+        [(
+            model_share_id.clone(),
+            shared_route.inference_route_id.clone(),
+            SHARED_LOCAL_MODEL.to_owned(),
+            "friend".to_owned(),
+            true,
+            false,
+            Some(1),
+        )]
+    );
+
+    // The receiving site sees the sharing site's model state at its next health check.
+    let address = share.address.expose();
+    let token = share.token.expose();
+    owner_models
+        .pause_model(PauseModelRequest {
+            model_deployment_id: local.model_deployment_id.clone(),
+        })
+        .await
+        .expect("shared model paused");
+    wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Paused).await;
+    wait_for_shared_state(&relay, address, token, "unavailable").await;
+    clock.advance(next_health_check);
+    let paused = wait_for_sharing_site(
+        &mut receiving_models,
+        &added,
+        friends_model_observation(SharedModelState::Unavailable),
+    )
+    .await;
+    owner_models
+        .resume_model(ResumeModelRequest {
+            model_deployment_id: local.model_deployment_id.clone(),
+        })
+        .await
+        .expect("shared model resumed");
+    wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Ready).await;
+    wait_for_shared_state(&relay, address, token, "ready").await;
+    clock.advance(next_health_check);
+    let resumed = wait_for_sharing_site(
+        &mut receiving_models,
+        &added,
+        friends_model_observation(SharedModelState::Ready),
+    )
+    .await;
+    assert_eq!(
+        (
+            paused.state.map(|state| state.status),
+            resumed.state.map(|state| state.status)
+        ),
+        (
+            Some(ModelDeploymentStatus::Ready as i32),
+            Some(ModelDeploymentStatus::Ready as i32)
+        ),
+        "the sharing site's state shows without changing the friend's model's own"
+    );
+
+    // The share reaches only its model: not the sharing site's other models, its route under
+    // its own name, its management API, or any other port.
+    let unshared_chat = share_request(
+        &relay,
+        address,
+        token,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"unshared-model","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    let own_name_chat = share_request(
+        &relay,
+        address,
+        token,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"fixture-model","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    let management = share_request(
+        &relay,
+        address,
+        token,
+        "POST",
+        "/dotcore.model.v1.ModelDeploymentService/ListModelDeployments",
+        b"",
+    )
+    .await;
+    let answer = |response: &HttpResponse| {
+        (
+            response.status,
+            String::from_utf8_lossy(&response.body).into_owned(),
+        )
+    };
+    let not_found = (404, answer(&unshared_chat).1);
+    assert_eq!(
+        [&unshared_chat, &own_name_chat, &management].map(answer),
+        [not_found.clone(), not_found.clone(), not_found],
+        "every other request gets the same not-found answer"
+    );
+    for port in [
+        owner.management_address().port(),
+        owner.inference_address().port(),
+    ] {
+        assert_eq!(
+            relay
+                .request(address, port, b"GET / HTTP/1.1\r\n\r\n")
+                .await,
+            None,
+            "the tunnel takes no connection on another port"
+        );
+    }
+    let listing = share_request(&relay, address, token, "GET", "/v1/models", b"").await;
+    assert_eq!(
+        json(&listing)["data"]
+            .as_array()
+            .expect("shared model list")
+            .iter()
+            .map(|model| model["id"].clone())
+            .collect::<Vec<_>>(),
+        [serde_json::json!(SHARED_LOCAL_MODEL)]
+    );
+
+    // Revoking the only share ends the friend's model at its next health check: the sharing
+    // site keeps serving through the revocation grace, so the refusal reaches the friend's site.
+    shares
+        .revoke_model_share(RevokeModelShareRequest {
+            model_share_id: model_share_id.clone(),
+        })
+        .await
+        .expect("share revoked");
+    let refused = share_request(&relay, address, token, "GET", "/v1/models", b"").await;
+    clock.advance(next_health_check);
+    let revoked = wait_for_lifecycle(
+        &mut receiving_models,
+        &added,
+        ModelDeploymentStatus::Unavailable,
+    )
+    .await
+    .state
+    .expect("revoked state");
+    assert_eq!(refused.status, 401);
+    assert_eq!(
+        (revoked.status_message.as_str(), revoked.sharing_site),
+        (
+            "The share was revoked",
+            Some(SharingSiteObservation {
+                connection: SharingSiteConnection::Revoked as i32,
+                ..Default::default()
+            })
+        )
+    );
+
+    receiving.stop().await;
+    owner.stop().await;
 }
 
 #[tokio::test]
@@ -2436,12 +2777,12 @@ fn direct_route(route_name: &str, model_deployment_id: &str) -> InferenceRoute {
     }
 }
 
+/// A site with no execution targets and no deployments, its site file owner-only.
 fn upstream_fixture() -> support::TemporaryFixture {
     let fixture = support::temporary_fixture();
     let site_path = fixture.join("site.yaml");
-    let site: dotcore_proto::dotcore::site::v1::Site =
+    let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_proto::yaml::from_file(&site_path).expect("Site fixture");
-    let mut site = site;
     site.execution_targets.clear();
     site.model_deployments = vec![];
     fs::write(
@@ -2646,6 +2987,120 @@ async fn wait_for_model_listing(backend: &support::RunningBackend, expected: &se
         result.is_ok(),
         "served model list never became {expected}; last seen {last_observed:?}"
     );
+}
+
+/// What the receiving site shows of the friend's model in `state`, with the sharing site's facts
+/// for the local fixture model.
+fn friends_model_observation(state: SharedModelState) -> SharingSiteObservation {
+    SharingSiteObservation {
+        connection: SharingSiteConnection::Connected as i32,
+        shared_model_state: state as i32,
+        context_per_request: Some(32_768),
+        image_input: false,
+    }
+}
+
+/// The models a streamed answer names and the text it carries, once it ends with its end marker.
+fn streamed_answer(body: &[u8]) -> (Vec<String>, String) {
+    let stream = String::from_utf8(body.to_vec()).expect("SSE UTF-8");
+    let events = stream
+        .split("\n\n")
+        .filter(|event| !event.is_empty())
+        .map(|event| event.strip_prefix("data: ").expect("SSE data frame"))
+        .collect::<Vec<_>>();
+    assert_eq!(events.last(), Some(&"[DONE]"), "{stream}");
+    let chunks = events[..events.len() - 1]
+        .iter()
+        .map(|event| serde_json::from_str::<serde_json::Value>(event).expect("SSE JSON frame"))
+        .collect::<Vec<_>>();
+    let mut models = chunks
+        .iter()
+        .map(|chunk| chunk["model"].as_str().expect("chunk model").to_owned())
+        .collect::<Vec<_>>();
+    models.dedup();
+    let text = chunks
+        .iter()
+        .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    (models, text)
+}
+
+/// Sends one request to the share port of the sharing site at `address` with `token`, through a
+/// tunnel of the test's own.
+async fn share_request(
+    relay: &LocalRelay,
+    address: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> HttpResponse {
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\ndotcore-share-version: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(body);
+    let answer = relay
+        .request(address, SHARE_PORT, &request)
+        .await
+        .expect("the share port takes connections");
+    parse_response(&answer)
+}
+
+/// Waits until the sharing site lists its shared model in `expected` state.
+async fn wait_for_shared_state(relay: &LocalRelay, address: &str, token: &str, expected: &str) {
+    let mut last_observed = None;
+    let result = tokio::time::timeout(TUNNEL_TIMEOUT, async {
+        loop {
+            let listing = share_request(relay, address, token, "GET", "/v1/models", b"").await;
+            let state = json(&listing)["data"][0]["dotcore"]["state"].clone();
+            if state == expected {
+                return;
+            }
+            last_observed = Some(state);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "shared model state never became {expected}; last seen {last_observed:?}"
+    );
+}
+
+/// Waits until the receiving site shows `expected` from the friend's model's sharing site.
+async fn wait_for_sharing_site(
+    client: &mut ModelClient,
+    deployment: &ModelDeployment,
+    expected: SharingSiteObservation,
+) -> ModelDeployment {
+    let mut last_observed = None;
+    let result = tokio::time::timeout(READY_TIMEOUT, async {
+        loop {
+            let found = client
+                .list_model_deployments(
+                    dotcore_proto::dotcore::model::v1::ListModelDeploymentsRequest {},
+                )
+                .await
+                .expect("deployment list")
+                .into_inner()
+                .deployments
+                .into_iter()
+                .find(|candidate| candidate.model_deployment_id == deployment.model_deployment_id)
+                .expect("friend's deployment");
+            let observed = found.state.as_ref().and_then(|state| state.sharing_site);
+            if observed == Some(expected) {
+                return found;
+            }
+            last_observed = observed;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    result.unwrap_or_else(|_| {
+        panic!("sharing site never showed {expected:?}; last seen {last_observed:?}")
+    })
 }
 
 async fn wait_for_model_ids(backend: &support::RunningBackend, expected: &[&str]) {

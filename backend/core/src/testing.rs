@@ -4,10 +4,10 @@
 //! Integration and command-line tests reach every test-only control through this one module: the
 //! manual and virtual clocks a composed backend reads, its timing policy, the view of a site
 //! manager's node liveness, the relaxed file flush, a fake host-name resolver, simulated
-//! inference holds, the share string codec, a fake tailcat transport, the host memory reserve, the profile compatibility
-//! read, the resource estimate on a target and its by-context refusal for lacking sizing, the
-//! ninfer context pool read, and the preparation output a node retains. Each item stays defined beside the code it
-//! controls.
+//! inference holds, the share string codec, a fake tailcat transport, a local tailcat relay, the
+//! host memory reserve, the profile compatibility read, the resource estimate on a target and its
+//! by-context refusal for lacking sizing, the ninfer context pool read, and the preparation output
+//! a node retains. Each item stays defined beside the code it controls.
 
 pub use dotcore_domain::{
     clock::{ManualClock, VirtualClock},
@@ -26,6 +26,7 @@ pub use crate::{
     access::ShareString,
     composition::NodeLiveness,
     inference::simulated::SimulatedInferenceTestSupport,
+    tailcat::{Relays, test_relay::LocalRelay},
     upstream_transport::{FakeTailcatTransport, FakeTunnel},
 };
 
