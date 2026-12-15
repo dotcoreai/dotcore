@@ -277,6 +277,7 @@ impl UpstreamReconciler {
                         declaration: deployment.clone(),
                         schedule: HealthSchedule::new(now, self.timing),
                         cancellation: self.health_shutdown.child_token(),
+                        sharing_site: None,
                     });
                 if entry.declaration != *deployment {
                     entry.cancellation.cancel();
@@ -284,6 +285,7 @@ impl UpstreamReconciler {
                         declaration: deployment.clone(),
                         schedule: HealthSchedule::new(now, self.timing),
                         cancellation: self.health_shutdown.child_token(),
+                        sharing_site: None,
                     };
                 }
                 if entry.schedule.withdraw_if_stale(now) {
@@ -348,6 +350,11 @@ impl UpstreamReconciler {
                     minimum_retry,
                     self.health_jitter.fraction(&deployment.model_deployment_id),
                 );
+                if let Some(observation) = sharing_site.as_ref().filter(|observation| {
+                    observation.connection() == SharingSiteConnection::Connected
+                }) {
+                    entry.sharing_site = Some(*observation);
+                }
                 entry.schedule.ready()
             };
             let next_lifecycle = if ready {
@@ -383,7 +390,9 @@ impl UpstreamReconciler {
                         .then(|| health.get(&deployment.model_deployment_id))
                         .flatten()
                         .filter(|entry| entry.declaration == *deployment && entry.schedule.ready())
-                        .map(|_| upstream_serving_targets(deployment))
+                        .map(|entry| {
+                            upstream_serving_targets(deployment, entry.sharing_site.as_ref())
+                        })
                         .transpose()?;
                     Ok((deployment.clone(), target))
                 })
@@ -584,6 +593,10 @@ struct UpstreamHealthEntry {
     declaration: ModelDeploymentDeclaration,
     schedule: HealthSchedule,
     cancellation: CancellationToken,
+
+    /// What a friend's model's sharing site showed the last time a probe reached it, so a
+    /// transient failure that keeps the model ready keeps its facts too.
+    sharing_site: Option<SharingSiteObservation>,
 }
 
 /// The outcome of one verification of an upstream endpoint.
@@ -1009,7 +1022,8 @@ mod tests {
         ));
 
         let stale = vec![{
-            let target = upstream_serving_targets(&deployment).expect("stale upstream target");
+            let target =
+                upstream_serving_targets(&deployment, None).expect("stale upstream target");
             (deployment.clone(), Some(target))
         }];
         let mut replacement = deployment
@@ -1048,7 +1062,8 @@ mod tests {
             .next()
             .expect("replacement deployment");
         let stale = vec![{
-            let target = upstream_serving_targets(&replacement).expect("stale replacement target");
+            let target =
+                upstream_serving_targets(&replacement, None).expect("stale replacement target");
             (replacement, Some(target))
         }];
         controller

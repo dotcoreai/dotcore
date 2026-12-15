@@ -53,6 +53,7 @@ const CREDENTIAL: &str = "fixture-secret-do-not-log";
 const SHARE_ADDRESS: &str = "tailcat-address-do-not-log";
 const SHARE_TOKEN: &str = "share-1.token-do-not-log";
 const SHARED_MODEL: &str = "gemma";
+const ONE_PIXEL_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAAAAAAEAAFlScNgAAAAAElFTkSuQmCC";
 const PUBLIC_MODEL: &str = "scripted-model";
 const PRIVATE_MODEL: &str = "upstream-private-model";
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -134,9 +135,16 @@ struct UpstreamState {
     inference_cancelled: Arc<AtomicBool>,
     inference_cancelled_signal: Arc<Notify>,
     /// The model a sharing site lists, when the upstream answers as one.
-    shared_model: Arc<Mutex<Option<String>>>,
+    shared_model: Arc<Mutex<Option<SharedListing>>>,
     /// Whether Chat answers stop partway, as when a tunnel drops mid-answer.
     cut_answers: Arc<AtomicBool>,
+}
+
+/// A model a scripted sharing site lists, with the facts its listing shows.
+struct SharedListing {
+    model: String,
+    context_per_request: u64,
+    image_input: bool,
 }
 
 struct ScriptedUpstream {
@@ -213,9 +221,21 @@ impl ScriptedUpstream {
             .expect("upstream delayed outage") = Some(next_get);
     }
 
-    /// Answers model list requests as a sharing site listing `model`.
+    /// Answers model list requests as a sharing site listing `model`, text only.
     fn share(&self, model: &str) {
-        *self.state.shared_model.lock().expect("shared model") = Some(model.to_owned());
+        *self.state.shared_model.lock().expect("shared model") = Some(SharedListing {
+            model: model.to_owned(),
+            context_per_request: 32_768,
+            image_input: false,
+        });
+    }
+
+    /// Changes the context per request and image input the shared model's listing shows.
+    fn change_shared_facts(&self, context_per_request: u64, image_input: bool) {
+        let mut shared = self.state.shared_model.lock().expect("shared model");
+        let listing = shared.as_mut().expect("a shared model");
+        listing.context_per_request = context_per_request;
+        listing.image_input = image_input;
     }
 
     fn cut_answers(&self, cut: bool) {
@@ -1643,8 +1663,11 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     );
     let fixture = upstream_fixture(&upstream).await;
     let configuration = support::configuration(&fixture);
+    // Health checks of a ready model run only when the test advances this clock.
+    let clock = ManualClock::new();
     let overrides = || BackendTestOverrides {
         upstream_transport: Some(transport.clone()),
+        clock: Some(Arc::new(clock.clone())),
         ..BackendTestOverrides::test()
     };
     let backend = support::RunningBackend::start_with_overrides(
@@ -1695,9 +1718,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     );
     assert_eq!(
         json(&request(&backend, "GET", "/v1/models", b"").await),
-        serde_json::json!({
-            "object":"list", "data":[{"id":SHARED_MODEL,"object":"model","created":0,"owned_by":"dotcore"}]
-        })
+        shared_model_listing(32_768)
     );
     let attempts = upstream.inference_attempt_count();
     let chat = request(
@@ -1732,6 +1753,53 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
             ))
             .collect::<Vec<_>>()
     );
+
+    // Image input and context per request follow what the sharing site shows at each health
+    // check, never what it showed when the model was added.
+    let image_chat = serde_json::json!({"model":SHARED_MODEL,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":ONE_PIXEL_PNG}}]}]}).to_string();
+    let refused = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        image_chat.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, json(&refused)["error"]["code"].clone()),
+        (400, serde_json::json!("image_input_not_supported"))
+    );
+    let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
+    upstream.change_shared_facts(65_536, true);
+    clock.advance(next_health_check);
+    wait_for_model_listing(&backend, &shared_model_listing(65_536)).await;
+    let attempts = upstream.inference_attempt_count();
+    let admitted = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        image_chat.as_bytes(),
+    )
+    .await;
+    assert_eq!(admitted.status, 200);
+    assert_one_inference_attempt(&upstream, attempts);
+    upstream.change_shared_facts(16_384, false);
+    clock.advance(next_health_check);
+    wait_for_model_listing(&backend, &shared_model_listing(16_384)).await;
+    let refused_again = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        image_chat.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        (
+            refused_again.status,
+            json(&refused_again)["error"]["code"].clone()
+        ),
+        (400, serde_json::json!("image_input_not_supported"))
+    );
+    assert_eq!(upstream.inference_attempt_count(), attempts + 1);
 
     // A tunnel that drops mid-answer ends the connection cleanly, so only the answer's own framing
     // shows it was cut short.
@@ -2555,6 +2623,31 @@ async fn assert_simulated_serves(backend: &support::RunningBackend) {
     );
 }
 
+/// The served model list holding only the friend's model, with its context per request.
+fn shared_model_listing(context_per_request: u64) -> serde_json::Value {
+    serde_json::json!({"object":"list","data":[{"id":SHARED_MODEL,"object":"model","created":0,"owned_by":"dotcore","context_length":context_per_request}]})
+}
+
+/// Waits until the served model list is `expected`, failing with the last list seen.
+async fn wait_for_model_listing(backend: &support::RunningBackend, expected: &serde_json::Value) {
+    let mut last_observed = None;
+    let result = tokio::time::timeout(READY_TIMEOUT, async {
+        loop {
+            let listing = json(&request(backend, "GET", "/v1/models", b"").await);
+            if listing == *expected {
+                return;
+            }
+            last_observed = Some(listing);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "served model list never became {expected}; last seen {last_observed:?}"
+    );
+}
+
 async fn wait_for_model_ids(backend: &support::RunningBackend, expected: &[&str]) {
     tokio::time::timeout(READY_TIMEOUT, async {
         loop {
@@ -2774,11 +2867,16 @@ async fn serve_request(mut stream: TcpStream, state: UpstreamState) {
                     respond_cut_short(&mut stream, &request).await;
                     return;
                 }
-                let shared_model = state.shared_model.lock().expect("shared model").clone();
-                if let Some(model) = shared_model.filter(|_| request.method == "GET" && !outage) {
-                    let listing = format!(
-                        r#"{{"object":"list","data":[{{"id":"{model}","object":"model","created":0,"owned_by":"dotcore","context_length":32768,"dotcore":{{"state":"ready","image_input":false}}}}]}}"#
-                    );
+                let listing = state
+                    .shared_model
+                    .lock()
+                    .expect("shared model")
+                    .as_ref()
+                    .filter(|_| request.method == "GET" && !outage)
+                    .map(|shared| {
+                        serde_json::json!({"object":"list","data":[{"id":shared.model,"object":"model","created":0,"owned_by":"dotcore","context_length":shared.context_per_request,"dotcore":{"state":"ready","image_input":shared.image_input}}]}).to_string()
+                    });
+                if let Some(listing) = listing {
                     write_http(&mut stream, 200, "application/json", listing.as_bytes()).await;
                     return;
                 }

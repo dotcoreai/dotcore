@@ -345,8 +345,9 @@ impl InferenceRouter {
     }
 
     /// Validates the canonical request and resolves the enabled route `selector` picks, with the
-    /// route snapshot it was read from. A request whose kind, or image input, no route member
-    /// declares is invalid, whether or not any member is ready.
+    /// route snapshot it was read from. A request whose kind no route member declares is invalid,
+    /// whether or not any member is ready; so is one with image input that no member declares
+    /// and no ready member serves.
     pub(crate) fn resolve_route(
         &self,
         request: &InferenceRequest,
@@ -366,13 +367,8 @@ impl InferenceRouter {
         {
             return Err(TargetSelectionError::RequestKindNotServed);
         }
-        let kind = request.kind();
         if request_requires_image(request)
-            && !route
-                .fallback_groups
-                .iter()
-                .flat_map(|group| &group.model_deployment_ids)
-                .any(|deployment_id| routes.member_declares(deployment_id, kind, true))
+            && !self.route_takes_image(&routes, &route, request.kind())
         {
             return Err(TargetSelectionError::ImageInputNotServed);
         }
@@ -631,6 +627,27 @@ impl InferenceRouter {
             .map(router_target)
             .collect()
     }
+
+    /// Whether a member of `route` declares `kind` with image input, or serves it with image input
+    /// now. A friend's model declares none: it serves image input once its sharing site shows it.
+    fn route_takes_image(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        kind: InferenceRequestKind,
+    ) -> bool {
+        let targets = self.router_targets();
+        route
+            .fallback_groups
+            .iter()
+            .flat_map(|group| &group.model_deployment_ids)
+            .any(|deployment_id| {
+                routes.member_declares(deployment_id, kind, true)
+                    || unique_ready_target(&targets, deployment_id).is_some_and(|target| {
+                        target.request_kinds.contains(&kind) && target_supports_images(target)
+                    })
+            })
+    }
 }
 
 /// Validates the platform-owned shape of a canonical request of any kind, as every entry point
@@ -742,7 +759,8 @@ struct RouterTarget {
     image_admission: ImageAdmission,
     request_kinds: BTreeSet<InferenceRequestKind>,
 
-    /// Context per request the engine reported once it started; none for upstream targets.
+    /// Context per request the engine reported once it started, or the one an upstream endpoint
+    /// reports, such as a friend's model's sharing site.
     started_context_per_request: Option<u64>,
 }
 
@@ -777,7 +795,7 @@ fn router_target(target: ServingTarget) -> RouterTarget {
                 supports_image: target.supports_image,
             },
             request_kinds,
-            started_context_per_request: None,
+            started_context_per_request: target.context_per_request,
             lease_target: ServingTarget::Upstream(target.clone()),
             target: SelectedInferenceTarget::Upstream(target),
         },

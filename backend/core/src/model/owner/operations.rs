@@ -469,19 +469,11 @@ async fn execute_load_upstream(
     name: Option<&str>,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(&request.upstream_model_template_id)?;
-    let mut configuration = request
+    let configuration = request
         .desired_configuration
-        .clone()
+        .as_ref()
         .ok_or(ModelLifecycleError::InvalidArgument)?;
-    // A friend's model takes image input when its sharing site lists it so; each health check
-    // then shows what the sharing site reports.
-    if let Some(sharing_site) = preflight_upstream_candidate(inner, &configuration).await? {
-        configuration
-            .input_capabilities
-            .get_or_insert_default()
-            .supports_image = sharing_site.image_input;
-    }
-    let configuration = &configuration;
+    preflight_upstream_candidate(inner, configuration).await?;
     let _operation = inner.operation.lock().await;
     // An unknown template fails before an ID is reserved.
     let created = inner
@@ -592,12 +584,11 @@ async fn execute_update_upstream(
 }
 
 /// Checks that an upstream configuration's endpoint answers model discovery with its credential.
-/// For a friend's model it first waits for the tunnel to the sharing site, and answers what the
-/// sharing site showed of the shared model.
+/// For a friend's model it first waits for the tunnel to the sharing site.
 async fn preflight_upstream_candidate(
     inner: &ModelOwner,
     configuration: &UpstreamModelDesiredConfiguration,
-) -> Result<Option<SharingSiteObservation>, ModelLifecycleError> {
+) -> Result<(), ModelLifecycleError> {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
         invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
     })?;
@@ -652,7 +643,7 @@ async fn preflight_upstream_candidate(
     let result = inner.upstream.verify(request).await;
     let (classification, sharing_site) = target.classify(result.clone());
     match result {
-        Ok(_) if classification == ProbeClassification::Success => Ok(sharing_site),
+        Ok(_) if classification == ProbeClassification::Success => Ok(()),
         Ok(observation) if (200..300).contains(&observation.status) => {
             Err(ModelLifecycleError::upstream_preflight(
                 "The sharing site does not list the shared model",
@@ -1646,7 +1637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adding_a_friends_model_waits_for_its_tunnel_and_takes_image_input_from_its_listing() {
+    async fn adding_a_friends_model_waits_for_its_tunnel_and_keeps_none_of_its_listing() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
         let transport = FakeTailcatTransport::default();
@@ -1686,13 +1677,10 @@ mod tests {
         );
 
         let added = added.expect("friend's model added");
-        let mut expected = friend_configuration();
-        expected
-            .input_capabilities
-            .as_mut()
-            .expect("capabilities")
-            .supports_image = true;
-        assert_eq!(added.upstream_desired_configuration, Some(expected));
+        assert_eq!(
+            added.upstream_desired_configuration,
+            Some(friend_configuration())
+        );
         assert_eq!(
             verification
                 .requests()

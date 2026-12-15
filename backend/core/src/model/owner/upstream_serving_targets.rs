@@ -1,10 +1,11 @@
-//! Builder of the upstream serving targets the owner publishes from upstream declarations.
+//! Builder of the upstream serving targets the owner publishes from upstream declarations and,
+//! for a friend's model, what its sharing site last showed.
 
 use dotcore_domain::deployment::ModelDeploymentId;
 use dotcore_proto::dotcore::{
     catalog::v1::UpstreamWireProtocol,
     model::v1::{
-        ModelDeploymentDeclaration, UpstreamModelDeploymentSnapshot,
+        ModelDeploymentDeclaration, SharingSiteObservation, UpstreamModelDeploymentSnapshot,
         UpstreamModelDesiredConfiguration, model_deployment_snapshot::Source,
     },
 };
@@ -16,9 +17,12 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::serving_state::{ServingTarget, UpstreamDispatch, UpstreamServingTarget};
 use crate::upstream_transport::UpstreamEndpoint;
 
-/// Builds one eligible generic remote route from generation-scoped declarations.
+/// Builds one eligible generic remote route from generation-scoped declarations. A friend's
+/// model takes image input and context per request from `sharing_site`, what its sharing site
+/// last showed, and takes no image input until it has shown one.
 pub(super) fn upstream_serving_targets(
     deployment: &ModelDeploymentDeclaration,
+    sharing_site: Option<&SharingSiteObservation>,
 ) -> Result<Vec<ServingTarget>, ModelLifecycleError> {
     let upstream = deployment
         .snapshot
@@ -55,13 +59,21 @@ pub(super) fn upstream_serving_targets(
         .map_err(|_| configuration("Upstream wire protocol is invalid"))?;
     let endpoint = UpstreamEndpoint::from_configuration(endpoint)
         .map_err(|_| configuration("Upstream model dispatch endpoint is invalid"))?;
+    let (supports_image, context_per_request) = match &endpoint {
+        UpstreamEndpoint::BaseUrl(_) => (input.supports_image, None),
+        UpstreamEndpoint::Tailcat(_) => (
+            sharing_site.is_some_and(|observation| observation.image_input),
+            sharing_site.and_then(|observation| observation.context_per_request),
+        ),
+    };
     let target = UpstreamServingTarget {
         deployment_id: ModelDeploymentId(deployment.model_deployment_id.clone()),
         reconcile_generation: upstream_reconcile_generation(deployment),
         upstream_model_template_id: template.upstream_model_template_id.clone(),
         wire_protocol,
         supports_text: input.supports_text,
-        supports_image: input.supports_image,
+        supports_image,
+        context_per_request,
         boundary,
         dispatch: UpstreamDispatch {
             endpoint,
@@ -140,7 +152,8 @@ mod tests {
     fn renaming_upstream_deployment_preserves_its_target_generation_and_lease() {
         let deployment = upstream_deployment("test-secret", "upstream-model");
         let (publisher, sources) = ServingTargetsPublisher::new();
-        publisher.publish(upstream_serving_targets(&deployment).expect("initial upstream target"));
+        publisher
+            .publish(upstream_serving_targets(&deployment, None).expect("initial upstream target"));
         let mut initial = sources.snapshot();
         let target = initial.targets.remove(0);
         let lease = sources.lease_for(&target).expect("initial target lease");
@@ -154,7 +167,7 @@ mod tests {
         );
         publisher.upsert_deployment(
             &ModelDeploymentId(deployment.model_deployment_id.clone()),
-            upstream_serving_targets(&renamed).expect("renamed upstream target"),
+            upstream_serving_targets(&renamed, None).expect("renamed upstream target"),
         );
 
         assert_eq!(sources.snapshot().targets, vec![target.clone()]);
@@ -177,7 +190,7 @@ mod tests {
         );
         publisher.upsert_deployment(
             &ModelDeploymentId(deployment.model_deployment_id),
-            upstream_serving_targets(&edited).expect("edited upstream target"),
+            upstream_serving_targets(&edited, None).expect("edited upstream target"),
         );
         assert_eq!(
             *revocation.borrow_and_update(),
@@ -188,7 +201,7 @@ mod tests {
     #[test]
     fn upstream_target_carries_complete_metadata_and_redacts_private_dispatch() {
         let deployment = upstream_deployment("test-secret", "upstream-model");
-        let targets = upstream_serving_targets(&deployment).expect("upstream target");
+        let targets = upstream_serving_targets(&deployment, None).expect("upstream target");
         let [ServingTarget::Upstream(target)] = targets.as_slice() else {
             panic!("expected upstream target");
         };
@@ -209,7 +222,7 @@ mod tests {
         assert!(!format!("{:?}", target.dispatch()).contains("test-secret"));
 
         let replacement = upstream_deployment("replacement-secret", "replacement-model");
-        let replacement = upstream_serving_targets(&replacement).expect("replacement target");
+        let replacement = upstream_serving_targets(&replacement, None).expect("replacement target");
         let [ServingTarget::Upstream(replacement)] = replacement.as_slice() else {
             panic!("expected replacement upstream target");
         };

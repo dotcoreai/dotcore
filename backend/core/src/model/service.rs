@@ -1117,7 +1117,8 @@ fn valid_optional_binding_id(binding_id: &str) -> bool {
 
 /// The upstream deployment of a friend's model: the OpenAI-compatible template reaching the
 /// sharing site's tailcat address with the share token, external and trusted as the sharing site.
-/// Its image input comes from the sharing site's answer when it is added.
+/// It declares no image input: routing takes image input and context per request from what the
+/// sharing site shows on each health check.
 fn shared_model_request(share: ShareString) -> CreateUpstreamModelDeploymentRequest {
     CreateUpstreamModelDeploymentRequest {
         upstream_model_template_id: OPENAI_COMPATIBLE_TEMPLATE_ID.to_owned(),

@@ -375,6 +375,10 @@ pub(crate) struct UpstreamServingTarget {
     pub(crate) wire_protocol: UpstreamWireProtocol,
     pub(crate) supports_text: bool,
     pub(crate) supports_image: bool,
+
+    /// Context per request the endpoint reports for the model, when it reports one.
+    pub(crate) context_per_request: Option<u64>,
+
     pub(crate) boundary: UpstreamModelBoundary,
     pub(crate) dispatch: UpstreamDispatch,
 }
@@ -392,6 +396,7 @@ impl fmt::Debug for UpstreamServingTarget {
             .field("wire_protocol", &self.wire_protocol)
             .field("supports_text", &self.supports_text)
             .field("supports_image", &self.supports_image)
+            .field("context_per_request", &self.context_per_request)
             .field("boundary", &self.boundary)
             .finish_non_exhaustive()
     }
@@ -1016,6 +1021,7 @@ pub(super) mod test_support {
             wire_protocol: UpstreamWireProtocol::OpenaiCompatible,
             supports_text: true,
             supports_image: false,
+            context_per_request: None,
             boundary: UpstreamModelBoundary {
                 locality: 1,
                 trust_domain: "test.example".to_owned(),
