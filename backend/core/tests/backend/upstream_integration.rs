@@ -14,9 +14,9 @@ use std::{
 
 use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
-    testing::{ManualClock, Timing},
+    testing::{FakeTailcatTransport, FakeTunnel, ManualClock, ShareString, Timing},
 };
-use dotcore_domain::timing::ModelTiming;
+use dotcore_domain::{deployment::secret::SecretValue, timing::ModelTiming};
 use dotcore_proto::dotcore::{
     catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
     inference::v1::{
@@ -24,12 +24,13 @@ use dotcore_proto::dotcore::{
         InferenceRouteView, ListRoutesRequest, ReplaceRouteRequest,
     },
     model::v1::{
-        CreateModelDeploymentRequest, CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
-        ModelDeployment, ModelDeploymentExposure, ModelDeploymentMetadata, ModelDeploymentStatus,
-        OpenAiCompatibleEndpointConfiguration, RemoveModelDeploymentRequest,
-        UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
-        UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
-        model_deployment_exposure,
+        CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest,
+        CreateUpstreamModelDeploymentRequest, DirectRouteExposure, ModelDeployment,
+        ModelDeploymentExposure, ModelDeploymentMetadata, ModelDeploymentStatus,
+        OpenAiCompatibleEndpointConfiguration, RemoveModelDeploymentRequest, SharedModelState,
+        SharingSiteConnection, SharingSiteObservation, UpdateModelDeploymentMetadataRequest,
+        UpdateModelDeploymentRequest, UpstreamModelDesiredConfiguration,
+        UpstreamModelInputCapabilities, create_model_deployment_request, model_deployment_exposure,
     },
 };
 use dotcore_proto::google::protobuf::FieldMask;
@@ -49,6 +50,9 @@ use tracing_subscriber::{
 use crate::support;
 
 const CREDENTIAL: &str = "fixture-secret-do-not-log";
+const SHARE_ADDRESS: &str = "tailcat-address-do-not-log";
+const SHARE_TOKEN: &str = "share-1.token-do-not-log";
+const SHARED_MODEL: &str = "gemma";
 const PUBLIC_MODEL: &str = "scripted-model";
 const PRIVATE_MODEL: &str = "upstream-private-model";
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,10 +107,12 @@ impl field::Visit for CredentialVisitor {
 }
 
 fn assert_observability_redacted(value: &str) {
-    assert!(
-        !value.contains(CREDENTIAL),
-        "credential leaked into a trace or log record"
-    );
+    for credential in [CREDENTIAL, SHARE_ADDRESS, SHARE_TOKEN] {
+        assert!(
+            !value.contains(credential),
+            "credential leaked into a trace or log record"
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +133,10 @@ struct UpstreamState {
     inference_started_signal: Arc<Notify>,
     inference_cancelled: Arc<AtomicBool>,
     inference_cancelled_signal: Arc<Notify>,
+    /// The model a sharing site lists, when the upstream answers as one.
+    shared_model: Arc<Mutex<Option<String>>>,
+    /// Whether Chat answers stop partway, as when a tunnel drops mid-answer.
+    cut_answers: Arc<AtomicBool>,
 }
 
 struct ScriptedUpstream {
@@ -201,6 +211,15 @@ impl ScriptedUpstream {
             .outage_after_get_count
             .lock()
             .expect("upstream delayed outage") = Some(next_get);
+    }
+
+    /// Answers model list requests as a sharing site listing `model`.
+    fn share(&self, model: &str) {
+        *self.state.shared_model.lock().expect("shared model") = Some(model.to_owned());
+    }
+
+    fn cut_answers(&self, cut: bool) {
+        self.state.cut_answers.store(cut, Ordering::SeqCst);
     }
 
     fn inference_attempt_count(&self) -> usize {
@@ -1613,6 +1632,183 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
 }
 
 #[tokio::test]
+async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_across_restarts() {
+    install_credential_guard();
+    let upstream = ScriptedUpstream::start().await;
+    upstream.share(SHARED_MODEL);
+    let transport = FakeTailcatTransport::default();
+    transport.set(
+        SHARE_ADDRESS,
+        FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
+    );
+    let fixture = upstream_fixture(&upstream).await;
+    let configuration = support::configuration(&fixture);
+    let overrides = || BackendTestOverrides {
+        upstream_transport: Some(transport.clone()),
+        ..BackendTestOverrides::test()
+    };
+    let backend = support::RunningBackend::start_with_overrides(
+        configuration.clone(),
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let mut model = backend.model_client();
+    let share_string = ShareString {
+        address: SecretValue::new(SHARE_ADDRESS),
+        token: SecretValue::new(SHARE_TOKEN),
+        shared_name: SHARED_MODEL.to_owned(),
+        shared_by: "home".to_owned(),
+    }
+    .encode();
+
+    let added = model
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: share_string.expose().to_owned(),
+                },
+            )),
+            ..Default::default()
+        })
+        .await
+        .expect("friend's model added")
+        .into_inner()
+        .deployment
+        .expect("friend's deployment");
+    let ready = wait_for_lifecycle(&mut model, &added, ModelDeploymentStatus::Ready).await;
+
+    assert_eq!(
+        ready.state.and_then(|state| state.sharing_site),
+        Some(SharingSiteObservation {
+            connection: SharingSiteConnection::Connected as i32,
+            shared_model_state: SharedModelState::Ready as i32,
+            context_per_request: Some(32_768),
+            image_input: false,
+        })
+    );
+    let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
+    assert!(persisted.contains(SHARE_ADDRESS));
+    assert!(
+        !persisted.contains(&upstream.address.port().to_string()),
+        "the site file keeps the tailcat address, never the tunnel's port"
+    );
+    assert_eq!(
+        json(&request(&backend, "GET", "/v1/models", b"").await),
+        serde_json::json!({
+            "object":"list", "data":[{"id":SHARED_MODEL,"object":"model","created":0,"owned_by":"dotcore"}]
+        })
+    );
+    let attempts = upstream.inference_attempt_count();
+    let chat = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    assert_eq!(chat.status, 200);
+    assert_eq!(
+        json(&chat)["choices"][0]["message"]["content"],
+        "Scripted response."
+    );
+    assert_one_inference_attempt(&upstream, attempts);
+    let share_headers = |request: &CapturedRequest| {
+        (
+            request.method.clone(),
+            request.headers.get("authorization").cloned(),
+            request.headers.get("dotcore-share-version").cloned(),
+        )
+    };
+    let requests = upstream.requests();
+    assert_eq!(
+        requests.iter().map(share_headers).collect::<Vec<_>>(),
+        requests
+            .iter()
+            .map(|request| (
+                request.method.clone(),
+                Some(format!("Bearer {SHARE_TOKEN}")),
+                Some("1".to_owned())
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    // A tunnel that drops mid-answer ends the connection cleanly, so only the answer's own framing
+    // shows it was cut short.
+    upstream.cut_answers(true);
+    let cut = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    let cut_stream = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}],"stream":true}"#,
+    )
+    .await;
+    upstream.cut_answers(false);
+    assert_eq!(
+        (cut.status, json(&cut)),
+        (
+            502,
+            serde_json::json!({"error":{
+                "code":null,
+                "message":"The inference engine returned an invalid response.",
+                "param":null,
+                "type":"upstream_error",
+            }})
+        )
+    );
+    let cut_stream_body = String::from_utf8(cut_stream.body).expect("public SSE");
+    assert_eq!(cut_stream.status, 200);
+    assert!(
+        cut_stream_body.ends_with(
+            "data: {\"error\":{\"code\":null,\"message\":\"The inference engine returned an \
+             invalid response.\",\"param\":null,\"type\":\"upstream_error\"}}\n\n"
+        ),
+        "{cut_stream_body}"
+    );
+    assert!(!cut_stream_body.contains("[DONE]"), "{cut_stream_body}");
+
+    let probes_before_restart = upstream
+        .requests()
+        .iter()
+        .filter(|request| request.method == "GET")
+        .count();
+    backend.stop().await;
+    wait_for_state_release(&fixture).await;
+    let restarted = support::RunningBackend::start_with_overrides(
+        configuration,
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let mut restarted_model = restarted.model_client();
+    let recovered =
+        wait_for_lifecycle(&mut restarted_model, &added, ModelDeploymentStatus::Ready).await;
+    assert_eq!(recovered.model_deployment_id, added.model_deployment_id);
+    assert!(
+        upstream
+            .requests()
+            .iter()
+            .filter(|request| request.method == "GET")
+            .count()
+            > probes_before_restart,
+        "the restarted site probes the sharing site again"
+    );
+    assert_eq!(
+        json(&request(&restarted, "GET", "/v1/models", b"").await)["data"][0]["id"],
+        SHARED_MODEL
+    );
+    restarted.stop().await;
+    upstream.stop().await;
+}
+
+#[tokio::test]
 async fn direct_yaml_upstream_starts_without_site_init_or_runtime_discovery() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
@@ -2123,6 +2319,7 @@ fn endpoint_configuration_at(base_url: String, model: &str) -> UpstreamModelDesi
         endpoint: Some(OpenAiCompatibleEndpointConfiguration {
             base_url,
             allow_insecure_http: true,
+            tailcat_address: String::new(),
         }),
         boundary: Some(UpstreamModelBoundary {
             locality: UpstreamModelLocality::Private as i32,
@@ -2573,6 +2770,18 @@ async fn serve_request(mut stream: TcpStream, state: UpstreamState) {
                             .lock()
                             .expect("upstream delayed outage")
                             .is_some_and(|after| get_count > after));
+                if request.method == "POST" && state.cut_answers.load(Ordering::SeqCst) {
+                    respond_cut_short(&mut stream, &request).await;
+                    return;
+                }
+                let shared_model = state.shared_model.lock().expect("shared model").clone();
+                if let Some(model) = shared_model.filter(|_| request.method == "GET" && !outage) {
+                    let listing = format!(
+                        r#"{{"object":"list","data":[{{"id":"{model}","object":"model","created":0,"owned_by":"dotcore","context_length":32768,"dotcore":{{"state":"ready","image_input":false}}}}]}}"#
+                    );
+                    write_http(&mut stream, 200, "application/json", listing.as_bytes()).await;
+                    return;
+                }
                 respond(&mut stream, request, outage).await;
                 return;
             }
@@ -2678,6 +2887,29 @@ async fn respond(stream: &mut TcpStream, request: CapturedRequest, outage: bool)
     } else {
         write_http(stream, 404, "application/json", br#"{"error":"not found"}"#).await;
     }
+}
+
+/// Starts a Chat answer and drops the connection partway: a completion shorter than its declared
+/// length, or an event stream that ends before its terminal event.
+async fn respond_cut_short(stream: &mut TcpStream, request: &CapturedRequest) {
+    let body: serde_json::Value =
+        serde_json::from_slice(&request.body).expect("upstream Chat JSON");
+    let head = if body.get("stream").and_then(serde_json::Value::as_bool) == Some(true) {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+             data: {{\"id\":\"chatcmpl_scripted\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{PRIVATE_MODEL}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Scripted\"}},\"finish_reason\":null}}]}}\n\n"
+        )
+    } else {
+        // A whole completion, so only its declared length shows that more was coming.
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n\
+             {{\"id\":\"chatcmpl_scripted\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"{PRIVATE_MODEL}\",\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":\"Scripted\"}},\"finish_reason\":\"stop\"}}]}}"
+        )
+    };
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("upstream partial answer");
 }
 
 async fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {

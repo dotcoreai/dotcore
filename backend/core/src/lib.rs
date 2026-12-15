@@ -41,6 +41,7 @@ pub(crate) mod router;
 pub(crate) mod scheduler;
 mod secret_generator;
 pub(crate) mod serving_state;
+pub(crate) mod upstream_transport;
 pub(crate) mod workload_metrics;
 pub(crate) mod workload_storage;
 

@@ -1,7 +1,7 @@
 # dotc share
 
 A model share lets a friend's Dotcore site call one of this site's models, an inference route,
-under a name fixed when the share is created.
+under a name fixed when the share is created. A share string a friend sent adds their model here.
 
 ## Share a model
 
@@ -9,6 +9,13 @@ under a name fixed when the share is created.
 2. It prints the share string once. Hand it to the person who asked for it; nothing can show it
    again. If it is lost, revoke the share and create a new one.
 3. Follow its use: `dotc share list`.
+
+## Add a friend's model
+
+1. Pipe the share string a friend sent: `dotc share add --share-string-file /dev/stdin`. It waits
+   for their site and checks the share before adding the model, under a route named after the
+   shared name unless `--route` names another.
+2. `dotc model show <deployment>` shows the model's state on their site and why it isn't ready.
 
 ## Rules
 

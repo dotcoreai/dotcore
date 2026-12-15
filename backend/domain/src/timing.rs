@@ -73,6 +73,7 @@ impl Timing {
                     max: Duration::from_secs(15 * 60),
                 },
                 upstream_success_max_age: Duration::from_secs(5 * 60),
+                upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
             },
             application: ApplicationTiming {
@@ -284,6 +285,7 @@ impl Timing {
                     initial: Duration::from_millis(200),
                     max: Duration::from_secs(2),
                 },
+                upstream_connect_wait: Duration::from_millis(500),
                 // Well within the crash window, so a test confirms several stops in one window.
                 engine_stop_confirmation: Duration::from_millis(500),
                 ..production.model
@@ -533,6 +535,9 @@ pub struct ModelTiming {
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
     pub upstream_success_max_age: Duration,
+
+    /// Longest wait for the tunnel to another site to connect before adding a model it shares.
+    pub upstream_connect_wait: Duration,
 
     /// How long an engine must keep reporting that it stopped, while its workload runs, before
     /// the node treats the stop as a crash. A shorter report, as a service can give while its

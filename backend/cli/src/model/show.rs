@@ -5,7 +5,10 @@
 //! for YAML, it prints the deployment as the manager returns it, with secret values masked unless revealed.
 
 use clap::Args;
-use dotcore_proto::dotcore::model::v1::{ModelDeployment, model_deployment_snapshot};
+use dotcore_proto::dotcore::model::v1::{
+    ModelDeployment, SharedModelState, SharingSiteConnection, SharingSiteObservation,
+    model_deployment_snapshot,
+};
 
 use super::{
     context::overcommit_label,
@@ -84,6 +87,9 @@ struct Details {
     progress: String,
     failure: String,
     message: String,
+    shared_by: String,
+    sharing_site: String,
+    image_input: &'static str,
     parameters: Vec<ParameterRow>,
 }
 
@@ -135,6 +141,20 @@ impl Details {
             .map(|state| single_line(&state.status_message))
             .filter(|message| !message.eq_ignore_ascii_case(state))
             .unwrap_or_default();
+        let sharing_site = observed.and_then(|state| state.sharing_site.as_ref());
+        let shared_by = deployment
+            .upstream_desired_configuration
+            .as_ref()
+            .filter(|configuration| {
+                configuration
+                    .endpoint
+                    .as_ref()
+                    .is_some_and(|endpoint| !endpoint.tailcat_address.is_empty())
+            })
+            .and_then(|configuration| configuration.boundary.as_ref())
+            .map_or_else(String::new, |boundary| single_line(&boundary.trust_domain));
+        let connected = sharing_site
+            .is_some_and(|observed| observed.connection() == SharingSiteConnection::Connected);
         let progress = observed
             .and_then(|state| state.progress.as_ref())
             .and_then(|progress| progress.percent)
@@ -175,7 +195,9 @@ impl Details {
                 .map_or_else(String::new, gib),
             total_context: tokens(started.and_then(|started| started.total_context_tokens)),
             context_per_request: tokens(
-                started.and_then(|started| started.context_tokens_per_request),
+                started
+                    .and_then(|started| started.context_tokens_per_request)
+                    .or_else(|| sharing_site.and_then(|observed| observed.context_per_request)),
             ),
             overcommit: started
                 .and_then(|started| started.overcommit.as_ref())
@@ -195,6 +217,15 @@ impl Details {
             progress,
             failure,
             message,
+            shared_by,
+            sharing_site: sharing_site.map_or_else(String::new, |observed| {
+                sharing_site_label(observed).to_owned()
+            }),
+            image_input: match (connected, sharing_site) {
+                (true, Some(observed)) if observed.image_input => "yes",
+                (true, Some(_)) => "no",
+                _ => "",
+            },
             parameters: parameters::rows(deployment, reveal_secrets),
         }
     }
@@ -221,10 +252,31 @@ impl Details {
             ("progress", &self.progress),
             ("failure", &self.failure),
             ("message", &self.message),
+            ("shared by", &self.shared_by),
+            ("on the sharing site", &self.sharing_site),
+            ("image input", self.image_input),
         ]
         .into_iter()
         .filter(|(_, value)| !value.is_empty())
         .map(|(label, value)| (label.to_owned(), value.to_owned()))
         .collect()
+    }
+}
+
+/// A friend's model as its sharing site showed it: the model's state there once connected, else
+/// why the sharing site can't serve it.
+fn sharing_site_label(observed: &SharingSiteObservation) -> &'static str {
+    match observed.connection() {
+        SharingSiteConnection::Connected => match observed.shared_model_state() {
+            SharedModelState::Ready => "ready",
+            SharedModelState::Sleeping => "sleeping",
+            SharedModelState::Starting => "starting",
+            SharedModelState::Unavailable | SharedModelState::Unspecified => "unavailable",
+        },
+        SharingSiteConnection::Connecting => "connecting",
+        SharingSiteConnection::Offline => "offline",
+        SharingSiteConnection::Revoked => "share revoked",
+        SharingSiteConnection::VersionMismatch => "Dotcore versions don't match",
+        SharingSiteConnection::Failed | SharingSiteConnection::Unspecified => "error",
     }
 }

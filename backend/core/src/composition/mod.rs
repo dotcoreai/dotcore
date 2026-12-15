@@ -412,6 +412,9 @@ struct ManagerFoundation {
 
     /// Receiver of every node's metric bucket stream.
     metric_buckets: Arc<MetricBucketIngest>,
+
+    /// Reaches upstream endpoints for the model owner's verification and the router's dispatch.
+    upstream_transport: Arc<dyn crate::upstream_transport::UpstreamTransport>,
     clock: Arc<dyn Clock>,
 }
 
@@ -526,6 +529,7 @@ where
             node_registry,
             metric_store,
             metric_buckets,
+            upstream_transport: settings.upstream_transport(),
             clock,
         },
         ManagerNodeStart {
@@ -587,6 +591,7 @@ fn owners_for(
             secrets: Arc::new(crate::RandomSecretGenerator),
             node_logs: node_logs.clone(),
             serving_targets,
+            upstream_transport: Arc::clone(&foundation.upstream_transport),
             site_workloads: Arc::clone(&site_workloads),
             timing: timing.model,
             clock: Arc::clone(&foundation.clock),
@@ -731,6 +736,7 @@ fn manager_services_for(
             worker_channels,
             manager_node.exact_target_admission(),
         ),
+        upstream_transport: Arc::clone(&foundation.upstream_transport),
         recorder: foundation.metric_store.recorder(),
         clock: Arc::clone(&foundation.clock),
     });

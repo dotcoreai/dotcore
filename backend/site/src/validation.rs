@@ -739,9 +739,26 @@ fn validate_upstream_model_template_snapshot(
     Ok(())
 }
 
+/// An endpoint names exactly one of a base URL and a tailcat address. A tailcat address is kept
+/// as given, never with the local port a tunnel to it uses.
 fn validate_endpoint(
     endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
 ) -> Result<(), SiteRepositoryError> {
+    if !endpoint.tailcat_address.is_empty() {
+        if !endpoint.base_url.is_empty() || endpoint.allow_insecure_http {
+            return invalid_site(
+                "site.yaml upstream model endpoint names both a base URL and a tailcat address",
+            );
+        }
+        if endpoint.tailcat_address.trim() != endpoint.tailcat_address
+            || endpoint.tailcat_address.chars().any(char::is_control)
+        {
+            return invalid_site(
+                "site.yaml upstream model endpoint has an invalid tailcat address",
+            );
+        }
+        return Ok(());
+    }
     let Some(url) = Url::parse(&endpoint.base_url).ok().filter(|url| {
         url.host().is_some()
             && url.username().is_empty()
@@ -1167,6 +1184,66 @@ mod tests {
     fn accepts_two_typed_targets_on_one_node() {
         validate_site(&site(), &crate::test_support::site_declaration_rules())
             .expect("valid exact-target site");
+    }
+
+    #[test]
+    fn an_upstream_endpoint_names_one_base_url_or_tailcat_address() {
+        let with_endpoint = |base_url: &str, allow_insecure_http: bool, tailcat_address: &str| {
+            let mut deployment = crate::test_support::upstream_model_deployment("friend");
+            let endpoint = deployment
+                .upstream_desired_configuration
+                .as_mut()
+                .and_then(|configuration| configuration.endpoint.as_mut())
+                .expect("endpoint");
+            endpoint.base_url = base_url.to_owned();
+            endpoint.allow_insecure_http = allow_insecure_http;
+            endpoint.tailcat_address = tailcat_address.to_owned();
+            let mut site = site();
+            site.model_deployments.push(deployment);
+            validate_site(&site, &crate::test_support::site_declaration_rules())
+                .map_err(|error| error.to_string())
+        };
+
+        assert_eq!(with_endpoint("", false, "tailcat-address-fixture"), Ok(()));
+        assert_eq!(
+            with_endpoint(
+                "https://endpoint.example/v1",
+                false,
+                "tailcat-address-fixture"
+            ),
+            Err(
+                "Invalid desired site: site.yaml upstream model endpoint names both a base URL \
+                 and a tailcat address"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            with_endpoint("", true, "tailcat-address-fixture"),
+            Err(
+                "Invalid desired site: site.yaml upstream model endpoint names both a base URL \
+                 and a tailcat address"
+                    .to_owned()
+            )
+        );
+        for invalid in [" tailcat-address-fixture", "tailcat\naddress"] {
+            assert_eq!(
+                with_endpoint("", false, invalid),
+                Err(
+                    "Invalid desired site: site.yaml upstream model endpoint has an invalid \
+                     tailcat address"
+                        .to_owned()
+                ),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(
+            with_endpoint("", false, ""),
+            Err(
+                "Invalid desired site: site.yaml upstream model endpoint requires an absolute \
+                 HTTP(S) base URL"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]

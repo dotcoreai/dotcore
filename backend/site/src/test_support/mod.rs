@@ -131,6 +131,7 @@ pub fn upstream_model_deployment(
             endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                 base_url: "https://endpoint.example/v1".to_owned(),
                 allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

@@ -2639,6 +2639,7 @@ impl EngineRouter {
                                 endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                                     base_url: format!("http://{}/v1", engine.address),
                                     allow_insecure_http: true,
+                                    tailcat_address: String::new(),
                                 }),
                                 boundary: Some(UpstreamModelBoundary {
                                     locality: UpstreamModelLocality::Private as i32,

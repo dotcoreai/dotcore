@@ -27,6 +27,7 @@ use crate::{
         activity::{ActivityClaim, ActivityTracker},
         wake::{WakeSignals, WakeableDeployments},
     },
+    upstream_transport::UpstreamTransport,
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -44,6 +45,7 @@ pub(crate) struct InferenceRouter {
     source: ServingTargetsSource,
     routes: RouteManager,
     peers: PeerInferenceClient,
+    upstream_transport: Arc<dyn UpstreamTransport>,
     counters: Arc<Mutex<RouteCounters>>,
     metrics: RouterMetrics,
     activity: ActivityTracker,
@@ -67,6 +69,9 @@ pub(crate) struct RouterDependencies {
 
     /// Forwards node-hosted targets over the manager's private peer channels.
     pub(crate) peers: PeerInferenceClient,
+
+    /// Reaches upstream targets' endpoints, directly or through a tunnel to another site.
+    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
 
     /// Receives every request's metrics.
     pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
@@ -101,6 +106,7 @@ impl RouterDependencies {
             activity,
             wakes,
             peers: PeerInferenceClient::for_test(),
+            upstream_transport: Arc::new(crate::upstream_transport::NoTailcatTransport),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
             clock,
         }
@@ -201,6 +207,7 @@ impl InferenceRouter {
             activity,
             wakes,
             peers,
+            upstream_transport,
             recorder,
             clock,
         } = dependencies;
@@ -211,6 +218,7 @@ impl InferenceRouter {
             source: serving_targets,
             routes,
             peers,
+            upstream_transport,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics,
             activity,
@@ -230,6 +238,11 @@ impl InferenceRouter {
     /// Returns the private peer client used to reach node-hosted targets.
     pub(crate) fn peer_client(&self) -> &PeerInferenceClient {
         &self.peers
+    }
+
+    /// Returns the transport that reaches upstream targets' endpoints.
+    pub(crate) fn upstream_transport(&self) -> &dyn UpstreamTransport {
+        self.upstream_transport.as_ref()
     }
 
     #[cfg(test)]
@@ -1191,6 +1204,7 @@ mod tests {
             request.clone(),
             cancellation,
             router.peer_client(),
+            router.upstream_transport(),
         )
         .await;
 
@@ -1484,6 +1498,7 @@ mod tests {
                 request.clone(),
                 cancellation,
                 router.peer_client(),
+                router.upstream_transport(),
             )
             .await;
 

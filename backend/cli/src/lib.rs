@@ -813,6 +813,7 @@ mod tests {
         "dotc share list: List the model shares with who they are for and how they were used",
         "dotc share create: Share a model with a friend's Dotcore site and print its share string once",
         "dotc share revoke: Revoke a model share after confirmation",
+        "dotc share add: Add a friend's model from the share string they sent",
         "dotc code: Start a coding agent on a site's inference API",
         "dotc dev workload launch: Resolve and launch a workload",
         "dotc dev workload inspect: Inspect an ownership handle and its runtime namespace",

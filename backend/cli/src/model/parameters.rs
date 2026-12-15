@@ -93,8 +93,8 @@ pub(super) fn rows(deployment: &ModelDeployment, reveal_secrets: bool) -> Vec<Pa
 }
 
 /// Masks the deployment's secret values in place: its secret engine parameters, wherever their
-/// values appear in the launch arguments, and the upstream API key.
-pub(super) fn mask_secrets(deployment: &mut ModelDeployment) {
+/// values appear in the launch arguments, and the upstream API key and tailcat address.
+pub(crate) fn mask_secrets(deployment: &mut ModelDeployment) {
     if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
         .snapshot
         .as_mut()
@@ -122,6 +122,9 @@ pub(super) fn mask_secrets(deployment: &mut ModelDeployment) {
     }
     if let Some(configuration) = deployment.upstream_desired_configuration.as_mut() {
         configuration.api_key = masked(&configuration.api_key);
+        if let Some(endpoint) = configuration.endpoint.as_mut() {
+            endpoint.tailcat_address = masked(&endpoint.tailcat_address);
+        }
     }
 }
 

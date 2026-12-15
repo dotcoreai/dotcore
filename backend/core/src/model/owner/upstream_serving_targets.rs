@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::model::deployment_state::configuration;
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::serving_state::{ServingTarget, UpstreamDispatch, UpstreamServingTarget};
+use crate::upstream_transport::UpstreamEndpoint;
 
 /// Builds one eligible generic remote route from generation-scoped declarations.
 pub(super) fn upstream_serving_targets(
@@ -52,8 +53,8 @@ pub(super) fn upstream_serving_targets(
         .ok_or_else(|| configuration("Upstream model has no declared input capabilities"))?;
     let wire_protocol = UpstreamWireProtocol::try_from(template.wire_protocol)
         .map_err(|_| configuration("Upstream wire protocol is invalid"))?;
-    let base_url = url::Url::parse(&endpoint.base_url)
-        .map_err(|_| configuration("Upstream model dispatch URL is invalid"))?;
+    let endpoint = UpstreamEndpoint::from_configuration(endpoint)
+        .map_err(|_| configuration("Upstream model dispatch endpoint is invalid"))?;
     let target = UpstreamServingTarget {
         deployment_id: ModelDeploymentId(deployment.model_deployment_id.clone()),
         reconcile_generation: upstream_reconcile_generation(deployment),
@@ -63,7 +64,7 @@ pub(super) fn upstream_serving_targets(
         supports_image: input.supports_image,
         boundary,
         dispatch: UpstreamDispatch {
-            base_url,
+            endpoint,
             upstream_model_id: desired.upstream_model_id.clone(),
             api_key: desired.api_key.clone(),
         },
@@ -199,8 +200,8 @@ mod tests {
         assert!(target.supports_image);
         assert_eq!(target.boundary.trust_domain, "endpoint.example");
         assert_eq!(
-            target.dispatch().base_url.as_str(),
-            "https://endpoint.example/v1"
+            target.dispatch().endpoint,
+            UpstreamEndpoint::BaseUrl("https://endpoint.example/v1".parse().expect("URL"))
         );
         assert_eq!(target.dispatch().upstream_model_id, "upstream-model");
         assert_eq!(target.dispatch().api_key, "test-secret");
@@ -243,6 +244,7 @@ mod tests {
                 endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                     base_url: "https://endpoint.example/v1".to_owned(),
                     allow_insecure_http: false,
+                    tailcat_address: String::new(),
                 }),
                 boundary: Some(UpstreamModelBoundary {
                     locality: UpstreamModelLocality::PublicExternal as i32,

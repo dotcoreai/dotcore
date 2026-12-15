@@ -22,19 +22,23 @@ use dotcore_domain::deployment::metadata::{DeploymentMetadataPatch, DeploymentMe
 use dotcore_domain::diagnostic::truncate_utf8_with_ellipsis;
 use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
-use dotcore_proto::dotcore::catalog::v1::UseCase;
+use dotcore_proto::dotcore::catalog::v1::{
+    UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality, UseCase,
+};
 use dotcore_proto::dotcore::model::v1::{
     CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
-    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
+    CreateUpstreamModelDeploymentRequest, EstimateLocalModelResourcesRequest,
+    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
+    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
+    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
+    ListModelRecommendationsResponse, OpenAiCompatibleEndpointConfiguration, PauseModelRequest,
     PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
-    UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
+    UpdateModelDeploymentRequest, UpdateModelDeploymentResponse, UpstreamModelDesiredConfiguration,
+    UpstreamModelInputCapabilities,
     create_model_deployment_request::Source as CreateModelDeploymentSource,
     model_deployment_exposure::Kind as ModelDeploymentExposureKind,
     model_deployment_service_server::ModelDeploymentService as ModelDeploymentServiceContract,
@@ -55,6 +59,7 @@ use super::{
     planner::{EstimateTarget, ModelPlanner},
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
+use crate::access::ShareString;
 
 /// Translates model service requests to the owning inference controller, and runs the planning
 /// reads on the planner over the inputs the controller gathers.
@@ -459,12 +464,12 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         request: Request<CreateModelDeploymentRequest>,
     ) -> Result<Response<CreateModelDeploymentResponse>, Status> {
         let request = request.into_inner();
-        let exposure = parse_exposure(request.exposure)?;
         let source = request.source.ok_or_else(|| {
             Status::invalid_argument("Model deployment creation requires one source")
         })?;
         let result = match source {
             CreateModelDeploymentSource::Local(local) => {
+                let exposure = parse_exposure(request.exposure)?;
                 let (model_id, profile_id, placement, configuration) =
                     parse_local_selection(local)?;
                 self.lifecycle
@@ -479,8 +484,26 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                     .await
             }
             CreateModelDeploymentSource::Upstream(upstream) => {
+                let exposure = parse_exposure(request.exposure)?;
                 self.lifecycle
                     .load_upstream_model(upstream, exposure, request.model_deployment_name)
+                    .await
+            }
+            CreateModelDeploymentSource::Shared(shared) => {
+                let share = ShareString::parse(&shared.share_string)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                let exposure = match request.exposure {
+                    Some(exposure) => parse_exposure(Some(exposure))?,
+                    None => ModelDeploymentExposureIntent::Direct {
+                        route_name: share.shared_name.clone(),
+                    },
+                };
+                self.lifecycle
+                    .load_upstream_model(
+                        shared_model_request(share),
+                        exposure,
+                        request.model_deployment_name,
+                    )
                     .await
             }
         };
@@ -1092,6 +1115,36 @@ fn valid_optional_binding_id(binding_id: &str) -> bool {
     binding_id.is_empty() || valid_id(binding_id)
 }
 
+/// The upstream deployment of a friend's model: the OpenAI-compatible template reaching the
+/// sharing site's tailcat address with the share token, external and trusted as the sharing site.
+/// Its image input comes from the sharing site's answer when it is added.
+fn shared_model_request(share: ShareString) -> CreateUpstreamModelDeploymentRequest {
+    CreateUpstreamModelDeploymentRequest {
+        upstream_model_template_id: OPENAI_COMPATIBLE_TEMPLATE_ID.to_owned(),
+        desired_configuration: Some(UpstreamModelDesiredConfiguration {
+            upstream_model_id: share.shared_name,
+            api_key: share.token.expose().to_owned(),
+            input_capabilities: Some(UpstreamModelInputCapabilities {
+                supports_text: true,
+                supports_image: false,
+            }),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                base_url: String::new(),
+                allow_insecure_http: false,
+                tailcat_address: share.address.expose().to_owned(),
+            }),
+            boundary: Some(UpstreamModelBoundary {
+                locality: UpstreamModelLocality::PublicExternal as i32,
+                trust_domain: share.shared_by,
+                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+            }),
+        }),
+    }
+}
+
+/// The catalog's generic upstream template, which a friend's model uses like any upstream model.
+const OPENAI_COMPATIBLE_TEMPLATE_ID: &str = "openai-compatible";
+
 fn parse_exposure(
     exposure: Option<dotcore_proto::dotcore::model::v1::ModelDeploymentExposure>,
 ) -> Result<ModelDeploymentExposureIntent, Status> {
@@ -1152,10 +1205,11 @@ mod tests {
     use dotcore_domain::test_support::tracing::{Record, capture_records_async};
     use dotcore_proto::dotcore::model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
-        CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
-        EstimateLocalModelResourcesRequest, ModelDeployment, ModelDeploymentExposure,
-        ModelDeploymentMetadata, UpdateModelDeploymentMetadataRequest,
-        UpstreamModelDesiredConfiguration,
+        CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
+        DirectRouteExposure, EstimateLocalModelResourcesRequest, ModelDeployment,
+        ModelDeploymentExposure, ModelDeploymentMetadata, OpenAiCompatibleEndpointConfiguration,
+        UpdateModelDeploymentMetadataRequest, UpstreamModelDesiredConfiguration,
+        UpstreamModelInputCapabilities,
         create_model_deployment_request::Source as CreateModelDeploymentSource,
         model_deployment_exposure::Kind as ModelDeploymentExposureKind,
     };
@@ -1700,8 +1754,128 @@ mod tests {
         .expect("upstream creation");
         assert_eq!(
             response.into_inner().deployment,
-            Some(ModelDeployment::default())
+            Some(ModelDeployment {
+                model_deployment_name: "route-one".to_owned(),
+                ..Default::default()
+            })
         );
+    }
+
+    #[tokio::test]
+    async fn create_handler_turns_a_share_string_into_a_friends_model_named_after_its_share() {
+        let service = test_service(TestController::accepted());
+        let share_string = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode();
+        let create = |share_string: &str, exposure: Option<ModelDeploymentExposure>| {
+            ModelDeploymentServiceContract::create_model_deployment(
+                &service,
+                Request::new(CreateModelDeploymentRequest {
+                    source: Some(CreateModelDeploymentSource::Shared(
+                        CreateSharedModelDeploymentRequest {
+                            share_string: share_string.to_owned(),
+                        },
+                    )),
+                    exposure,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let added = create(share_string.expose(), None)
+            .await
+            .expect("friend's model")
+            .into_inner()
+            .deployment
+            .expect("deployment");
+        let renamed = create(
+            share_string.expose(),
+            Some(ModelDeploymentExposure {
+                kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
+                    route_name: "friend-gemma".to_owned(),
+                })),
+            }),
+        )
+        .await
+        .expect("friend's model under another route")
+        .into_inner()
+        .deployment
+        .expect("deployment");
+
+        assert_eq!(added.model_deployment_name, "gemma");
+        assert_eq!(renamed.model_deployment_name, "friend-gemma");
+        assert_eq!(
+            added.upstream_desired_configuration,
+            Some(UpstreamModelDesiredConfiguration {
+                upstream_model_id: "gemma".to_owned(),
+                api_key: "share-1.token-secret".to_owned(),
+                input_capabilities: Some(UpstreamModelInputCapabilities {
+                    supports_text: true,
+                    supports_image: false,
+                }),
+                endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                    base_url: String::new(),
+                    allow_insecure_http: false,
+                    tailcat_address: "tailcat-address-secret".to_owned(),
+                }),
+                boundary: Some(UpstreamModelBoundary {
+                    locality: UpstreamModelLocality::PublicExternal as i32,
+                    trust_domain: "home".to_owned(),
+                    data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+                }),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn create_handler_refuses_a_bad_share_string_without_quoting_it() {
+        let service = test_service(TestController::accepted());
+        let newer = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode()
+        .expose()
+        .replacen("dcshare1", "dcshare2", 1);
+
+        for (share_string, message) in [
+            (
+                "dcjoin1.secret-join-token",
+                "this is not a Dotcore share string; copy the whole string",
+            ),
+            (
+                "dcshare1.truncated-secret",
+                "share string is damaged or truncated; copy the whole string again",
+            ),
+            (
+                newer.as_str(),
+                "share string version \"2\" is not supported by this Dotcore (supported: 1); \
+                 update Dotcore on the older side",
+            ),
+        ] {
+            let status = ModelDeploymentServiceContract::create_model_deployment(
+                &service,
+                Request::new(CreateModelDeploymentRequest {
+                    source: Some(CreateModelDeploymentSource::Shared(
+                        CreateSharedModelDeploymentRequest {
+                            share_string: share_string.to_owned(),
+                        },
+                    )),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect_err("refused share string");
+
+            assert_eq!(status.code(), tonic::Code::InvalidArgument);
+            assert_eq!(status.message(), message);
+        }
     }
 
     #[tokio::test]
@@ -2449,13 +2623,22 @@ mod tests {
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             Box::pin(ready(Ok(ModelDeployment::default())))
         }
+        /// Echoes the upstream configuration it was asked for, named after the route it exposes.
         fn load_upstream_model(
             &self,
-            _request: CreateUpstreamModelDeploymentRequest,
-            _exposure: ModelDeploymentExposureIntent,
+            request: CreateUpstreamModelDeploymentRequest,
+            exposure: ModelDeploymentExposureIntent,
             _name: Option<String>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
-            Box::pin(ready(Ok(ModelDeployment::default())))
+            let route_name = match exposure {
+                ModelDeploymentExposureIntent::Direct { route_name } => route_name,
+                ModelDeploymentExposureIntent::Hidden => String::new(),
+            };
+            Box::pin(ready(Ok(ModelDeployment {
+                model_deployment_name: route_name,
+                upstream_desired_configuration: request.desired_configuration,
+                ..Default::default()
+            })))
         }
         fn update_metadata(
             &self,

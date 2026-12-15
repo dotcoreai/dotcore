@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::inference::{EngineBinding, EngineBindingIdentity, ResolvedModelImageInputCapacity};
+use crate::upstream_transport::UpstreamEndpoint;
 
 const BINDING_TOKEN_DOMAIN: &[u8] = b"dotcore.model-binding-token.v1\0";
 
@@ -399,7 +400,7 @@ impl fmt::Debug for UpstreamServingTarget {
 /// Router-private dispatch configuration for an eligible upstream target.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct UpstreamDispatch {
-    pub(crate) base_url: url::Url,
+    pub(crate) endpoint: UpstreamEndpoint,
     pub(crate) upstream_model_id: String,
     pub(crate) api_key: String,
 }
@@ -986,7 +987,7 @@ pub(super) mod test_support {
 
     use super::{
         LocalServingTarget, NodeDispatch, NodeServingTarget, NodeTransport, UpstreamDispatch,
-        UpstreamServingTarget,
+        UpstreamEndpoint, UpstreamServingTarget,
     };
     use crate::inference::{
         EngineBindingIdentity, NativeInferenceProvider as _, ResolvedModelImageInputCapacity,
@@ -1021,7 +1022,7 @@ pub(super) mod test_support {
                 data_egress_class: 1,
             },
             dispatch: UpstreamDispatch {
-                base_url: base_url.parse().expect("test upstream URL"),
+                endpoint: UpstreamEndpoint::BaseUrl(base_url.parse().expect("test upstream URL")),
                 upstream_model_id: upstream_model_id.to_owned(),
                 api_key: api_key.to_owned(),
             },

@@ -91,10 +91,9 @@ impl ModelDeploymentLogController for InferenceController {
                 .into_iter()
                 .flat_map(|configuration| {
                     std::iter::once(configuration.api_key.clone()).chain(
-                        configuration
-                            .endpoint
-                            .as_ref()
-                            .map(|endpoint| endpoint.base_url.clone()),
+                        configuration.endpoint.iter().flat_map(|endpoint| {
+                            [endpoint.base_url.clone(), endpoint.tailcat_address.clone()]
+                        }),
                     )
                 })
                 .chain(
@@ -167,6 +166,16 @@ mod tests {
         configuration.api_key = "first-secret".to_owned();
         configuration.endpoint.as_mut().expect("endpoint").base_url =
             "https://private.example/v1".to_owned();
+        let mut friend = valid_upstream_desired_deployment();
+        friend.model_deployment_id = "friend-model".to_owned();
+        let configuration = friend
+            .upstream_desired_configuration
+            .as_mut()
+            .expect("friend configuration");
+        configuration.api_key = "share-token".to_owned();
+        let endpoint = configuration.endpoint.as_mut().expect("friend endpoint");
+        endpoint.base_url = String::new();
+        endpoint.tailcat_address = "tailcat-address-secret".to_owned();
         desired
             .state
             .lock()
@@ -174,6 +183,7 @@ mod tests {
             .model_deployments
             .extend([
                 upstream,
+                friend,
                 test_strata_desired_deployment_with_api_key("fixture-model", "local-engine-key"),
             ]);
         let controller = InferenceController::for_test(
@@ -203,6 +213,10 @@ mod tests {
             .protected_log_values(ModelDeploymentId("deployment".to_owned()))
             .await
             .expect("local protected values");
+        let friend = controller
+            .protected_log_values(ModelDeploymentId("friend-model".to_owned()))
+            .await
+            .expect("friend protected values");
 
         // Protected values are kept longest first.
         assert_eq!(
@@ -226,5 +240,9 @@ mod tests {
                 .all(|value| value != b"private-upstream")
         );
         assert_eq!(local.values(), [b"local-engine-key".to_vec()]);
+        assert_eq!(
+            friend.values(),
+            [b"tailcat-address-secret".to_vec(), b"share-token".to_vec()]
+        );
     }
 }

@@ -2,12 +2,17 @@
 //! share lets a friend's Dotcore site call one of the site's models.
 //!
 //! A share is created for an inference route named by its name, and prints its share string
-//! once; a share is named by its id or by who it's for. On a terminal the commands print tables
-//! and messages, and as plain text without one. Asked for YAML, every command prints the
-//! manager's own response instead.
+//! once; a share is named by its id or by who it's for. The other way round, a share string a
+//! friend sent adds their model to this site. On a terminal the commands print tables and
+//! messages, and as plain text without one. Asked for YAML, every command prints the manager's
+//! own response instead, with credentials masked.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
+use anyhow::Context;
 use clap::{Args, Subcommand};
 use dotcore_proto::{
     dotcore::{
@@ -16,6 +21,10 @@ use dotcore_proto::{
             RevokeModelShareRequest,
         },
         inference::v1::{InferenceRouteView, ListRoutesRequest},
+        model::v1::{
+            CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest, DirectRouteExposure,
+            ModelDeploymentExposure, create_model_deployment_request, model_deployment_exposure,
+        },
     },
     google::protobuf::Timestamp,
 };
@@ -25,9 +34,13 @@ use crate::{
     management::{
         DeploymentGroup, ManagementError, Manager, ManagerArgs, call_failed, single_line,
     },
+    model::mask_secrets,
     output::{OutputFormat, present, require_consent, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
-    terminal::{ConfirmPrompt, Message, PromptError, open_terminal},
+    terminal::{
+        ConfirmPrompt, InputPrompt, Message, PromptError, TerminalCondition,
+        controlling_terminal_condition, open_terminal,
+    },
 };
 
 /// Commands that manage the model shares of a running site.
@@ -58,6 +71,12 @@ enum ShareSubcommand {
     ///
     /// The friend's model stops working at its next request. A revoked share stays revoked.
     Revoke(ShareRevokeArgs),
+
+    /// Add a friend's model from the share string they sent
+    ///
+    /// Waits for the connection to their site and checks that the share works before adding the
+    /// model. The share string is asked for on a terminal, hidden, unless a file holds it.
+    Add(ShareAddArgs),
 }
 
 impl ShareCommand {
@@ -67,6 +86,7 @@ impl ShareCommand {
             Some(ShareSubcommand::List(arguments)) => share_list(arguments, format).await,
             Some(ShareSubcommand::Create(arguments)) => share_create(arguments, format).await,
             Some(ShareSubcommand::Revoke(arguments)) => share_revoke(arguments, format).await,
+            Some(ShareSubcommand::Add(arguments)) => share_add(arguments, format).await,
             None => anyhow::bail!("share command requires an action"),
         }
     }
@@ -108,6 +128,25 @@ struct ShareRevokeArgs {
     /// Revoke without asking for confirmation.
     #[arg(long)]
     yes: bool,
+
+    #[command(flatten)]
+    manager: ManagerArgs,
+}
+
+/// Arguments for adding a friend's model from a share string.
+#[derive(Debug, Args)]
+struct ShareAddArgs {
+    /// Name of the route that serves the model; the shared name by default.
+    #[arg(long, value_name = "ROUTE")]
+    route: Option<String>,
+
+    /// Display name of the deployment.
+    #[arg(long)]
+    name: Option<String>,
+
+    /// File holding the share string, read instead of asking for it.
+    #[arg(long, value_name = "PATH")]
+    share_string_file: Option<PathBuf>,
 
     #[command(flatten)]
     manager: ManagerArgs,
@@ -171,6 +210,75 @@ async fn share_create(arguments: ShareCreateArgs, format: OutputFormat) -> anyho
         )),
         Message::Command(response.share_string),
     ])
+}
+
+/// Adds a friend's model from a share string read from a file or a hidden prompt.
+async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Result<()> {
+    let share_string = read_share_string(arguments.share_string_file.as_deref(), format)?;
+    let manager = arguments.manager.connect().await?;
+
+    let mut response = manager
+        .models()
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest { share_string },
+            )),
+            exposure: arguments
+                .route
+                .as_ref()
+                .map(|route| ModelDeploymentExposure {
+                    kind: Some(model_deployment_exposure::Kind::Direct(
+                        DirectRouteExposure {
+                            route_name: route.clone(),
+                        },
+                    )),
+                }),
+            model_deployment_name: arguments.name,
+        })
+        .await
+        .map_err(call_failed(DeploymentGroup::Model, "add a friend's model"))?
+        .into_inner();
+    if let Some(deployment) = response.deployment.as_mut() {
+        mask_secrets(deployment);
+    }
+
+    if format == OutputFormat::Yaml {
+        return write_yaml(&response);
+    }
+    let configuration = response
+        .deployment
+        .as_ref()
+        .and_then(|deployment| deployment.upstream_desired_configuration.as_ref());
+    let shared_name =
+        configuration.map_or("", |configuration| configuration.upstream_model_id.as_str());
+    let shared_by = configuration
+        .and_then(|configuration| configuration.boundary.as_ref())
+        .map_or("", |boundary| boundary.trust_domain.as_str());
+    let route = arguments.route.as_deref().unwrap_or(shared_name);
+    present(&[Message::Success(format!(
+        "Added {} from {} as route {}",
+        single_line(shared_name),
+        single_line(shared_by),
+        single_line(route)
+    ))])
+}
+
+/// Reads the share string from `file`, or asks for it hidden on the terminal.
+fn read_share_string(file: Option<&Path>, format: OutputFormat) -> anyhow::Result<String> {
+    if let Some(path) = file {
+        return std::fs::read_to_string(path)
+            .map(|text| text.trim().to_owned())
+            .with_context(|| format!("read the share string file {}", path.display()));
+    }
+    if format == OutputFormat::Yaml
+        || controlling_terminal_condition() != TerminalCondition::Interactive
+    {
+        anyhow::bail!(
+            "no share string; pass --share-string-file, or run in a terminal to enter it"
+        );
+    }
+    let text = open_terminal().secret(&InputPrompt::new("Share string (hidden)"))?;
+    Ok(text.trim().to_owned())
 }
 
 /// Revokes a share, after the operator confirms or with `--yes`.

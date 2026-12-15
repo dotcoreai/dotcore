@@ -20,7 +20,8 @@ use dotcore_domain::{
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome, ReconcileSchedule},
 };
 use dotcore_proto::dotcore::model::v1::{
-    CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus, ModelWorkloadProcess,
+    CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentStatus,
+    ModelWorkloadProcess, SharingSiteConnection, SharingSiteObservation,
 };
 use dotcore_site::repository::SiteRepositoryError;
 use futures_util::StreamExt;
@@ -39,10 +40,12 @@ use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
     upstream_verification::{
         HealthDependencies, HealthJitter, HealthSchedule, ProbeClassification, VerificationHttp,
-        VerificationObservation, VerificationRequest, VerificationTransportError,
+        VerificationObservation, VerificationRequest, VerificationTarget,
+        VerificationTransportError, unreachable_sharing_site,
     },
 };
 use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
+use crate::upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport};
 
 /// Manager-side reconciler for upstream model deployments.
 ///
@@ -55,6 +58,7 @@ pub(super) struct UpstreamReconciler {
     operation: Arc<AsyncMutex<()>>,
     serving_targets_publisher: ServingTargetsPublisher,
     verification_http: Arc<dyn VerificationHttp>,
+    transport: Arc<dyn UpstreamTransport>,
     health_jitter: Arc<dyn HealthJitter>,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
@@ -82,6 +86,7 @@ impl UpstreamReconciler {
             operation,
             serving_targets_publisher,
             verification_http: health.verification_http,
+            transport: health.transport,
             health_jitter: health.jitter,
             timing,
             clock,
@@ -143,6 +148,16 @@ impl UpstreamReconciler {
         self.verification_http
             .verify(request, self.health_shutdown.child_token())
             .await
+    }
+
+    /// Reaches `endpoint` through the same transport as health probes, waiting up to
+    /// `connect_within` for a tunnel still connecting.
+    pub(super) async fn reach(
+        &self,
+        endpoint: &UpstreamEndpoint,
+        connect_within: Duration,
+    ) -> Result<url::Url, EndpointUnreachable> {
+        self.transport.reach(endpoint, connect_within).await
     }
 
     /// Publishes ready upstream targets and withdraws the rest, each only while its declaration is
@@ -272,59 +287,46 @@ impl UpstreamReconciler {
                     };
                 }
                 if entry.schedule.withdraw_if_stale(now) {
-                    self.record_upstream_lifecycle(deployment, ModelDeploymentStatus::Unavailable)?;
+                    self.record_upstream_lifecycle(
+                        deployment,
+                        ModelDeploymentStatus::Unavailable,
+                        None,
+                    )?;
                 }
                 if entry.schedule.due(now) {
-                    let Ok(verification) =
-                        crate::model::upstream_verification::verification_requests(deployment)
-                    else {
+                    let Ok(target) = VerificationTarget::of_deployment(deployment) else {
                         self.record_upstream_lifecycle(
                             deployment,
                             ModelDeploymentStatus::Unavailable,
+                            None,
                         )?;
                         continue;
                     };
-                    requests.push((deployment.clone(), verification, entry.cancellation.clone()));
+                    requests.push((deployment.clone(), target, entry.cancellation.clone()));
                 }
             }
         }
         let mut probes = futures_util::stream::FuturesUnordered::new();
-        for (deployment, verification, cancellation) in requests {
+        for (deployment, target, cancellation) in requests {
             let verification_http = Arc::clone(&self.verification_http);
+            let transport = Arc::clone(&self.transport);
             probes.push(async move {
-                let mut minimum_retry = None;
-                for request in verification {
-                    let expected_model_id = request.expected_model_id.clone();
-                    let expectation = request.expectation;
-                    let result = verification_http
-                        .verify(request, cancellation.clone())
-                        .await;
-                    minimum_retry = minimum_retry.max(
-                        result
-                            .as_ref()
-                            .ok()
-                            .and_then(|observation| observation.minimum_retry),
-                    );
-                    let classification = crate::model::upstream_verification::classify_observation(
-                        result,
-                        expectation,
-                        expected_model_id.as_deref(),
-                    );
-                    if classification != ProbeClassification::Success {
-                        return (deployment, classification, minimum_retry, cancellation);
-                    }
-                }
-                (
-                    deployment,
-                    ProbeClassification::Success,
-                    minimum_retry,
-                    cancellation,
+                let probe = probe(
+                    verification_http.as_ref(),
+                    transport.as_ref(),
+                    &target,
+                    cancellation.clone(),
                 )
+                .await;
+                (deployment, probe, cancellation)
             });
         }
-        while let Some((deployment, classification, minimum_retry, cancellation)) =
-            probes.next().await
-        {
+        while let Some((deployment, probe, cancellation)) = probes.next().await {
+            let ProbeResult {
+                classification,
+                minimum_retry,
+                sharing_site,
+            } = probe;
             let _operation = self.operation.lock().await;
             if !self
                 .current_upstream_probe(&deployment, &cancellation)
@@ -358,9 +360,12 @@ impl UpstreamReconciler {
                 deployment_id = %deployment.model_deployment_id,
                 classification = ?classification,
                 retry_scheduled = minimum_retry.is_some(),
+                sharing_site_connection = sharing_site
+                    .as_ref()
+                    .map(|observation| observation.connection().as_str_name()),
                 "upstream model health probe completed",
             );
-            self.record_upstream_lifecycle(&deployment, next_lifecycle)?;
+            self.record_upstream_lifecycle(&deployment, next_lifecycle, sharing_site)?;
         }
         Ok(())
     }
@@ -493,24 +498,40 @@ impl UpstreamReconciler {
                 == Some(deployment))
     }
 
+    /// Records `lifecycle` and, for a friend's model, what its sharing site showed; `None` keeps
+    /// the last observation. Writes nothing when both are unchanged.
     fn record_upstream_lifecycle(
         &self,
         desired: &ModelDeploymentDeclaration,
         lifecycle: ModelDeploymentStatus,
+        sharing_site: Option<SharingSiteObservation>,
     ) -> Result<(), ModelLifecycleError> {
         let snapshot = self.state.snapshot().map_err(current_error)?;
         let existing = snapshot
             .model_deployments
             .into_iter()
             .find(|record| record.model_deployment_id == desired.model_deployment_id);
+        let existing_state = existing.as_ref().and_then(|record| record.state.as_ref());
+        let sharing_site = sharing_site.or_else(|| {
+            existing_state
+                .filter(|_| reconciled_generation(existing.as_ref(), desired))
+                .and_then(|state| state.sharing_site)
+        });
         if reconciled_generation(existing.as_ref(), desired)
-            && existing
-                .as_ref()
-                .and_then(|record| record.state.as_ref())
-                .is_some_and(|state| state.status() == lifecycle)
+            && existing_state.is_some_and(|state| {
+                state.status() == lifecycle && state.sharing_site == sharing_site
+            })
         {
             return Ok(());
         }
+        let mut state = deployment_status_state(lifecycle, None, None);
+        if let Some(message) = sharing_site
+            .as_ref()
+            .and_then(|observation| sharing_site_message(lifecycle, observation))
+        {
+            message.clone_into(&mut state.status_message);
+        }
+        state.sharing_site = sharing_site;
         self.state
             .upsert(
                 CurrentModelDeployment {
@@ -518,7 +539,7 @@ impl UpstreamReconciler {
                     reconciled_lifecycle_generation: Some(desired.lifecycle_generation),
                     record_revision: 0,
                     recovery_barrier: None,
-                    state: Some(deployment_status_state(lifecycle, None, None)),
+                    state: Some(state),
                     workload_process: ModelWorkloadProcess::Unspecified as i32,
                 },
                 existing.map(|record| record.record_revision),
@@ -565,6 +586,75 @@ struct UpstreamHealthEntry {
     cancellation: CancellationToken,
 }
 
+/// The outcome of one verification of an upstream endpoint.
+struct ProbeResult {
+    classification: ProbeClassification,
+    minimum_retry: Option<Duration>,
+
+    /// What a friend's model's sharing site showed; none for other endpoints.
+    sharing_site: Option<SharingSiteObservation>,
+}
+
+/// Verifies `target` once: reaches its endpoint through `transport` without waiting for a tunnel,
+/// then sends its model discovery request.
+async fn probe(
+    verification_http: &dyn VerificationHttp,
+    transport: &dyn UpstreamTransport,
+    target: &VerificationTarget,
+    cancellation: CancellationToken,
+) -> ProbeResult {
+    let base = match transport.reach(target.endpoint(), Duration::ZERO).await {
+        Ok(base) => base,
+        // A tunnel reconnects, so an unreachable sharing site is a transient failure.
+        Err(unreachable) => {
+            return ProbeResult {
+                classification: ProbeClassification::TransientFailure,
+                minimum_retry: None,
+                sharing_site: Some(unreachable_sharing_site(unreachable)),
+            };
+        }
+    };
+    let Ok(request) = target.request(&base) else {
+        return ProbeResult {
+            classification: ProbeClassification::ImmediateWithdrawal,
+            minimum_retry: None,
+            sharing_site: None,
+        };
+    };
+    let result = verification_http.verify(request, cancellation).await;
+    let minimum_retry = result
+        .as_ref()
+        .ok()
+        .and_then(|observation| observation.minimum_retry);
+    let (classification, sharing_site) = target.classify(result);
+    ProbeResult {
+        classification,
+        minimum_retry,
+        sharing_site,
+    }
+}
+
+/// The status message a friend's model shows while not ready: why its sharing site can't serve
+/// it. None when ready or before any answer.
+fn sharing_site_message(
+    lifecycle: ModelDeploymentStatus,
+    observation: &SharingSiteObservation,
+) -> Option<&'static str> {
+    if lifecycle == ModelDeploymentStatus::Ready {
+        return None;
+    }
+    match observation.connection() {
+        SharingSiteConnection::Connecting => Some("Connecting to the sharing site"),
+        SharingSiteConnection::Offline => Some("The sharing site is offline"),
+        SharingSiteConnection::Revoked => Some("The share was revoked"),
+        SharingSiteConnection::VersionMismatch => {
+            Some("The sharing site runs a Dotcore version this site can't share with")
+        }
+        SharingSiteConnection::Failed => Some("The sharing site answered with an error"),
+        SharingSiteConnection::Connected | SharingSiteConnection::Unspecified => None,
+    }
+}
+
 /// Reconciles on `schedule` and after each `wakeup`, never keeping the reconciler alive.
 async fn run_observer(
     reconciler: Weak<UpstreamReconciler>,
@@ -605,9 +695,14 @@ async fn run_observer(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use dotcore_domain::{clock::SystemClock, deployment::ModelDeploymentId, timing::Timing};
+    use dotcore_domain::{
+        clock::{ManualClock, SystemClock},
+        deployment::{ModelDeploymentId, secret::SecretValue},
+        timing::Timing,
+    };
     use dotcore_proto::dotcore::model::v1::{
         ModelDeploymentDesiredState, ModelDeploymentSnapshot, ModelDeploymentStatus,
+        SharedModelState, SharingSiteConnection, SharingSiteObservation,
         UpstreamModelDesiredConfiguration,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     };
@@ -620,7 +715,10 @@ mod tests {
         lifecycle::ModelLifecycleController,
         owner::{
             InferenceController, ModelDeclarationRepository,
-            test_support::upstream_desired_deployment,
+            test_support::{
+                FRIEND_ADDRESS, FRIEND_TOKEN, friend_desired_deployment, share_listing,
+                upstream_desired_deployment,
+            },
             upstream_serving_targets::upstream_serving_targets,
         },
         realizer::ModelRealizationInput,
@@ -630,12 +728,13 @@ mod tests {
         },
         upstream_verification::{
             HealthDependencies, ScriptedVerificationHttp, StableHealthJitter,
-            VerificationObservation, VerificationTransportError,
+            VerificationObservation, VerificationRequest, VerificationTransportError,
         },
     };
     use crate::serving_state::{
         ServingTarget, ServingTargetsPublisher, ServingTargetsRevocationReason,
     };
+    use crate::upstream_transport::{FakeTailcatTransport, FakeTunnel};
 
     #[tokio::test]
     async fn upstream_only_site_without_execution_targets_serves_and_unloads() {
@@ -1092,6 +1191,218 @@ mod tests {
             .expect("upstream reconciliation");
     }
 
+    #[tokio::test]
+    async fn a_friends_model_is_probed_through_its_tunnel_and_shows_its_sharing_site() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(friend_desired_deployment());
+        let current = TestCurrent::new(calls);
+        let transport = FakeTailcatTransport::default();
+        transport.set(
+            FRIEND_ADDRESS,
+            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+        );
+        let verification = Arc::new(ScriptedVerificationHttp::new([
+            Ok(listing("sleeping")),
+            Ok(listing("ready")),
+        ]));
+        let clock = Arc::new(ManualClock::new());
+        let controller = InferenceController::new_with_upstream(
+            desired,
+            current.clone(),
+            verification.clone(),
+            Arc::new(transport),
+            clock.clone(),
+        )
+        .expect("model owner");
+
+        controller
+            .inner
+            .upstream
+            .reconcile()
+            .await
+            .expect("first probe");
+        let first = recorded(&current);
+        clock.advance(Timing::test().model.upstream_healthy_interval * 2);
+        controller
+            .inner
+            .upstream
+            .reconcile()
+            .await
+            .expect("next probe");
+
+        assert_eq!(
+            first,
+            (
+                ModelDeploymentStatus::Ready,
+                "Ready".to_owned(),
+                Some(connected(SharedModelState::Sleeping))
+            )
+        );
+        assert_eq!(
+            recorded(&current),
+            (
+                ModelDeploymentStatus::Ready,
+                "Ready".to_owned(),
+                Some(connected(SharedModelState::Ready))
+            )
+        );
+        let request = VerificationRequest {
+            url: "http://127.0.0.1:9/v1/models".parse().expect("models URL"),
+            authorization: Some(SecretValue::new(format!("Bearer {FRIEND_TOKEN}"))),
+            headers: vec![("dotcore-share-version", "1".to_owned())],
+        };
+        assert_eq!(verification.requests(), [request.clone(), request.clone()]);
+        let debug = format!("{request:?}");
+        assert!(!debug.contains(FRIEND_TOKEN), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_sharing_site_is_transient_and_a_refused_token_withdraws_at_once() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(friend_desired_deployment());
+        let current = TestCurrent::new(calls);
+        let transport = FakeTailcatTransport::default();
+        transport.set(FRIEND_ADDRESS, FakeTunnel::Connecting);
+        let verification = Arc::new(ScriptedVerificationHttp::new([
+            Ok(listing("ready")),
+            Ok(VerificationObservation {
+                status: 401,
+                minimum_retry: None,
+                body: br#"{"error":{"code":"invalid_share_token"}}"#.to_vec(),
+            }),
+        ]));
+        let clock = Arc::new(ManualClock::new());
+        let controller = InferenceController::new_with_upstream(
+            desired,
+            current.clone(),
+            verification.clone(),
+            Arc::new(transport.clone()),
+            clock.clone(),
+        )
+        .expect("model owner");
+        let sources = controller.serving_targets();
+        let pass = || async {
+            controller.inner.upstream.reconcile().await.expect("probe");
+            clock.advance(Timing::test().model.upstream_healthy_interval * 2);
+            (recorded(&current), sources.snapshot().targets.len())
+        };
+
+        let connecting = pass().await;
+        let tunnel_url = "http://127.0.0.1:9/v1".parse().expect("tunnel URL");
+        transport.set(FRIEND_ADDRESS, FakeTunnel::Connected(tunnel_url));
+        let ready = pass().await;
+        transport.set(FRIEND_ADDRESS, FakeTunnel::Offline);
+        let offline = pass().await;
+        transport.set(
+            FRIEND_ADDRESS,
+            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+        );
+        let revoked = pass().await;
+
+        assert_eq!(
+            connecting,
+            (
+                (
+                    ModelDeploymentStatus::Unavailable,
+                    "Connecting to the sharing site".to_owned(),
+                    Some(sharing_site(SharingSiteConnection::Connecting))
+                ),
+                0
+            )
+        );
+        assert_eq!(
+            ready,
+            (
+                (
+                    ModelDeploymentStatus::Ready,
+                    "Ready".to_owned(),
+                    Some(connected(SharedModelState::Ready))
+                ),
+                1
+            )
+        );
+        assert_eq!(
+            offline,
+            (
+                (
+                    ModelDeploymentStatus::Ready,
+                    "Ready".to_owned(),
+                    Some(sharing_site(SharingSiteConnection::Offline))
+                ),
+                1
+            ),
+            "one unreachable check keeps the model ready"
+        );
+        assert_eq!(
+            revoked,
+            (
+                (
+                    ModelDeploymentStatus::Unavailable,
+                    "The share was revoked".to_owned(),
+                    Some(sharing_site(SharingSiteConnection::Revoked))
+                ),
+                0
+            )
+        );
+        assert_eq!(verification.requests().len(), 2);
+    }
+
+    /// The status, status message and sharing site observation of the one recorded deployment.
+    fn recorded(
+        current: &TestCurrent,
+    ) -> (
+        ModelDeploymentStatus,
+        String,
+        Option<SharingSiteObservation>,
+    ) {
+        let records = current.snapshot().expect("current state").model_deployments;
+        let [record] = records.as_slice() else {
+            panic!("one recorded deployment: {records:?}");
+        };
+        let state = record.state.as_ref().expect("recorded state");
+        (
+            state.status(),
+            state.status_message.clone(),
+            state.sharing_site,
+        )
+    }
+
+    fn listing(state: &str) -> VerificationObservation {
+        VerificationObservation {
+            status: 200,
+            minimum_retry: None,
+            body: share_listing(state),
+        }
+    }
+
+    fn connected(state: SharedModelState) -> SharingSiteObservation {
+        SharingSiteObservation {
+            connection: SharingSiteConnection::Connected as i32,
+            shared_model_state: state as i32,
+            context_per_request: Some(32_768),
+            image_input: true,
+        }
+    }
+
+    fn sharing_site(connection: SharingSiteConnection) -> SharingSiteObservation {
+        SharingSiteObservation {
+            connection: connection as i32,
+            ..Default::default()
+        }
+    }
+
     fn test_reconciler(desired: TestDesired, state: TestCurrent) -> UpstreamReconciler {
         UpstreamReconciler::new(
             Arc::new(desired),
@@ -1100,6 +1411,7 @@ mod tests {
             ServingTargetsPublisher::new().0,
             HealthDependencies {
                 verification_http: Arc::new(ScriptedVerificationHttp::new([])),
+                transport: Arc::new(crate::upstream_transport::NoTailcatTransport),
                 jitter: Arc::new(StableHealthJitter),
             },
             Timing::test().model,

@@ -3,10 +3,15 @@
 use std::process::Output;
 
 use dotcore::testing::ShareString;
+use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_proto::{
     dotcore::{
         access::v1::{CreateModelShareRequest, ModelShareUsage, RevokeModelShareRequest},
         inference::v1::{InferenceRoute, InferenceRouteView},
+        model::v1::{
+            CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest, DirectRouteExposure,
+            ModelDeploymentExposure, create_model_deployment_request, model_deployment_exposure,
+        },
     },
     google::protobuf::Timestamp,
 };
@@ -212,6 +217,120 @@ fn yaml_revoke_prints_the_revoked_share() {
 }
 
 /// A site with the routes `chat` and `code`.
+#[test]
+fn add_sends_the_share_string_from_its_file_and_names_the_added_model() {
+    let manager = FakeManager::start(FakeState::default());
+    let file = share_string_file();
+
+    let output = run(
+        &manager,
+        &[
+            "add",
+            "--share-string-file",
+            file.path().to_str().expect("UTF-8 path"),
+            "--route",
+            "friend-gemma",
+        ],
+    );
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Added gemma from home as route friend-gemma\n"
+    );
+    let requests = manager.state().catalog.create_requests.clone();
+    assert_eq!(
+        requests,
+        [CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: friend_share_string(),
+                },
+            )),
+            exposure: Some(ModelDeploymentExposure {
+                kind: Some(model_deployment_exposure::Kind::Direct(
+                    DirectRouteExposure {
+                        route_name: "friend-gemma".to_owned(),
+                    }
+                )),
+            }),
+            model_deployment_name: None,
+        }]
+    );
+}
+
+#[test]
+fn yaml_add_leaves_the_route_to_the_shared_name_and_masks_the_credentials() {
+    let manager = FakeManager::start(FakeState::default());
+    let file = share_string_file();
+
+    let output = run(
+        &manager,
+        &[
+            "add",
+            "--share-string-file",
+            file.path().to_str().expect("UTF-8 path"),
+            "--yaml",
+        ],
+    );
+
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("secret"), "{stdout}");
+    let documents = support::yaml_documents(&stdout);
+    assert_eq!(
+        documents[0]["deployment"]["upstreamDesiredConfiguration"],
+        json!({
+            "upstreamModelId": "gemma",
+            "apiKey": "********",
+            "endpoint": { "tailcatAddress": "********" },
+            "boundary": { "trustDomain": "home" },
+        })
+    );
+    assert_eq!(manager.state().catalog.create_requests[0].exposure, None);
+}
+
+#[test]
+fn add_without_a_share_string_file_or_terminal_fails_before_calling_the_manager() {
+    let manager = FakeManager::start(FakeState::default());
+
+    let output = run(&manager, &["add"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        text(&output.stderr).contains(
+            "no share string; pass --share-string-file, or run in a terminal to enter it"
+        ),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(manager.state().catalog.create_requests, []);
+}
+
+/// The share string of a friend's model, with a secret address and token.
+fn friend_share_string() -> String {
+    ShareString {
+        address: SecretValue::new("tailcat-address-secret"),
+        token: SecretValue::new("share-1.token-secret"),
+        shared_name: "gemma".to_owned(),
+        shared_by: "home".to_owned(),
+    }
+    .encode()
+    .expose()
+    .to_owned()
+}
+
+/// A temporary file holding the friend's share string and a trailing newline.
+fn share_string_file() -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().expect("share string file");
+    std::fs::write(file.path(), format!("{}\n", friend_share_string()))
+        .expect("write the share string");
+    file
+}
+
 fn with_routes() -> FakeState {
     let mut state = FakeState::default();
     state.catalog.routes = vec![route("route-1", "chat"), route("route-2", "code")];

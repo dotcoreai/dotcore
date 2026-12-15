@@ -4,7 +4,7 @@
 //! Integration and command-line tests reach every test-only control through this one module: the
 //! manual and virtual clocks a composed backend reads, its timing policy, the view of a site
 //! manager's node liveness, the relaxed file flush, a fake host-name resolver, simulated
-//! inference holds, the share string codec, the host memory reserve, the profile compatibility
+//! inference holds, the share string codec, a fake tailcat transport, the host memory reserve, the profile compatibility
 //! read, the resource estimate on a target and its by-context refusal for lacking sizing, the
 //! ninfer context pool read, and the preparation output a node retains. Each item stays defined beside the code it
 //! controls.
@@ -23,8 +23,10 @@ pub use dotcore_domain::{
 pub use dotcore_site::node::control::NodeLivenessAges;
 
 pub use crate::{
-    access::ShareString, composition::NodeLiveness,
+    access::ShareString,
+    composition::NodeLiveness,
     inference::simulated::SimulatedInferenceTestSupport,
+    upstream_transport::{FakeTailcatTransport, FakeTunnel},
 };
 
 /// Bytes a host pool of `total` bytes keeps free for the operating system and a starting

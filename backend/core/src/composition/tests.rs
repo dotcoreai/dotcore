@@ -461,6 +461,7 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
             secrets: Arc::new(crate::RandomSecretGenerator),
             node_logs: crate::test_support::disconnected_node_logs(),
             serving_targets: ServingTargetsPublisher::new().0,
+            upstream_transport: Arc::new(crate::upstream_transport::NoTailcatTransport),
             site_workloads: Arc::new(controllers::ControllerWorkloads::new(projection, || {
                 Ok(Vec::new())
             })),
@@ -560,6 +561,7 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
             endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                 base_url: "https://example.test/v1".to_owned(),
                 allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

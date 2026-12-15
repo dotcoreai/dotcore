@@ -1938,6 +1938,31 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
     {
         intent.placement = local.placement.clone();
     }
+    if let Some(model::create_model_deployment_request::Source::Shared(shared)) = &request.source {
+        // A friend's model holds the share's credentials as the real manager returns them.
+        let share = dotcore::testing::ShareString::parse(&shared.share_string)
+            .expect("a share string the test encoded");
+        deployment.intent = None;
+        deployment.snapshot = Some(model::ModelDeploymentSnapshot {
+            source: Some(model::model_deployment_snapshot::Source::Upstream(
+                Default::default(),
+            )),
+        });
+        deployment.upstream_desired_configuration =
+            Some(model::UpstreamModelDesiredConfiguration {
+                upstream_model_id: share.shared_name,
+                api_key: share.token.expose().to_owned(),
+                endpoint: Some(model::OpenAiCompatibleEndpointConfiguration {
+                    tailcat_address: share.address.expose().to_owned(),
+                    ..Default::default()
+                }),
+                boundary: Some(dotcore_proto::dotcore::catalog::v1::UpstreamModelBoundary {
+                    trust_domain: share.shared_by,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+    }
     deployment
 }
 

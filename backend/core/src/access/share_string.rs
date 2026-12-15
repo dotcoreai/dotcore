@@ -46,10 +46,6 @@ impl ShareString {
 
     /// Parses a share string produced by [`ShareString::encode`], ignoring surrounding
     /// whitespace.
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(dead_code, reason = "read by adding a friend's model and by tests")
-    )]
     pub fn parse(text: &str) -> Result<Self, ShareStringError> {
         let (label, payload) = text
             .trim()
@@ -91,10 +87,6 @@ impl ShareString {
 }
 
 /// A share string does not parse; the message says what to do. It never quotes the string.
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "read by adding a friend's model and by tests")
-)]
 #[derive(Debug, thiserror::Error)]
 pub enum ShareStringError {
     #[error("this is not a Dotcore share string; copy the whole string")]
