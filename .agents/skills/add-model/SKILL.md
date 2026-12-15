@@ -32,6 +32,7 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
 5. Validate the declaration and any list you changed with the catalog tests and the area gates.
 
 6. Smoke-test one tier per engine on the target hardware in full GPU with `dotc dev workload` (remote hardware follows `dev/AGENTS.md`; pass `--full-gpu` to `launch`).
+   * Free disk per `dev/AGENTS.md` (host disk) before each download or image load; never stop, switch hosts or ask for a full disk.
    * Set no context per request and no total context; ninfer, oMLX and Basalt then start at their engine release's default context per request. Check a plain chat, a reasoning request and a tool call, and note the context the engine started with.
    * On NVIDIA hosts, record one measurement per launch: set `DOTCORE_TELEMETRY_DIR` to a durable directory, run `dotc dev workload vram` after the first request, and check it reports the telemetry as recorded. It is the model's first sizing point, at no extra hardware time; `model-sizing` says what it counts for. Keep the directory.
    * Note the device's free memory before the launch. Where the model keeps data in host memory (a lookup table, a prompt cache), also note the host's available memory before the launch and after Ready: the record shows neither.

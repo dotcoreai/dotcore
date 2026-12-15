@@ -45,7 +45,7 @@ run.
 - Before an engine bump, list the `CHECK` comments for that engine (root
   [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
   action as part of the bump.
-- After an engine bump, check the adapter's flags, the release's `contextBehavior` and the catalog
+- In an engine bump, check the adapter's flags, the release's `contextBehavior` and the catalog
   descriptions against the new upstream behavior; upstream can change a default without touching a
   flag.
 - When a shared parameter's meaning changes, update the glossary in the root

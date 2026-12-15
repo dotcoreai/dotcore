@@ -77,13 +77,23 @@ removing it is not an irreversible action and needs no approval.
   sure it fits in the memory free there now, counting what already runs and what is still being
   released. On unified-memory machines (GB10, Apple Silicon) the OS shares that memory, so a load
   that doesn't fit freezes the whole machine until someone power-cycles it: leave the OS room.
-- Before downloading a model, check the host's free disk. When the weights won't fit with room to
-  spare, free space by deleting model folders from the Dotcore model cache (`model-artifacts` under
-  the cache directory), oldest first, until they fit. Oldest first because the oldest are the least
-  likely to be reused.
-  - Never delete a model that a running deployment of any site uses: models are shared across
-    workspaces and sites.
-  - Never delete other caches, Docker data or files outside the model cache.
+
+## Host disk
+
+- You own disk space on every host you use, local or remote. Adding engines or models, sizing and
+  bumping all fill disks. A full disk is never a reason to stop, switch hosts or ask the user: free
+  space and continue.
+- Check free disk before every model download and image load, and free enough for it with room to
+  spare. When a task ends, remove your own leftovers.
+- You may free without asking:
+  - Model folders in the Dotcore model cache (`model-artifacts` under the cache directory), oldest
+    first because the oldest are the least likely to be reused. Delete a model's
+    `.dotcore-snapshots` hardlinked copies too, or the space isn't freed.
+  - Docker images of Dotcore engine releases (`dotcore-nix/<engine>:<tag>`) that no container uses.
+  - Your own leftovers: stopped workloads, remote workspace copies, temp files.
+- Never delete anything a running deployment of any site uses: models and images are shared across
+  workspaces and sites. Check running containers and processes first.
+- Never delete other caches, other Docker data or any other files.
 
 ## Remote hosts
 
