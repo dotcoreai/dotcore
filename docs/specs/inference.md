@@ -28,12 +28,15 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
   ([scheduling](scheduling.md)).
 - Choose, per route, whether a sleeping earlier member is waited for while a later one is ready.
 - Get connection information and integration examples for a route.
+- Share a route with a friend's Dotcore site, which calls it under its own name and sees its state
+  ([serving a shared route](#serving-a-shared-route)).
 
 ## Architecture
 
 ```mermaid
 flowchart TB
   C["Inference client"] --> API["Inference API"] --> R["Inference router"]
+  RS["Receiving site"] --> SHE["Share entry point"] -->|"by route identity"| R
   IC["Inference controller"] -->|"identity, eligibility, capabilities"| RM["Route manager"]
   RM -.->|"route policy"| R
   IC -.->|"serving targets"| R
@@ -55,6 +58,8 @@ flowchart TB
 - The inference controller publishes the deployments a route can use ([models](models.md)).
 - The model scheduler pauses idle deployments, wakes sleeping ones and swaps members of a swap
   group ([scheduling](scheduling.md)).
+- The share entry point hands the router requests for the one route a model share allows
+  ([access](access.md#sharing-a-model)).
 
 ### Serving a request
 
@@ -87,7 +92,8 @@ The router resolves the route, admits the request to an eligible member, and inv
   admission, peer calls and engine invocation unchanged by wire shape.
 - A request is admitted only to route members whose engine configuration declares its kind, and
   image input when it carries an image. A kind or image input no member declares is an invalid
-  request. A declared kind or image input with no ready member is unavailable, unless a member is
+  request; a friend's model declares image input only as its sharing site last reported it
+  ([models](models.md#adding-a-friends-model)). A declared kind or image input with no ready member is unavailable, unless a member is
   sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
 - The model list shows each route's context per request: the smallest among its serving targets,
@@ -216,6 +222,35 @@ scheduler to wake one and holds the request until a member is ready.
 - Model discovery lists every route with a ready or sleeping member, so clients still offer a
   sleeping model.
 
+### Serving a shared route
+
+```mermaid
+flowchart LR
+  RS["Receiving site"] -->|"shared name, share token"| SHE["Share entry point"]
+  SHE -->|"route identity"| R["Inference router"]
+  RM["Route manager"] -.->|"route policy, availability"| R
+  R -->|"local members only"| N["Hosting node"]
+  R -->|"answer under the shared name"| RS
+```
+
+A request through a model share is served like any other request to its route, kept to that one
+route from entry to dispatch.
+
+- The share entry point serves model discovery and chat requests only.
+- It turns the shared name into the route's identity before the route is resolved, so a request
+  for any other name never wakes, holds or reaches anything. The router resolves and admits by that
+  identity, through holds and fallback, and dispatches only a local member of that route.
+- Answers carry the shared name, never the route's own name.
+- Normal wake rules apply: a request through a share wakes a sleeping member and, in a swap group,
+  may pause your other running members ([waking a sleeping route](#waking-a-sleeping-route)).
+  Sharing a route tells you so.
+- Model discovery through a share always lists exactly the shared route, even when it is
+  unavailable, so the receiving site can show why. It gives the shared name, the route's state
+  (ready, sleeping, starting or unavailable), its context per request and whether it takes image
+  input. It never shows deployments, members, nodes, hardware or the route's own name.
+- The receiving site reads that state on every health check, so it can tell when your model wakes
+  and so when it's in use.
+
 ### Retry and fallback
 
 ```mermaid
@@ -289,6 +324,7 @@ flowchart LR
 - Stays off the live request path.
 - Never sees source-private endpoints, credentials or dispatch data.
 - Never reads scheduling rules.
+- Never sees model shares. The share entry point maps a share to its route identity.
 
 #### Interfaces
 
@@ -324,6 +360,8 @@ flowchart LR
 #### Interfaces
 
 - Receive: route policy from the route manager, and serving targets from the inference controller.
+- Receive: requests by route name from the inference API, and by route identity from the share
+  entry point.
 - Receive: wake outcomes, the wakeable deployments, and closes and reopens, from the model
   scheduler.
 - Provide: request activity, wake signals, and when a closed deployment has no admitted request

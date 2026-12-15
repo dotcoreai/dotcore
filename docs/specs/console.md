@@ -24,6 +24,8 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
   it, read-only ([scheduling](scheduling.md)).
 - Check fit and preview memory before deploying, from the server's capacity answers.
 - Explore metric history across machines, devices, deployments and routes.
+- Share a model with a friend's Dotcore site, see and revoke your shares, and add a model a friend
+  shares with you ([access](access.md#sharing-a-model)).
 - Try inference routes: conversations with chat routes, and typed questions to decision routes
   through a form or the raw request.
 

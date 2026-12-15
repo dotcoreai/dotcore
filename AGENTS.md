@@ -309,6 +309,10 @@ in the same change that adds, removes or renames a folder it lists.
   observed state. An **upstream model deployment** points at a configured upstream endpoint
   instead of a local workload.
 - **inference route**: the `model` name callers use; its members are model deployments.
+- **model share**: a site's revocable grant letting one other Dotcore site, the **receiving site**,
+  call one of its inference routes, held by the route's identity. The receiving site adds it as an
+  upstream model deployment, a **friend's model**. Not federation: neither site runs workloads on
+  the other's machines.
 - **inference request kind**: chat or decision. A **decision request** answers typed questions with
   per-option probabilities from one model pass, not generated text.
 - **scheduling rule**: an operator's policy that pauses and wakes the model deployments it targets

@@ -48,8 +48,10 @@ flowchart TB
 - A site is one or more machines, each a node. One node, the site manager node, holds the site's
   authority and the entry points clients use. A site may have no worker nodes.
 - Every node, the site manager node included, runs model and application deployments.
-- Clients own no product state. The management API, the inference API and app access are separate
-  entry points. They aren't extra components or required network hops.
+- Clients own no product state. The management API, the inference API, the share entry point and
+  app access are separate entry points. They aren't extra components or required network hops.
+- Other Dotcore sites reach only the routes you share with them, through the share entry point
+  ([access](access.md#sharing-a-model)).
 - These are logical boundaries. Packaging, which process hosts a component, and where an adapter
   runs don't change them.
 - [How it works](#how-it-works) zooms into each part.
@@ -94,7 +96,9 @@ and app access. Inference clients include SDKs, applications and evaluation harn
 - Treating private workload ports as a way for users to reach an app.
 - Defining a verification process for third-party apps in these pages.
 - Agentic workloads, scheduling across sites, federation and a memory service are outside the
-  architecture's scope. A site works with its own machines.
+  architecture's scope. A site runs workloads only on its own machines. A model served elsewhere
+  joins a site as an upstream model deployment, including one another Dotcore site shares with it
+  ([access](access.md#sharing-a-model)).
 
 ## Site shapes
 
