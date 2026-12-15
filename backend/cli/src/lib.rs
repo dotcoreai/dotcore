@@ -40,6 +40,7 @@ mod reference;
 mod runtime_confirmation;
 mod scheduler;
 mod server;
+mod share;
 mod site;
 mod sizing;
 mod skill;
@@ -116,6 +117,10 @@ pub enum Command {
     /// deployments automatically
     Scheduler(scheduler::SchedulerCommand),
 
+    /// Share models of the running site with friends' Dotcore sites, and revoke the shares
+    #[command(alias = "shares")]
+    Share(share::ShareCommand),
+
     /// Start a coding agent on a site's inference API
     Code(code::CodeArgs),
 
@@ -187,6 +192,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Command::Model(command) => command.dispatch(format).await,
         Command::Application(command) => command.dispatch(format).await,
         Command::Scheduler(command) => command.dispatch(format).await,
+        Command::Share(command) => command.dispatch(format).await,
         Command::Code(command) => command.dispatch(paths).await,
         Command::Dev(command) => command.dispatch(paths, format).await,
         Command::Gc(command) => command.dispatch(paths, format).await,
@@ -307,7 +313,16 @@ fn quiet_by_default(words: &[String]) -> bool {
             Some("node"),
             Some("add" | "join" | "remove" | "leave" | "list")
         ) | (
-            Some("model" | "application" | "app" | "scheduler" | "code" | "gc" | "hardware"),
+            Some(
+                "model"
+                    | "application"
+                    | "app"
+                    | "scheduler"
+                    | "share"
+                    | "code"
+                    | "gc"
+                    | "hardware"
+            ),
             _
         )
     )
@@ -332,6 +347,7 @@ impl Command {
             | Self::Model(_)
             | Self::Application(_)
             | Self::Scheduler(_)
+            | Self::Share(_)
             | Self::Gc(_)
             | Self::Hardware(_) => true,
             Self::Dev(command) => command.prints_yaml(),
@@ -518,6 +534,7 @@ impl Cli {
             Command::Scheduler(command) => command.argument_contract_error(),
             Command::Config(_)
             | Command::Server(_)
+            | Command::Share(_)
             | Command::Code(_)
             | Command::Dev(_)
             | Command::Gc(_)
@@ -793,6 +810,9 @@ mod tests {
         "dotc scheduler create: Create a rule: idle (the default) or a swap group",
         "dotc scheduler edit: Change a scheduling rule's name, targets or settings",
         "dotc scheduler delete: Delete a scheduling rule after confirmation",
+        "dotc share list: List the model shares with who they are for and how they were used",
+        "dotc share create: Share a model with a friend's Dotcore site and print its share string once",
+        "dotc share revoke: Revoke a model share after confirmation",
         "dotc code: Start a coding agent on a site's inference API",
         "dotc dev workload launch: Resolve and launch a workload",
         "dotc dev workload inspect: Inspect an ownership handle and its runtime namespace",

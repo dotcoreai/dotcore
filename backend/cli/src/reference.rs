@@ -85,6 +85,8 @@ pub(crate) enum ReferenceKind {
 
     SchedulingRule,
 
+    ModelShare,
+
     Node,
 
     Route,
@@ -104,6 +106,7 @@ impl ReferenceKind {
         match self {
             Self::Deployment(group) => group.noun(),
             Self::SchedulingRule => "scheduling rule",
+            Self::ModelShare => "model share",
             Self::Node => "node",
             Self::Route => "inference route",
             Self::CatalogModel => "catalog model",

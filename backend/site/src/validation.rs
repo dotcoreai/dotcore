@@ -18,6 +18,7 @@ use dotcore_domain::{
     valid_id,
 };
 use dotcore_proto::dotcore::{
+    access::v1::ModelShare,
     catalog::v1::{
         ModelParallelShape, OciPlatform, UpstreamModelDataEgressClass, UpstreamModelLocality,
         UpstreamWireProtocol,
@@ -241,7 +242,8 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
     validate_application_deployments(&site.application_deployments, &execution_targets)?;
     validate_inference_routes(&site.inference_routes, &route_deployments)?;
     validate_application_route_bindings(&site.application_deployments, &site.inference_routes)?;
-    validate_scheduling_rules(site, &local_deployments)
+    validate_scheduling_rules(site, &local_deployments)?;
+    validate_model_shares(site, &local_deployments)
 }
 
 fn validate_scheduling_rules(
@@ -303,6 +305,86 @@ fn validate_scheduling_rules(
 /// Reads the allocator sequence out of a `rule-<n>` identity, the form the scheduler allocates.
 fn rule_sequence(rule: &SchedulingRule) -> Option<u64> {
     rule.scheduling_rule_id.strip_prefix("rule-")?.parse().ok()
+}
+
+/// Checks each model share's shape, and that every active share grants an existing route whose
+/// members all run on the site's own machines.
+fn validate_model_shares(
+    site: &Site,
+    local_deployments: &BTreeMap<String, i32>,
+) -> Result<(), SiteRepositoryError> {
+    let mut share_ids = BTreeSet::new();
+    for share in &site.model_shares {
+        validate_model_share_shape(share)?;
+        if !share_ids.insert(&share.model_share_id) {
+            return invalid_site(format!(
+                "site.yaml has duplicate model share id {:?}",
+                share.model_share_id
+            ));
+        }
+        if share.revoked_at.is_some() {
+            continue;
+        }
+
+        let conflict = |kind| ModelShareConflict {
+            model_share_id: share.model_share_id.clone(),
+            inference_route_id: share.inference_route_id.clone(),
+            kind,
+        };
+        let route = site
+            .inference_routes
+            .iter()
+            .find(|route| route.inference_route_id == share.inference_route_id)
+            .ok_or_else(|| conflict(ModelShareConflictKind::RouteRemoved))?;
+        if let Some(deployment_id) = route
+            .fallback_groups
+            .iter()
+            .flat_map(|group| &group.model_deployment_ids)
+            .find(|deployment_id| !local_deployments.contains_key(*deployment_id))
+        {
+            return Err(conflict(ModelShareConflictKind::UpstreamMember(
+                deployment_id.clone(),
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_model_share_shape(share: &ModelShare) -> Result<(), SiteRepositoryError> {
+    let id = &share.model_share_id;
+    if !valid_id(id) {
+        return invalid_site("site.yaml model share has an invalid id");
+    }
+    if !valid_id(&share.inference_route_id) {
+        return invalid_site(format!(
+            "site.yaml model share {id:?} has an invalid inference route id"
+        ));
+    }
+    if !is_valid_route_name(&share.shared_name) {
+        return invalid_site(format!(
+            "site.yaml model share {id:?} has an invalid shared name"
+        ));
+    }
+    if !is_valid_display_name(&share.shared_with) {
+        return invalid_site(format!(
+            "site.yaml model share {id:?} has an invalid recipient"
+        ));
+    }
+    if share.token_sha256.len() != 64
+        || !share
+            .token_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return invalid_site(format!(
+            "site.yaml model share {id:?} has an invalid token hash"
+        ));
+    }
+    if share.created_at.is_none() {
+        return invalid_site(format!("site.yaml model share {id:?} has no creation time"));
+    }
+    Ok(())
 }
 
 fn validate_deployment_identity_allocator(site: &Site) -> Result<(), SiteRepositoryError> {
@@ -1025,6 +1107,33 @@ fn validate_simulated_runtime(
         }
     }
     Ok(())
+}
+
+/// A change would leave an active model share granting a route it may not grant: one that no longer
+/// exists, or one with an upstream member. The operator revokes the share first.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "inference route {inference_route_id:?} is shared through model share {model_share_id:?}, so {kind}; revoke the share first"
+)]
+pub struct ModelShareConflict {
+    /// The active model share granting the route.
+    pub model_share_id: String,
+
+    /// The route the share grants.
+    pub inference_route_id: String,
+
+    /// What the change would do to the route.
+    pub kind: ModelShareConflictKind,
+}
+
+/// What a change would do to a route an active model share grants.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelShareConflictKind {
+    #[error("it can't be removed")]
+    RouteRemoved,
+
+    #[error("it can't take upstream model deployment {0:?}")]
+    UpstreamMember(String),
 }
 
 fn invalid_site<T>(message: impl Into<String>) -> Result<T, SiteRepositoryError> {

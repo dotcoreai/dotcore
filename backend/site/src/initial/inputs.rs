@@ -102,6 +102,7 @@ impl InitialSiteInputs {
             console_settings: None,
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
+            model_shares: Vec::new(),
             deployment_identity_allocator: Some(DeploymentIdentityAllocator {
                 suffix_key: crate::deployment_identity::format_suffix_key(
                     identities.deployment_suffix_key(),
@@ -300,6 +301,7 @@ fn contains_runtime_declarations(site: &Site) -> bool {
         || !site.application_deployments.is_empty()
         || !site.inference_routes.is_empty()
         || !site.scheduling_rules.is_empty()
+        || !site.model_shares.is_empty()
 }
 
 /// The execution targets one SiteNode declares, before their identities and names are derived.

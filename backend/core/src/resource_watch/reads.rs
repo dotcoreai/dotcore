@@ -2,36 +2,37 @@
 //! owner's list read answers.
 //!
 //! Site reads take the node coordinator's lock, which is held across disk writes, so they run on
-//! the blocking thread pool, as does the capacity component's node memory read, which reads the
-//! node registry; model and application reads take their owner's operation lock, so a slow
+//! the blocking thread pool, as do the capacity component's node memory read, which reads the
+//! node registry, and the model share read; model and application reads take their owner's operation lock, so a slow
 //! mutation delays only that kind.
 
 use std::sync::Arc;
 
 use dotcore_proto::dotcore::{
-    application::v1::ListApplicationDeploymentsResponse, inference::v1::ListRoutesResponse,
-    model::v1::ListModelDeploymentsResponse, scheduling::v1::ListSchedulingRulesResponse,
-    watch::v1::keyed_resource::Payload,
+    access::v1::ListModelSharesResponse, application::v1::ListApplicationDeploymentsResponse,
+    inference::v1::ListRoutesResponse, model::v1::ListModelDeploymentsResponse,
+    scheduling::v1::ListSchedulingRulesResponse, watch::v1::keyed_resource::Payload,
 };
 use dotcore_site::service::SiteService;
 use futures_util::future::BoxFuture;
 
 use super::hub::{ResourceRead, ResourceReadError, ResourceReads};
 use crate::{
-    application::ApplicationLifecycleController, capacity::NodeMemoryRead,
+    access::AccessManager, application::ApplicationLifecycleController, capacity::NodeMemoryRead,
     model::lifecycle::ModelLifecycleController, route_manager::RouteManager,
     scheduler::ModelScheduler,
 };
 
 /// The reads of every resource kind from their owners: the site inventory and console settings,
-/// the inference and apps controllers, the route manager, the model scheduler, and the capacity
-/// component's node memory.
+/// the inference and apps controllers, the route manager, the model scheduler, the access
+/// manager's model shares, and the capacity component's node memory.
 pub(crate) fn owner_reads(
     site: Arc<SiteService>,
     models: Arc<dyn ModelLifecycleController>,
     applications: Arc<dyn ApplicationLifecycleController>,
     routes: RouteManager,
     scheduler: ModelScheduler,
+    access: AccessManager,
     node_memory: Arc<NodeMemoryRead>,
 ) -> ResourceReads {
     ResourceReads {
@@ -54,6 +55,11 @@ pub(crate) fn owner_reads(
         application_deployments: Arc::new(ApplicationDeploymentsRead(applications)),
         routes: Arc::new(RoutesRead(routes)),
         scheduling_rules: Arc::new(SchedulingRulesRead(scheduler)),
+        model_shares: Arc::new(BlockingRead::new(move || {
+            access
+                .list()
+                .map(|shares| Payload::ModelShares(ListModelSharesResponse { shares }))
+        })),
         node_memory: Arc::new(BlockingRead::new(move || {
             node_memory.list().map(Payload::NodeMemory)
         })),
@@ -193,6 +199,7 @@ mod tests {
                 application_deployments: unwatched(),
                 routes: unwatched(),
                 scheduling_rules: Arc::new(SchedulingRulesRead(scheduler.clone())),
+                model_shares: unwatched(),
                 execution_targets: unwatched(),
                 node_memory: unwatched(),
                 console_settings: unwatched(),

@@ -518,10 +518,7 @@ pub(super) mod tests {
 
     use dotcore_proto::dotcore::{
         inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
-        model::v1::{
-            ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
-            model_deployment_snapshot::Source as SnapshotSource,
-        },
+        model::v1::ModelDeploymentLifecycleTransition,
         scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
         site::v1::{SchedulingRuleIdentityAllocator, execution_target::RuntimeBinding},
     };
@@ -1076,7 +1073,7 @@ pub(super) mod tests {
             site.model_deployments = vec![
                 placed_model("worker-model", WORKER, &target, "present"),
                 placed_model("torn-down", WORKER, &target, "teardown"),
-                upstream_model("upstream"),
+                crate::test_support::upstream_model_deployment("upstream"),
             ];
             site.application_deployments = vec![placed_application(
                 "worker-app",
@@ -1213,53 +1210,6 @@ pub(super) mod tests {
             desired_state: desired_state as i32,
             lifecycle_generation: 1,
             lifecycle_transition: transition as i32,
-            ..Default::default()
-        }
-    }
-
-    fn upstream_model(id: &str) -> ModelDeploymentDeclaration {
-        use dotcore_proto::dotcore::{
-            catalog::v1::{
-                UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality,
-                UpstreamModelTemplate, UpstreamWireProtocol,
-            },
-            model::v1::{
-                OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
-                UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
-            },
-        };
-
-        ModelDeploymentDeclaration {
-            model_deployment_id: id.to_owned(),
-            snapshot: Some(ModelDeploymentSnapshot {
-                source: Some(SnapshotSource::Upstream(UpstreamModelDeploymentSnapshot {
-                    upstream_model_template: Some(UpstreamModelTemplate {
-                        upstream_model_template_id: "openai-compatible".to_owned(),
-                        display_name: "OpenAI-compatible".to_owned(),
-                        wire_protocol: UpstreamWireProtocol::OpenaiCompatible as i32,
-                    }),
-                })),
-            }),
-            desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
-                upstream_model_id: "remote".to_owned(),
-                api_key: "key".to_owned(),
-                input_capabilities: Some(UpstreamModelInputCapabilities {
-                    supports_text: true,
-                    supports_image: false,
-                }),
-                endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-                    base_url: "https://endpoint.example/v1".to_owned(),
-                    allow_insecure_http: false,
-                }),
-                boundary: Some(UpstreamModelBoundary {
-                    locality: UpstreamModelLocality::PublicExternal as i32,
-                    trust_domain: "endpoint.example".to_owned(),
-                    data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
-                }),
-            }),
-            lifecycle_generation: 1,
-            lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
             ..Default::default()
         }
     }

@@ -148,6 +148,9 @@ impl ModelDeploymentService {
                         names.join(", ")
                     ))
                 }
+                ModelLifecycleError::ModelShareConflict(conflict) => {
+                    Status::failed_precondition(conflict.to_string())
+                }
                 _ => Status::failed_precondition(
                     "model lifecycle operation is not valid for the current state",
                 ),
@@ -1233,6 +1236,32 @@ mod tests {
             "cannot remove model deployment while inference routes shared with other deployments reference it: chat, coding"
         );
         assert_eq!(status.details(), b"");
+    }
+
+    #[test]
+    fn a_teardown_removing_a_shared_route_is_refused_naming_the_model_share() {
+        use dotcore_site::validation::{ModelShareConflict, ModelShareConflictKind};
+
+        let status = ModelDeploymentService::translate_controller_error(
+            ModelLifecycleError::from_declaration(
+                crate::model::declaration_error::ModelDeclarationError::Site(
+                    dotcore_site::repository::SiteRepositoryError::ModelShareConflict(
+                        ModelShareConflict {
+                            model_share_id: "share-1".to_owned(),
+                            inference_route_id: "route-1".to_owned(),
+                            kind: ModelShareConflictKind::RouteRemoved,
+                        },
+                    ),
+                ),
+            ),
+        );
+
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            status.message(),
+            "inference route \"route-1\" is shared through model share \"share-1\", so it can't be \
+             removed; revoke the share first"
+        );
     }
 
     #[test]

@@ -1069,6 +1069,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2",
+ "subtle",
  "syn 3.0.10",
  "sysinfo 0.40.5",
  "tempfile",

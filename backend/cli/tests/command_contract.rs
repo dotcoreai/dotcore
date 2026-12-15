@@ -164,6 +164,7 @@ fn the_skill_marks_only_the_groups_that_have_a_guide() {
         [
             "--- model --- (guide: dotc model --skill)",
             "--- application --- (guide: dotc application --skill)",
+            "--- share --- (guide: dotc share --skill)",
         ]
     );
 }

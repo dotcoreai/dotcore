@@ -32,6 +32,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "workload_metrics",
     ],
     &["inference"],
+    &["access"],
     &["capacity"],
     &["hardware", "dispatch", "deployment_logs", "telemetry"],
     &["serving_state"],

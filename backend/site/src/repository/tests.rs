@@ -11,6 +11,7 @@ use anyhow::anyhow;
 use dotcore_domain::SiteNodeId;
 use dotcore_domain::test_support::tracing::{Record, capture_records};
 use dotcore_proto::dotcore::{
+    access::v1::ModelShare,
     application::v1::{
         ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
         ResolvedApplicationDeploymentSnapshot,
@@ -529,6 +530,116 @@ fn scheduling_rules_round_trip_through_site_yaml_and_never_reuse_identities() {
         reopened.model_deployments,
         site_with_deployments().model_deployments
     );
+}
+
+#[test]
+fn model_shares_round_trip_through_site_yaml() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let mut original = site_with_deployments();
+    original.inference_routes = vec![sole_member_route()];
+    fs::write(
+        &path,
+        yaml::to_string(&original).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+    let mut revoked = model_share("share-1");
+    revoked.first_used_at = Some(timestamp(20));
+    revoked.revoked_at = Some(timestamp(30));
+
+    site.mutate_model_shares(|transaction| {
+        assert_eq!(transaction.site_id, "site-one");
+        assert_eq!(transaction.routes, original.inference_routes);
+        transaction.shares.push(revoked.clone());
+        transaction.shares.push(model_share("share-2"));
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .expect("accepted model share mutation");
+
+    let reopened = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("reopened desired site")
+        .snapshot()
+        .expect("reopened snapshot");
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    assert_eq!(reopened.model_shares, [revoked, model_share("share-2")]);
+    assert_eq!(reopened.inference_routes, original.inference_routes);
+}
+
+#[test]
+fn an_active_model_share_refuses_route_removal_and_upstream_members_until_revoked() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let mut original = site_with_deployments();
+    original
+        .model_deployments
+        .push(crate::test_support::upstream_model_deployment(
+            "upstream-one",
+        ));
+    original.inference_routes = vec![sole_member_route()];
+    original.model_shares = vec![model_share("share-1")];
+    fs::write(
+        &path,
+        yaml::to_string(&original).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    // The upstream deployment's API key makes the site file credential-bearing.
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .expect("owner-only site file");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+    let remove_route = || {
+        site.mutate_inference_routes(|transaction| {
+            transaction.routes.clear();
+            Ok::<(), std::convert::Infallible>(())
+        })
+    };
+    let add_upstream_member = || {
+        site.mutate_inference_routes(|transaction| {
+            transaction.routes[0].fallback_groups.push(FallbackGroup {
+                selection: FallbackGroupSelection::Single as i32,
+                model_deployment_ids: vec!["upstream-one".to_owned()],
+            });
+            Ok::<(), std::convert::Infallible>(())
+        })
+    };
+    let conflict = |result: Result<(), ScopedSiteMutationError<std::convert::Infallible>>| {
+        let ScopedSiteMutationError::Repository(error) = result.expect_err("refused change");
+        let SiteRepositoryError::ModelShareConflict(conflict) = &error else {
+            panic!("model share conflict, got {error:?}");
+        };
+        assert_eq!(conflict.model_share_id, "share-1");
+        error.to_string()
+    };
+
+    let removal = conflict(remove_route());
+    let upstream = conflict(add_upstream_member());
+    let refused = site.snapshot().expect("site after refusals");
+    site.mutate_model_shares(|transaction| {
+        transaction.shares[0].revoked_at = Some(timestamp(30));
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .expect("revoked share");
+    add_upstream_member().expect("upstream member after revoke");
+    remove_route().expect("route removal after revoke");
+    let after = site.snapshot().expect("site after revoke");
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    assert_eq!(
+        removal,
+        "inference route \"route-one\" is shared through model share \"share-1\", so it can't be \
+         removed; revoke the share first"
+    );
+    assert_eq!(
+        upstream,
+        "inference route \"route-one\" is shared through model share \"share-1\", so it can't \
+         take upstream model deployment \"upstream-one\"; revoke the share first"
+    );
+    assert_eq!(refused, original);
+    assert!(after.inference_routes.is_empty());
+    assert_eq!(after.model_shares[0].revoked_at, Some(timestamp(30)));
 }
 
 #[test]
@@ -1655,6 +1766,24 @@ fn swap_group(id: &str, members: &[&str]) -> SchedulingRule {
         kind: Some(scheduling_rule::Kind::SwapGroup(SwapGroupRule {})),
         generation: 1,
     }
+}
+
+/// An active model share of `route-one`.
+fn model_share(id: &str) -> ModelShare {
+    ModelShare {
+        model_share_id: id.to_owned(),
+        inference_route_id: "route-one".to_owned(),
+        shared_name: "shared-model".to_owned(),
+        shared_with: "A friend".to_owned(),
+        token_sha256: "0".repeat(64),
+        created_at: Some(timestamp(10)),
+        first_used_at: None,
+        revoked_at: None,
+    }
+}
+
+fn timestamp(seconds: i64) -> dotcore_proto::google::protobuf::Timestamp {
+    dotcore_proto::google::protobuf::Timestamp { seconds, nanos: 0 }
 }
 
 fn site_with_deployment() -> Site {

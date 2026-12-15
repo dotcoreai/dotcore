@@ -259,6 +259,7 @@ fn subscriptions(request: WatchResourcesRequest) -> Result<Vec<(String, Resource
                 Some(resource_subscription::Kind::SchedulingRules(_)) => {
                     ResourceKind::SchedulingRules
                 }
+                Some(resource_subscription::Kind::ModelShares(_)) => ResourceKind::ModelShares,
                 None => {
                     return Err(Status::invalid_argument(
                         "Resource watch subscription kind is required",
@@ -540,6 +541,9 @@ mod tests {
                     }
                     ResourceKind::SchedulingRules => {
                         resource_subscription::Kind::SchedulingRules(Default::default())
+                    }
+                    ResourceKind::ModelShares => {
+                        resource_subscription::Kind::ModelShares(Default::default())
                     }
                     ResourceKind::ExecutionTargets => {
                         resource_subscription::Kind::ExecutionTargets(Default::default())

@@ -32,6 +32,10 @@ pub(crate) const GROUP_GUIDES: &[GroupGuide] = &[
         group: "application",
         text: include_str!("application.md"),
     },
+    GroupGuide {
+        group: "share",
+        text: include_str!("share.md"),
+    },
 ];
 
 /// The agent guide of one command group: how to use the group's commands together.

@@ -124,6 +124,7 @@ struct ManagerBackendServices {
     catalog_service: SelectedCatalogService,
     route_service: SelectedRouteService,
     scheduling_rule_service: SchedulingRuleService,
+    model_share_service: crate::access::ModelShareService,
 
     /// The model scheduler's decision task, stopped with this composition.
     scheduler_task: SchedulerTask,
@@ -680,7 +681,7 @@ async fn manager_node_for(
 }
 
 /// Composes the manager's public services over its owners and its own node: diagnostics, the
-/// inference router, the model scheduler, node memory and the resource watch.
+/// inference router, the model scheduler, model shares, node memory and the resource watch.
 fn manager_services_for(
     foundation: &ManagerFoundation,
     owners: &ManagerOwners,
@@ -745,6 +746,14 @@ fn manager_services_for(
     .map_err(|error| {
         CompositionError::composition_with_source("Model scheduler composition", error)
     })?;
+    let access = crate::access::AccessManager::new(
+        inputs.site_repository.clone(),
+        Arc::new(crate::access::NoShareAddress),
+        Arc::clone(&foundation.clock),
+    )
+    .map_err(|error| {
+        CompositionError::composition_with_source("Access manager composition", error)
+    })?;
     let resource_watch = crate::resource_watch::ResourceWatchHub::new(
         foundation
             .node_control
@@ -757,6 +766,7 @@ fn manager_services_for(
             Arc::new(owners.application_controller.clone()),
             routing.route_manager.clone(),
             scheduler.clone(),
+            access.clone(),
             Arc::clone(&node_memory),
         ),
         Arc::clone(&foundation.clock),
@@ -766,6 +776,7 @@ fn manager_services_for(
         catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
         route_service: routing.route_service,
         scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+        model_share_service: crate::access::ModelShareService::new(access),
         scheduler_task: scheduler.start(),
         inference_router,
         site_service,

@@ -14,6 +14,7 @@ use std::{
 };
 
 const PROTO_FILES: &[&str] = &[
+    "dotcore/access/v1/model_shares.proto",
     "dotcore/application/private/v1/controller.proto",
     "dotcore/application/v1/deployment.proto",
     "dotcore/application/v1/service.proto",
@@ -116,6 +117,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     pbjson_build::Builder::new()
         .register_descriptors(&fs::read(descriptor_path)?)?
         .build(&[
+            ".dotcore.access.v1",
             ".dotcore.application.private.v1",
             ".dotcore.application.v1",
             ".dotcore.capacity.v1",

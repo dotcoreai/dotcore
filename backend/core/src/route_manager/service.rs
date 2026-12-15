@@ -298,6 +298,7 @@ fn route_error_kind(error: &RouteRepositoryError) -> &'static str {
         RouteRepositoryError::InvalidArgument(_) => "invalid_argument",
         RouteRepositoryError::InvalidShape(_) => "invalid_shape",
         RouteRepositoryError::ApplicationReferences(_) => "application_references",
+        RouteRepositoryError::ModelShareConflict(_) => "model_share_conflict",
         RouteRepositoryError::FailedPrecondition(_) => "failed_precondition",
         RouteRepositoryError::Persistence(_) => "persistence",
         RouteRepositoryError::Unavailable => "unavailable",
@@ -419,6 +420,9 @@ fn translate_error(error: RouteRepositoryError) -> Status {
                 references.join(", ")
             ))
         }
+        RouteRepositoryError::ModelShareConflict(conflict) => {
+            Status::failed_precondition(conflict.to_string())
+        }
         RouteRepositoryError::FailedPrecondition(_) => Status::failed_precondition(
             "Inference route operation is not valid for the current declaration",
         ),
@@ -520,6 +524,19 @@ mod tests {
                 ]),
                 Code::FailedPrecondition,
                 "Inference route is referenced by application deployments: application-two, application-one",
+            ),
+            (
+                RouteRepositoryError::ModelShareConflict(
+                    dotcore_site::validation::ModelShareConflict {
+                        model_share_id: "share-1".to_owned(),
+                        inference_route_id: "route-one".to_owned(),
+                        kind: dotcore_site::validation::ModelShareConflictKind::UpstreamMember(
+                            "upstream-one".to_owned(),
+                        ),
+                    },
+                ),
+                Code::FailedPrecondition,
+                "inference route \"route-one\" is shared through model share \"share-1\", so it can't take upstream model deployment \"upstream-one\"; revoke the share first",
             ),
             (
                 RouteRepositoryError::FailedPrecondition("internal diagnostic".to_owned()),

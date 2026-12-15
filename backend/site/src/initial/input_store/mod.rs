@@ -963,7 +963,8 @@ fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWr
     Ok(!site.model_deployments.is_empty()
         || !site.application_deployments.is_empty()
         || !site.inference_routes.is_empty()
-        || !site.scheduling_rules.is_empty())
+        || !site.scheduling_rules.is_empty()
+        || !site.model_shares.is_empty())
 }
 
 fn reject_symlink(path: &Path) -> anyhow::Result<()> {

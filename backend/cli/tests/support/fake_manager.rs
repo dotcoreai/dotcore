@@ -8,6 +8,8 @@
 //! `dotc`, and compare the state before and after. Every call is recorded, and a test can script one call to fail with a
 //! chosen status or to answer without changing anything. Scheduling rules follow the manager's
 //! rule changes: known target deployments, the exact generation, and a generation raised by one.
+//! Model shares follow the manager's share changes: a known route, a share string the real codec
+//! encodes, and a revocation that stays.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -19,6 +21,12 @@ use std::{
 };
 
 use dotcore_proto::dotcore::{
+    access::v1::{
+        CreateModelShareRequest, CreateModelShareResponse, ListModelSharesRequest,
+        ListModelSharesResponse, ModelShare, ModelShareUsage, ModelShareView,
+        RevokeModelShareRequest, RevokeModelShareResponse,
+        model_share_service_server::{ModelShareService, ModelShareServiceServer},
+    },
     application::v1::{
         self as application, ApplicationDeployment, ApplicationDeploymentDesiredState,
         ApplicationDeploymentState, ApplicationLifecycleState, ListApplicationDeploymentsRequest,
@@ -159,6 +167,9 @@ impl FakeManager {
                     .add_service(SchedulingRuleServiceServer::new(FakeScheduling {
                         state: Arc::clone(&served),
                     }))
+                    .add_service(ModelShareServiceServer::new(FakeShares {
+                        state: Arc::clone(&served),
+                    }))
                     .add_service(SiteServiceServer::new(FakeSite {
                         state: Arc::clone(&served),
                     }))
@@ -282,6 +293,9 @@ pub struct FakeState {
     /// Scheduling rules in list order, and the rule changes received.
     pub scheduling: FakeSchedulingRules,
 
+    /// Model shares in list order, and the share changes received.
+    pub shares: FakeModelShares,
+
     /// Scripted answers that replace the normal behavior of one call.
     pub scripted: HashMap<Rpc, Scripted>,
 
@@ -393,6 +407,12 @@ pub enum Rpc {
 
     DeleteSchedulingRule,
 
+    ListModelShares,
+
+    CreateModelShare,
+
+    RevokeModelShare,
+
     ReadModelLogs,
 
     FollowModelLogs,
@@ -444,6 +464,22 @@ pub struct FakeSchedulingRules {
 
     /// Creations accepted so far, which numbers the ids of new rules.
     created_count: usize,
+}
+
+/// The model shares the share service holds, and the share changes it received.
+#[derive(Debug, Default)]
+pub struct FakeModelShares {
+    /// Shares with their usage, in list order.
+    pub shares: Vec<ModelShareView>,
+
+    /// Every creation received, refused ones included.
+    pub created: Vec<CreateModelShareRequest>,
+
+    /// The share string of every accepted creation, in order.
+    pub share_strings: Vec<String>,
+
+    /// Every revocation received, refused ones included.
+    pub revoked: Vec<RevokeModelShareRequest>,
 }
 
 /// One machine of the fake site and the deployments placed on it.
@@ -997,6 +1033,145 @@ impl FakeScheduling {
             )));
         }
         Ok(view)
+    }
+}
+
+/// The model share service over the shared routes; a new share is active and has a share string
+/// whose token names it.
+struct FakeShares {
+    state: Arc<Mutex<FakeState>>,
+}
+
+#[tonic::async_trait]
+impl ModelShareService for FakeShares {
+    async fn list_model_shares(
+        &self,
+        _request: Request<ListModelSharesRequest>,
+    ) -> Result<Response<ListModelSharesResponse>, Status> {
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListModelShares, None)?;
+        Ok(Response::new(ListModelSharesResponse {
+            shares: state.shares.shares.clone(),
+        }))
+    }
+
+    async fn create_model_share(
+        &self,
+        request: Request<CreateModelShareRequest>,
+    ) -> Result<Response<CreateModelShareResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        state.shares.created.push(request.clone());
+        record(
+            &mut state,
+            Rpc::CreateModelShare,
+            Some(&request.inference_route_id),
+        )?;
+        let route = state
+            .catalog
+            .routes
+            .iter()
+            .filter_map(|view| view.route.as_ref())
+            .find(|route| route.inference_route_id == request.inference_route_id)
+            .cloned()
+            .ok_or_else(|| {
+                Status::invalid_argument(format!(
+                    "inference route {:?} does not exist; share an existing route",
+                    request.inference_route_id
+                ))
+            })?;
+        let model_share_id = format!("share-{}", state.shares.shares.len() + 1);
+        let shared_name = if request.shared_name.is_empty() {
+            route.name
+        } else {
+            request.shared_name
+        };
+        let view = model_share_view(
+            &model_share_id,
+            &route.inference_route_id,
+            &shared_name,
+            &request.shared_with,
+        );
+        let share_string = dotcore::testing::ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address"),
+            token: dotcore_domain::deployment::secret::SecretValue::new(format!(
+                "{model_share_id}.secret"
+            )),
+            shared_name,
+            shared_by: "home".to_owned(),
+        }
+        .encode()
+        .expose()
+        .to_owned();
+        state.shares.shares.push(view.clone());
+        state.shares.share_strings.push(share_string.clone());
+        Ok(Response::new(CreateModelShareResponse {
+            share: Some(view),
+            share_string,
+        }))
+    }
+
+    async fn revoke_model_share(
+        &self,
+        request: Request<RevokeModelShareRequest>,
+    ) -> Result<Response<RevokeModelShareResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        state.shares.revoked.push(request.clone());
+        record(
+            &mut state,
+            Rpc::RevokeModelShare,
+            Some(&request.model_share_id),
+        )?;
+        let view = state
+            .shares
+            .shares
+            .iter_mut()
+            .find(|view| {
+                view.share
+                    .as_ref()
+                    .is_some_and(|share| share.model_share_id == request.model_share_id)
+            })
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "model share {:?} was not found",
+                    request.model_share_id
+                ))
+            })?;
+        if let Some(share) = view.share.as_mut() {
+            share
+                .revoked_at
+                .get_or_insert(dotcore_proto::google::protobuf::Timestamp {
+                    seconds: 1_767_323_045,
+                    nanos: 0,
+                });
+        }
+        Ok(Response::new(RevokeModelShareResponse {
+            share: Some(view.clone()),
+        }))
+    }
+}
+
+/// An active, unused model share of `inference_route_id` created at 2026-01-02T03:04:05Z.
+pub fn model_share_view(
+    model_share_id: &str,
+    inference_route_id: &str,
+    shared_name: &str,
+    shared_with: &str,
+) -> ModelShareView {
+    ModelShareView {
+        share: Some(ModelShare {
+            model_share_id: model_share_id.to_owned(),
+            inference_route_id: inference_route_id.to_owned(),
+            shared_name: shared_name.to_owned(),
+            shared_with: shared_with.to_owned(),
+            created_at: Some(dotcore_proto::google::protobuf::Timestamp {
+                seconds: 1_767_323_045,
+                nanos: 0,
+            }),
+            ..Default::default()
+        }),
+        usage: Some(ModelShareUsage::default()),
     }
 }
 
