@@ -17,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 #[cfg(test)]
 use crate::serving_state::ServingTargetsSource;
 #[cfg(test)]
-use crate::upstream_transport::NoTailcatTransport;
+use crate::upstream_transport::FakeTailcatTransport;
 use crate::{
     SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
@@ -182,7 +182,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
-                upstream_transport: Arc::new(NoTailcatTransport),
+                upstream_transport: Arc::new(FakeTailcatTransport::default()),
                 site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing,
                 clock,
@@ -200,7 +200,7 @@ impl InferenceController {
             crate::model::test_support::test_projection(desired, state),
             crate::model::test_support::test_planner(),
             verification_http,
-            Arc::new(NoTailcatTransport),
+            Arc::new(FakeTailcatTransport::default()),
             Arc::new(SystemClock),
         )
     }

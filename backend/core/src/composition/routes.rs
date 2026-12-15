@@ -62,8 +62,7 @@ pub(super) fn assemble(
         model_share_service,
         scheduler_task,
         inference_router,
-        // TODO: the tailcat transport serves the share entry point on its address.
-        share_listener: _,
+        sharing,
         site_service,
         diagnostic_service,
         metrics_service,
@@ -84,6 +83,7 @@ pub(super) fn assemble(
         _nodes: node_lifecycle,
         _node_targets: node_targets,
         _scheduler: scheduler_task,
+        _sharing: sharing,
         _node: node,
     };
 

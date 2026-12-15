@@ -1168,12 +1168,13 @@ mod tests {
         );
         let chat_only_engine = invoke_local_binding(chat_only, decision(), uncancelled());
         let peers = peer::PeerInferenceClient::for_test();
+        let transport = crate::upstream_transport::FakeTailcatTransport::default();
         let upstream = super::invoke(
             upstream_target(9, false),
             decision(),
             uncancelled(),
             &peers,
-            &crate::upstream_transport::NoTailcatTransport,
+            &transport,
         );
 
         for attempt in [chat_only_engine.await, upstream.await] {
@@ -1199,8 +1200,13 @@ mod tests {
             "tailcat-address-secret",
             crate::upstream_transport::FakeTunnel::Offline,
         );
+        let connecting = crate::upstream_transport::FakeTailcatTransport::default();
+        connecting.set(
+            "tailcat-address-secret",
+            crate::upstream_transport::FakeTunnel::Connecting,
+        );
         let transports: [&dyn crate::upstream_transport::UpstreamTransport; 2] =
-            [&crate::upstream_transport::NoTailcatTransport, &offline];
+            [&connecting, &offline];
 
         for transport in transports {
             let attempt = super::invoke(
@@ -1266,7 +1272,7 @@ mod tests {
             InferenceRequest::Chat(request),
             cancellation,
             &peer::PeerInferenceClient::for_test(),
-            &crate::upstream_transport::NoTailcatTransport,
+            &crate::upstream_transport::FakeTailcatTransport::default(),
         )
         .await
     }

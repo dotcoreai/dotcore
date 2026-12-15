@@ -18,16 +18,6 @@ pub(crate) trait ShareAddressSource: Send + Sync {
     fn address(&self) -> AddressFuture<'_>;
 }
 
-/// The address source of a site without a tailcat transport: every share creation is refused.
-// TODO: the tailcat transport supplies the site's address.
-pub(crate) struct NoShareAddress;
-
-impl ShareAddressSource for NoShareAddress {
-    fn address(&self) -> AddressFuture<'_> {
-        Box::pin(async { Err(anyhow::anyhow!("this site has no tailcat transport")) })
-    }
-}
-
 /// An address source answering one fixed address, for tests.
 #[cfg(test)]
 pub(crate) struct FixedShareAddress(pub(crate) &'static str);
@@ -37,5 +27,16 @@ impl ShareAddressSource for FixedShareAddress {
     fn address(&self) -> AddressFuture<'_> {
         let address = SecretValue::new(self.0);
         Box::pin(async move { Ok(address) })
+    }
+}
+
+/// An address source that can't answer, as a site that can't reach a relay yet, for tests.
+#[cfg(test)]
+pub(crate) struct UnavailableShareAddress;
+
+#[cfg(test)]
+impl ShareAddressSource for UnavailableShareAddress {
+    fn address(&self) -> AddressFuture<'_> {
+        Box::pin(async { Err(anyhow::anyhow!("no relay answered")) })
     }
 }

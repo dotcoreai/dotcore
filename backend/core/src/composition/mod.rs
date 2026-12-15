@@ -130,9 +130,8 @@ struct ManagerBackendServices {
     scheduler_task: SchedulerTask,
     inference_router: InferenceRouter,
 
-    /// The share entry point, serving the connections a tunnel hands it.
-    #[expect(dead_code, reason = "the tailcat transport hands it connections")]
-    share_listener: crate::server::ShareListener,
+    /// The site's tailcat server, serving the share entry point while the site shares.
+    sharing: crate::tailcat::SharingTask,
     site_service: Arc<SiteService>,
     diagnostic_service: crate::diagnostic::SiteDiagnosticService,
     metrics_service: crate::metrics::MetricsService,
@@ -415,6 +414,9 @@ struct ManagerFoundation {
 
     /// Reaches upstream endpoints for the model owner's verification and the router's dispatch.
     upstream_transport: Arc<dyn crate::upstream_transport::UpstreamTransport>,
+
+    /// The site's tailcat server, which share strings carry the address of.
+    tailcat_server: crate::tailcat::TailcatServer,
     clock: Arc<dyn Clock>,
 }
 
@@ -464,6 +466,9 @@ where
 {
     let inputs = complete_inputs(configuration, current)?;
     let bound_node = node_binding::node_configuration_for(&configuration.root, &inputs.site)?;
+    let trust_root = configuration
+        .root
+        .join(dotcore_site::manager_trust::SITE_TRUST_DIRECTORY);
     let manager_session = ManagerSession::generate().map_err(|error| {
         CompositionError::composition_with_source(
             "generate manager process lifecycle session",
@@ -529,7 +534,16 @@ where
             node_registry,
             metric_store,
             metric_buckets,
-            upstream_transport: settings.upstream_transport(),
+            upstream_transport: settings.upstream_transport(crate::tailcat::TailcatClients::new(
+                trust_root.clone(),
+                crate::tailcat::Relays::public(),
+                timing.sharing,
+            )),
+            tailcat_server: crate::tailcat::TailcatServer::new(
+                trust_root,
+                crate::tailcat::Relays::public(),
+                timing.sharing,
+            ),
             clock,
         },
         ManagerNodeStart {
@@ -759,7 +773,7 @@ fn manager_services_for(
     })?;
     let access = crate::access::AccessManager::new(
         inputs.site_repository.clone(),
-        Arc::new(crate::access::NoShareAddress),
+        Arc::new(foundation.tailcat_server.clone()),
         Arc::clone(&foundation.clock),
     )
     .map_err(|error| {
@@ -767,6 +781,12 @@ fn manager_services_for(
     })?;
     let share_listener =
         crate::server::ShareListener::new(inference_router.clone(), access.clone(), timing.sharing);
+    let sharing = foundation
+        .tailcat_server
+        .start(access.sharing(), move |connections, stop| {
+            let listener = share_listener.clone();
+            async move { listener.serve(connections, stop).await }
+        });
     let resource_watch = crate::resource_watch::ResourceWatchHub::new(
         foundation
             .node_control
@@ -792,7 +812,7 @@ fn manager_services_for(
         model_share_service: crate::access::ModelShareService::new(access),
         scheduler_task: scheduler.start(),
         inference_router,
-        share_listener,
+        sharing,
         site_service,
         diagnostic_service,
         metrics_service: crate::metrics::MetricsService::new(foundation.metric_store.clone()),

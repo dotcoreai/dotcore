@@ -95,48 +95,14 @@ pub(crate) enum InvalidEndpoint {
 /// Why an endpoint can't be reached now. It never names the endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum EndpointUnreachable {
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "reported by tailcat tunnels, faked in tests until they land"
-        )
-    )]
     #[error("the tunnel to the sharing site is still connecting")]
     Connecting,
 
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "reported by tailcat tunnels, faked in tests until they land"
-        )
-    )]
     #[error("the sharing site is offline")]
     Offline,
 
-    #[error("this site can't reach other sites over tailcat yet")]
-    Unsupported,
-}
-
-/// The upstream transport of a site without a tailcat client: base URLs as they are, while every
-/// tailcat address is unreachable.
-// TODO: the tailcat client manager reaches tailcat addresses through its loopback forwarders.
-pub(crate) struct NoTailcatTransport;
-
-impl UpstreamTransport for NoTailcatTransport {
-    fn reach<'a>(
-        &'a self,
-        endpoint: &'a UpstreamEndpoint,
-        _connect_within: Duration,
-    ) -> ReachFuture<'a> {
-        Box::pin(async move {
-            match endpoint {
-                UpstreamEndpoint::BaseUrl(url) => Ok(url.clone()),
-                UpstreamEndpoint::Tailcat(_) => Err(EndpointUnreachable::Unsupported),
-            }
-        })
-    }
+    #[error("the sharing site's tailcat address is invalid")]
+    InvalidAddress,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -211,27 +177,6 @@ mod tests {
         assert!(!base.is_share());
         assert!(tailcat.is_share());
     }
-
-    #[tokio::test]
-    async fn without_tailcat_base_urls_pass_through_and_tailcat_addresses_are_unsupported() {
-        let base = UpstreamEndpoint::BaseUrl("https://provider.example/v1".parse().expect("URL"));
-        let tailcat = UpstreamEndpoint::Tailcat(SecretValue::new("address"));
-
-        assert_eq!(
-            NoTailcatTransport
-                .reach(&base, Duration::ZERO)
-                .await
-                .expect("base URL")
-                .as_str(),
-            "https://provider.example/v1"
-        );
-        assert_eq!(
-            NoTailcatTransport
-                .reach(&tailcat, Duration::from_secs(30))
-                .await,
-            Err(EndpointUnreachable::Unsupported)
-        );
-    }
 }
 
 /// A transport whose tailcat tunnels a test opens and closes, each reaching a local base URL.
@@ -259,6 +204,9 @@ mod fake {
 
         /// The sharing site can't be reached.
         Offline,
+
+        /// The address names no sharing site.
+        Invalid,
     }
 
     /// An upstream transport for tests: base URLs as they are, and each tailcat address through
@@ -318,6 +266,7 @@ mod fake {
                     FakeTunnel::Connected(url) => Ok(url),
                     FakeTunnel::Connecting => Err(EndpointUnreachable::Connecting),
                     FakeTunnel::Offline => Err(EndpointUnreachable::Offline),
+                    FakeTunnel::Invalid => Err(EndpointUnreachable::InvalidAddress),
                 }
             })
         }

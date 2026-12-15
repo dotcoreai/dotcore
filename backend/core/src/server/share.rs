@@ -3,9 +3,14 @@
 //!
 //! It runs apart from the public inference listener, with its own bounded set of connections and
 //! deadlines, and serves any byte stream, so the tunnel that accepts connections stays outside it.
-//! Each request is judged by the share policy before its body is read.
+//! One connecting site holds only part of its connections, and each request is judged by the
+//! share policy before its body is read.
 
-use std::{future::Future, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 use dotcore_domain::{real_time, timing::SharingTiming};
 use futures_util::{Stream, StreamExt};
@@ -39,19 +44,13 @@ impl ShareListener {
         }
     }
 
-    /// Serves each connection `connections` yields, at most the configured number at once, until
-    /// it ends or `shutdown` completes; either one ends the connections still open.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the tailcat transport hands it connections, and tests do"
-        )
-    )]
+    /// Serves each connection `connections` yields, at most the configured number at once and
+    /// fewer per connecting site, until it ends or `shutdown` completes; either one ends the
+    /// connections still open. A connection over its site's limit is closed at once.
     pub(crate) async fn serve<S, C, F>(&self, connections: C, shutdown: F)
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-        C: Stream<Item = S> + Send,
+        C: Stream<Item = ShareConnection<S>> + Send,
         F: Future<Output = ()> + Send,
     {
         let span = info_span!(
@@ -61,6 +60,7 @@ impl ShareListener {
             outcome = field::Empty
         );
         let permits = Arc::new(tokio::sync::Semaphore::new(self.timing.connections));
+        let peers = PeerConnections::new(self.timing.connections_per_peer);
         let mut serving = tokio::task::JoinSet::new();
         tokio::pin!(connections);
         tokio::pin!(shutdown);
@@ -71,23 +71,36 @@ impl ShareListener {
                 () = &mut shutdown => break "stopped",
                 permit = Arc::clone(&permits).acquire_owned() => permit.expect("listener-owned share connection semaphore remains open"),
             };
-            let stream = loop {
-                tokio::select! {
+            let admitted = loop {
+                let connection = tokio::select! {
                     () = &mut shutdown => break None,
                     Some(result) = serving.join_next(), if !serving.is_empty() => {
                         if let Err(error) = result {
                             warn!(parent: &span, error = %error, error_kind = "connection_task", "share connection task failed");
                         }
+                        continue;
                     }
-                    stream = connections.next() => break Some(stream),
+                    connection = connections.next() => connection,
+                };
+                let Some(connection) = connection else {
+                    break None;
+                };
+                match peers.admit(connection.peer) {
+                    Some(place) => break Some((connection.stream, place)),
+                    None => debug!(
+                        parent: &span,
+                        event_kind = "share_connection_refused",
+                        reason = "peer_limit",
+                        "share connection refused: its site holds its most connections"
+                    ),
                 }
             };
-            let Some(Some(stream)) = stream else {
+            let Some((stream, place)) = admitted else {
                 break "stopped";
             };
             serving.spawn(
                 self.clone()
-                    .serve_connection(stream, permit)
+                    .serve_connection(stream, permit, place)
                     .instrument(span.clone()),
             );
         };
@@ -98,8 +111,12 @@ impl ShareListener {
     }
 
     /// Serves one connection's request within the connection bound, then closes it.
-    async fn serve_connection<S>(self, stream: S, permit: tokio::sync::OwnedSemaphorePermit)
-    where
+    async fn serve_connection<S>(
+        self,
+        stream: S,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        _place: PeerPlace,
+    ) where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
         let bound = self
@@ -133,13 +150,79 @@ impl ShareListener {
     }
 }
 
+/// One connection to the share entry point and the site that opened it.
+pub(crate) struct ShareConnection<S> {
+    /// The connecting site, as its tunnel authenticated it.
+    pub(crate) peer: TunnelPeer,
+    pub(crate) stream: S,
+}
+
+/// The public tunnel key a connecting site authenticated with; it bounds the connections one site
+/// holds, never what it may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TunnelPeer(pub(crate) [u8; 32]);
+
+/// The connections each connecting site holds now, up to a limit per site.
+#[derive(Clone)]
+struct PeerConnections {
+    held: Arc<Mutex<HashMap<TunnelPeer, usize>>>,
+    limit: usize,
+}
+
+impl PeerConnections {
+    fn new(limit: usize) -> Self {
+        Self {
+            held: Arc::default(),
+            limit,
+        }
+    }
+
+    /// A place for one more connection of `peer`, or none while it holds its limit.
+    fn admit(&self, peer: TunnelPeer) -> Option<PeerPlace> {
+        let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
+        let count = held.entry(peer).or_default();
+        if *count >= self.limit {
+            return None;
+        }
+        *count += 1;
+        Some(PeerPlace {
+            connections: self.clone(),
+            peer,
+        })
+    }
+}
+
+/// One connection's place among its site's; dropping it frees the place.
+struct PeerPlace {
+    connections: PeerConnections,
+    peer: TunnelPeer,
+}
+
+impl Drop for PeerPlace {
+    fn drop(&mut self) {
+        let mut held = self
+            .connections
+            .held
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        if let Some(count) = held.get_mut(&self.peer) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.peer);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
     use dotcore_domain::{
-        clock::VirtualClock, deployment::ModelDeploymentId,
-        test_support::tracing::capture_records_async, timing::Timing,
+        clock::VirtualClock,
+        deployment::ModelDeploymentId,
+        test_support::tracing::capture_records_async,
+        timing::{SharingTiming, Timing},
     };
     use dotcore_proto::dotcore::{
         access::v1::CreateModelShareRequest,
@@ -151,13 +234,14 @@ mod tests {
         },
     };
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
-        sync::{mpsc, oneshot},
+        io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream},
+        net::TcpStream,
+        sync::{mpsc, oneshot, watch},
     };
 
-    use super::ShareListener;
+    use super::{ShareConnection, ShareListener, TunnelPeer};
     use crate::{
-        access::{AccessManager, FixedShareAddress, ShareString},
+        access::{AccessManager, FixedShareAddress, ShareAddressSource, ShareString},
         router::{
             InferenceRouter, RouterDependencies,
             adapters::peer::PeerInferenceClient,
@@ -168,6 +252,8 @@ mod tests {
             NodeDispatch, NodeServingTarget, NodeTransport, node_target_for_test,
             wake::{WakeEnd, WakeInbox, WakeSignals, wake_channel},
         },
+        tailcat::{TailcatClients, TailcatServer, test_relay::LocalRelay},
+        upstream_transport::UpstreamEndpoint,
     };
 
     #[tokio::test]
@@ -185,20 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_streamed_shared_chat_ends_with_its_end_marker_under_the_shared_name() {
-        let sharing = Sharing::start(Script::Stream(vec![
-            Event::Started(ChatStreamStarted {
-                completion_id: "completion-a".to_owned(),
-                model_id: "chat".to_owned(),
-                created_at_unix_seconds: 7,
-            }),
-            Event::TextDelta(ChatTextDelta {
-                choice_index: 0,
-                role: None,
-                content: Some(chat_text_delta::Content::TextContent("hello".to_owned())),
-            }),
-            Event::Completed(ChatStreamCompleted {}),
-        ]))
-        .await;
+        let sharing = Sharing::start(hello_stream()).await;
 
         let response = sharing.exchange(sharing.chat("friend-chat", true)).await;
 
@@ -220,6 +293,54 @@ mod tests {
             !response.body.contains("\"model\":\"chat\""),
             "{response:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_streamed_shared_chat_crosses_a_tailcat_tunnel_over_a_local_relay() {
+        let sharing = Sharing::start(hello_stream()).await;
+        let relay = LocalRelay::start().await;
+        let owner = tempfile::tempdir().expect("sharing site trust folder");
+        let friend = tempfile::tempdir().expect("receiving site trust folder");
+        let timing = Timing::test().sharing;
+        let server = TailcatServer::new(owner.path().to_owned(), relay.relays(), timing);
+        let clients = TailcatClients::new(friend.path().to_owned(), relay.relays(), timing);
+        let listener = sharing.listener.clone();
+        let (_sharing, active) = watch::channel(true);
+
+        let ((address, response), _, logs) = capture_records_async(|| async {
+            let _task = server.start(active, move |connections, stop| {
+                let listener = listener.clone();
+                async move { listener.serve(connections, stop).await }
+            });
+            let address = server.address().await.expect("address");
+            let url = clients
+                .wait_connected(&UpstreamEndpoint::Tailcat(address.clone()))
+                .await;
+            let mut client = TcpStream::connect((
+                url.host_str().expect("host"),
+                url.port().expect("loopback port"),
+            ))
+            .await
+            .expect("tunnel loopback port");
+            client
+                .write_all(sharing.chat("friend-chat", true).as_bytes())
+                .await
+                .expect("request written");
+            (address, Sharing::read_response(client).await)
+        })
+        .await;
+
+        assert_eq!(response.status, 200, "{response:?}");
+        assert!(response.body.ends_with("data: [DONE]\n\n"), "{response:?}");
+        assert!(
+            response.body.contains("\"content\":\"hello\""),
+            "{response:?}"
+        );
+        assert_eq!(sharing.usage_count(), 1);
+        assert!(logs.contains("tailcat server started"), "{logs}");
+        assert!(logs.contains("tunnel to a sharing site opened"), "{logs}");
+        assert!(!logs.contains(address.expose()));
+        assert!(!logs.contains(&sharing.token));
     }
 
     #[tokio::test]
@@ -369,6 +490,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_site_holds_at_most_its_connections_while_another_is_still_served() {
+        // Connections that never finish their headers hold their places for the whole test.
+        let timing = SharingTiming {
+            header_deadline: WAIT_DEADLINE * 2,
+            ..Timing::test().sharing
+        };
+        let sharing = Sharing::start_within(Script::Complete, timing).await;
+        let limit = timing.connections_per_peer;
+        let mut held = Vec::new();
+        for _ in 0..limit {
+            held.push(
+                sharing
+                    .send(sharing.models().replace("\r\n\r\n", "\r\n"))
+                    .await,
+            );
+        }
+
+        let mut refused = sharing.send(sharing.models()).await;
+        let mut received = Vec::new();
+        tokio::time::timeout(WAIT_DEADLINE, refused.read_to_end(&mut received))
+            .await
+            .expect("refused at once")
+            .expect("closed connection");
+        let other = sharing
+            .send_from(TunnelPeer([2; 32]), sharing.models())
+            .await;
+        let other = Sharing::read_response(other).await;
+        drop(held);
+
+        assert_eq!(received, Vec::<u8>::new());
+        assert_eq!(other.status, 200, "{other:?}");
+        assert_eq!(other.json()["data"][0]["id"], "friend-chat");
+    }
+
+    #[tokio::test]
     async fn an_owner_rename_keeps_the_share_working() {
         let sharing = Sharing::start(Script::Complete).await;
         sharing.rename_shared_route("renamed-chat");
@@ -469,7 +625,8 @@ mod tests {
         inbox: WakeInbox,
         access: AccessManager,
         token: String,
-        connections: mpsc::Sender<DuplexStream>,
+        listener: ShareListener,
+        connections: mpsc::Sender<ShareConnection<DuplexStream>>,
         _stop: oneshot::Sender<()>,
     }
 
@@ -483,6 +640,17 @@ mod tests {
 
         /// The share with no member ready and the shared route's member waking on request.
         async fn sleeping(script: Script) -> Self {
+            Self::sleeping_within(script, Timing::test().sharing).await
+        }
+
+        /// The share with both routes' members ready, served within `timing`.
+        async fn start_within(script: Script, timing: SharingTiming) -> Self {
+            let sharing = Self::sleeping_within(script, timing).await;
+            sharing.publish_ready();
+            sharing
+        }
+
+        async fn sleeping_within(script: Script, timing: SharingTiming) -> Self {
             let site = crate::test_support::routed_site(&[DEPLOYMENT, "deployment-b"]);
             let single = |member: &str| vec![group(FallbackGroupSelection::Single, &[member])];
             let routing = RoutingFixture::over(
@@ -527,11 +695,12 @@ mod tests {
                 .expose()
                 .to_owned();
 
-            let listener = ShareListener::new(router, access.clone(), Timing::test().sharing);
+            let listener = ShareListener::new(router, access.clone(), timing);
             let (connections, accepted) = mpsc::channel(16);
             let (stop, stopped) = oneshot::channel::<()>();
+            let serving = listener.clone();
             tokio::spawn(async move {
-                listener
+                serving
                     .serve(
                         tokio_stream::wrappers::ReceiverStream::new(accepted),
                         async {
@@ -547,6 +716,7 @@ mod tests {
                 inbox,
                 access,
                 token,
+                listener,
                 connections,
                 _stop: stop,
             }
@@ -629,13 +799,21 @@ mod tests {
 
         /// Hands the listener a connection carrying `request`, written before it is accepted.
         async fn send(&self, request: String) -> DuplexStream {
+            self.send_from(FRIEND, request).await
+        }
+
+        /// Hands the listener a connection from `peer` carrying `request`.
+        async fn send_from(&self, peer: TunnelPeer, request: String) -> DuplexStream {
             let (mut client, server) = tokio::io::duplex(64 * 1024);
             client
                 .write_all(request.as_bytes())
                 .await
                 .expect("request written");
             self.connections
-                .send(server)
+                .send(ShareConnection {
+                    peer,
+                    stream: server,
+                })
                 .await
                 .expect("listener serving");
             client
@@ -646,7 +824,7 @@ mod tests {
         }
 
         /// Reads the whole answer on `client`; a non-streamed one declares its length.
-        async fn read_response(mut client: DuplexStream) -> Response {
+        async fn read_response(mut client: impl AsyncRead + Unpin) -> Response {
             let mut received = Vec::new();
             tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
                 .await
@@ -719,8 +897,28 @@ mod tests {
         }
     }
 
+    /// A chat answered with one streamed `hello`.
+    fn hello_stream() -> Script {
+        Script::Stream(vec![
+            Event::Started(ChatStreamStarted {
+                completion_id: "completion-a".to_owned(),
+                model_id: "chat".to_owned(),
+                created_at_unix_seconds: 7,
+            }),
+            Event::TextDelta(ChatTextDelta {
+                choice_index: 0,
+                role: None,
+                content: Some(chat_text_delta::Content::TextContent("hello".to_owned())),
+            }),
+            Event::Completed(ChatStreamCompleted {}),
+        ])
+    }
+
     /// Bounds each wait on the listener; generous for a loaded host.
     const WAIT_DEADLINE: Duration = Duration::from_secs(10);
+
+    /// The receiving site most tests connect from.
+    const FRIEND: TunnelPeer = TunnelPeer([1; 32]);
 
     fn route_id(routing: &RoutingFixture, name: &str) -> String {
         routing

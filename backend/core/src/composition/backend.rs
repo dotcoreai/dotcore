@@ -588,6 +588,7 @@ pub(super) enum BackendLifecycleHandles {
         _nodes: ManagerNodeControlCoordinator,
         _node_targets: crate::model::owner::NodeTargetProjectorTask,
         _scheduler: crate::scheduler::SchedulerTask,
+        _sharing: crate::tailcat::SharingTask,
         _node: super::node::NodeLifecycle,
     },
     Worker {
@@ -816,16 +817,16 @@ impl BackendSettings {
         None
     }
 
-    /// How the site manager reaches upstream endpoints: a test's fake tunnels, else a site
-    /// without tailcat.
+    /// How the site manager reaches upstream endpoints: a test's fake tunnels, else `tailcat`.
     pub(super) fn upstream_transport(
         &self,
+        tailcat: crate::tailcat::TailcatClients,
     ) -> Arc<dyn crate::upstream_transport::UpstreamTransport> {
         #[cfg(feature = "test-support")]
         if let Some(transport) = &self.overrides.upstream_transport {
             return Arc::new(transport.clone());
         }
-        Arc::new(crate::upstream_transport::NoTailcatTransport)
+        Arc::new(tailcat)
     }
 
     /// Store paths by engine package a node pins instead of evaluating its development source;

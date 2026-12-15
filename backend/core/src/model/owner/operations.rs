@@ -741,9 +741,9 @@ fn unreachable_preflight_error(
             "tunnel still connecting",
         ),
         EndpointUnreachable::Offline => ("The sharing site is offline", "sharing site offline"),
-        EndpointUnreachable::Unsupported => (
-            "This site can't reach other Dotcore sites yet",
-            "tailcat transport unavailable",
+        EndpointUnreachable::InvalidAddress => (
+            "The share's tailcat address is invalid",
+            "invalid tailcat address",
         ),
     };
     ModelLifecycleError::upstream_preflight(
@@ -1732,11 +1732,10 @@ mod tests {
                  still connecting",
             ),
             (
+                Some(FakeTunnel::Invalid),
                 None,
-                None,
-                "Upstream endpoint preflight failed: This site can't reach other Dotcore sites \
-                 yet; request URL: the sharing site's model list; cause: tailcat transport \
-                 unavailable",
+                "Upstream endpoint preflight failed: The share's tailcat address is invalid; \
+                 request URL: the sharing site's model list; cause: invalid tailcat address",
             ),
             (
                 Some(FakeTunnel::Connected(
@@ -1773,7 +1772,7 @@ mod tests {
                     fake.set(FRIEND_ADDRESS, tunnel);
                     Arc::new(fake)
                 }
-                None => Arc::new(crate::upstream_transport::NoTailcatTransport),
+                None => Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
             };
             let controller = InferenceController::new_with_upstream(
                 desired.clone(),

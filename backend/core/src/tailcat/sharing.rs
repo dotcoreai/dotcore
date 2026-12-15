@@ -1,0 +1,306 @@
+//! The sharing side of tailcat: the site's tunnel server, run while the site has an active share,
+//! and the tailcat address share strings carry.
+//!
+//! The server starts in the background on the first active share and keeps retrying while the
+//! network or the relay can't be reached, so a site never waits on it to start or serve locally.
+//! It stops when the last share goes. Each connection to the share port reaches the share entry
+//! point with the key of the site that opened it. The address comes from the stored identity, so
+//! shares can be created while the server still connects.
+
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+
+use dotcore_domain::{real_time, timing::SharingTiming};
+use tailcat::{Server, TcpHandler, runtime::CONNECTION_INFO};
+use tokio::{
+    io::DuplexStream,
+    sync::{Mutex, mpsc, watch},
+};
+use tokio_stream::wrappers::ReceiverStream;
+use tracing::{Instrument, debug, info, info_span, warn};
+
+use super::{
+    AbortOnDrop, Relays, SHARE_PORT,
+    identity::{IdentityFolder, ServerIdentity},
+};
+use crate::{
+    access::{AddressFuture, ShareAddressSource},
+    server::{ShareConnection, TunnelPeer},
+};
+
+/// The connections the tunnel server hands the share entry point.
+pub(crate) type ShareConnections = ReceiverStream<ShareConnection<DuplexStream>>;
+
+/// Completes when the share entry point should stop serving: the site has no active share left.
+pub(crate) type StopServing = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// The site's tailcat server and its identity. Clones share one identity.
+#[derive(Clone)]
+pub(crate) struct TailcatServer {
+    shared: Arc<ServerShared>,
+}
+
+impl TailcatServer {
+    /// A server keeping its identity in the trust folder at `trust_root`, meeting receiving sites
+    /// through `relays`.
+    pub(crate) fn new(trust_root: PathBuf, relays: Relays, timing: SharingTiming) -> Self {
+        Self {
+            shared: Arc::new(ServerShared {
+                folder: IdentityFolder::new(trust_root),
+                relays,
+                timing,
+                identity: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// Runs the tunnel server in the background whenever `sharing` holds, handing each run's
+    /// connections to `serve` until the run stops. Dropping the task stops the server.
+    pub(crate) fn start<F, Fut>(&self, sharing: watch::Receiver<bool>, serve: F) -> SharingTask
+    where
+        F: Fn(ShareConnections, StopServing) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        // Detached from the caller's span, which a long-lived task would otherwise keep open.
+        let span = info_span!(parent: None, "tailcat_server", operation = "tailcat_server");
+        let server = self.clone();
+        SharingTask {
+            _running: AbortOnDrop(tokio::spawn(server.run(sharing, serve).instrument(span))),
+        }
+    }
+
+    async fn run<F, Fut>(self, mut sharing: watch::Receiver<bool>, serve: F)
+    where
+        F: Fn(ShareConnections, StopServing) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        loop {
+            if sharing.wait_for(|active| *active).await.is_err() {
+                return;
+            }
+            let (connections, accepted) = mpsc::channel(self.shared.timing.connections);
+            let Some(server) = self.start_server(&mut sharing, connections).await else {
+                continue;
+            };
+            info!(
+                event_kind = "tailcat_server_started",
+                "tailcat server started for model shares"
+            );
+            let mut stopping = sharing.clone();
+            serve(
+                ReceiverStream::new(accepted),
+                Box::pin(async move {
+                    let _ = stopping.wait_for(|active| !*active).await;
+                }),
+            )
+            .await;
+            server.close().await;
+            info!(
+                event_kind = "tailcat_server_stopped",
+                "tailcat server stopped: no active model share"
+            );
+        }
+    }
+
+    /// Starts the server, retrying with backoff while it can't; none once `sharing` ends first.
+    async fn start_server(
+        &self,
+        sharing: &mut watch::Receiver<bool>,
+        connections: mpsc::Sender<ShareConnection<DuplexStream>>,
+    ) -> Option<Server> {
+        let retry = self.shared.timing.tunnel_retry;
+        let mut pause = retry.initial;
+        loop {
+            let attempt = async {
+                let identity = self.shared.identity().await?;
+                let mut config = identity.server_config();
+                config.on_tcp = Some(share_port(connections.clone()));
+                Server::start(config).await
+            };
+            let outcome = tokio::select! {
+                outcome = attempt => outcome,
+                _ = sharing.wait_for(|active| !*active) => return None,
+            };
+            match outcome {
+                Ok(server) => return Some(server),
+                Err(error) => warn!(
+                    event_kind = "tailcat_server_start_failed",
+                    error = format!("{error:#}"),
+                    retry_in_ms = pause.as_millis(),
+                    "tailcat server could not start; retrying"
+                ),
+            }
+            tokio::select! {
+                () = real_time::pause(pause) => {}
+                _ = sharing.wait_for(|active| !*active) => return None,
+            }
+            pause = pause.saturating_mul(2).min(retry.max);
+        }
+    }
+}
+
+impl ShareAddressSource for TailcatServer {
+    fn address(&self) -> AddressFuture<'_> {
+        Box::pin(async move { self.shared.identity().await?.address() })
+    }
+}
+
+/// The background run of the site's tunnel server; dropping it stops the server.
+pub(crate) struct SharingTask {
+    _running: AbortOnDrop,
+}
+
+struct ServerShared {
+    folder: IdentityFolder,
+    relays: Relays,
+    timing: SharingTiming,
+
+    /// The site's identity once read or created, so it is created at most once per process.
+    identity: Mutex<Option<Arc<ServerIdentity>>>,
+}
+
+impl ServerShared {
+    async fn identity(&self) -> anyhow::Result<Arc<ServerIdentity>> {
+        let mut identity = self.identity.lock().await;
+        if let Some(identity) = identity.as_ref() {
+            return Ok(Arc::clone(identity));
+        }
+        let created = Arc::new(self.folder.server(&self.relays).await?);
+        *identity = Some(Arc::clone(&created));
+        Ok(created)
+    }
+}
+
+/// Hands each connection to the share port to `connections` with the key of the site that opened
+/// it, and ignores every other port.
+fn share_port(
+    connections: mpsc::Sender<ShareConnection<DuplexStream>>,
+) -> Arc<dyn Fn(u16) -> Option<TcpHandler> + Send + Sync> {
+    let handler: TcpHandler = Arc::new(move |stream| {
+        let connections = connections.clone();
+        Box::pin(async move {
+            // The tunnel names the authenticated site while its handler runs.
+            let peer = CONNECTION_INFO
+                .try_with(|info| info.peer_key)
+                .unwrap_or_default();
+            let connection = ShareConnection {
+                peer: TunnelPeer(peer),
+                stream,
+            };
+            if connections.try_send(connection).is_err() {
+                debug!(
+                    event_kind = "share_connection_refused",
+                    reason = "backlog_full",
+                    "share connection refused: too many wait for the share entry point"
+                );
+            }
+        })
+    });
+    Arc::new(move |port| (port == SHARE_PORT).then(|| Arc::clone(&handler)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dotcore_domain::timing::Timing;
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::{
+        tailcat::{
+            TailcatClients,
+            test_relay::{LocalRelay, WAIT_DEADLINE, get, serving_entry_point},
+        },
+        upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+    };
+
+    #[tokio::test]
+    async fn sites_offline_at_start_connect_once_the_network_returns() {
+        let relay = LocalRelay::start().await;
+        let trust = tempfile::tempdir().expect("trust folder");
+        let timing = Timing::test().sharing;
+        // A site that shared before has its identity; the network then goes away.
+        let address = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing)
+            .address()
+            .await
+            .expect("address");
+        relay.set_online(false);
+
+        let server = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let (_sharing, active) = watch::channel(true);
+        let (entry_point, served) = serving_entry_point();
+        let _task = server.start(active, entry_point);
+        let recipient = tempfile::tempdir().expect("recipient trust folder");
+        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let endpoint = UpstreamEndpoint::Tailcat(address.clone());
+        let offline = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let address_while_connecting = server.address().await.expect("address while offline");
+        relay.set_online(true);
+        let url = clients.wait_connected(&endpoint).await;
+        let answer = get(&url).await;
+
+        assert_eq!(offline, Err(EndpointUnreachable::Offline));
+        assert_eq!(address_while_connecting, address);
+        assert_eq!(answer, "shared");
+        assert_eq!(served.peers(), [clients.public_key().await]);
+    }
+
+    #[tokio::test]
+    async fn the_server_runs_only_while_the_site_shares() {
+        let relay = LocalRelay::start().await;
+        let trust = tempfile::tempdir().expect("trust folder");
+        let server = TailcatServer::new(
+            trust.path().to_owned(),
+            relay.relays(),
+            Timing::test().sharing,
+        );
+        let (sharing, active) = watch::channel(false);
+        let (entry_point, served) = serving_entry_point();
+        let _task = server.start(active, entry_point);
+
+        let before = served.runs();
+        sharing.send_replace(true);
+        served.wait_for_runs(1, 0).await;
+        sharing.send_replace(false);
+        served.wait_for_runs(1, 1).await;
+        sharing.send_replace(true);
+        served.wait_for_runs(2, 1).await;
+
+        assert_eq!(before, (0, 0));
+        assert!(
+            !trust.path().join("tailcat-client.json").exists(),
+            "a sharing site needs no receiving key"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_address_survives_a_restart_and_reaches_the_restarted_server() {
+        let relay = LocalRelay::start().await;
+        let trust = tempfile::tempdir().expect("trust folder");
+        let timing = Timing::test().sharing;
+        let first = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let (_sharing, active) = watch::channel(true);
+        let (entry_point, _) = serving_entry_point();
+        let task = first.start(active.clone(), entry_point);
+        let address = first.address().await.expect("address");
+        let recipient = tempfile::tempdir().expect("recipient trust folder");
+        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let endpoint = UpstreamEndpoint::Tailcat(address.clone());
+        let before = get(&clients.wait_connected(&endpoint).await).await;
+
+        drop(task);
+        let restarted = TailcatServer::new(trust.path().to_owned(), relay.relays(), timing);
+        let (entry_point, served) = serving_entry_point();
+        let _task = restarted.start(active, entry_point);
+        let restarted_address = restarted.address().await.expect("address");
+        // The tunnel registers again with the restarted site on its next check.
+        let after = clients
+            .get_when_served(&endpoint, Duration::from_secs(2))
+            .await;
+
+        assert_eq!(restarted_address, address);
+        assert_eq!(before, "shared");
+        assert_eq!(after, "shared");
+        assert_eq!(served.peers()[0], clients.public_key().await);
+    }
+}

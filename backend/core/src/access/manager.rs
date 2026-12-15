@@ -17,6 +17,7 @@ use dotcore_proto::{
     timestamp::timestamp_from,
 };
 use dotcore_site::repository::SiteRepository;
+use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
 use super::{
@@ -45,8 +46,10 @@ impl AccessManager {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelShareError> {
         let repository = ModelShareRepository::new(site);
+        let active = active_shares(&repository.shares()?);
         let shared = Arc::new(AccessShared {
-            active: RwLock::new(Arc::new(active_shares(&repository.shares()?))),
+            sharing: watch::channel(!active.is_empty()).0,
+            active: RwLock::new(Arc::new(active)),
             repository,
             addresses,
             clock,
@@ -56,14 +59,23 @@ impl AccessManager {
         let observed = Arc::downgrade(&shared);
         shared.repository.observe_changes(move |site| {
             if let Some(shared) = observed.upgrade() {
+                let active = active_shares(&site.model_shares);
+                let sharing = !active.is_empty();
                 *shared
                     .active
                     .write()
-                    .unwrap_or_else(|value| value.into_inner()) =
-                    Arc::new(active_shares(&site.model_shares));
+                    .unwrap_or_else(|value| value.into_inner()) = Arc::new(active);
+                shared
+                    .sharing
+                    .send_if_modified(|current| std::mem::replace(current, sharing) != sharing);
             }
         });
         Ok(Self { shared })
+    }
+
+    /// Whether the site has an active share now, following every change.
+    pub(crate) fn sharing(&self) -> watch::Receiver<bool> {
+        self.shared.sharing.subscribe()
     }
 
     /// The grant a presented share token holds: none for an unknown, revoked or wrong token.
@@ -243,6 +255,9 @@ struct AccessShared {
 
     /// Usage since the manager started, by share identity.
     usage: Mutex<BTreeMap<String, Usage>>,
+
+    /// Whether any share is active, published when it changes.
+    sharing: watch::Sender<bool>,
 }
 
 impl AccessShared {
@@ -358,7 +373,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::access::address::{FixedShareAddress, NoShareAddress};
+    use crate::access::address::{FixedShareAddress, UnavailableShareAddress};
 
     const ADDRESS: &str = "tailcat-address-fixture";
 
@@ -441,6 +456,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sharing_follows_whether_any_share_is_active() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let sharing = access.sharing();
+        assert!(!*sharing.borrow());
+
+        fixture.create(&access, "route-1", "chat").await;
+        fixture.create(&access, "route-2", "code").await;
+        let after_create = *sharing.borrow();
+        access.revoke("share-1").expect("revoked");
+        let after_first_revoke = *sharing.borrow();
+        let restarted = fixture.restarted().sharing();
+        access.revoke("share-2").expect("revoked");
+
+        assert!(after_create);
+        assert!(after_first_revoke, "one share is still active");
+        assert!(*restarted.borrow(), "a restart starts sharing at once");
+        assert!(!*sharing.borrow());
+    }
+
+    #[tokio::test]
     async fn create_refuses_a_missing_route_an_upstream_member_and_invalid_names() {
         let fixture = Fixture::new();
         let access = fixture.access();
@@ -481,7 +517,7 @@ mod tests {
         let fixture = Fixture::new();
         let access = AccessManager::new(
             fixture.site.clone(),
-            Arc::new(NoShareAddress),
+            Arc::new(UnavailableShareAddress),
             Arc::new(fixture.clock.clone()),
         )
         .expect("access manager");

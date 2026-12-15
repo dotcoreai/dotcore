@@ -106,7 +106,7 @@ impl RouterDependencies {
             activity,
             wakes,
             peers: PeerInferenceClient::for_test(),
-            upstream_transport: Arc::new(crate::upstream_transport::NoTailcatTransport),
+            upstream_transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
             clock,
         }

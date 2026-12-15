@@ -145,6 +145,13 @@ impl Timing {
                 connections: 8,
                 chat_requests_per_share: 2,
                 listings_per_share: 2,
+                connections_per_peer: 4,
+                tunnel_retry: Backoff {
+                    initial: Duration::from_secs(1),
+                    max: Duration::from_secs(60),
+                },
+                tunnel_ping_interval: Duration::from_secs(15),
+                tunnel_idle: Duration::from_secs(20 * 60),
             },
         }
     }
@@ -231,11 +238,21 @@ impl Timing {
         {
             return Err(TimingError::SharingDeadlines);
         }
+        let per_share = sharing.chat_requests_per_share + sharing.listings_per_share;
         if sharing.chat_requests_per_share == 0
             || sharing.listings_per_share == 0
-            || sharing.chat_requests_per_share + sharing.listings_per_share > sharing.connections
+            || per_share > sharing.connections_per_peer
+            || sharing.connections_per_peer >= sharing.connections
         {
             return Err(TimingError::SharingLimits);
+        }
+        if sharing.tunnel_retry.initial.is_zero()
+            || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
+            || sharing.tunnel_ping_interval.is_zero()
+            || sharing.tunnel_idle <= self.model.upstream_retry.max
+            || sharing.tunnel_idle <= self.model.upstream_healthy_interval
+        {
+            return Err(TimingError::SharingTunnel);
         }
         Ok(())
     }
@@ -354,9 +371,16 @@ impl Timing {
                 ..production.scheduling
             },
             // A test client sends its headers at once; one that never does is cut soon.
+            // A tunnel to a relay on the test host connects or fails at once, so it retries and
+            // checks its peer often.
             sharing: SharingTiming {
                 header_deadline: Duration::from_millis(500),
                 retry_after: Duration::from_secs(1),
+                tunnel_retry: Backoff {
+                    initial: Duration::from_millis(20),
+                    max: Duration::from_millis(200),
+                },
+                tunnel_ping_interval: Duration::from_millis(200),
                 ..production.sharing
             },
         }
@@ -431,10 +455,17 @@ pub enum TimingError {
     SharingDeadlines,
 
     #[error(
-        "each share must be able to serve a chat request and a model listing at once within the \
-         share entry point's connections"
+        "each share must be able to serve a chat request and a model listing at once within one \
+         site's connections, and one site must never hold every connection of the share entry \
+         point"
     )]
     SharingLimits,
+
+    #[error(
+        "a tunnel's retry pauses and checks must be nonzero, and an unused tunnel must stay open \
+         longer than the longest pause between two upstream probes"
+    )]
+    SharingTunnel,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -738,6 +769,21 @@ pub struct SharingTiming {
     /// Most model listings one share serves at once, apart from its chat requests so a busy share
     /// still answers the receiving site's health check.
     pub listings_per_share: usize,
+
+    /// Most connections one connecting site holds at once, so a single site never takes every
+    /// place of the share entry point.
+    pub connections_per_peer: usize,
+
+    /// Pauses between attempts to start this site's tunnel, or to connect to another site's,
+    /// while the network or that site can't be reached.
+    pub tunnel_retry: Backoff,
+
+    /// How often a tunnel to another site checks that the site answers; each check also registers
+    /// the tunnel again with a site that restarted.
+    pub tunnel_ping_interval: Duration,
+
+    /// Longest a tunnel to another site stays open while nothing reaches through it.
+    pub tunnel_idle: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1013,6 +1059,37 @@ mod tests {
             limits
         );
         assert_eq!(checked(|timing| timing.sharing.connections = 3), limits);
+        assert_eq!(
+            checked(|timing| timing.sharing.connections_per_peer = 3),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.connections_per_peer = timing.sharing.connections),
+            limits
+        );
+
+        let tunnel = Err(TimingError::SharingTunnel);
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_retry.initial = Duration::ZERO),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_retry.max = Duration::from_millis(1)),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_ping_interval = Duration::ZERO),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_idle = timing.model.upstream_retry.max),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_idle = timing.model.upstream_healthy_interval),
+            tunnel
+        );
+        assert_eq!(Timing::production().check(), Ok(()));
 
         let production = Timing::production();
         assert!(

@@ -47,6 +47,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "sizing_fit",
     ],
     &["resource_watch", "server"],
+    &["tailcat"],
     &["composition", "development", "testing", "test_support"],
 ];
 

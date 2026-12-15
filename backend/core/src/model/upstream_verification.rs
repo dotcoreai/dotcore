@@ -448,7 +448,7 @@ pub(crate) fn unreachable_sharing_site(error: EndpointUnreachable) -> SharingSit
     sharing_site(match error {
         EndpointUnreachable::Connecting => SharingSiteConnection::Connecting,
         EndpointUnreachable::Offline => SharingSiteConnection::Offline,
-        EndpointUnreachable::Unsupported => SharingSiteConnection::Failed,
+        EndpointUnreachable::InvalidAddress => SharingSiteConnection::Failed,
     })
 }
 

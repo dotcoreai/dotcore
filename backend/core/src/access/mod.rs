@@ -17,7 +17,7 @@ mod version;
 
 #[cfg(test)]
 pub(crate) use address::FixedShareAddress;
-pub(crate) use address::NoShareAddress;
+pub(crate) use address::{AddressFuture, ShareAddressSource};
 pub(crate) use manager::{AccessManager, ShareGrant};
 pub(crate) use service::ModelShareService;
 pub use share_string::ShareString;

@@ -1411,7 +1411,7 @@ mod tests {
             ServingTargetsPublisher::new().0,
             HealthDependencies {
                 verification_http: Arc::new(ScriptedVerificationHttp::new([])),
-                transport: Arc::new(crate::upstream_transport::NoTailcatTransport),
+                transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
                 jitter: Arc::new(StableHealthJitter),
             },
             Timing::test().model,
