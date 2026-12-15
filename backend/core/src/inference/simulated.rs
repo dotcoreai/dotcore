@@ -17,7 +17,6 @@ use dotcore_catalog::shared_parameters::{
 use dotcore_domain::{clock::Clock, timing::SimulatedTiming};
 use dotcore_proto::{
     dotcore::{
-        catalog::v1::parameter_value,
         inference::v1::{
             ChatCompletionChoice, ChatCompletionResult, ChatFinishReason, ChatMessage,
             ChatMessageRole, ChatRequest, ChatStreamCompleted, ChatStreamEvent, ChatStreamFinished,
@@ -38,7 +37,7 @@ use super::{
     ChatResponse, DecisionResponse, EngineBinding, EngineBindingError, EngineBindingIdentity,
     EngineInvoker, EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
     InferenceCancellation, InferenceError, InferenceFuture, NativeInferenceProvider,
-    ReportedContext, StartedContextReadError, decision,
+    ReportedContext, StartedContextReadError, decision, unsigned_parameter_value,
 };
 use crate::inference::memory_mode::MemoryMode;
 
@@ -222,32 +221,24 @@ impl NativeInferenceProvider for SimulatedNativeProvider {
         let full_gpu = MemoryMode::of_snapshot(snapshot)
             .map_err(|error| StartedContextReadError::Unavailable(error.into()))?
             == MemoryMode::FullGpu;
+        let launch_values = snapshot.engine_parameter_values.as_ref();
         let total_context_tokens = match snapshot.sizing.as_ref() {
             Some(sizing) if full_gpu => sizing.accelerator_memory_bytes.map(|claim| {
                 claim / SIMULATED_CONTEXT_BYTES_PER_TOKEN / SIMULATED_CONTEXT_STEP_TOKENS
                     * SIMULATED_CONTEXT_STEP_TOKENS
             }),
-            _ => set_tokens(snapshot, TOTAL_CONTEXT_PARAMETER_ID),
+            _ => launch_values
+                .and_then(|values| unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID)),
         };
         Ok(ReportedContext {
             total_context_tokens,
-            context_tokens_per_request: set_tokens(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)
+            context_tokens_per_request: launch_values
+                .and_then(|values| {
+                    unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
+                })
                 .map(|tokens| total_context_tokens.map_or(tokens, |total| tokens.min(total))),
         })
     }
-}
-
-/// The unsigned value the launch sets for an engine parameter, if any.
-fn set_tokens(snapshot: &ResolvedLocalModelDeploymentSnapshot, parameter_id: &str) -> Option<u64> {
-    snapshot
-        .engine_parameter_values
-        .iter()
-        .flat_map(|values| &values.values)
-        .find(|value| value.parameter_id == parameter_id)
-        .and_then(|value| match value.value {
-            Some(parameter_value::Value::UnsignedInteger(tokens)) => Some(tokens),
-            _ => None,
-        })
 }
 
 struct SimulatedReadinessProbe {
@@ -670,8 +661,11 @@ fn completed() -> ChatStreamEvent {
 #[cfg(test)]
 mod tests {
     use dotcore_domain::{clock::SystemClock, timing::Timing};
-    use dotcore_proto::dotcore::inference::v1::{
-        ChatMessage, ChatMessageRole, ChatRequest, chat_message, chat_stream_event::Event,
+    use dotcore_proto::dotcore::{
+        catalog::v1::parameter_value,
+        inference::v1::{
+            ChatMessage, ChatMessageRole, ChatRequest, chat_message, chat_stream_event::Event,
+        },
     };
 
     use super::*;

@@ -941,7 +941,7 @@ async fn upstream_withdrawal_cancels_its_request_without_interrupting_simulated_
 async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
 
@@ -1194,7 +1194,7 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
 async fn generic_endpoint_rejects_failed_loads_and_dispatches_without_a_key() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
 
@@ -1304,7 +1304,7 @@ async fn generic_endpoint_rejects_failed_loads_and_dispatches_without_a_key() {
 async fn invalid_raw_multibyte_endpoint_url_is_normalized_and_truncated_at_utf8_boundaries() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
     let mut configuration = endpoint_configuration(&upstream);
@@ -1349,11 +1349,13 @@ async fn invalid_raw_multibyte_endpoint_url_is_normalized_and_truncated_at_utf8_
 #[tokio::test]
 async fn transport_failure_returns_plain_preflight_message_without_accepting_state() {
     install_credential_guard();
-    let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
-    let endpoint = endpoint_configuration(&upstream);
-    let expected_request_url = format!("{}/models", upstream.base_url());
-    upstream.stop().await;
+    // A reserved port is held from other test processes and nothing listens on it, so the
+    // preflight is refused; a stopped upstream's port could be bound again by another test.
+    let offline_port = dotcore_domain::test_support::ports::reserve_port();
+    let base_url = format!("http://127.0.0.1:{}/v1", offline_port.port());
+    let fixture = upstream_fixture();
+    let endpoint = endpoint_configuration_at(base_url.clone(), PRIVATE_MODEL);
+    let expected_request_url = format!("{base_url}/models");
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
 
@@ -1404,7 +1406,7 @@ async fn transport_failure_returns_plain_preflight_message_without_accepting_sta
 async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_preflight() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let configuration = support::configuration(&fixture);
     let backend = support::RunningBackend::start(configuration.clone()).await;
     let mut model = backend.model_client();
@@ -1614,7 +1616,7 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
 async fn direct_yaml_upstream_starts_without_site_init_or_runtime_discovery() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_proto::yaml::from_file(&site_path).expect("Site");
@@ -1708,7 +1710,7 @@ async fn startup_rejects_over_permissive_credential_bearing_yaml() {
     install_credential_guard();
     use std::os::unix::fs::PermissionsExt;
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_proto::yaml::from_file(&site_path).expect("Site");
@@ -1753,7 +1755,7 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
  {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
     let created = model
@@ -1965,7 +1967,7 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
     install_credential_guard();
     let first_upstream = ScriptedUpstream::start().await;
     let second_upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&first_upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
 
@@ -2052,7 +2054,7 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
 async fn hidden_upstream_deployment_creates_no_route() {
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
-    let fixture = upstream_fixture(&upstream).await;
+    let fixture = upstream_fixture();
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
     let mut routes = backend.route_client();
@@ -2107,6 +2109,10 @@ fn endpoint_configuration_for_model(
     upstream: &ScriptedUpstream,
     model: &str,
 ) -> UpstreamModelDesiredConfiguration {
+    endpoint_configuration_at(upstream.base_url(), model)
+}
+
+fn endpoint_configuration_at(base_url: String, model: &str) -> UpstreamModelDesiredConfiguration {
     UpstreamModelDesiredConfiguration {
         upstream_model_id: model.to_owned(),
         api_key: CREDENTIAL.to_owned(),
@@ -2115,7 +2121,7 @@ fn endpoint_configuration_for_model(
             supports_image: true,
         }),
         endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-            base_url: upstream.base_url(),
+            base_url,
             allow_insecure_http: true,
         }),
         boundary: Some(UpstreamModelBoundary {
@@ -2165,7 +2171,7 @@ fn direct_route(route_name: &str, model_deployment_id: &str) -> InferenceRoute {
     }
 }
 
-async fn upstream_fixture(_upstream: &ScriptedUpstream) -> support::TemporaryFixture {
+fn upstream_fixture() -> support::TemporaryFixture {
     let fixture = support::temporary_fixture();
     let site_path = fixture.join("site.yaml");
     let site: dotcore_proto::dotcore::site::v1::Site =
