@@ -1,6 +1,3 @@
-# llama.cpp v1.1.1, kept for Qwen4 35B A3B only: the default release predates Qwen4 support.
-# CHECK(llama-cpp-2026-11-26): the llama-cpp default is a release that supports Qwen4 -> move Qwen4 35B A3B to the
-#   default and delete this release and `engines/llama-cpp/releases/2026-12-04/`.
 # The CUDA artifact names a Docker image derivation package; the package pins the exact image.
 # NVIDIA host integration testing remains an explicit responsibility.
 # The Metal artifact is the official llama.cpp macOS arm64 release packaged in engines/llama-cpp and

@@ -253,9 +253,6 @@ configurations:
   # One configuration for every platform: CUDA on Linux NVIDIA, Metal on macOS.
   - configurationId: "llama-cpp"
     engineLineId: "llama-cpp"
-    # CHECK(https://github.com/ggml-org/llama.cpp/releases/tag/b12969): the llama-cpp line's default
-    #   is b12969 or later -> unpin and re-check.
-    pinnedEngineReleaseId: "llama-cpp-2026-12-04"
     artifactBindings:
       - bindingId: "q4-xl"
         modelArtifactId: "q4-xl"
@@ -471,7 +468,7 @@ configurations:
         defaultValues:
           optionId: "mtp"
           values:
-            # CHECK(https://github.com/ggml-org/llama.cpp/issues/33673): fixed in the pinned release
+            # CHECK(https://github.com/ggml-org/llama.cpp/issues/33673): fixed in the llama-cpp line's default
             #   -> default to 3 like the vLLM configuration; until then CUDA fails from 2 draft tokens.
             - parameterId: "token-count"
               unsignedInteger: "1"

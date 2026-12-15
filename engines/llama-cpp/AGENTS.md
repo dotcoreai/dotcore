@@ -35,7 +35,7 @@
   not every nightly gets one.
 * The macOS package `version` must equal its release's `version`; the catalog check fails
   otherwise.
-* Releases are immutable: declare new ones with the date convention of `llama-cpp.yaml`
+* Releases are immutable: declare new ones with the date convention of the existing release files
   (one release holds the CUDA and Metal artifacts), and make the new one the candidate of the
   `llama-cpp` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
 * On each bump, read the `CHECK` comments on the pinned releases in the engine line. Once a release
