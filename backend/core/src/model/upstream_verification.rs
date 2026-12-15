@@ -416,7 +416,7 @@ impl VerificationTarget {
         if !self.endpoint.is_share() {
             return (classify_observation(result), None);
         }
-        let connection = match &result {
+        let (classification, connection) = match &result {
             Ok(observation) if (200..300).contains(&observation.status) => {
                 return match shared_model_listing(&observation.body, &self.model_id) {
                     Some(observation) => (ProbeClassification::Success, Some(observation)),
@@ -426,19 +426,40 @@ impl VerificationTarget {
                     ),
                 };
             }
-            Ok(observation) if observation.status == 401 => SharingSiteConnection::Revoked,
-            Ok(observation) if is_version_mismatch(observation) => {
-                SharingSiteConnection::VersionMismatch
-            }
-            Ok(_) => SharingSiteConnection::Failed,
-            Err(
-                VerificationTransportError::BodyTooLarge
-                | VerificationTransportError::InvalidResponse
-                | VerificationTransportError::Tls(_),
-            ) => SharingSiteConnection::Failed,
-            Err(_) => SharingSiteConnection::Offline,
+            Ok(observation) if observation.status == 401 => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Revoked,
+            ),
+            Ok(observation) if is_version_mismatch(observation) => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::VersionMismatch,
+            ),
+            // A sharing site at its request limits is busy, not broken; its Retry-After paces the
+            // next probe.
+            Ok(observation) if matches!(observation.status, 429 | 503) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
+            Ok(_) => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Failed,
+            ),
+            // A tunnel that can't carry a request yet, or a sharing site turning connections
+            // away, closes the connection without an answer.
+            Err(VerificationTransportError::InvalidResponse) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
+            Err(VerificationTransportError::BodyTooLarge | VerificationTransportError::Tls(_)) => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Failed,
+            ),
+            Err(_) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
         };
-        (classify_observation(result), Some(sharing_site(connection)))
+        (classification, Some(sharing_site(connection)))
     }
 }
 
@@ -936,6 +957,47 @@ mod tests {
                 site(SharingSiteConnection::Offline)
             )
         );
+        let busy = (
+            ProbeClassification::TransientFailure,
+            site(SharingSiteConnection::Offline),
+        );
+        assert_eq!(answer(429, ""), busy);
+        assert_eq!(answer(503, ""), busy);
+        assert_eq!(
+            target.classify(Err(VerificationTransportError::InvalidResponse)),
+            busy
+        );
+        assert_eq!(
+            answer(500, ""),
+            (
+                ProbeClassification::ImmediateWithdrawal,
+                site(SharingSiteConnection::Failed)
+            )
+        );
+        // A plain base URL keeps treating these as failures that end readiness.
+        let plain = VerificationTarget::of_configuration(&UpstreamModelDesiredConfiguration {
+            endpoint: Some(
+                dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration {
+                    base_url: "https://upstream.test/v1".to_owned(),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        })
+        .expect("plain target");
+        for result in [
+            Ok(VerificationObservation {
+                status: 429,
+                minimum_retry: None,
+                body: Vec::new(),
+            }),
+            Err(VerificationTransportError::InvalidResponse),
+        ] {
+            assert_eq!(
+                plain.classify(result),
+                (ProbeClassification::ImmediateWithdrawal, None)
+            );
+        }
         assert_eq!(
             unreachable_sharing_site(EndpointUnreachable::Connecting),
             SharingSiteObservation {

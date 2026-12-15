@@ -270,6 +270,29 @@ impl ScriptedUpstream {
         self.state.cut_answers.store(cut, Ordering::SeqCst);
     }
 
+    /// How many health checks the upstream has answered.
+    fn probe_count(&self) -> usize {
+        self.requests()
+            .iter()
+            .filter(|request| request.method == "GET")
+            .count()
+    }
+
+    /// Waits until the upstream has answered `expected` health checks.
+    async fn wait_for_probe_count(&self, expected: usize) {
+        let result = tokio::time::timeout(READY_TIMEOUT, async {
+            while self.probe_count() < expected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            result.is_ok(),
+            "upstream answered {} health checks, never {expected}",
+            self.probe_count()
+        );
+    }
+
     fn inference_attempt_count(&self) -> usize {
         self.requests()
             .iter()
@@ -1917,12 +1940,15 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         fs::Permissions::from_mode(0o600),
     )
     .expect("Site permissions");
+    // The sharing site's revocation grace ends only when the test advances this clock.
+    let owner_clock = ManualClock::new();
     let owner = support::RunningBackend::start_with_overrides(
         support::configuration(&owner_fixture),
         BackendOptions::test(),
         BackendTestOverrides {
             simulated_runtime: Some(SimulatedRuntimeTestSupport::with_stop_failures(0)),
             relays: Some(relay.relays()),
+            clock: Some(Arc::new(owner_clock.clone())),
             ..BackendTestOverrides::test()
         },
     )
@@ -2109,14 +2135,19 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     .await;
     assert_eq!(
         (
-            paused.state.map(|state| state.status),
+            paused
+                .state
+                .map(|state| (state.status, state.status_message)),
             resumed.state.map(|state| state.status)
         ),
         (
-            Some(ModelDeploymentStatus::Ready as i32),
+            Some((
+                ModelDeploymentStatus::Unavailable as i32,
+                "The model is unavailable on the sharing site".to_owned()
+            )),
             Some(ModelDeploymentStatus::Ready as i32)
         ),
-        "the sharing site's state shows without changing the friend's model's own"
+        "a model the sharing site can't serve is unavailable until it can again"
     );
 
     // The share reaches only its model: not the sharing site's other models, its route under
@@ -2213,8 +2244,49 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         )
     );
 
-    receiving.stop().await;
+    // Once the grace ends the sharing site stops answering, yet the friend's model stays revoked:
+    // a revocation is final, so the receiving site never asks again. A plain upstream model
+    // shows each health check pass running.
+    let upstream = ScriptedUpstream::start().await;
+    let plain = receiving_models
+        .create_model_deployment(upstream_creation_request(
+            "plain-model",
+            endpoint_configuration(&upstream),
+        ))
+        .await
+        .expect("plain upstream model")
+        .into_inner()
+        .deployment
+        .expect("plain upstream deployment");
+    wait_for_lifecycle(&mut receiving_models, &plain, ModelDeploymentStatus::Ready).await;
+    owner_clock.advance(Timing::test().sharing.revoked_share_grace);
     owner.stop().await;
+    for _ in 0..2 {
+        let probes = upstream.probe_count();
+        clock.advance(next_health_check);
+        upstream.wait_for_probe_count(probes + 1).await;
+    }
+    let after_grace = wait_for_lifecycle(
+        &mut receiving_models,
+        &added,
+        ModelDeploymentStatus::Unavailable,
+    )
+    .await
+    .state
+    .expect("state after the grace");
+    assert_eq!(
+        (after_grace.status_message, after_grace.sharing_site),
+        (
+            "The share was revoked".to_owned(),
+            Some(SharingSiteObservation {
+                connection: SharingSiteConnection::Revoked as i32,
+                ..Default::default()
+            })
+        )
+    );
+
+    receiving.stop().await;
+    upstream.stop().await;
 }
 
 #[tokio::test]
