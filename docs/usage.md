@@ -30,6 +30,37 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 | [Pi](https://github.com/earendil-works/pi) | Full            |
 | [Codex](https://github.com/openai/codex)  | Some limits     |
 
+## Share models with friends
+
+You can let a friend's Dotcore site use one of your models, and use theirs. Neither of you opens a port or makes an account: the two sites connect through public relays, and the traffic is encrypted.
+
+| You want to               | Console                                                                              | Command                                   |
+| ------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Share a model             | Open the model in **Models**, then **More actions**, then **Share**                  | `dotc share create`                       |
+| See or revoke your shares | **Shares**, under **Models**                                                         | `dotc share list`, `dotc share revoke`    |
+| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc share add`                          |
+
+### Share a model
+
+- Say who it's for, so you can tell your shares apart.
+- You get a share string, shown once. Copy it and send it to your friend privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
+- A share reaches that one model. Your other models and your console stay out of reach.
+- Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
+- Only models running on your own machines can be shared, not models you connected from elsewhere. While a model is shared, you can't delete its route. Revoke the share first.
+
+**Shares** shows who each share is for, when it was first and last used, and how many requests it served. Revoking is permanent, and your friend's copy of the model shows as revoked.
+
+### Use a friend's model
+
+1. Paste the share string in **Add from a friend**. Name the route your tools use for it, or keep the name your friend picked.
+2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](#use-it-from-your-tools).
+
+Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.
+
+A request that stays silent for a minute is cut. If your friend's model has to wake up first, the first request can fail; send it again once the model is ready.
+
+Run `dotc share --help` for the rest.
+
 ## Add apps
 
 Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`. [Apps](apps.md) says how to use each one and what to watch for.
