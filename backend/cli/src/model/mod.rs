@@ -57,8 +57,6 @@ use list::{ModelListArgs, model_list};
 use projection::desired_state_label;
 use show::{ModelShowArgs, model_show};
 
-pub(crate) use parameters::mask_secrets;
-
 /// Commands that manage the model deployments of a running site.
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true)]

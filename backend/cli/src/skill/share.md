@@ -13,8 +13,9 @@ under a name fixed when the share is created. A share string a friend sent adds 
 ## Add a friend's model
 
 1. Pipe the share string a friend sent: `dotc share add --share-string-file /dev/stdin`. It waits
-   for their site and checks the share before adding the model, under a route named after the
-   shared name unless `--route` names another.
+   for their site, checks the share and waits until the model is ready, under a route named after
+   the shared name unless `--route` names another. A model that can't become ready, such as
+   one whose share was revoked, ends the command with the reason; `--timeout` bounds the wait.
 2. `dotc model show <deployment>` shows the model's state on their site and why it isn't ready.
 
 ## Rules

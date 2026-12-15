@@ -1,8 +1,8 @@
 //! Process-level contracts for `dotc share`, run against the in-process fake manager.
 
-use std::process::Output;
+use std::process::{Child, Command, Output, Stdio};
 
-use dotcore::testing::ShareString;
+use dotcore::testing::{ShareString, TEST_TIMING_ENVIRONMENT, Timing};
 use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_proto::{
     dotcore::{
@@ -10,7 +10,9 @@ use dotcore_proto::{
         inference::v1::{InferenceRoute, InferenceRouteView},
         model::v1::{
             CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest, DirectRouteExposure,
-            ModelDeploymentExposure, create_model_deployment_request, model_deployment_exposure,
+            ModelDeployment, ModelDeploymentExposure, ModelDeploymentState, ModelDeploymentStatus,
+            SharingSiteConnection, SharingSiteObservation, create_model_deployment_request,
+            model_deployment_exposure,
         },
     },
     google::protobuf::Timestamp,
@@ -216,29 +218,32 @@ fn yaml_revoke_prints_the_revoked_share() {
     );
 }
 
-/// A site with the routes `chat` and `code`.
 #[test]
-fn add_sends_the_share_string_from_its_file_and_names_the_added_model() {
+fn add_sends_the_share_string_from_its_file_and_waits_until_the_model_is_ready() {
     let manager = FakeManager::start(FakeState::default());
+    let watch = manager.script_watch();
     let file = share_string_file();
 
-    let output = run(
+    let child = spawn_add(
         &manager,
         &[
-            "add",
             "--share-string-file",
             file.path().to_str().expect("UTF-8 path"),
             "--route",
             "friend-gemma",
         ],
     );
+    watch.wait_subscribed();
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Loading)]);
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
+    let output = child.wait_with_output().expect("dotc share add");
 
-    assert_eq!(text(&output.stderr), "");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
-        text(&output.stdout),
-        "✔ Added gemma from home as route friend-gemma\n"
+        text(&output.stderr),
+        "Waiting for Upstream model (created-1)\nQueued\nLoading\nReady\n"
     );
+    assert_eq!(text(&output.stdout), "✔ Upstream model is ready\n");
     let requests = manager.state().catalog.create_requests.clone();
     assert_eq!(
         requests,
@@ -261,27 +266,53 @@ fn add_sends_the_share_string_from_its_file_and_names_the_added_model() {
 }
 
 #[test]
-fn yaml_add_leaves_the_route_to_the_shared_name_and_masks_the_credentials() {
+fn add_stops_with_the_reason_when_the_sharing_site_refuses_the_share_for_good() {
     let manager = FakeManager::start(FakeState::default());
+    let watch = manager.script_watch();
     let file = share_string_file();
 
-    let output = run(
+    let child = spawn_add(
         &manager,
         &[
-            "add",
+            "--share-string-file",
+            file.path().to_str().expect("UTF-8 path"),
+        ],
+    );
+    watch.wait_subscribed();
+    watch.push_models(vec![refused_share(&manager)]);
+    let output = child.wait_with_output().expect("dotc share add");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("failed: The share was revoked"), "{stderr}");
+    assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
+fn yaml_add_prints_the_ready_deployment_with_the_credentials_masked() {
+    let manager = FakeManager::start(FakeState::default());
+    let watch = manager.script_watch();
+    let file = share_string_file();
+
+    let child = spawn_add(
+        &manager,
+        &[
             "--share-string-file",
             file.path().to_str().expect("UTF-8 path"),
             "--yaml",
         ],
     );
+    watch.wait_subscribed();
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
+    let output = child.wait_with_output().expect("dotc share add");
 
-    assert_eq!(text(&output.stderr), "");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
     assert!(!stdout.contains("secret"), "{stdout}");
     let documents = support::yaml_documents(&stdout);
     assert_eq!(
-        documents[0]["deployment"]["upstreamDesiredConfiguration"],
+        documents[0]["upstreamDesiredConfiguration"],
         json!({
             "upstreamModelId": "gemma",
             "apiKey": "********",
@@ -359,6 +390,47 @@ fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
     dotc_at("share", &manager.address().to_string(), arguments)
         .output()
         .expect("run dotc share")
+}
+
+/// The friend's model the fake manager created, with the observed status.
+fn with_status(manager: &FakeManager, status: ModelDeploymentStatus) -> ModelDeployment {
+    ModelDeployment {
+        state: Some(ModelDeploymentState {
+            status: status as i32,
+            ..ModelDeploymentState::default()
+        }),
+        ..manager.model_deployment("created-1")
+    }
+}
+
+/// A friend's model the way the backend records a revoked share: unavailable, with the sharing
+/// site's refusal and its message.
+fn refused_share(manager: &FakeManager) -> ModelDeployment {
+    ModelDeployment {
+        state: Some(ModelDeploymentState {
+            status: ModelDeploymentStatus::Unavailable as i32,
+            status_message: "The share was revoked".to_owned(),
+            sharing_site: Some(SharingSiteObservation {
+                connection: SharingSiteConnection::Revoked as i32,
+                ..SharingSiteObservation::default()
+            }),
+            ..ModelDeploymentState::default()
+        }),
+        ..manager.model_deployment("created-1")
+    }
+}
+
+/// Starts `dotc share add <arguments>` without a terminal, with the test timing policy.
+fn spawn_add(manager: &FakeManager, arguments: &[&str]) -> Child {
+    let mut command: Command = dotc_at("share", &manager.address().to_string(), &[]);
+    command
+        .arg("add")
+        .args(arguments)
+        .env(TEST_TIMING_ENVIRONMENT, Timing::test().to_environment())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start dotc share add")
 }
 
 fn text(value: &[u8]) -> String {

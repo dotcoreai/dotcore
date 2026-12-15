@@ -3,9 +3,9 @@
 //!
 //! A share is created for an inference route named by its name, and prints its share string
 //! once; a share is named by its id or by who it's for. The other way round, a share string a
-//! friend sent adds their model to this site. On a terminal the commands print tables and
+//! friend sent adds their model to this site and waits until it is ready. On a terminal the commands print tables and
 //! messages, and as plain text without one. Asked for YAML, every command prints the manager's
-//! own response instead, with credentials masked.
+//! own response instead (the ready deployment for an added model), with credentials masked.
 
 use std::{
     collections::HashMap,
@@ -32,10 +32,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     management::{
-        DeploymentGroup, ManagementError, Manager, ManagerArgs, call_failed, single_line,
+        DeploymentGroup, ManagementError, Manager, ManagerArgs, WaitTimeout, call_failed,
+        single_line, wait_for,
     },
-    model::mask_secrets,
-    output::{OutputFormat, present, require_consent, write_yaml},
+    output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
     terminal::{
         ConfirmPrompt, InputPrompt, Message, PromptError, TerminalCondition,
@@ -74,8 +74,9 @@ enum ShareSubcommand {
 
     /// Add a friend's model from the share string they sent
     ///
-    /// Waits for the connection to their site and checks that the share works before adding the
-    /// model. The share string is asked for on a terminal, hidden, unless a file holds it.
+    /// Waits for the connection to their site and checks that the share works, then until the
+    /// model is ready or fails, showing its start steps. The share string is asked
+    /// for on a terminal, hidden, unless a file holds it.
     Add(ShareAddArgs),
 }
 
@@ -148,6 +149,11 @@ struct ShareAddArgs {
     #[arg(long, value_name = "PATH")]
     share_string_file: Option<PathBuf>,
 
+    /// Stop waiting for the model to be ready after this long, such as 90s, 30m or 2h, and exit
+    /// with code 124.
+    #[arg(long, value_name = "DURATION")]
+    timeout: Option<WaitTimeout>,
+
     #[command(flatten)]
     manager: ManagerArgs,
 }
@@ -217,7 +223,7 @@ async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Res
     let share_string = read_share_string(arguments.share_string_file.as_deref(), format)?;
     let manager = arguments.manager.connect().await?;
 
-    let mut response = manager
+    let response = manager
         .models()
         .create_model_deployment(CreateModelDeploymentRequest {
             source: Some(create_model_deployment_request::Source::Shared(
@@ -238,29 +244,18 @@ async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Res
         .await
         .map_err(call_failed(DeploymentGroup::Model, "add a friend's model"))?
         .into_inner();
-    if let Some(deployment) = response.deployment.as_mut() {
-        mask_secrets(deployment);
-    }
+    let Some(deployment) = response.deployment else {
+        anyhow::bail!("the manager answered without the added deployment");
+    };
 
-    if format == OutputFormat::Yaml {
-        return write_yaml(&response);
-    }
-    let configuration = response
-        .deployment
-        .as_ref()
-        .and_then(|deployment| deployment.upstream_desired_configuration.as_ref());
-    let shared_name =
-        configuration.map_or("", |configuration| configuration.upstream_model_id.as_str());
-    let shared_by = configuration
-        .and_then(|configuration| configuration.boundary.as_ref())
-        .map_or("", |boundary| boundary.trust_domain.as_str());
-    let route = arguments.route.as_deref().unwrap_or(shared_name);
-    present(&[Message::Success(format!(
-        "Added {} from {} as route {}",
-        single_line(shared_name),
-        single_line(shared_by),
-        single_line(route)
-    ))])
+    wait_for(
+        &manager,
+        &mut LazyTerminal::new(),
+        deployment,
+        arguments.timeout.as_ref(),
+        format,
+    )
+    .await
 }
 
 /// Reads the share string from `file`, or asks for it hidden on the terminal.
