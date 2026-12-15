@@ -42,13 +42,17 @@ export function ModelShareDialog({
   open: boolean;
   routes: readonly ShareableRoute[];
 }) {
-  const [routeId, setRouteId] = useState(routes[0]?.inferenceRouteId ?? "");
+  const [chosenRouteId, setRouteId] = useState(routes[0]?.inferenceRouteId ?? "");
   const [sharedWith, setSharedWith] = useState("");
   const [sharedWithError, setSharedWithError] = useState<FieldMessage>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [created, setCreated] = useState<{ shareString: string; sharedWith: string }>();
   const sharedWithRef = useRef<HTMLInputElement>(null);
+  // The watched routes can drop the chosen one; fall back to the first so the select and submit agree.
+  const routeId = routes.some((route) => route.inferenceRouteId === chosenRouteId)
+    ? chosenRouteId
+    : (routes[0]?.inferenceRouteId ?? "");
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -77,8 +81,11 @@ export function ModelShareDialog({
     <Dialog
       disablePointerDismissal
       modal
-      onOpenChange={(next) => {
-        if (!pending) onOpenChange(next);
+      onOpenChange={(next, details) => {
+        if (pending) return;
+        // The share string is shown once: only Done (a close press) leaves the second screen.
+        if (created && details.reason !== "close-press") return;
+        onOpenChange(next);
       }}
       open={open}
     >

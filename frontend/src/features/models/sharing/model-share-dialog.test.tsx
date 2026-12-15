@@ -81,4 +81,45 @@ describe("ModelShareDialog", () => {
     );
     expect(screen.getByRole("textbox", { name: "Who is it for" })).toHaveValue("Alex");
   });
+
+  it("keeps the share string when Escape is pressed on the second screen", async () => {
+    const user = setupUser();
+    const onOpenChange = vi.fn();
+    render(
+      <ModelShareDialog
+        modelName="Gemma"
+        onCreate={() => Promise.resolve("dcshare1.secret")}
+        onOpenChange={onOpenChange}
+        open
+        routes={[chat]}
+      />,
+    );
+
+    await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), "Alex");
+    await user.click(screen.getByRole("button", { name: "Create share" }));
+    await screen.findByRole("dialog", { name: "Share string for Alex" });
+
+    await user.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("submits the first route when the chosen one disappears", async () => {
+    const user = setupUser();
+    const onCreate = vi.fn(() => Promise.resolve("dcshare1.secret"));
+    const props = { modelName: "Gemma", onCreate, onOpenChange: vi.fn(), open: true };
+    const { rerender } = render(<ModelShareDialog {...props} routes={[chat, coding]} />);
+
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Route" }), "coding");
+    rerender(
+      <ModelShareDialog {...props} routes={[chat, { inferenceRouteId: "route-3", name: "x" }]} />,
+    );
+    await user.type(screen.getByRole("textbox", { name: "Who is it for" }), "Sam");
+    await user.click(screen.getByRole("button", { name: "Create share" }));
+
+    await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Sam"));
+  });
 });

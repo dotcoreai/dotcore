@@ -38,8 +38,10 @@ export function SharesPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const openerRef = useRef<HTMLElement>(null);
-  // A revoked share shows at once; the watch catches up with its own copy.
-  const shares = watched?.value?.shares.map((view) => revoked.get(shareId(view)) ?? view);
+  // A revoked share shows at once; once the watch reports it revoked, its own copy wins.
+  const shares = watched?.value?.shares.map((view) =>
+    view.share?.revokedAt ? view : (revoked.get(shareId(view)) ?? view),
+  );
   const loadingVisible = useDelayedLoading(shares === undefined && !watched?.failed);
   const routeNames = new Map(
     (routes ?? []).flatMap((view) =>
