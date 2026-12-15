@@ -42,7 +42,7 @@ use crate::{
         unsigned_range_contains, unsigned_range_text,
     },
     validation::{
-        EngineCatalog, EngineDeclarationValidator, configuration_engine_release,
+        EngineCatalog, EngineDeclarationValidator,
         engine_line::{check_resolvable_releases, declares, validate_configuration_line},
         release_for_configuration, values_applying_to,
     },
@@ -773,7 +773,7 @@ fn validate_profiles(
             validate_profile_configuration(model, profile, configuration, engines, errors);
         }
         if variants.len() > 1 {
-            validate_profile_variants(model, profile, &variants, engines, hardware_classes, errors);
+            validate_profile_variants(model, profile, &variants, hardware_classes, errors);
         }
     }
 }
@@ -852,20 +852,20 @@ fn validate_profile_configuration(
 /// Validates that the configurations one profile names are variants of one launch recipe, so the
 /// profile reads the same on every target and only the configuration resolution picks changes.
 /// They share the engine line and pinned release, request kinds, input modalities, thinking
-/// declaration, maximum context, execution capabilities, option schemas and defaults, and merged
-/// engine parameter defaults; a binding they share names the same artifacts, and their hardware
-/// classes are distinct and disjoint or strictly nested, so a target picks at most one of them.
+/// declaration, maximum context, execution capabilities, and option schemas and defaults; a binding
+/// they share names the same artifacts, and their hardware classes are distinct and disjoint or
+/// strictly nested, so a target picks at most one of them. Sharing the profile and the release
+/// keeps their engine parameter defaults equal, except that one may leave out a parameter that
+/// makes no sense on its hardware.
 fn validate_profile_variants(
     model: &Model,
     profile: &ModelProfile,
     variants: &[&ModelEngineConfiguration],
-    engines: EngineCatalog<'_>,
     hardware_classes: &BTreeMap<String, HardwareClass>,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let profile_id = &profile.profile_id;
     let first = variants[0];
-    let first_defaults = merged_profile_defaults(profile, first, engines);
     for other in &variants[1..] {
         let mut differ = |what: &str| {
             errors.push(anyhow::anyhow!(
@@ -899,12 +899,6 @@ fn validate_profile_variants(
         }
         if option_schemas(first) != option_schemas(other) {
             differ("options");
-        }
-        if first_defaults.is_some()
-            && let Some(defaults) = merged_profile_defaults(profile, other, engines)
-            && first_defaults.as_ref() != Some(&defaults)
-        {
-            differ("merged engine parameter defaults");
         }
     }
 
@@ -945,26 +939,6 @@ fn validate_profile_variants(
             "profile {profile_id:?} configurations support hardware classes {first:?} and {second:?}, whose selectors overlap without one nesting in the other"
         ));
     }
-}
-
-/// The profile's engine parameter defaults over one configuration's engine defaults, sorted by
-/// parameter; none when the configuration's engine release is unknown.
-fn merged_profile_defaults(
-    profile: &ModelProfile,
-    configuration: &ModelEngineConfiguration,
-    engines: EngineCatalog<'_>,
-) -> Option<Vec<ParameterValue>> {
-    let engine = configuration_engine_release(configuration, engines)?;
-    let mut merged = overlay_parameter_defaults(
-        &profile
-            .engine_parameter_defaults
-            .clone()
-            .unwrap_or_default(),
-        &engine_default_values(&engine),
-    )
-    .values;
-    merged.sort_by(|left, right| left.parameter_id.cmp(&right.parameter_id));
-    Some(merged)
 }
 
 fn input_modalities(configuration: &ModelEngineConfiguration) -> BTreeSet<i32> {
@@ -2047,12 +2021,12 @@ mod tests {
                 vec![differ("options")],
             ),
             (
-                "merged defaults",
+                "a defaulted parameter one variant leaves out",
                 |model| {
                     model.configurations[1].excluded_engine_parameter_ids =
                         vec!["fixture-flag".to_owned()];
                 },
-                vec![differ("merged engine parameter defaults")],
+                Vec::new(),
             ),
             (
                 "binding artifacts",

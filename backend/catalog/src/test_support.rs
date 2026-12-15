@@ -123,10 +123,11 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
                         key.model_id, profile.profile_id, key.hardware_class_id, key.binding_id
                     );
                     let evaluated = totals.map(|total| {
-                        let (_, defaults) = catalog
-                            .local_defaults_for(
+                        let defaults = catalog
+                            .local_configuration_defaults_for(
                                 &CatalogModelId(key.model_id.clone()),
                                 &profile.profile_id,
+                                &key.configuration_id,
                                 &crate::EngineReleasePick::default(),
                             )
                             .ok_or_else(|| anyhow::anyhow!("profile defaults don't resolve"))?;
@@ -438,9 +439,10 @@ fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySwe
                             continue;
                         }
                     };
-                    let Some((_, defaults)) = catalog.local_defaults_for(
+                    let Some(defaults) = catalog.local_configuration_defaults_for(
                         &CatalogModelId(key.model_id.clone()),
                         &profile.profile_id,
+                        &key.configuration_id,
                         &crate::EngineReleasePick::default(),
                     ) else {
                         problems.push(format!("{label} profile defaults don't resolve"));

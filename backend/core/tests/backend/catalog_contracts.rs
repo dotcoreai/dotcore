@@ -199,7 +199,16 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
                         .map(|artifact| artifact.artifact_id.as_str()),
                     Some(binding_id.as_str())
                 );
-                // Resolved values are the profile defaults plus the values sizing derived.
+                // Resolved values are the profile defaults on the resolved configuration plus the
+                // values sizing derived.
+                let defaults = catalog
+                    .local_configuration_defaults_for(
+                        &model_id,
+                        &profile.profile_id,
+                        &local.configuration_id,
+                        &dotcore_catalog::EngineReleasePick::default(),
+                    )
+                    .expect("validated configuration defaults");
                 let derived_ids = local
                     .sizing
                     .as_ref()
@@ -1158,6 +1167,7 @@ fn repository_strata_host_memory_follows_the_expert_host_memory() {
         ("total-context", 32_768),
         ("context-per-request", 32_768),
         ("parallel-requests", 1),
+        ("kv-resident-tokens", 0),
     ];
     let derived = catalog
         .derive_local_parameters(
