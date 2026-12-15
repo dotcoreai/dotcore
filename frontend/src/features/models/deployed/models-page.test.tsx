@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { MetricsClient } from "@/api/metrics-client";
 import type { ModelClient } from "@/api/model-client";
+import type { ModelShareClient } from "@/api/model-share-client";
 import { projectModelSnapshot } from "@/domain/model-projection";
 import { workstationSnapshot } from "@/features/memory/machine-test-support";
 import {
@@ -17,6 +18,7 @@ import {
   queryResult,
   staticWatch,
 } from "@/features/metrics/metric-test-support";
+import { CreateModelShareResponseSchema } from "@/gen/dotcore/access/v1/model_shares_pb";
 import { ModelArtifactSchema, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ListModelsResponseSchema } from "@/gen/dotcore/catalog/v1/service_pb";
 import { AcceleratorMemoryObservationSchema } from "@/gen/dotcore/deployment/v1/accelerator_memory_pb";
@@ -681,6 +683,77 @@ describe("ModelsPage deployment inspector", () => {
     await act(() => watch.tick());
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByRole("button", { name: "Chat" })).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+describe("ModelsPage sharing", () => {
+  function chatRoute() {
+    return () =>
+      Promise.resolve(
+        create(ListRoutesResponseSchema, {
+          routes: [
+            create(InferenceRouteViewSchema, {
+              route: create(InferenceRouteSchema, {
+                enabled: true,
+                fallbackGroups: [{ modelDeploymentIds: ["deployment-a"] }],
+                inferenceRouteId: "id-chat",
+                name: "chat",
+              }),
+            }),
+          ],
+        }),
+      );
+  }
+
+  it("shares the model's route from its inspector and shows the share string once", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const createModelShare = vi.fn<ModelShareClient["createModelShare"]>(() =>
+      Promise.resolve(create(CreateModelShareResponseSchema, { shareString: "dcshare1.secret" })),
+    );
+    renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      initialEntry: "/models?panel=models%2Fdeployment%3Adeployment-a",
+      listRoutes: chatRoute(),
+      modelShareClient: { createModelShare, revokeModelShare: vi.fn() },
+      models: [gemma],
+    });
+
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    await chooseMoreAction(user, "Share", inspector);
+    const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
+    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
+
+    expect(createModelShare).toHaveBeenCalledOnce();
+    expect(createModelShare.mock.calls[0][0]).toMatchObject({
+      inferenceRouteId: "id-chat",
+      sharedWith: "Alex",
+    });
+    expect(await screen.findByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByLabelText("Share string")).not.toBeInTheDocument();
+  });
+
+  it("disables Share for a model no route serves", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      initialEntry: "/models?panel=models%2Fdeployment%3Adeployment-a",
+      models: [gemma],
+    });
+
+    await screen.findByRole("complementary", { name: "Gemma" });
+    await user.click(await screen.findByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Share" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 });
 

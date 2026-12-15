@@ -51,7 +51,7 @@ describe("OverviewSidebar deployments", () => {
 
     expect(onOverview).toEqual(onModels);
     expect(onOverview.sections).toEqual(["Status", "Configuration", "Deployment", "Requests"]);
-    expect(onOverview.actions.menu).toEqual(["Edit", "Pause", "Teardown…"]);
+    expect(onOverview.actions.menu).toEqual(["Edit", "Share (disabled)", "Pause", "Teardown…"]);
   });
 
   it("opens an upstream deployment with the sections and actions of the models page", async () => {

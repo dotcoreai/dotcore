@@ -9,7 +9,8 @@ import { Notice } from "@/components/ui/notice";
 import { ResourceTitle } from "@/components/ui/resource-marker";
 import type { DeploymentMetadata, DeploymentMetadataUpdate } from "@/domain/deployment-metadata";
 import { validateDeploymentName } from "@/domain/deployment-name";
-import { UPSTREAM_MODEL_NAME } from "@/domain/upstream-presentation";
+import { isFriendModel } from "@/domain/friend-model";
+import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { DeploymentNameSection } from "@/features/deployments/deployment-editor";
 import {
   type ModelDeployment,
@@ -31,7 +32,8 @@ import {
 } from "./upstream-form";
 
 /**
- * Edits an upstream model deployment: its display name and its endpoint, each saved on its own.
+ * Edits an upstream model deployment: its display name and, except for a friend's model, its
+ * endpoint, each saved on its own.
  * Drafts survive projection updates, and the panel returns to its parent once nothing is unsaved.
  */
 export function UpstreamEditInspector({
@@ -89,6 +91,8 @@ export function UpstreamEditInspector({
   const nameDirty = nameDraft !== nameBaseline;
   const dirty = endpointDirty || nameDirty;
   const terminal = deployment.desiredState === ModelDeploymentDesiredState.TEARDOWN;
+  // A friend's model has no endpoint to edit: its share string is a credential.
+  const friend = isFriendModel(deployment);
   const terminalRef = useRef(terminal);
 
   useLayoutEffect(() => {
@@ -259,77 +263,80 @@ export function UpstreamEditInspector({
             saveError={nameSaveError}
             terminal={terminal}
           />
-          <section aria-labelledby="endpoint-heading">
-            <div className="@container/field flex min-w-0 items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold" id="endpoint-heading">
-                Endpoint
-              </h3>
-              {savedSection === "endpoint" && nameDirty && !pending ? (
-                <FieldMessageTag
-                  message={{
-                    tag: "Saved",
-                    text: "Endpoint saved. Name changes are still unsaved.",
-                    tone: "note",
-                  }}
-                />
-              ) : null}
-            </div>
-            <p className="mt-3 text-sm text-muted-foreground">
-              Replace the endpoint configuration. Leave the API key blank to retain the stored key.
-            </p>
-            <form
-              aria-labelledby="endpoint-heading"
-              className="mt-4"
-              noValidate
-              onSubmit={(event) => {
-                event.preventDefault();
-                void saveEndpoint();
-              }}
-            >
-              <UpstreamEndpointFields
-                editing
-                storedApiKey={deployment.upstreamDesiredConfiguration?.apiKey ?? ""}
-                baseUrlRef={baseUrlRef}
-                fieldErrors={endpointFieldErrors}
-                onChange={(next) => {
-                  markChangedEndpointFields(endpointDraft, next);
-                  setEndpointDraft(next);
-                  if (endpointFieldErrors.size) {
-                    // Fields showing an error are checked again against the new values.
-                    const validation = validateEndpoint(next);
-                    setEndpointFieldErrors(
-                      toFieldErrors(
-                        [...endpointFieldErrors.keys()].map(
-                          (field) => [field, validation.get(field)] as const,
-                        ),
-                      ),
-                    );
-                  }
-                }}
-                onFieldBlur={(field) => {
-                  if (!dirtyFields.isDirty(field)) return;
-                  const message = validateEndpoint(endpointDraft).get(field);
-                  setEndpointFieldErrors((current) => {
-                    const next = new Map(current);
-                    if (message) next.set(field, message);
-                    else next.delete(field);
-                    return next;
-                  });
-                }}
-                upstreamModelIdRef={upstreamModelIdRef}
-                values={endpointDraft}
-              />
-              <ActionButton
+          {friend ? null : (
+            <section aria-labelledby="endpoint-heading">
+              <div className="@container/field flex min-w-0 items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold" id="endpoint-heading">
+                  Endpoint
+                </h3>
+                {savedSection === "endpoint" && nameDirty && !pending ? (
+                  <FieldMessageTag
+                    message={{
+                      tag: "Saved",
+                      text: "Endpoint saved. Name changes are still unsaved.",
+                      tone: "note",
+                    }}
+                  />
+                ) : null}
+              </div>
+              <p className="mt-3 text-sm text-muted-foreground">
+                Replace the endpoint configuration. Leave the API key blank to retain the stored
+                key.
+              </p>
+              <form
+                aria-labelledby="endpoint-heading"
                 className="mt-4"
-                disabled={pending || terminal}
-                error={pending ? undefined : (error ?? endpointError)}
-                size="console"
-                type="submit"
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveEndpoint();
+                }}
               >
-                {pending ? "Saving endpoint…" : "Save endpoint"}
-              </ActionButton>
-            </form>
-          </section>
+                <UpstreamEndpointFields
+                  editing
+                  storedApiKey={deployment.upstreamDesiredConfiguration?.apiKey ?? ""}
+                  baseUrlRef={baseUrlRef}
+                  fieldErrors={endpointFieldErrors}
+                  onChange={(next) => {
+                    markChangedEndpointFields(endpointDraft, next);
+                    setEndpointDraft(next);
+                    if (endpointFieldErrors.size) {
+                      // Fields showing an error are checked again against the new values.
+                      const validation = validateEndpoint(next);
+                      setEndpointFieldErrors(
+                        toFieldErrors(
+                          [...endpointFieldErrors.keys()].map(
+                            (field) => [field, validation.get(field)] as const,
+                          ),
+                        ),
+                      );
+                    }
+                  }}
+                  onFieldBlur={(field) => {
+                    if (!dirtyFields.isDirty(field)) return;
+                    const message = validateEndpoint(endpointDraft).get(field);
+                    setEndpointFieldErrors((current) => {
+                      const next = new Map(current);
+                      if (message) next.set(field, message);
+                      else next.delete(field);
+                      return next;
+                    });
+                  }}
+                  upstreamModelIdRef={upstreamModelIdRef}
+                  values={endpointDraft}
+                />
+                <ActionButton
+                  className="mt-4"
+                  disabled={pending || terminal}
+                  error={pending ? undefined : (error ?? endpointError)}
+                  size="console"
+                  type="submit"
+                >
+                  {pending ? "Saving endpoint…" : "Save endpoint"}
+                </ActionButton>
+              </form>
+            </section>
+          )}
         </div>
       }
       focusKey={`edit:${deployment.modelDeploymentId}`}
@@ -344,7 +351,7 @@ export function UpstreamEditInspector({
       title={
         <ResourceTitle
           colorKey={deployment.modelDeploymentId}
-          name={deployment.modelDeploymentName || UPSTREAM_MODEL_NAME}
+          name={modelDeploymentPresentationName(deployment)}
           screen="Edit"
         />
       }

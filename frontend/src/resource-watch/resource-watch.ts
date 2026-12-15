@@ -76,6 +76,11 @@ export function useWatchedSchedulingRules(options?: WatchOptions) {
   return useWatchedResource("schedulingRules", options);
 }
 
+/** Model shares with their usage, watched while mounted and `enabled`. */
+export function useWatchedModelShares(options?: WatchOptions) {
+  return useWatchedResource("modelShares", options);
+}
+
 /** Configured execution targets, watched while mounted and `enabled`. */
 export function useWatchedExecutionTargets(options?: WatchOptions) {
   return useWatchedResource("executionTargets", options);

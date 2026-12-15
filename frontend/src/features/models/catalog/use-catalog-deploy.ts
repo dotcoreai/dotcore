@@ -24,6 +24,7 @@ import { CONTEXT_PER_REQUEST_PARAMETER_ID } from "@/features/models/runtime/engi
 import { engineReleaseChoices } from "@/features/models/runtime/engine-release-choices";
 import { memoryModeOffers } from "@/features/models/runtime/memory-mode";
 import { memoryParameterSizes } from "@/features/models/runtime/memory-parameter-sizes";
+import type { FriendModelValues } from "@/features/models/upstream/friend-model-dialog";
 import {
   toUpstreamConfiguration,
   type UpstreamFormValues,
@@ -48,7 +49,7 @@ import { type CatalogSelection, isSameSelection } from "./use-catalog-selection"
 
 /**
  * The Catalog page's deploys: a catalog model through the deploy dialog and an upstream model
- * through its connect dialog. It tracks each model's pending deploy and the errors to show, and
+ * through its connect dialog, and a friend's model through its add dialog. It tracks each model's pending deploy and the errors to show, and
  * opens an accepted deployment's panel on the Models page.
  */
 export function useCatalogDeploy({
@@ -68,9 +69,13 @@ export function useCatalogDeploy({
   const [upstreamError, setUpstreamError] = useState<string>();
   const [routeConflict, setRouteConflict] = useState<RouteNameConflict>();
   const [deployError, setDeployError] = useState<DeployError>();
+  const [friendDialogOpen, setFriendDialogOpen] = useState(false);
+  const [friendPending, setFriendPending] = useState(false);
+  const [friendError, setFriendError] = useState<string>();
   const deploys = usePendingActions<"deploy">();
   const deployTemplateRef = useRef<UpstreamModelTemplate | undefined>(undefined);
   const upstreamDeployPendingRef = useRef(false);
+  const friendPendingRef = useRef(false);
   const mountedRef = useRef(false);
 
   useEffect(() => {
@@ -211,6 +216,46 @@ export function useCatalogDeploy({
     }
   };
 
+  const addFriendModel = async (values: FriendModelValues) => {
+    if (friendPendingRef.current) return;
+    friendPendingRef.current = true;
+    setFriendPending(true);
+    setFriendError(undefined);
+    try {
+      const response = await client.model.createModelDeployment({
+        // An empty route name lets the service name the route after the friend's shared name.
+        exposure: values.routeName
+          ? { kind: { case: "direct", value: { routeName: values.routeName } } }
+          : undefined,
+        source: { case: "shared", value: { shareString: values.shareString } },
+      });
+      const deployment = response.deployment;
+      if (!deployment?.modelDeploymentId.trim()) {
+        throw new Error("Add response protocol error: service returned no deployment ID.");
+      }
+      setFriendDialogOpen(false);
+      applyDeploymentOverlay(deployment);
+      openAcceptedDeployment(deployment.modelDeploymentId);
+    } catch (error) {
+      setFriendError(describeMutationError("Add", error));
+    } finally {
+      friendPendingRef.current = false;
+      setFriendPending(false);
+    }
+  };
+
+  const openFriendDialog = () => {
+    setFriendError(undefined);
+    setFriendDialogOpen(true);
+  };
+
+  // A pending add keeps the dialog open.
+  const closeFriendDialog = () => {
+    if (friendPendingRef.current) return;
+    setFriendDialogOpen(false);
+    setFriendError(undefined);
+  };
+
   // The dialog starts from the chips the model panel copied when it opened, not the catalog's
   // current ones.
   const startDeploy = (
@@ -256,7 +301,9 @@ export function useCatalogDeploy({
   const deployPending = (modelId: string) => deploys.isPending(modelId);
 
   return {
+    addFriendModel,
     closeDeployDialog,
+    closeFriendDialog,
     closeUpstreamDialog,
     deployBasis,
     deployChips,
@@ -267,7 +314,11 @@ export function useCatalogDeploy({
     deployScenario,
     deployTemplate,
     deployUpstream,
+    friendDialogOpen,
+    friendError,
+    friendPending,
     load,
+    openFriendDialog,
     routeConflict,
     selectUpstreamTemplate,
     setDeployError,

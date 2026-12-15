@@ -23,7 +23,8 @@ frontend/src/
 │   │   ├── inspector/   the catalog model and model deployment panels and their sections
 │   │   ├── catalog/     the model catalog page and its table
 │   │   ├── deploy/      the deploy dialog and its steps; memory/ holds its memory preview
-│   │   ├── upstream/    upstream model deployments
+│   │   ├── sharing/     model shares: the share dialog, the Shares page and its table
+│   │   ├── upstream/    upstream model deployments, including friend's models and their add dialog
 │   │   └── deployed/    the models page and a deployment's sidebar and metrics
 │   └── scheduling/   the scheduling page: scheduling rules, their panel and editor
 ├── components/

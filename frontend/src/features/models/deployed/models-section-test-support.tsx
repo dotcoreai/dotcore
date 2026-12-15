@@ -6,6 +6,7 @@ import { vi } from "vitest";
 
 import type { MetricsClient } from "@/api/metrics-client";
 import type { ModelClient } from "@/api/model-client";
+import type { ModelShareClient } from "@/api/model-share-client";
 import type { RouteClient } from "@/api/route-client";
 import type { SiteClient } from "@/api/site-client";
 import { PanelNavigationProvider } from "@/components/ui/panel-navigation-provider";
@@ -98,6 +99,7 @@ export function renderModelsSection({
   listRoutes = () => Promise.resolve(create(ListRoutesResponseSchema)),
   logs,
   metricsClient = idleMetricsClient(),
+  modelShareClient,
   models = [],
   modelsResponse,
   nodeMemory,
@@ -126,6 +128,8 @@ export function renderModelsSection({
   logs?: ModelClient["logs"];
   /** The metrics service; defaults to one that never answers. */
   metricsClient?: MetricsClient;
+  /** The model share service; absent leaves it unfaked, so a call fails the test. */
+  modelShareClient?: ModelShareClient;
   models?: Model[];
   modelsResponse?: Promise<Awaited<ReturnType<ModelClient["catalog"]["listModels"]>>>;
   /** The machines' node memory; defaults to each idle machine's snapshot, as `modelsResourceWatch`. */
@@ -253,6 +257,7 @@ export function renderModelsSection({
     {
       metricsClient,
       modelClient: client,
+      modelShareClient,
       routeClient,
       siteClient,
     },

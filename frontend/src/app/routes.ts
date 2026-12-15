@@ -18,6 +18,7 @@ import {
   RecommendationsView,
   SizingWorkView,
 } from "@/features/models/maintainer/maintainer-views";
+import { SharesPage } from "@/features/models/sharing/shares-page";
 import { OverviewPage } from "@/features/overview/overview-page";
 import { PreferencesPage } from "@/features/preferences/preferences-page";
 import { SchedulingPage } from "@/features/scheduling/scheduling-page";
@@ -49,6 +50,10 @@ export const routes = [
           {
             path: "scheduling",
             element: createElement(SchedulingPage),
+          },
+          {
+            path: "shares",
+            element: createElement(SharesPage),
           },
           {
             path: "catalog",

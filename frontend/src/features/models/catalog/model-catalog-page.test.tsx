@@ -177,6 +177,55 @@ describe("ModelCatalogPage Connect upstream", () => {
   });
 });
 
+describe("ModelCatalogPage Add from a friend", () => {
+  it("offers the action without any UpstreamModelTemplate and adds the model from its share string", async () => {
+    const user = setupUser();
+    const { client, router } = renderModelsSection({ initialEntry: "/models/catalog" });
+    vi.mocked(client.model.createModelDeployment).mockResolvedValue(
+      create(CreateModelDeploymentResponseSchema, {
+        deployment: upstreamDeployment(upstreamTemplate(), ModelDeploymentStatus.QUEUED),
+      }),
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Add a model from a friend" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a model from a friend" });
+    await user.type(within(dialog).getByLabelText("Share string"), "dcshare1.abc");
+    await user.click(within(dialog).getByRole("button", { name: "Add model" }));
+
+    await waitFor(() => expect(client.model.createModelDeployment).toHaveBeenCalledOnce());
+    const request = vi.mocked(client.model.createModelDeployment).mock.calls[0][0];
+    expect(request.source).toMatchObject({
+      case: "shared",
+      value: { shareString: "dcshare1.abc" },
+    });
+    expect(request.exposure).toBeUndefined();
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe("/models?panel=models%2Fdeployment%3Aupstream-new"),
+    );
+  });
+
+  it("sends the chosen route name and shows a refusal on the Add model button", async () => {
+    const user = setupUser();
+    const { client } = renderModelsSection({ initialEntry: "/models/catalog" });
+    vi.mocked(client.model.createModelDeployment).mockRejectedValue(
+      new ConnectError("the share was revoked", Code.PermissionDenied),
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Add a model from a friend" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Share string"), "dcshare1.abc");
+    await user.type(within(dialog).getByLabelText("Route name"), "friend-chat");
+    await user.click(within(dialog).getByRole("button", { name: "Add model" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Add was rejected: the share was revoked.",
+    );
+    expect(vi.mocked(client.model.createModelDeployment).mock.calls[0][0].exposure).toMatchObject({
+      kind: { case: "direct", value: { routeName: "friend-chat" } },
+    });
+  });
+});
+
 describe("ModelCatalogPage deploy", () => {
   it("lands on the accepted local deployment on /models before the next read, and Back returns to the Catalog", async () => {
     const user = setupUser();

@@ -114,7 +114,7 @@ async function openMobileNavigation(user: UserEvent) {
 }
 
 describe("ConsoleSidebar primary destinations", () => {
-  it("groups the Models, Catalog and Scheduling links under Models, followed by Routes", async () => {
+  it("groups the Models, Catalog, Scheduling and Shares links under Models, followed by Routes", async () => {
     setViewportWidth(1280);
     renderNavigation();
     await screen.findByRole("link", { name: "Get started" });
@@ -135,6 +135,7 @@ describe("ConsoleSidebar primary destinations", () => {
       ["Models", "/models"],
       ["Catalog", "/models/catalog"],
       ["Scheduling", "/models/scheduling"],
+      ["Shares", "/models/shares"],
     ]);
     expect(
       within(groupRow.parentElement as HTMLElement)
@@ -147,11 +148,12 @@ describe("ConsoleSidebar primary destinations", () => {
       "/models",
       "/models/catalog",
       "/models/scheduling",
+      "/models/shares",
       "/routes",
     ]);
   });
 
-  it("adds the Maintainer link after Scheduling only while the maintainer view is on", async () => {
+  it("adds the Maintainer link after Shares only while the maintainer view is on", async () => {
     setViewportWidth(1280);
     const modelsLinks = () =>
       within(
@@ -171,6 +173,7 @@ describe("ConsoleSidebar primary destinations", () => {
       ["Models", "/models"],
       ["Catalog", "/models/catalog"],
       ["Scheduling", "/models/scheduling"],
+      ["Shares", "/models/shares"],
       ["Maintainer", "/models/maintainer"],
     ]);
 
@@ -178,7 +181,12 @@ describe("ConsoleSidebar primary destinations", () => {
       writeDeveloperSettings(window.localStorage, DEFAULT_DEVELOPER_SETTINGS);
     });
 
-    expect(modelsLinks().map(([label]) => label)).toEqual(["Models", "Catalog", "Scheduling"]);
+    expect(modelsLinks().map(([label]) => label)).toEqual([
+      "Models",
+      "Catalog",
+      "Scheduling",
+      "Shares",
+    ]);
   });
 
   it("keeps Maintainer the current destination on its views", async () => {

@@ -9,6 +9,7 @@ import {
 } from "@/api/diagnostic-log-client";
 import { createMetricsClient, type MetricsClient } from "@/api/metrics-client";
 import { createModelClient, type ModelClient } from "@/api/model-client";
+import { createModelShareClient, type ModelShareClient } from "@/api/model-share-client";
 import { createResourceWatchClient, type ResourceWatchClient } from "@/api/resource-watch-client";
 import { createRouteClient, type RouteClient } from "@/api/route-client";
 import { createSchedulingClient, type SchedulingClient } from "@/api/scheduling-client";
@@ -30,6 +31,7 @@ export interface ConsoleClients {
   diagnosticLogOperations: DiagnosticLogOperations;
   metricsClient: MetricsClient;
   modelClient: ModelClient;
+  modelShareClient: ModelShareClient;
   resourceWatchClient: ResourceWatchClient;
   routeClient: RouteClient;
   schedulingClient: SchedulingClient;
@@ -49,6 +51,7 @@ export function createConsoleClients(): ConsoleClients {
     diagnosticLogOperations: createDiagnosticLogOperations(),
     metricsClient: createMetricsClient(),
     modelClient: createModelClient(),
+    modelShareClient: createModelShareClient(),
     resourceWatchClient: createResourceWatchClient(),
     routeClient: createRouteClient(),
     schedulingClient: createSchedulingClient(),

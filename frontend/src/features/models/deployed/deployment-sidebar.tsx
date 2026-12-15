@@ -17,6 +17,8 @@ import {
 } from "@/features/models/inspector/deployment-model-inspector";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
+import { createModelShare } from "@/features/models/sharing/create-model-share";
+import { ModelShareDialog } from "@/features/models/sharing/model-share-dialog";
 import { UpstreamEditInspector } from "@/features/models/upstream/upstream-edit-inspector";
 import { UpstreamInspector } from "@/features/models/upstream/upstream-inspector";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
@@ -76,10 +78,11 @@ export function DeploymentSidebar({
   initialRange,
   openerRef,
 }: DeploymentSidebarProps) {
-  const { metricsClient, modelClient: client } = useClients();
+  const { metricsClient, modelClient: client, modelShareClient } = useClients();
   const location = useLocation();
   const panelNavigation = usePanelNavigation();
   const [selection, setSelection] = useState<DeploymentSelection>();
+  const [sharing, setSharing] = useState(false);
   const urlSelection = deploymentSelectionFromEntry(entry);
   const editingDeployment = entry?.page === "models" && entry.screen === "edit";
   const viewingLogs = entry?.page === "models" && entry.screen === "logs";
@@ -360,6 +363,7 @@ export function DeploymentSidebar({
               void resume(selectedDeployment);
             }}
             onEdit={() => openChildScreen(selectedDeployment, "edit")}
+            onShare={() => setSharing(true)}
             onUnload={() => unload(selectedDeployment)}
             open={Boolean(urlSelection)}
             openerRef={openerRef}
@@ -395,13 +399,30 @@ export function DeploymentSidebar({
               }),
             }))}
             screen={deploymentScreen}
-            suspendDismissal={viewingLogs}
+            suspendDismissal={viewingLogs || sharing}
             wakesOnRequest={wakesOnRequest(
               schedulingRules ?? [],
               selectedDeployment.modelDeploymentId,
             )}
           />
         </DeploymentMetricsProvider>
+      ) : null}
+      {sharing && selectedDeployment ? (
+        <ModelShareDialog
+          modelName={modelDeploymentPresentationName(selectedDeployment)}
+          onCreate={(routeId, sharedWith) =>
+            createModelShare(modelShareClient, routeId, sharedWith)
+          }
+          onOpenChange={(open) => {
+            if (!open) setSharing(false);
+          }}
+          open
+          routes={containingRoutesForDeployment(
+            routeViews,
+            selectedDeployment.modelDeploymentId,
+            location,
+          )}
+        />
       ) : null}
       {editingDeployment &&
       selectedDeployment &&

@@ -2,8 +2,8 @@
 // @generated from file dotcore/access/v1/model_shares.proto (package dotcore.access.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/access/v1/model_shares.proto.
  */
 export const file_dotcore_access_v1_model_shares: GenFile = /*@__PURE__*/
-  fileDesc("CiRkb3Rjb3JlL2FjY2Vzcy92MS9tb2RlbF9zaGFyZXMucHJvdG8SEWRvdGNvcmUuYWNjZXNzLnYxIhgKFkxpc3RNb2RlbFNoYXJlc1JlcXVlc3QiTAoXTGlzdE1vZGVsU2hhcmVzUmVzcG9uc2USMQoGc2hhcmVzGAEgAygLMiEuZG90Y29yZS5hY2Nlc3MudjEuTW9kZWxTaGFyZVZpZXcicQoOTW9kZWxTaGFyZVZpZXcSLAoFc2hhcmUYASABKAsyHS5kb3Rjb3JlLmFjY2Vzcy52MS5Nb2RlbFNoYXJlEjEKBXVzYWdlGAIgASgLMiIuZG90Y29yZS5hY2Nlc3MudjEuTW9kZWxTaGFyZVVzYWdlIr4CCgpNb2RlbFNoYXJlEhYKDm1vZGVsX3NoYXJlX2lkGAEgASgJEhoKEmluZmVyZW5jZV9yb3V0ZV9pZBgCIAEoCRITCgtzaGFyZWRfbmFtZRgDIAEoCRITCgtzaGFyZWRfd2l0aBgEIAEoCRIUCgx0b2tlbl9zaGEyNTYYBSABKAkSLgoKY3JlYXRlZF9hdBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASNgoNZmlyc3RfdXNlZF9hdBgHIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBIAIgBARIzCgpyZXZva2VkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEgBiAEBQhAKDl9maXJzdF91c2VkX2F0Qg0KC19yZXZva2VkX2F0InAKD01vZGVsU2hhcmVVc2FnZRI1CgxsYXN0X3VzZWRfYXQYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wSACIAQESFQoNcmVxdWVzdF9jb3VudBgCIAEoBEIPCg1fbGFzdF91c2VkX2F0YgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("CiRkb3Rjb3JlL2FjY2Vzcy92MS9tb2RlbF9zaGFyZXMucHJvdG8SEWRvdGNvcmUuYWNjZXNzLnYxIhgKFkxpc3RNb2RlbFNoYXJlc1JlcXVlc3QiTAoXTGlzdE1vZGVsU2hhcmVzUmVzcG9uc2USMQoGc2hhcmVzGAEgAygLMiEuZG90Y29yZS5hY2Nlc3MudjEuTW9kZWxTaGFyZVZpZXciXwoXQ3JlYXRlTW9kZWxTaGFyZVJlcXVlc3QSGgoSaW5mZXJlbmNlX3JvdXRlX2lkGAEgASgJEhMKC3NoYXJlZF9uYW1lGAIgASgJEhMKC3NoYXJlZF93aXRoGAMgASgJImIKGENyZWF0ZU1vZGVsU2hhcmVSZXNwb25zZRIwCgVzaGFyZRgBIAEoCzIhLmRvdGNvcmUuYWNjZXNzLnYxLk1vZGVsU2hhcmVWaWV3EhQKDHNoYXJlX3N0cmluZxgCIAEoCSIxChdSZXZva2VNb2RlbFNoYXJlUmVxdWVzdBIWCg5tb2RlbF9zaGFyZV9pZBgBIAEoCSJMChhSZXZva2VNb2RlbFNoYXJlUmVzcG9uc2USMAoFc2hhcmUYASABKAsyIS5kb3Rjb3JlLmFjY2Vzcy52MS5Nb2RlbFNoYXJlVmlldyJxCg5Nb2RlbFNoYXJlVmlldxIsCgVzaGFyZRgBIAEoCzIdLmRvdGNvcmUuYWNjZXNzLnYxLk1vZGVsU2hhcmUSMQoFdXNhZ2UYAiABKAsyIi5kb3Rjb3JlLmFjY2Vzcy52MS5Nb2RlbFNoYXJlVXNhZ2UivgIKCk1vZGVsU2hhcmUSFgoObW9kZWxfc2hhcmVfaWQYASABKAkSGgoSaW5mZXJlbmNlX3JvdXRlX2lkGAIgASgJEhMKC3NoYXJlZF9uYW1lGAMgASgJEhMKC3NoYXJlZF93aXRoGAQgASgJEhQKDHRva2VuX3NoYTI1NhgFIAEoCRIuCgpjcmVhdGVkX2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBI2Cg1maXJzdF91c2VkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEgAiAEBEjMKCnJldm9rZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wSAGIAQFCEAoOX2ZpcnN0X3VzZWRfYXRCDQoLX3Jldm9rZWRfYXQicAoPTW9kZWxTaGFyZVVzYWdlEjUKDGxhc3RfdXNlZF9hdBgBIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBIAIgBARIVCg1yZXF1ZXN0X2NvdW50GAIgASgEQg8KDV9sYXN0X3VzZWRfYXQy1wIKEU1vZGVsU2hhcmVTZXJ2aWNlEmgKD0xpc3RNb2RlbFNoYXJlcxIpLmRvdGNvcmUuYWNjZXNzLnYxLkxpc3RNb2RlbFNoYXJlc1JlcXVlc3QaKi5kb3Rjb3JlLmFjY2Vzcy52MS5MaXN0TW9kZWxTaGFyZXNSZXNwb25zZRJrChBDcmVhdGVNb2RlbFNoYXJlEiouZG90Y29yZS5hY2Nlc3MudjEuQ3JlYXRlTW9kZWxTaGFyZVJlcXVlc3QaKy5kb3Rjb3JlLmFjY2Vzcy52MS5DcmVhdGVNb2RlbFNoYXJlUmVzcG9uc2USawoQUmV2b2tlTW9kZWxTaGFyZRIqLmRvdGNvcmUuYWNjZXNzLnYxLlJldm9rZU1vZGVsU2hhcmVSZXF1ZXN0GisuZG90Y29yZS5hY2Nlc3MudjEuUmV2b2tlTW9kZWxTaGFyZVJlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp]);
 
 /**
  * Requests every model share, active and revoked, newest first.
@@ -51,6 +51,113 @@ export const ListModelSharesResponseSchema: GenMessage<ListModelSharesResponse> 
   messageDesc(file_dotcore_access_v1_model_shares, 1);
 
 /**
+ * Shares one inference route with another Dotcore site. Refused when the route is missing or has
+ * an upstream member.
+ *
+ * @generated from message dotcore.access.v1.CreateModelShareRequest
+ */
+export type CreateModelShareRequest = Message<"dotcore.access.v1.CreateModelShareRequest"> & {
+  /**
+   * The route to share, by identity.
+   *
+   * @generated from field: string inference_route_id = 1;
+   */
+  inferenceRouteId: string;
+
+  /**
+   * The name the receiving site calls the route by; empty takes the route's current name.
+   *
+   * @generated from field: string shared_name = 2;
+   */
+  sharedName: string;
+
+  /**
+   * Who the share is for, in the operator's words.
+   *
+   * @generated from field: string shared_with = 3;
+   */
+  sharedWith: string;
+};
+
+/**
+ * Describes the message dotcore.access.v1.CreateModelShareRequest.
+ * Use `create(CreateModelShareRequestSchema)` to create a new message.
+ */
+export const CreateModelShareRequestSchema: GenMessage<CreateModelShareRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_access_v1_model_shares, 2);
+
+/**
+ * Returns the new share and its share string, the only time the share string is ever returned.
+ *
+ * @generated from message dotcore.access.v1.CreateModelShareResponse
+ */
+export type CreateModelShareResponse = Message<"dotcore.access.v1.CreateModelShareResponse"> & {
+  /**
+   * The new active model share.
+   *
+   * @generated from field: dotcore.access.v1.ModelShareView share = 1;
+   */
+  share?: ModelShareView | undefined;
+
+  /**
+   * What the receiving site needs to add the model: this site's tailcat address, the share token,
+   * the shared name and who it's from. A bearer secret; never stored or returned again.
+   *
+   * @generated from field: string share_string = 2;
+   */
+  shareString: string;
+};
+
+/**
+ * Describes the message dotcore.access.v1.CreateModelShareResponse.
+ * Use `create(CreateModelShareResponseSchema)` to create a new message.
+ */
+export const CreateModelShareResponseSchema: GenMessage<CreateModelShareResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_access_v1_model_shares, 3);
+
+/**
+ * Revokes one model share. Revoking is terminal; revoking a revoked share changes nothing.
+ *
+ * @generated from message dotcore.access.v1.RevokeModelShareRequest
+ */
+export type RevokeModelShareRequest = Message<"dotcore.access.v1.RevokeModelShareRequest"> & {
+  /**
+   * The model share to revoke, by identity.
+   *
+   * @generated from field: string model_share_id = 1;
+   */
+  modelShareId: string;
+};
+
+/**
+ * Describes the message dotcore.access.v1.RevokeModelShareRequest.
+ * Use `create(RevokeModelShareRequestSchema)` to create a new message.
+ */
+export const RevokeModelShareRequestSchema: GenMessage<RevokeModelShareRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_access_v1_model_shares, 4);
+
+/**
+ * Returns the revoked model share.
+ *
+ * @generated from message dotcore.access.v1.RevokeModelShareResponse
+ */
+export type RevokeModelShareResponse = Message<"dotcore.access.v1.RevokeModelShareResponse"> & {
+  /**
+   * The revoked model share.
+   *
+   * @generated from field: dotcore.access.v1.ModelShareView share = 1;
+   */
+  share?: ModelShareView | undefined;
+};
+
+/**
+ * Describes the message dotcore.access.v1.RevokeModelShareResponse.
+ * Use `create(RevokeModelShareResponseSchema)` to create a new message.
+ */
+export const RevokeModelShareResponseSchema: GenMessage<RevokeModelShareResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_access_v1_model_shares, 5);
+
+/**
  * One model share with how it has been used since the site manager started.
  *
  * @generated from message dotcore.access.v1.ModelShareView
@@ -76,7 +183,7 @@ export type ModelShareView = Message<"dotcore.access.v1.ModelShareView"> & {
  * Use `create(ModelShareViewSchema)` to create a new message.
  */
 export const ModelShareViewSchema: GenMessage<ModelShareView> = /*@__PURE__*/
-  messageDesc(file_dotcore_access_v1_model_shares, 2);
+  messageDesc(file_dotcore_access_v1_model_shares, 6);
 
 /**
  * A site's revocable grant letting one other Dotcore site call one of its inference routes, held by
@@ -147,7 +254,7 @@ export type ModelShare = Message<"dotcore.access.v1.ModelShare"> & {
  * Use `create(ModelShareSchema)` to create a new message.
  */
 export const ModelShareSchema: GenMessage<ModelShare> = /*@__PURE__*/
-  messageDesc(file_dotcore_access_v1_model_shares, 3);
+  messageDesc(file_dotcore_access_v1_model_shares, 7);
 
 /**
  * How a model share has been used since the site manager started, counting chat requests only.
@@ -175,5 +282,39 @@ export type ModelShareUsage = Message<"dotcore.access.v1.ModelShareUsage"> & {
  * Use `create(ModelShareUsageSchema)` to create a new message.
  */
 export const ModelShareUsageSchema: GenMessage<ModelShareUsage> = /*@__PURE__*/
-  messageDesc(file_dotcore_access_v1_model_shares, 4);
+  messageDesc(file_dotcore_access_v1_model_shares, 8);
+
+/**
+ * Management API for model shares, owned by the identity and access manager. The console and dotc
+ * call it; reads are served from memory with no calls to nodes.
+ *
+ * @generated from service dotcore.access.v1.ModelShareService
+ */
+export const ModelShareService: GenService<{
+  /**
+   * @generated from rpc dotcore.access.v1.ModelShareService.ListModelShares
+   */
+  listModelShares: {
+    methodKind: "unary";
+    input: typeof ListModelSharesRequestSchema;
+    output: typeof ListModelSharesResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.access.v1.ModelShareService.CreateModelShare
+   */
+  createModelShare: {
+    methodKind: "unary";
+    input: typeof CreateModelShareRequestSchema;
+    output: typeof CreateModelShareResponseSchema;
+  },
+  /**
+   * @generated from rpc dotcore.access.v1.ModelShareService.RevokeModelShare
+   */
+  revokeModelShare: {
+    methodKind: "unary";
+    input: typeof RevokeModelShareRequestSchema;
+    output: typeof RevokeModelShareResponseSchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_dotcore_access_v1_model_shares, 0);
 

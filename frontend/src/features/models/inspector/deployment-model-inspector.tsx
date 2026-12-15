@@ -1,4 +1,4 @@
-import { Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { Pause, Pencil, Play, Share2, Trash2 } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 
@@ -70,6 +70,7 @@ export function DeploymentModelInspector({
   onResume,
   onEdit,
   onOpenChange,
+  onShare,
   onUnload,
   open,
   openerRef,
@@ -141,6 +142,17 @@ export function DeploymentModelInspector({
                 label: "Edit",
                 onSelect: () => onEdit?.(),
               },
+              ...(onShare
+                ? [
+                    {
+                      disabled: pending || !containingRoutes?.length,
+                      disabledReason: "Share needs a route to the model.",
+                      icon: Share2,
+                      label: "Share",
+                      onSelect: onShare,
+                    },
+                  ]
+                : []),
               ...(isPausableModel(deployment)
                 ? [
                     {
@@ -319,6 +331,8 @@ interface DeploymentModelInspectorProps {
   onPause?: () => void;
   onResume?: () => void;
   onEdit?: () => void;
+  /** Opens the share dialog for the model's routes; absent hides the Share action. */
+  onShare?: () => void;
   onUnload: () => Promise<boolean>;
   open: boolean;
   openerRef: RefObject<HTMLElement | null>;

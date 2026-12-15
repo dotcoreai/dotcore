@@ -17,6 +17,7 @@ import {
   RoutesSectionIcon,
   SchedulingSectionIcon,
   SettingsSectionIcon,
+  SharesSectionIcon,
 } from "@/components/ui/section-icons";
 import {
   Sidebar,
@@ -73,6 +74,7 @@ const primaryNavItems: NavItem[] = [
       { icon: ModelsSectionIcon, label: "Models", path: "/models" },
       { icon: CatalogSectionIcon, label: "Catalog", path: "/models/catalog" },
       { icon: SchedulingSectionIcon, label: "Scheduling", path: "/models/scheduling" },
+      { icon: SharesSectionIcon, label: "Shares", path: "/models/shares" },
       { icon: MaintainerSectionIcon, label: "Maintainer", path: maintainerPath },
     ],
   },
