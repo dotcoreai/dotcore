@@ -498,12 +498,12 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                         route_name: share.shared_name.clone(),
                     },
                 };
+                // Unnamed, a friend's model goes by the name its sharing site shares it as.
+                let name = request
+                    .model_deployment_name
+                    .or_else(|| Some(share.shared_name.clone()));
                 self.lifecycle
-                    .load_upstream_model(
-                        shared_model_request(share),
-                        exposure,
-                        request.model_deployment_name,
-                    )
+                    .load_upstream_model(shared_model_request(share), exposure, name)
                     .await
             }
         };
@@ -1807,8 +1807,9 @@ mod tests {
         .deployment
         .expect("deployment");
 
+        // The deployment goes by the shared name whatever route it is exposed under.
         assert_eq!(added.model_deployment_name, "gemma");
-        assert_eq!(renamed.model_deployment_name, "friend-gemma");
+        assert_eq!(renamed.model_deployment_name, "gemma");
         assert_eq!(
             added.upstream_desired_configuration,
             Some(UpstreamModelDesiredConfiguration {
@@ -2629,14 +2630,14 @@ mod tests {
             &self,
             request: CreateUpstreamModelDeploymentRequest,
             exposure: ModelDeploymentExposureIntent,
-            _name: Option<String>,
+            name: Option<String>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             let route_name = match exposure {
                 ModelDeploymentExposureIntent::Direct { route_name } => route_name,
                 ModelDeploymentExposureIntent::Hidden => String::new(),
             };
             Box::pin(ready(Ok(ModelDeployment {
-                model_deployment_name: route_name,
+                model_deployment_name: name.unwrap_or(route_name),
                 upstream_desired_configuration: request.desired_configuration,
                 ..Default::default()
             })))
