@@ -182,6 +182,36 @@ class StartWrapperTest(unittest.TestCase):
             self.assertEqual(stopped.exception.code, 2)
             self.assertIn(f"error: {message}", stderr.getvalue())
 
+    def test_the_pack_path_keeps_context_in_host_memory_with_kv_resident(self):
+        model = self.files("model", ["IQ2_XS/m-00001-of-00002.gguf", "IQ2_XS/m-00002-of-00002.gguf"])
+        pack = ["--model", model, "--draft-layer", self.draft, "--expert-vram-mib", "100", "--expert-host-memory-mib", "1536"]
+
+        on = self.run_wrapper(*pack, "--kv-resident", "20480")
+        off = self.run_wrapper(*pack, "--kv-resident", "0")
+        unset = self.run_wrapper(*pack)
+
+        self.assertEqual(on["args"][-4:], ["--resident-budget-gib", "1.5", "--kv-resident", "20480"])
+        self.assertEqual(on["args"][:-2], unset["args"])
+        self.assertEqual(off, unset)
+
+    def test_kv_resident_is_refused_where_the_engine_path_takes_none(self):
+        gguf = self.files("single", ["model.gguf"]) / "model.gguf"
+        split = self.files("model", ["IQ2_XS/m-00001-of-00002.gguf", "IQ2_XS/m-00002-of-00002.gguf"])
+        cases = [
+            (["--model", gguf, "--arch", "qwen35moe", "--mtp", "2", "--kv-resident", "20480"],
+             "--kv-resident needs --draft-layer"),
+            (["--model", split, "--draft-layer", self.draft, "--unified-memory", "--kv-resident", "20480"],
+             "--kv-resident can't be used with --unified-memory, where the GPU already shares host memory"),
+            (["--model", split, "--draft-layer", self.draft, "--kv-resident", "-1"],
+             "--kv-resident must be at least 0"),
+        ]
+        for args, message in cases:
+            stderr = io.StringIO()
+            with self.subTest(message=message), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as stopped:
+                self.run_wrapper(*args, "--expert-vram-mib", "100")
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn(f"error: {message}", stderr.getvalue())
+
     def test_a_cap_below_one_expert_block_is_refused(self):
         model = self.files("model", ["IQ2_XS/m-00001-of-00002.gguf", "IQ2_XS/m-00002-of-00002.gguf"])
 
@@ -307,7 +337,7 @@ class StartWrapperTest(unittest.TestCase):
         gguf = self.files("single", ["model.gguf"]) / "model.gguf"
         inkling = ["--model", model, "--inkling", "SQ-10.strata", "--tokenizer", tokenizer_files]
         main_engine_refusal = ("--inkling runs Strata's Inkling engine, which takes no --draft-layer, --pack or its GGUF "
-                               "options, --arch, --mtp, --unified-memory or expert options")
+                               "options, --arch, --mtp, --unified-memory, --kv-resident or expert options")
         cases = [
             (inkling + ["--arch", "qwen35moe"], main_engine_refusal),
             (inkling + ["--mtp", "0"], main_engine_refusal),
@@ -315,6 +345,7 @@ class StartWrapperTest(unittest.TestCase):
             (inkling + ["--expert-vram-mib", "100"], main_engine_refusal),
             (inkling + ["--expert-host-memory-mib", "0"], main_engine_refusal),
             (inkling + ["--unified-memory"], main_engine_refusal),
+            (inkling + ["--kv-resident", "20480"], main_engine_refusal),
             (inkling + ["--pack", "pack"], main_engine_refusal),
             (["--model", model, "--inkling", "SQ-10.bin", "--tokenizer", tokenizer_files],
              "--inkling SQ-10.bin is not a .strata or .gguf file within --model"),
