@@ -6,11 +6,15 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{OwnedSemaphorePermit, watch},
+};
 use tracing::{Instrument, Span, debug, field, info, warn};
 
 use super::{
     errors::{ConnectionError, OpenAiBodyReadError},
+    policy::RequestHeadPolicy,
     request::{path_component, read_openai_request_body, read_openai_request_head},
     response::{
         ResponseWrite, cancellation_answer, write_cancelled_before_headers, write_openai_response,
@@ -27,43 +31,36 @@ use crate::{
     router::{hold::Admission, metrics::RequestOutcome},
 };
 
-/// Serves one inference connection: reads its request, routes it and writes the answer, each
-/// phase bounded by `timeout` as the module describes.
-pub(crate) async fn handle_inference_connection(
-    stream: tokio::net::TcpStream,
+/// Serves one inference connection over its read and write halves: reads its request, routes it
+/// and writes the answer, each phase bounded by `timeout` as the module describes.
+///
+/// `policy` judges the request head before its body is read; a refusal is answered and the body
+/// is never read. The response ends on close, so the caller closes the halves afterwards.
+pub(crate) async fn handle_inference_connection<R, W>(
+    mut reader: R,
+    mut writer: W,
     router: crate::router::selection::InferenceRouter,
     _request_permit: OwnedSemaphorePermit,
     timeout: Duration,
-) -> Result<(), ConnectionError> {
-    let (mut reader, mut writer) = stream.into_split();
+    policy: &dyn RequestHeadPolicy,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
     let mut watchers = RequestWatchers::new();
     let mut cancellation = watchers.subscribe();
     watchers.start_timeout(timeout);
     let head = match read_openai_request_head(&mut reader, &mut cancellation).await {
         Ok(head) => head,
-        Err(error @ OpenAiBodyReadError::Io(_)) => return Err(ConnectionError::Request(error)),
-        Err(OpenAiBodyReadError::Cancelled(reason)) => {
-            return watchers
-                .finish_write(write_cancelled_before_headers(&mut writer, reason).await);
-        }
-        Err(OpenAiBodyReadError::TooLarge) => {
-            return watchers.finish_write(
-                write_openai_response(&mut writer, crate::router::openai::body_too_large()).await,
-            );
-        }
+        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
+    if let Err(response) = policy.check(&head) {
+        return watchers.finish_write(write_openai_response(&mut writer, response).await);
+    }
     let body = match read_openai_request_body(&mut reader, &head, &mut cancellation).await {
         Ok(body) => body,
-        Err(error @ OpenAiBodyReadError::Io(_)) => return Err(ConnectionError::Request(error)),
-        Err(OpenAiBodyReadError::Cancelled(reason)) => {
-            return watchers
-                .finish_write(write_cancelled_before_headers(&mut writer, reason).await);
-        }
-        Err(OpenAiBodyReadError::TooLarge) => {
-            return watchers.finish_write(
-                write_openai_response(&mut writer, crate::router::openai::body_too_large()).await,
-            );
-        }
+        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
     watchers.start_client(reader);
     let path = path_component(&head.path).to_owned();
@@ -120,9 +117,34 @@ pub(crate) async fn handle_inference_connection(
     watchers.finish_write(result)
 }
 
-async fn serve_route(
+/// Answers a request that failed while being read: transport failures end the connection
+/// unanswered, the others get their HTTP answer.
+async fn answer_read_failure<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    watchers: &RequestWatchers,
+    error: OpenAiBodyReadError,
+) -> Result<(), ConnectionError> {
+    match error {
+        error @ OpenAiBodyReadError::Io(_) => Err(ConnectionError::Request(error)),
+        OpenAiBodyReadError::Cancelled(reason) => {
+            watchers.finish_write(write_cancelled_before_headers(writer, reason).await)
+        }
+        OpenAiBodyReadError::TooLarge => watchers.finish_write(
+            write_openai_response(writer, crate::router::openai::body_too_large()).await,
+        ),
+        OpenAiBodyReadError::BadRequest(message) => watchers.finish_write(
+            write_openai_response(
+                writer,
+                crate::router::openai::error(400, "invalid_request_error", message),
+            )
+            .await,
+        ),
+    }
+}
+
+async fn serve_route<W: AsyncWrite + Unpin>(
     route: OpenAiRoute<'_>,
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    writer: &mut W,
     router: &crate::router::selection::InferenceRouter,
     request: InferenceRequest,
     mut cancellation: watch::Receiver<
@@ -507,8 +529,8 @@ pub(super) fn answered_attempt_end(
 ///
 /// `known` is a cancellation the response already answers that the local state may not hold,
 /// such as one a node reported for its attempt.
-pub(super) async fn write_response(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     response: crate::router::openai::OpenAiResponse,
     known: Option<crate::router::cancellation::RequestCancellationReason>,
     cancellation: crate::router::cancellation::RequestCancellation,
@@ -598,9 +620,9 @@ impl ChatRoute<'_> {
         }
     }
 
-    async fn write_stream(
+    async fn write_stream<W: AsyncWrite + Unpin>(
         self,
-        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        writer: &mut W,
         events: tokio::sync::mpsc::Receiver<
             Result<dotcore_proto::dotcore::inference::v1::ChatStreamEvent, InferenceError>,
         >,

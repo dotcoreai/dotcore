@@ -90,9 +90,18 @@ where
                     connections.spawn(async move {
                         let result = real_time::bound_until(
                             deadline,
-                            crate::router::http::handle_inference_connection(
-                                stream, router, permit, REQUEST_TIMEOUT,
-                            ),
+                            async {
+                                let (reader, writer) = stream.into_split();
+                                crate::router::http::handle_inference_connection(
+                                    reader,
+                                    writer,
+                                    router,
+                                    permit,
+                                    REQUEST_TIMEOUT,
+                                    &crate::router::http::PublicListenerPolicy,
+                                )
+                                .await
+                            },
                         )
                         .await;
                         record_connection_result(result);

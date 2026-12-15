@@ -2,21 +2,39 @@
 
 use std::io;
 
-use tokio::{io::AsyncReadExt, sync::watch};
+use dotcore_domain::deployment::secret::SecretValue;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::watch,
+};
 
 use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation};
 use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
+/// A parsed inference request head: the request line, the declared body length and the
+/// `Authorization` value, which prints redacted.
 #[derive(Debug)]
-pub(super) struct OpenAiRequestHead {
-    pub(super) method: String,
-    pub(super) path: String,
+pub(crate) struct OpenAiRequestHead {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    authorization: Option<SecretValue>,
     content_length: usize,
     buffered_body: Vec<u8>,
 }
 
-pub(super) async fn read_openai_request_head(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+impl OpenAiRequestHead {
+    /// The `Authorization` header value, when the request carried one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the share listener policy and by tests")
+    )]
+    pub(crate) fn authorization(&self) -> Option<&SecretValue> {
+        self.authorization.as_ref()
+    }
+}
+
+pub(super) async fn read_openai_request_head<R: AsyncRead + Unpin>(
+    reader: &mut R,
     cancellation: &mut watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
     >,
@@ -50,8 +68,8 @@ pub(super) async fn read_openai_request_head(
     parse_openai_request_head(bytes, header_end)
 }
 
-pub(super) async fn read_openai_request_body(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+pub(super) async fn read_openai_request_body<R: AsyncRead + Unpin>(
+    reader: &mut R,
     head: &OpenAiRequestHead,
     cancellation: &mut watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
@@ -113,19 +131,29 @@ pub(super) fn parse_openai_request_head(
             "OpenAI request line is invalid",
         )));
     }
-    let content_length = lines
-        .find_map(|line| {
-            line.split_once(':')
-                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .map(|(_, value)| value.trim())
-        })
-        .map(|value| {
-            value.parse::<usize>().map_err(|error| {
+    let mut content_length = None;
+    let mut authorization = None;
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(OpenAiBodyReadError::BadRequest(
+                    "Request has more than one Content-Length header.",
+                ));
+            }
+            content_length = Some(value.parse::<usize>().map_err(|error| {
                 OpenAiBodyReadError::source("OpenAI content length is invalid", error)
-            })
-        })
-        .transpose()?
-        .unwrap_or(0);
+            })?);
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if authorization.is_some() {
+                return Err(OpenAiBodyReadError::BadRequest(
+                    "Request has more than one Authorization header.",
+                ));
+            }
+            authorization = Some(SecretValue::new(value));
+        }
+    }
+    let content_length = content_length.unwrap_or(0);
     if content_length > MAX_OPENAI_REQUEST_BODY_BYTES {
         return Err(OpenAiBodyReadError::TooLarge);
     }
@@ -142,6 +170,7 @@ pub(super) fn parse_openai_request_head(
     Ok(OpenAiRequestHead {
         method,
         path,
+        authorization,
         content_length,
         buffered_body: bytes[body_start..].to_vec(),
     })

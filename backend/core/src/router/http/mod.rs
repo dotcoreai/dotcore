@@ -2,6 +2,7 @@
 
 mod connection;
 mod errors;
+mod policy;
 mod request;
 mod response;
 mod stream;
@@ -12,3 +13,4 @@ mod tests;
 
 pub(crate) use connection::handle_inference_connection;
 pub use errors::ConnectionError;
+pub(crate) use policy::PublicListenerPolicy;
