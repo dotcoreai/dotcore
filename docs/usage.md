@@ -10,17 +10,11 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
-To pick an engine and a memory mode, see [Engines](engines.md).
-
-## Schedule models
-
-Pause models you aren't using and wake them when a request comes in, so they share memory. See [Scheduling](scheduling.md).
+[Models](models.md) says more about the catalog, and [Engines](engines.md) about picking an engine and a memory mode.
 
 ## Use it from your tools
 
-Any tool that speaks the OpenAI API can use your models. It asks for a model by its route: the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
-
-A route can list fallback models: when the first one can't answer, the next one does. [Scheduling](scheduling.md#using-both-and-routes) says what happens when the first one is asleep.
+Any tool that speaks the OpenAI API can use your models. It asks for a model by its [route](models.md#routes): the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
 
 For coding, `dotc code` starts a coding agent already set up with your models. Install the agent first.
 
@@ -30,36 +24,11 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 | [Pi](https://github.com/earendil-works/pi) | Full            |
 | [Codex](https://github.com/openai/codex)  | Some limits     |
 
-## Share models with friends
+## Do more with models
 
-You can let a friend's Dotcore site use one of your models, and use theirs. Neither of you opens a port or makes an account: the two sites connect through public relays, and the traffic is encrypted.
-
-| You want to               | Console                                                                              | Command                                            |
-| ------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Share a model             | **Share a model** on the **Shares** page, or **Share** on a model or route            | `dotc model share create`                          |
-| See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                 | `dotc model share list`, `dotc model share revoke` |
-| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add <share-string>`              |
-
-### Share a model
-
-- Say who it's for, so you can tell your shares apart.
-- You get a share string, shown once. Copy it and send it to your friend privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
-- A share reaches that one model. Your other models and your console stay out of reach.
-- Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
-- Only models running on your own machines can be shared, not models you connected from elsewhere. While a model is shared, you can't delete its route. Revoke the share first.
-
-A share is **Waiting** until your friend adds it, then **Added**. Open it in **Shares** to see its use or revoke it. Revoking is permanent, and your friend's copy of the model shows as revoked.
-
-### Use a friend's model
-
-1. Paste the share string in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
-2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](#use-it-from-your-tools).
-
-Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.
-
-A request that stays silent for a minute is cut. If your friend's model has to wake up first, the first request can fail; send it again once the model is ready.
-
-Run `dotc model share --help` for the rest.
+- **Share with friends:** let a friend's Dotcore site use one of your models, and use theirs. See [Share models with friends](models.md#share-models-with-friends).
+- **Connect other services:** use models from any OpenAI-compatible service next to your own. See [Upstream models](models.md#upstream-models).
+- **Save memory:** pause models you aren't using and wake them when a request comes in. See [Scheduling](scheduling.md).
 
 ## Add apps
 
@@ -103,4 +72,4 @@ Models, engines and images add up fast. To get space back:
 
 ---
 
-Next: [Engines](engines.md).
+Next: [Models](models.md).

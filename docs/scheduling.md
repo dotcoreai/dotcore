@@ -44,7 +44,7 @@ Its models take turns in memory: a request for a paused one pauses others in the
 ## Using both, and routes
 
 - A model can be in one idle rule and one swap group at the same time. The swap group wakes it on request; the idle rule adds its idle pause.
-- A route with fallbacks sends requests to the next ready model while the first one sleeps, and wakes the first one in the background. To wait for the first one instead, turn on **When an earlier model is sleeping** in the route editor ([routes](usage.md#use-it-from-your-tools)). If it fails to wake in time, the fallback answers, unless it's in the same swap group and waking the first one paused it.
+- A route with fallbacks sends requests to the next ready model while the first one sleeps, and wakes the first one in the background. To wait for the first one instead, turn on **When an earlier model is sleeping** in the route editor ([routes](models.md#routes)). If it fails to wake in time, the fallback answers, unless it's in the same swap group and waking the first one paused it.
 
 ## Manage rules
 
