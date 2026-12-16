@@ -75,10 +75,11 @@ parameterSchema:
       displayName: "Conversation cache"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"
       groupId: "host-memory"
-      description: "Host memory that keeps idle conversations whole, up to the larger of the parallel requests and 4, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model, and 0 turns it off."
-      summary: "Host memory to keep idle conversations for reuse; 0 turns it off."
-      # `--conversation-cache-mib` takes a whole number of MiB, and 0 turns the cache off. Basalt
-      # refuses a negative one or one above INT64_MAX / 1 MiB bytes, so at most 2^43 - 1 MiB.
+      description: "Extra host memory that keeps idle conversations whole, up to the larger of the parallel requests and 4, so one that returns later continues from where it stopped without processing its prompt again; it never holds running requests. Raise it if several long conversations take turns; on unified-memory machines it competes with the model. With 0 no extra conversations are kept, but each idle parallel request still keeps its last conversation in host memory, up to its context per request."
+      summary: "Extra host memory for idle conversations; each idle request keeps its own even at 0."
+      # `--conversation-cache-mib` takes a whole number of MiB; 0 turns the budget off, while each
+      # idle request keeps its own conversation outside it. Basalt refuses a negative one or one
+      # above INT64_MAX / 1 MiB bytes, so at most 2^43 - 1 MiB.
       unsignedInteger:
         minimum: "0"
         maximum: "8796093022207"

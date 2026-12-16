@@ -93,8 +93,11 @@ parameterSchema:
       # As Strata's own setup describes the engine, which isn't public: it keeps this many cells of
       # each attention layer in accelerator memory and raises a smaller value to its floor; with 0
       # every cell stays there. Its setup sets no maximum.
-      # TODO: in full GPU the host estimate leaves out this copy of the context, since the parameter
-      # names no memory pool and the equations don't run there.
+      # In full GPU the host estimate counts only the host memory parameters that are set, so it
+      # leaves out this copy of the context, as it leaves out the expert host memory Strata sizes
+      # there. Strata pins the copy at start, before it sizes its host copy of the experts from the
+      # memory still free, so the engine makes room for it itself; placement of other workloads
+      # doesn't see it. That order was observed on 0.2.31 by context, not in full GPU.
       unsignedInteger:
         minimum: "0"
         unit: "tokens"

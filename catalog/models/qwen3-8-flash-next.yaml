@@ -115,37 +115,49 @@ configurations:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertHostMib", "expertVramMib", "marginBytes"]
       parameters:
         kvBytesPerToken: 13728
-        # KV resident, from Strata's own setup and not measured: each request keeps the larger of
-        # the setting and the engine's floor in GPU memory, and the 12 attention layers and the
-        # draft layer keep a pinned host copy of its whole context, at the same bytes per token.
-        # Strata keeps a context below that window whole in GPU memory with no copy; the estimate
-        # counts the window and the copy anyway.
+        # KV resident, measured with IQ3_S on an RTX 5090 on Strata 0.2.31 at 1 x 65,536,
+        # 1 x 262,144 and 2 x 131,072 under a full-context load: each request keeps the larger of
+        # the setting and the engine's floor in GPU memory, which the GPU terms cover as measured.
+        # The pinned host copy holds the 12 attention layers at 1,056 bytes per token each for the
+        # total context, plus one more request's worth when it runs several (a solo session beside
+        # the batch slots), and the draft layer's once, for the context per request. Strata keeps
+        # a context below that window whole in GPU memory with no copy; the estimate counts the
+        # window and the copy anyway.
         kvResidentFloorTokens: 4096
+        kvResidentHostBytesPerToken: 12672
+        kvDraftHostBytesPerToken: 1056
       derivedParameters:
         # Fixed budgets keep both memories independent of what is free at start.
         expert-vram-mib: "${expertVramMib}"
         expert-host-memory-mib: "${expertHostMib}"
       estimates:
-        # Whole expert blocks fill the GPU's cache up to the cap.
+        # Whole expert blocks fill the GPU's cache up to the cap. With several parallel requests
+        # Strata keeps a solo session beside the batch slots, with one more request's KV: measured
+        # on Strata 0.2.31 with KV resident off at 2 x 32,768 and 2 x 131,072, where the reading
+        # above the rest grew by the KV bytes per token of one context per request. The margin
+        # already covers the sessions' fixed part.
         acceleratorMemory:
           unit: bytes
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
+            + ${kvBytesPerToken} * (if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
+            + if(${parallel-requests} > 1, if(${kv-resident-tokens} > 0, if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${context-per-request}), 0))
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
         # The engine pins at most the expert host memory; the other experts are read from disk.
-        # KV resident adds the pinned copy of every request's whole context.
+        # KV resident adds its pinned host copy of the context.
         hostMemory:
           unit: bytes
           equation: >-
             ${expert-host-memory-mib} * MiB
-            + if(${kv-resident-tokens} > 0, 1, 0) * ${kvBytesPerToken} * ${total-context}
+            + if(${kv-resident-tokens} > 0, 1, 0)
+            * (${kvResidentHostBytesPerToken} * (${total-context} + if(${parallel-requests} > 1, ${context-per-request}, 0))
+            + ${kvDraftHostBytesPerToken} * ${context-per-request})
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        evidence: { level: FITTED, engineReleaseId: "strata-0-2-21", date: "2026-11-25" }
+        evidence: { level: FITTED, engineReleaseId: "strata-0-2-21", date: "2026-12-16" }
         # The device minimum fits the default cap and context. The system minimum holds IQ3_S's
         # default expert host memory with the rest of the process beside it.
         hardwareRequirements:
@@ -277,6 +289,8 @@ configurations:
         kvBytesPerToken: 13728
         # KV resident, as in the split GGUF configuration.
         kvResidentFloorTokens: 4096
+        kvResidentHostBytesPerToken: 12672
+        kvDraftHostBytesPerToken: 1056
       derivedParameters:
         expert-vram-mib: "${expertVramMib}"
         expert-host-memory-mib: "${expertHostMib}"
@@ -286,16 +300,19 @@ configurations:
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
+            + ${kvBytesPerToken} * (if(${kv-resident-tokens} > 0, ${parallel-requests} * if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${total-context})
+            + if(${parallel-requests} > 1, if(${kv-resident-tokens} > 0, if(${kv-resident-tokens} < ${kvResidentFloorTokens}, ${kvResidentFloorTokens}, ${kv-resident-tokens}), ${context-per-request}), 0))
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
-        # KV resident adds the pinned copy of every request's whole context.
+        # KV resident adds its pinned host copy of the context.
         hostMemory:
           unit: bytes
           equation: >-
             ${expert-host-memory-mib} * MiB
-            + if(${kv-resident-tokens} > 0, 1, 0) * ${kvBytesPerToken} * ${total-context}
+            + if(${kv-resident-tokens} > 0, 1, 0)
+            * (${kvResidentHostBytesPerToken} * (${total-context} + if(${parallel-requests} > 1, ${context-per-request}, 0))
+            + ${kvDraftHostBytesPerToken} * ${context-per-request})
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-16" }

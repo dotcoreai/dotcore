@@ -641,7 +641,7 @@ configurations:
     # and the DFlash 2 term moved by that; the other terms are 0.7.1's. A prompt read takes about
     # 2.7 GiB of buffers and scratch of its own only from memory that is free; short of it, it
     # borrows expert cache slots (reads of 114K and 228K tokens added nothing), so it is not
-    # counted. Full GPU starts grow their pool after Ready, so none is fitted.
+    # counted with KV resident off. Full GPU starts grow their pool after Ready, so none is fitted.
     sizing:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "expertHostMib", "marginBytes"]
       parameters:
@@ -664,17 +664,34 @@ configurations:
         # The image encoder's weights, pinned in host memory (864 MiB logged), and the encoder's
         # working memory: host memory used went up 1.2 GiB with vision.
         visionHostBytes: 1300000000
-        # KV resident, derived from Basalt 0.7.3's layout and not measured: each request keeps the
-        # larger of the setting and Basalt's floor in GPU memory and a pinned host copy of its whole
-        # context. Basalt keeps a context below that window whole in GPU memory with no copy; the
-        # estimate counts the window and the copy anyway. The copy holds the 10 attention layers and the MTP
-        # layer's ring at the attention layers' bytes per token (1,056 int8, 2,048 fp16); the GPU
-        # keeps what the context holds beside the KV (rope table, indexer rows) at the fp16
-        # figure, which is the larger.
+        # One parked conversation in host memory, measured on Basalt 0.7.3 with int8 KV and MTP 3
+        # at 129,899 and 1,042,275 tokens (1.82 and 13.58 GB logged). The fp16 extra is the KV
+        # difference per token above, derived and not measured.
+        parkedBytes: 142119201
+        parkedInt8BytesPerToken: 12897
+        parkedFp16ExtraBytesPerToken: 10480
+        # KV resident, measured on Basalt 0.7.3 with int8 KV at the floor window, at 1 x 131,072,
+        # 4 x 262,144 and 1 x 1,048,576 under a full-context load. Each request keeps the larger of
+        # the setting and Basalt's floor in GPU memory; the window's bytes are the int8 or fp16 KV
+        # per token above. Basalt keeps a context below that window whole in GPU memory with no
+        # copy; the estimate counts the window and the copy anyway.
+        # - The GPU also holds what the context keeps beside the KV (rope table, indexer rows): the
+        #   measured slope over the total context, less the MTP term's.
+        # - Every prompt read takes buffers of its own from free memory: 2.85 GiB at 131,072 tokens
+        #   per request to 3.97 GiB at 1,048,576, linear in the context per request. Off, the
+        #   largest fit fills the card, so a read borrows expert cache slots instead; on, the host
+        #   copy bounds the context first and leaves the card room, so the read always takes them.
+        #   The allowance counts them, since reads take them after start.
+        # - The pinned host copy holds 10 attention layers per token of the total context, and the
+        #   MTP layer's ring once, for the context per request, each at 1,056 bytes per token per
+        #   layer with int8 KV (2,048 with fp16, derived from Basalt's layout and not measured).
         kvResidentFloorTokens: 20480
-        kvInt8HostBytesPerToken: 11616
-        kvFp16HostBytesPerToken: 22528
-        kvStreamedBytesPerToken: 1264
+        kvStreamedBytesPerToken: 729
+        kvResidentReadBytes: 2891432704
+        kvResidentReadBytesPerToken: 1312
+        kvResidentHostLayers: 10
+        kvInt8HostBytesPerLayerToken: 1056
+        kvFp16HostBytesPerLayerToken: 2048
       derivedParameters:
         # A fixed budget keeps memory independent of what is free at start.
         expert-vram-mib: "${expertVramMib}"
@@ -697,18 +714,28 @@ configurations:
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
           allowance: >-
             ${marginBytes}
+            + if(${kv-resident-tokens} > 0, ${kvResidentReadBytes} + ${kvResidentReadBytesPerToken} * ${context-per-request}, 0)
         # Basalt pins expert copies up to the host budget even when the GPU holds every expert:
-        # they back the slots prompts borrow. The conversation cache counts at its setting, and
-        # KV resident adds the pinned copy of every request's whole context.
+        # they back the slots prompts borrow. KV resident adds the pinned copy of every request's
+        # whole context. Parked conversations fill host memory as requests finish, so they sit in
+        # the allowance, at Basalt's own bound: the conversation cache, plus the larger of the
+        # cache and one parked conversation per parallel request, which idle requests keep even
+        # with the cache off. Each holds at most its context per request, so together they follow
+        # the total context.
         hostMemory:
           unit: bytes
           equation: >-
             if(${expert-host-memory-mib} * MiB < ${expertBytes}, ${expert-host-memory-mib} * MiB, ${expertBytes})
-            + ${conversation-cache-mib} * MiB
             + ${checkpointBytes} * if(13 + 3 * ${parallel-requests} < 64, 13 + 3 * ${parallel-requests}, 64)
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
-            + if(${kv-resident-tokens} > 0, 1, 0) * (if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8HostBytesPerToken}
-            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16HostBytesPerToken}) * ${total-context}
+            + if(${kv-resident-tokens} > 0, 1, 0) * (if(${options.kv-cache.precision} == "fp16", 0, 1) * ${kvInt8HostBytesPerLayerToken}
+            + if(${options.kv-cache.precision} == "fp16", 1, 0) * ${kvFp16HostBytesPerLayerToken})
+            * (${kvResidentHostLayers} * ${total-context} + ${context-per-request})
+          allowance: >-
+            ${conversation-cache-mib} * MiB
+            + if(${conversation-cache-mib} * MiB < ${parallel-requests} * ${parkedBytes} + (${parkedInt8BytesPerToken} + if(${options.kv-cache.precision} == "fp16", ${parkedFp16ExtraBytesPerToken}, 0)) * ${total-context},
+            ${parallel-requests} * ${parkedBytes} + (${parkedInt8BytesPerToken} + if(${options.kv-cache.precision} == "fp16", ${parkedFp16ExtraBytesPerToken}, 0)) * ${total-context},
+            ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
         # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
@@ -722,7 +749,7 @@ configurations:
         # The margin covers the largest under-prediction, 103,282,061 B.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-09" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-16" }
             parameters:
               baseAccelBytes: 3762608064
               expertBytes: 18122014720
