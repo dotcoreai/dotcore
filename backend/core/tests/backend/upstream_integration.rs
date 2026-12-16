@@ -1626,10 +1626,11 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
     upstream.set_outage(true);
     // The restarted backend retries a failed verification only when the test advances its clock
     // past the production retry delay, so no retry probe lands between the exact counts.
-    let retry = Timing::production().model.upstream_retry;
+    let production = Timing::production().model;
     let timing = Timing {
         model: ModelTiming {
-            upstream_retry: retry,
+            upstream_retry: production.upstream_retry,
+            friend_retry_max: production.friend_retry_max,
             ..Timing::test().model
         },
         ..Timing::test()
@@ -1670,7 +1671,7 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
         probe_count_before_restart + 1
     );
     upstream.set_outage(false);
-    clock.advance(retry.initial);
+    clock.advance(production.upstream_retry.initial);
     let recovered = wait_for_lifecycle_with_timeout(
         &mut restarted_model,
         &loaded,

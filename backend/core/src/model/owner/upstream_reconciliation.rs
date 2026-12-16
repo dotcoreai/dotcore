@@ -481,9 +481,11 @@ impl UpstreamReconciler {
         now: Instant,
         revoked: bool,
     ) -> UpstreamHealthEntry {
+        let friend = VerificationTarget::of_deployment(deployment)
+            .is_ok_and(|target| target.endpoint().is_share());
         UpstreamHealthEntry {
             declaration: deployment.clone(),
-            schedule: HealthSchedule::new(now, self.timing),
+            schedule: HealthSchedule::new(now, self.timing, friend),
             cancellation: self.health_shutdown.child_token(),
             sharing_site: None,
             revoked,
@@ -2046,7 +2048,7 @@ mod tests {
             let health = controller.inner.upstream.upstream_health.lock().await;
             ["friend", "deployment"].map(|id| health[id].schedule.next_probe_at())
         };
-        let mut direct = HealthSchedule::new(started, timing);
+        let mut direct = HealthSchedule::new(started, timing, false);
         direct.record(
             started,
             ProbeClassification::Success,

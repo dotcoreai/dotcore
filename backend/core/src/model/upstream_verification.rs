@@ -258,12 +258,18 @@ pub(crate) struct HealthSchedule {
 }
 
 impl HealthSchedule {
-    /// Starts a target's schedule at `now`, pacing its verifications by `timing`.
-    pub(crate) fn new(now: Instant, timing: ModelTiming) -> Self {
+    /// Starts a target's schedule at `now`, pacing its verifications by `timing`. A `friend`'s
+    /// model, reached through a share, never waits longer than the friend retry limit after a
+    /// failure.
+    pub(crate) fn new(now: Instant, timing: ModelTiming, friend: bool) -> Self {
+        let mut backoff = timing.upstream_retry;
+        if friend {
+            backoff.max = backoff.max.min(timing.friend_retry_max);
+        }
         Self {
             health: HealthState::new(),
             timing,
-            retry: RetrySchedule::new(timing.upstream_retry),
+            retry: RetrySchedule::new(backoff),
             last_success_at: None,
             next_probe_at: now,
         }
@@ -837,6 +843,34 @@ mod tests {
         );
     }
     #[test]
+    fn a_friends_model_retries_within_its_cap_while_a_provider_keeps_backing_off() {
+        let timing = Timing::production().model;
+        let start = Instant::now();
+        let mut friend = HealthSchedule::new(start, timing, true);
+        let mut provider = HealthSchedule::new(start, timing, false);
+        let mut now = start;
+        let mut friend_delays = Vec::new();
+        let mut provider_delays = Vec::new();
+
+        for _ in 0..12 {
+            friend.record(now, ProbeClassification::TransientFailure, None, 0.0);
+            friend_delays.push(friend.next_probe_at() - now);
+            provider.record(now, ProbeClassification::TransientFailure, None, 0.0);
+            provider_delays.push(provider.next_probe_at() - now);
+            now = friend.next_probe_at();
+        }
+
+        let secs = |delays: &[Duration]| delays.iter().map(Duration::as_secs).collect::<Vec<_>>();
+        assert_eq!(
+            secs(&friend_delays),
+            [10, 20, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+        );
+        assert_eq!(
+            secs(&provider_delays),
+            [10, 20, 40, 80, 160, 320, 640, 900, 900, 900, 900, 900]
+        );
+    }
+    #[test]
     fn retry_after_accepts_delta_http_date_and_provider_reset_guidance() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         assert_eq!(parse_retry_after("10", now), Some(Duration::from_secs(10)));
@@ -860,7 +894,7 @@ mod tests {
     #[test]
     fn health_schedule_uses_exact_injected_retry_deadline() {
         let start = Instant::now();
-        let mut schedule = HealthSchedule::new(start, Timing::production().model);
+        let mut schedule = HealthSchedule::new(start, Timing::production().model, false);
         schedule.record(start, ProbeClassification::TransientFailure, None, 0.0);
         assert_eq!(schedule.next_probe_at(), start + Duration::from_secs(10));
         assert!(!schedule.due(start + Duration::from_secs(9)));

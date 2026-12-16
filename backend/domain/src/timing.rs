@@ -72,6 +72,7 @@ impl Timing {
                     initial: Duration::from_secs(10),
                     max: Duration::from_secs(15 * 60),
                 },
+                friend_retry_max: Duration::from_secs(30),
                 upstream_success_max_age: Duration::from_secs(5 * 60),
                 upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
@@ -149,7 +150,7 @@ impl Timing {
                 unknown_peer_connections: 2,
                 tunnel_retry: Backoff {
                     initial: Duration::from_secs(1),
-                    max: Duration::from_secs(60),
+                    max: Duration::from_secs(30),
                 },
                 tunnel_ping_interval: Duration::from_secs(15),
                 tunnel_idle: Duration::from_secs(20 * 60),
@@ -250,10 +251,14 @@ impl Timing {
         {
             return Err(TimingError::SharingLimits);
         }
+        if self.model.friend_retry_max < self.model.upstream_retry.initial {
+            return Err(TimingError::FriendRetry);
+        }
         if sharing.tunnel_retry.initial.is_zero()
             || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
+            || sharing.tunnel_retry.max > self.model.friend_retry_max
             || sharing.tunnel_ping_interval.is_zero()
-            || sharing.tunnel_idle <= self.model.upstream_retry.max
+            || sharing.tunnel_idle <= self.model.friend_retry_max
             || sharing.tunnel_idle <= self.model.upstream_healthy_interval
         {
             return Err(TimingError::SharingTunnel);
@@ -313,6 +318,7 @@ impl Timing {
                     initial: Duration::from_millis(200),
                     max: Duration::from_secs(2),
                 },
+                friend_retry_max: Duration::from_secs(1),
                 upstream_connect_wait: Duration::from_millis(500),
                 // Well within the crash window, so a test confirms several stops in one window.
                 engine_stop_confirmation: Duration::from_millis(500),
@@ -473,10 +479,15 @@ pub enum TimingError {
     SharingLimits,
 
     #[error(
-        "a tunnel's retry pauses and checks must be nonzero, and an unused tunnel must stay open \
-         longer than the longest pause between two upstream probes"
+        "a tunnel's retry pauses and checks must be nonzero, its longest retry pause no longer \
+         than a friend's model's, and an unused tunnel must stay open longer than the longest pause between two probes of a friend's model"
     )]
     SharingTunnel,
+
+    #[error(
+        "the longest pause before a friend's model is checked again must be at least the first retry pause"
+    )]
+    FriendRetry,
 
     #[error(
         "a sharing site must keep serving after its last share is revoked until every receiving \
@@ -579,6 +590,11 @@ pub struct ModelTiming {
 
     /// Pauses before a failed upstream verification runs again.
     pub upstream_retry: Backoff,
+
+    /// Longest pause before a failed verification of a friend's model runs again, so it returns
+    /// soon after its sharing site recovers; other upstream endpoints keep the longer
+    /// `upstream_retry` pauses.
+    pub friend_retry_max: Duration,
 
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
@@ -1143,11 +1159,17 @@ mod tests {
             tunnel
         );
         assert_eq!(
+            checked(|timing| {
+                timing.sharing.tunnel_retry.max = timing.model.friend_retry_max * 2
+            }),
+            tunnel
+        );
+        assert_eq!(
             checked(|timing| timing.sharing.tunnel_ping_interval = Duration::ZERO),
             tunnel
         );
         assert_eq!(
-            checked(|timing| timing.sharing.tunnel_idle = timing.model.upstream_retry.max),
+            checked(|timing| timing.sharing.tunnel_idle = timing.model.friend_retry_max),
             tunnel
         );
         assert_eq!(
@@ -1159,6 +1181,12 @@ mod tests {
                 timing.sharing.revoked_share_grace = timing.model.upstream_healthy_interval * 2
             }),
             Err(TimingError::SharingRevokedGrace)
+        );
+        assert_eq!(
+            checked(
+                |timing| timing.model.friend_retry_max = timing.model.upstream_retry.initial / 2
+            ),
+            Err(TimingError::FriendRetry)
         );
         assert_eq!(Timing::production().check(), Ok(()));
 
