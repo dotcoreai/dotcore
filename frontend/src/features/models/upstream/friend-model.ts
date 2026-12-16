@@ -1,3 +1,5 @@
+import { Code, ConnectError } from "@connectrpc/connect";
+
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
   SharedModelState,
@@ -5,6 +7,7 @@ import {
   type SharingSiteObservation,
 } from "@/gen/dotcore/model/v1/state_pb";
 import type { FieldMessage } from "@/lib/field-message";
+import { sentence, serviceReason } from "@/lib/mutation-errors";
 
 /** Name of the model source that reaches another site through a model share. */
 export const FRIEND_MODEL_NAME = "Friend's model";
@@ -14,6 +17,12 @@ export interface FriendConnectionView {
   label: string;
   /** What happened and what the operator can do about it; absent when nothing is needed. */
   message?: FieldMessage;
+}
+
+/** Why a share string can't be added, and what to do about it. */
+export interface ShareRefusal {
+  title: string;
+  text: string;
 }
 
 /** Whether the deployment is a friend's model: an upstream model reached through a model share. */
@@ -85,4 +94,38 @@ export function sharedModelStateLabel(state: SharedModelState): string | undefin
     default:
       return undefined;
   }
+}
+
+/** Why the model service refused to check or add a share string, in the operator's words. */
+export function shareRefusal(failure: unknown): ShareRefusal {
+  const error = ConnectError.from(failure);
+  const reason = refusalReason(error);
+
+  if (error.code === Code.InvalidArgument) {
+    return { title: "This share string can't be read", text: sentence(capitalize(reason)) };
+  }
+  if (reason === "The share was revoked") {
+    return { title: "This share was revoked", text: "Ask your friend for a new share string." };
+  }
+  if (/offline|did not connect/i.test(reason)) {
+    return {
+      title: "Their site is unreachable",
+      text: "Paste the share string again once their site is online.",
+    };
+  }
+  return { title: "This share string can't be added", text: sentence(capitalize(reason)) };
+}
+
+// A failed check of the sharing site leads with its summary, before the request details.
+const PREFLIGHT_PREFIX = "Upstream endpoint preflight failed: ";
+
+function refusalReason(error: ConnectError): string {
+  const reason = serviceReason(error);
+  return reason.startsWith(PREFLIGHT_PREFIX)
+    ? reason.slice(PREFLIGHT_PREFIX.length).split(";")[0].trim()
+    : reason;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

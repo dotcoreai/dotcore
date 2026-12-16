@@ -359,16 +359,13 @@ export function ModelCatalogPage() {
         ) : null}
         {deploy.friendAdd.open ? (
           <FriendModelDialog
-            error={deploy.friendAdd.error}
+            add={deploy.friendAdd.add}
+            check={deploy.friendAdd.check}
             existingRouteNames={routeViews.flatMap((view) => (view.route ? [view.route.name] : []))}
             onOpenChange={(open) => {
               if (!open) deploy.friendAdd.closeDialog();
             }}
-            onSubmit={(values) => {
-              void deploy.friendAdd.add(values);
-            }}
-            open
-            pending={deploy.friendAdd.pending}
+            onOpenModel={deploy.friendAdd.openAdded}
           />
         ) : null}
         {deployTemplate ? (

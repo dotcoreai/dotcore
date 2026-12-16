@@ -166,6 +166,7 @@ export function renderModelsSection({
       ),
     },
     model: {
+      checkSharedModel: vi.fn(),
       listCatalogSupport: vi.fn(),
       listModelRecommendations: vi.fn(),
       listModelDeployments: vi.fn(() =>

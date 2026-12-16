@@ -83,6 +83,7 @@ const deterministicModelClient: ModelClient = {
       Promise.resolve(create(ListUpstreamModelTemplatesResponseSchema)),
   },
   model: {
+    checkSharedModel: () => Promise.reject(new Error("check not configured")),
     listModelDeployments: () => Promise.resolve(create(ListModelDeploymentsResponseSchema)),
     listCatalogSupport: vi.fn(),
     listModelRecommendations: () => Promise.reject(new Error("not faked")),

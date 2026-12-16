@@ -1,71 +1,63 @@
-import { type ComponentProps, useRef, useState } from "react";
+import { Share2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
-import { ActionButton } from "@/components/ui/action-button";
+import { DataTable } from "@/components/data-table/data-table";
+import { buildDataTable } from "@/components/data-table/data-table-model";
+import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
+import { useDataTableView } from "@/components/data-table/use-data-table-view";
 import { AddAction } from "@/components/ui/add-action";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
-import { PageHeader, PageHeaderHeading, PageSectionHeading } from "@/components/ui/page-header";
+import {
+  PageActions,
+  PageHeader,
+  PageHeaderHeading,
+  PageSectionHeading,
+} from "@/components/ui/page-header";
 import { ModelsSectionIcon, SharesSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
-import type { ModelShareView } from "@/gen/dotcore/access/v1/model_shares_pb";
-import { useDelayedLoading } from "@/hooks/use-delayed-loading";
-import { describeMutationError } from "@/lib/mutation-errors";
-import { useWatchedModelShares, useWatchedRoutes } from "@/resource-watch/resource-watch";
+import { modelDeploymentPresentationName } from "@/domain/model-projection";
+import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
+import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import { canonicalizePanelLocation } from "@/panels/panel-stack";
+import { useWatchedModelDeployments, useWatchedRoutes } from "@/resource-watch/resource-watch";
 
-import { ShareTable } from "./share-table";
+import { createModelShare } from "./create-model-share";
+import { ModelShareDialog, type ShareableModel } from "./model-share-dialog";
+import { shareRows, shareTableDefinition, shareTableUi, shareViewCodec } from "./share-table";
+import { useShareSidebarHost } from "./use-share-sidebar-host";
 
 /**
- * The Shares page: the site's model shares with who each is for, when it was used and how often,
- * and a revoke action for each active one.
+ * The Shares page: the site's model shares as a table, each row opening the share's sidebar, where
+ * it is revoked. Share a model opens the share dialog with a pick of the models a route reaches.
  */
 export function SharesPage() {
   const { modelShareClient } = useClients();
-  const watched = useWatchedModelShares();
-  const routes = useWatchedRoutes()?.value?.routes;
-  const [revoked, setRevoked] = useState<ReadonlyMap<string, ModelShareView>>(new Map());
-  const [revoking, setRevoking] = useState<ModelShareView>();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const location = useLocation();
+  const navigate = useNavigate();
   const openerRef = useRef<HTMLElement>(null);
-  // A revoked share shows at once; once the watch reports it revoked, its own copy wins.
-  const shares = watched?.value?.shares.map((view) =>
-    view.share?.revokedAt ? view : (revoked.get(shareId(view)) ?? view),
+  const host = useShareSidebarHost({ openerRef });
+  const view = useDataTableView(shareViewCodec);
+  const table = buildDataTable(
+    shareTableDefinition,
+    shareRows(host.shares ?? [], host.routeNames),
+    view.state,
   );
-  const loadingVisible = useDelayedLoading(shares === undefined && !watched?.failed);
-  const routeNames = new Map(
-    (routes ?? []).flatMap((view) =>
-      view.route ? [[view.route.inferenceRouteId, view.route.name] as const] : [],
-    ),
+  const [sharing, setSharing] = useState(false);
+  const deployments = useWatchedModelDeployments()?.value?.deployments;
+  const routes = useWatchedRoutes()?.value?.routes;
+  const shareableModels = shareableModelsOf(deployments ?? [], routes ?? []);
+  const canonical = useMemo(
+    () => canonicalizePanelLocation({ pathname: location.pathname, search: location.search }),
+    [location.pathname, location.search],
   );
 
-  const revoke = async (view: ModelShareView) => {
-    setPending(true);
-    setError(undefined);
-    try {
-      const response = await modelShareClient.revokeModelShare({ modelShareId: shareId(view) });
-      const share = response.share;
-      if (!share) throw new Error("The service returned no share.");
-      setRevoked((current) => new Map(current).set(shareId(view), share));
-      setRevoking(undefined);
-    } catch (failure) {
-      setError(
-        describeMutationError("Revoke", failure, () => "Check the share's state before retrying."),
-      );
-    } finally {
-      setPending(false);
-    }
-  };
+  useEffect(() => {
+    if (!canonical.recovered) return;
+    void navigate(canonical, { replace: true });
+  }, [canonical, navigate]);
 
   return (
     <div className="min-w-0">
@@ -74,104 +66,87 @@ export function SharesPage() {
           <PageHeaderHeading icon={SharesSectionIcon} tabIndex={-1}>
             Shares
           </PageHeaderHeading>
+          {shareableModels.length ? (
+            <PageActions>
+              <AddAction icon={Share2} label="Share a model" onClick={() => setSharing(true)} />
+            </PageActions>
+          ) : null}
         </PageHeader>
         <section aria-labelledby="shares-heading" className="flex flex-col gap-4">
           <PageSectionHeading id="shares-heading">Model shares</PageSectionHeading>
-          <SharesContent
-            failed={Boolean(watched?.failed)}
-            loadingVisible={loadingVisible}
-            onRevoke={(view, opener) => {
-              openerRef.current = opener;
-              setError(undefined);
-              setRevoking(view);
-            }}
-            routeNames={routeNames}
-            shares={shares}
-          />
-        </section>
-      </div>
-      <Dialog
-        disablePointerDismissal
-        modal
-        onOpenChange={(open) => {
-          if (!open && !pending) setRevoking(undefined);
-        }}
-        open={Boolean(revoking)}
-      >
-        <DialogContent
-          aria-describedby="revoke-share-description"
-          finalFocus={openerRef}
-          showCloseButton={false}
-        >
-          <DialogHeader>
-            <DialogTitle>Revoke share for {revoking?.share?.sharedWith}?</DialogTitle>
-            <DialogDescription id="revoke-share-description">
-              Their site can no longer use the model and sees the share as revoked. Revoking is
-              permanent: create a new share to share again.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose
-              render={
-                <Button disabled={pending} type="button" variant="outline">
-                  Cancel
-                </Button>
-              }
+          {host.loadError ? (
+            <Notice role="alert" tone="destructive">
+              {host.loadError}
+            </Notice>
+          ) : host.loadingVisible ? (
+            <Status>Loading shares…</Status>
+          ) : !host.shares ? null : host.shares.length ? (
+            <div className="flex min-w-0 flex-col gap-2">
+              <DataTableToolbar
+                facets={table.facets}
+                onViewChange={view.set}
+                ui={shareTableUi}
+                view={view.state}
+              />
+              <DataTable
+                onOpenRow={({ row }, opener) => host.select(row.shareId, opener)}
+                onViewChange={view.set}
+                selection={host.selectedShareId ? { rowId: host.selectedShareId } : undefined}
+                table={table}
+                ui={shareTableUi}
+                view={view.state}
+              />
+            </div>
+          ) : (
+            <EmptyState
+              action={<AddAction icon={ModelsSectionIcon} label="Go to models" to="/models" />}
+              description="Open a model on the Models page and choose Share to let a friend's site use it."
+              icon={SharesSectionIcon}
+              title="No shares yet"
             />
-            <ActionButton
-              disabled={pending}
-              error={pending ? undefined : error}
-              onClick={() => revoking && void revoke(revoking)}
-              type="button"
-              variant="destructive"
-            >
-              {pending ? "Revoking…" : "Revoke"}
-            </ActionButton>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          )}
+        </section>
+        {host.sidebar}
+      </div>
+      {sharing ? (
+        <ModelShareDialog
+          models={shareableModels}
+          onCreate={(routeId, sharedWith) =>
+            createModelShare(modelShareClient, routeId, sharedWith)
+          }
+          onOpenChange={(open) => {
+            if (!open) setSharing(false);
+          }}
+          open
+        />
+      ) : null}
     </div>
   );
 }
 
-function SharesContent({
-  failed,
-  loadingVisible,
-  onRevoke,
-  routeNames,
-  shares,
-}: {
-  failed: boolean;
-  loadingVisible: boolean;
-  onRevoke: ComponentProps<typeof ShareTable>["onRevoke"];
-  routeNames: ReadonlyMap<string, string>;
-  shares: readonly ModelShareView[] | undefined;
-}) {
-  if (failed && !shares) {
-    return (
-      <Notice role="alert" tone="destructive">
-        Loading shares failed: the resource watch is unavailable.
-      </Notice>
+/** The local model deployments a route reaches, each with those routes, as the dialog offers them. */
+function shareableModelsOf(
+  deployments: readonly ModelDeployment[],
+  routes: readonly InferenceRouteView[],
+): ShareableModel[] {
+  return deployments.flatMap((deployment) => {
+    if (deployment.snapshot?.source.case !== "local") return [];
+
+    const reaching = routes.flatMap((view) =>
+      view.route?.fallbackGroups.some((group) =>
+        group.modelDeploymentIds.includes(deployment.modelDeploymentId),
+      )
+        ? [{ inferenceRouteId: view.route.inferenceRouteId, name: view.route.name }]
+        : [],
     );
-  }
-  if (loadingVisible) return <Status>Loading shares…</Status>;
-  // Not loaded yet, and the loading look isn't due.
-  if (!shares) return null;
-
-  if (!shares.length) {
-    return (
-      <EmptyState
-        action={<AddAction icon={ModelsSectionIcon} label="Go to models" to="/models" />}
-        description="Open a model on the Models page and choose Share to let a friend's site use it."
-        icon={SharesSectionIcon}
-        title="No shares yet"
-      />
-    );
-  }
-
-  return <ShareTable onRevoke={onRevoke} routeNames={routeNames} shares={shares} />;
-}
-
-function shareId(view: ModelShareView): string {
-  return view.share?.modelShareId ?? "";
+    return reaching.length
+      ? [
+          {
+            id: deployment.modelDeploymentId,
+            name: modelDeploymentPresentationName(deployment),
+            routes: reaching,
+          },
+        ]
+      : [];
+  });
 }

@@ -47,6 +47,8 @@ export function panelKindLabel(entry: PanelEntry): string {
       return "route";
     case "scheduling":
       return "scheduling rule";
+    case "shares":
+      return "model share";
   }
 }
 

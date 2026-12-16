@@ -162,6 +162,41 @@ describe("RouteDetails sleeping member policy", () => {
   });
 });
 
+describe("RouteDetails shares", () => {
+  it("lists the route's shares before Details, with Share in the header", async () => {
+    const user = setupUser();
+    const onShare = vi.fn();
+    render(
+      <RouteDetails
+        deploymentMentions={new Map()}
+        onShare={onShare}
+        shares={[
+          {
+            href: "/routes?panel=shares%2Fshare%3Ashare-1",
+            name: "Sam",
+            shareId: "share-1",
+            state: "waiting",
+          },
+        ]}
+        view={view()}
+      />,
+    );
+
+    const inspector = screen.getByTestId("route-inspector");
+    expect(
+      within(inspector)
+        .getAllByRole("region")
+        .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
+    ).toEqual(["Routing", "Shares", "Details"]);
+    expect(screen.getByRole("link", { name: "Sam" })).toHaveAttribute(
+      "href",
+      "/routes?panel=shares%2Fshare%3Ashare-1",
+    );
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    expect(onShare).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("RouteInspector", () => {
   it("keeps route details and Connect content as distinct stack screen bodies", async () => {
     const user = setupUser();
@@ -175,6 +210,7 @@ describe("RouteInspector", () => {
           onConnect={onConnect}
           onDelete={vi.fn()}
           onEdit={vi.fn()}
+          onShare={vi.fn()}
           onToggleEnabled={vi.fn()}
         />
       </>,
@@ -185,7 +221,7 @@ describe("RouteInspector", () => {
       "",
     ]);
     expect(screen.getByRole("button", { name: "Connect" })).not.toHaveClass("bg-primary");
-    expect(await moreActionNames(user)).toEqual(["Edit", "Disable", "Delete…"]);
+    expect(await moreActionNames(user)).toEqual(["Edit", "Share", "Disable", "Delete…"]);
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Connect" }));
     expect(onConnect).toHaveBeenCalledOnce();
@@ -389,13 +425,14 @@ describe("RouteInspector", () => {
         onConnect={vi.fn()}
         onDelete={vi.fn()}
         onEdit={vi.fn()}
+        onShare={vi.fn()}
         onToggleEnabled={vi.fn()}
         pending={props.togglePending}
         {...props}
       />
     );
     const { rerender } = render(actions({ enabled: false }));
-    expect(await moreActionNames(user)).toEqual(["Edit", "Enable", "Delete…"]);
+    expect(await moreActionNames(user)).toEqual(["Edit", "Share", "Enable", "Delete…"]);
     await user.keyboard("{Escape}");
 
     rerender(actions({ enabled: false, togglePending: true }));
@@ -413,6 +450,7 @@ describe("RouteInspector", () => {
         onConnect={vi.fn()}
         onDelete={vi.fn()}
         onEdit={vi.fn()}
+        onShare={vi.fn()}
         onToggleEnabled={vi.fn()}
       />
     );

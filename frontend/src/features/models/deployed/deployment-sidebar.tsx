@@ -17,6 +17,7 @@ import {
 } from "@/features/models/inspector/deployment-model-inspector";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
+import { activeShareSummaries } from "@/features/models/sharing/active-shares";
 import { createModelShare } from "@/features/models/sharing/create-model-share";
 import {
   ModelShareDialog,
@@ -38,6 +39,7 @@ import { usePublishPanelTitles } from "@/panels/panel-titles-context";
 import {
   useWatchedExecutionTargets,
   useWatchedMachines,
+  useWatchedModelShares,
   useWatchedRoutes,
   useWatchedSchedulingRules,
 } from "@/resource-watch/resource-watch";
@@ -203,6 +205,9 @@ export function DeploymentSidebar({
   const schedulingRules = useWatchedSchedulingRules({
     enabled: selectedDeployment?.snapshot?.source.case === "local",
   })?.value?.rules;
+  const watchedShares = useWatchedModelShares({
+    enabled: selectedDeployment?.snapshot?.source.case === "local",
+  });
   const executionTargets = useWatchedExecutionTargets({
     enabled: Boolean(selectedDeployment?.intent?.placement),
   });
@@ -422,6 +427,18 @@ export function DeploymentSidebar({
               }),
             }))}
             screen={deploymentScreen}
+            shares={activeShareSummaries(
+              watchedShares?.value?.shares,
+              new Set(
+                containingRoutesForDeployment(
+                  routeViews,
+                  selectedDeployment.modelDeploymentId,
+                  location,
+                ).map((route) => route.inferenceRouteId),
+              ),
+              (shareId) =>
+                appendPanelHref(location, { page: "shares", resourceId: shareId, screen: "share" }),
+            )}
             suspendDismissal={viewingLogs || Boolean(shareTarget)}
             wakesOnRequest={wakesOnRequest(
               schedulingRules ?? [],
@@ -432,7 +449,13 @@ export function DeploymentSidebar({
       ) : null}
       {shareTarget ? (
         <ModelShareDialog
-          modelName={shareTarget.modelName}
+          models={[
+            {
+              id: shareTarget.deploymentId,
+              name: shareTarget.modelName,
+              routes: shareTarget.routes,
+            },
+          ]}
           onCreate={(routeId, sharedWith) => {
             setShareTarget((target) => target && { ...target, creating: true });
             return createModelShare(modelShareClient, routeId, sharedWith);
@@ -441,7 +464,6 @@ export function DeploymentSidebar({
             if (!open) setShareTarget(undefined);
           }}
           open
-          routes={shareTarget.routes}
         />
       ) : null}
       {editingDeployment &&

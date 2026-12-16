@@ -36,9 +36,9 @@ You can let a friend's Dotcore site use one of your models, and use theirs. Neit
 
 | You want to               | Console                                                                              | Command                                            |
 | ------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Share a model             | Open the model in **Models**, then **More actions**, then **Share**                  | `dotc model share create`                          |
-| See or revoke your shares | **Shares**, under **Models**                                                         | `dotc model share list`, `dotc model share revoke` |
-| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add`                             |
+| Share a model             | **Share a model** on the **Shares** page, or **Share** on a model or route            | `dotc model share create`                          |
+| See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                 | `dotc model share list`, `dotc model share revoke` |
+| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add <share-string>`              |
 
 ### Share a model
 
@@ -48,11 +48,11 @@ You can let a friend's Dotcore site use one of your models, and use theirs. Neit
 - Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
 - Only models running on your own machines can be shared, not models you connected from elsewhere. While a model is shared, you can't delete its route. Revoke the share first.
 
-**Shares** shows who each share is for, when it was first and last used, and how many requests it served. Revoking is permanent, and your friend's copy of the model shows as revoked.
+A share is **Waiting** until your friend adds it, then **Added**. Open it in **Shares** to see its use or revoke it. Revoking is permanent, and your friend's copy of the model shows as revoked.
 
 ### Use a friend's model
 
-1. Paste the share string in **Add from a friend**. Name the route your tools use for it, or keep the name your friend picked.
+1. Paste the share string in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
 2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](#use-it-from-your-tools).
 
 Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.

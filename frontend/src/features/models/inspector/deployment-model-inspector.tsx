@@ -32,6 +32,7 @@ import type { ChatTarget, ConnectTarget } from "@/features/chat/chattable-route"
 import { useChatAction } from "@/features/chat/use-chat-action";
 import type { RouteMention } from "@/features/deployments/panel-mention";
 import { deploymentConnectAction } from "@/features/models/deployment-connect-action";
+import { type ShareSummary } from "@/features/models/sharing/shares-section";
 import { type Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   type ModelDeployment,
@@ -83,6 +84,7 @@ export function DeploymentModelInspector({
   screen = "overview",
   suspendDismissal = false,
   schedulingRules,
+  shares,
   wakesOnRequest = false,
 }: DeploymentModelInspectorProps) {
   const [confirmingTeardown, setConfirmingTeardown] = useState(false);
@@ -118,6 +120,8 @@ export function DeploymentModelInspector({
                 memory={memory}
                 requests={requests}
                 schedulingRules={schedulingRules}
+                onShare={onShare}
+                shares={containingRoutes?.length ? shares : undefined}
                 onOpenLogs={onOpenLogs}
                 placementMachine={placementMachine}
                 placementMachineHref={placementMachineHref}
@@ -347,6 +351,8 @@ interface DeploymentModelInspectorProps {
   /** Whether a scheduling rule wakes the deployment on request, so pausing asks first. */
   /** The rules targeting the deployment, shown read-only on the overview. */
   schedulingRules?: readonly RuleMention[];
+  /** The deployment's active shares, shown on the overview; hidden when undefined. */
+  shares?: readonly ShareSummary[];
   wakesOnRequest?: boolean;
 }
 

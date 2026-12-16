@@ -5,6 +5,9 @@ import { useState } from "react";
 
 import { useClients } from "@/api/clients";
 import type { SiteMembershipClient } from "@/api/site-membership-client";
+import { CommandTerminal } from "@/components/flow/command-terminal";
+import { FlowLayout } from "@/components/flow/flow-layout";
+import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -15,11 +18,8 @@ import type { JoinAttemptOutcome, JoinAwaitingApproval } from "@/gen/dotcore/sit
 
 import { ApproveStep } from "./approve-step";
 import { AttemptLog, type AttemptRow } from "./attempt-log";
-import { CommandTerminal } from "./command-terminal";
-import { FlowLayout } from "./flow-layout";
 import { CountdownPill, ExpiredBadge } from "./join-countdown";
 import { formatClock, peerHost } from "./join-format";
-import { Step } from "./join-steps";
 import { type JoinSession, useJoinSession } from "./use-join-session";
 
 /**

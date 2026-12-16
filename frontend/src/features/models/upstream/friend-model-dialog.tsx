@@ -1,189 +1,312 @@
-import { type FormEvent, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
 
+import { FlowLayout } from "@/components/flow/flow-layout";
+import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { CopyField } from "@/components/ui/copy-field";
+import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Status } from "@/components/ui/status";
+import { Textarea } from "@/components/ui/textarea";
 import { validateRouteName } from "@/features/models/deployment-exposure";
+import { describeMutationError } from "@/features/models/model-mutation-errors";
+import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import type { CheckSharedModelResponse } from "@/gen/dotcore/model/v1/service_pb";
+import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
-import { fieldError, type FieldMessage } from "@/lib/field-message";
-import { type FieldErrors, focusFirstInvalidField, toFieldErrors } from "@/lib/form-validation";
+import { timing } from "@/lib/timing";
+
+import { type ShareRefusal, shareRefusal } from "./friend-model";
 
 /** What the operator entered to add a friend's model. */
 export interface FriendModelValues {
-  /** The route name the apps and clients call it by; empty takes the name the friend picked. */
+  /** The route name the apps and clients call it by. */
   routeName: string;
   shareString: string;
 }
 
 /**
- * The dialog that adds a friend's model from the share string their site sent. Adding waits for
- * the connection to their site and checks that the share works, so the dialog stays open and
- * shows the failure on its button.
+ * The dialog that adds a friend's model, step by step: a message asking a friend to share one, the
+ * share string they send back, checked as soon as it is pasted, then the name to add it under.
+ * Once added, it opens the new model.
  */
 export function FriendModelDialog({
-  error,
+  add,
+  check,
   existingRouteNames = [],
   onOpenChange,
-  onSubmit,
-  open,
-  pending = false,
+  onOpenModel,
 }: {
-  /** Why the last attempt failed, as a sentence. */
-  error?: string;
+  /** Adds the model; rejects with the reason it failed. */
+  add: (values: FriendModelValues) => Promise<ModelDeployment>;
+  /** Checks a share string without adding it; rejects with the reason it can't be added. */
+  check: (shareString: string) => Promise<CheckSharedModelResponse>;
   existingRouteNames?: readonly string[];
   onOpenChange: (open: boolean) => void;
-  onSubmit: (values: FriendModelValues) => void;
-  open: boolean;
-  pending?: boolean;
+  onOpenModel: (deployment: ModelDeployment) => void;
 }) {
-  const [values, setValues] = useState<FriendModelValues>({ routeName: "", shareString: "" });
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
-  const dirtyFields = useDirtyFields<keyof FriendModelValues>(open);
-  const shareStringRef = useRef<HTMLInputElement>(null);
-  const routeNameRef = useRef<HTMLInputElement>(null);
+  const [shareString, setShareString] = useState("");
+  const shareCheck = useShareCheck(check);
+  const [added, setAdded] = useState<{ deployment: ModelDeployment; routeName: string }>();
+  const [adding, setAdding] = useState(false);
+  const shareStringRef = useRef<HTMLTextAreaElement>(null);
+  const openModelRef = useRef<HTMLButtonElement>(null);
+  const checking = useDelayedLoading(shareCheck.result.state === "checking");
+  const { result } = shareCheck;
 
-  const errorFor = (field: keyof FriendModelValues, next: FriendModelValues) =>
-    field === "shareString"
-      ? validateShareString(next.shareString)
-      : validateOptionalRouteName(next.routeName, existingRouteNames);
-  const change = (field: keyof FriendModelValues, value: string) => {
-    const next = { ...values, [field]: value };
-    setValues(next);
-    dirtyFields.markDirty(field);
-    // An error on show is checked again as the operator types; a clean field waits for blur.
-    if (fieldErrors.has(field)) setFieldError(field, errorFor(field, next));
+  const changeShareString = (value: string, pasted: boolean) => {
+    setShareString(value);
+    shareCheck.schedule(value, pasted);
   };
-  const setFieldError = (field: keyof FriendModelValues, message: FieldMessage | undefined) =>
-    setFieldErrors((errors) => {
-      const next = new Map(errors);
-      if (message) next.set(field, message);
-      else next.delete(field);
-      return next;
-    });
-  const blur = (field: keyof FriendModelValues) => {
-    if (dirtyFields.isDirty(field)) setFieldError(field, errorFor(field, values));
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (pending) return;
-
-    const errors = toFieldErrors([
-      ["shareString", errorFor("shareString", values)],
-      ["routeName", errorFor("routeName", values)],
-    ]);
-    setFieldErrors(errors);
-    if (errors.size) {
-      focusFirstInvalidField(
-        errors,
-        new Map([
-          ["shareString", shareStringRef.current],
-          ["routeName", routeNameRef.current],
-        ]),
-      );
-      return;
+  // Pasting the same string again changes nothing, so it re-checks here.
+  const pasteShareString = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text");
+    if (pasted.trim() && pasted.trim() === shareString.trim()) {
+      shareCheck.schedule(shareString, true);
     }
-
-    onSubmit({ routeName: values.routeName.trim(), shareString: values.shareString.trim() });
   };
+
+  const submit = async (values: FriendModelValues) => {
+    setAdding(true);
+    try {
+      const deployment = await add(values);
+      setAdded({ deployment, routeName: values.routeName });
+      return undefined;
+    } catch (failure) {
+      return describeMutationError("Add", failure);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  useEffect(() => {
+    if (added) openModelRef.current?.focus();
+  }, [added]);
 
   return (
     <Dialog
       disablePointerDismissal
       modal
       onOpenChange={(next) => {
-        if (!pending) onOpenChange(next);
+        if (!adding) onOpenChange(next);
       }}
-      open={open}
+      open
     >
-      <DialogContent aria-describedby="friend-model-description" initialFocus={shareStringRef}>
-        <DialogHeader>
-          <DialogTitle>Add a model from a friend</DialogTitle>
-          <DialogDescription id="friend-model-description">
-            Paste the share string your friend sent you. It works like a password, so keep it
-            private.
-          </DialogDescription>
-        </DialogHeader>
-        <form className="grid gap-4" id="friend-model-form" noValidate onSubmit={submit}>
-          <Field
-            controlId="friend-model-share-string"
-            error={fieldErrors.get("shareString")}
-            label="Share string"
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-[46rem]"
+        // Centres the close button on the title row and aligns its icon with the header gutter.
+        closeButtonClassName="top-4 right-4 max-sm:top-2.5"
+        initialFocus={shareStringRef}
+      >
+        <FlowLayout
+          footer={
+            added ? (
+              <>
+                <DialogClose render={<Button variant="outline">Close</Button>} />
+                <Button onClick={() => onOpenModel(added.deployment)} ref={openModelRef}>
+                  Open model
+                </Button>
+              </>
+            ) : (
+              <DialogClose
+                render={
+                  <Button disabled={adding} variant="outline">
+                    Cancel
+                  </Button>
+                }
+              />
+            )
+          }
+          title="Add a model from a friend"
+        >
+          <Step
+            number={1}
+            status={shareString.trim() ? "done" : "active"}
+            title="Ask a friend to share a model"
           >
-            {(control) => (
-              <Input
-                {...control}
+            {shareString.trim() ? null : <CopyField label="message" prose value={ASK_MESSAGE} />}
+          </Step>
+          {result.state === "checked" ? (
+            <Step number={2} status="done" title={result.offer.sharedName} />
+          ) : (
+            <Step
+              number={2}
+              status={result.state === "refused" ? "warning" : "active"}
+              title={result.state === "refused" ? result.refusal.title : "Paste the share string"}
+            >
+              <Textarea
+                aria-label="Share string"
                 autoComplete="off"
-                disabled={pending}
-                onBlur={() => blur("shareString")}
-                onChange={(event) => change("shareString", event.target.value)}
+                className="field-sizing-fixed font-mono text-[12.5px] md:text-[12.5px] pointer-coarse:text-[12.5px]"
+                onChange={(event) =>
+                  changeShareString(
+                    event.target.value,
+                    (event.nativeEvent as InputEvent).inputType === "insertFromPaste",
+                  )
+                }
+                onPaste={pasteShareString}
+                placeholder="dcshare1.…"
                 ref={shareStringRef}
-                required
+                rows={2}
                 spellCheck={false}
-                type="password"
-                value={values.shareString}
+                value={shareString}
               />
-            )}
-          </Field>
-          <Field
-            controlId="friend-model-route-name"
-            error={fieldErrors.get("routeName")}
-            help="The name your apps and clients use to call the model. Leave it empty to use the name your friend picked."
-            label="Route name"
-          >
-            {(control) => (
-              <Input
-                {...control}
-                disabled={pending}
-                onBlur={() => blur("routeName")}
-                onChange={(event) => change("routeName", event.target.value)}
-                placeholder="Optional"
-                ref={routeNameRef}
-                value={values.routeName}
-              />
-            )}
-          </Field>
-        </form>
-        <DialogFooter>
-          <DialogClose
-            render={
-              <Button disabled={pending} type="button" variant="outline">
-                Cancel
-              </Button>
-            }
-          />
-          <ActionButton
-            disabled={pending}
-            error={pending ? undefined : error}
-            form="friend-model-form"
-            type="submit"
-          >
-            {pending ? "Connecting…" : "Add model"}
-          </ActionButton>
-        </DialogFooter>
+              {result.state === "refused" ? <RefusalHint refusal={result.refusal} /> : null}
+              {checking ? <Status>Checking…</Status> : null}
+            </Step>
+          )}
+          {added ? (
+            <Step number={3} status="done" title={`Added as ${added.routeName}`} />
+          ) : result.state === "checked" ? (
+            <AddStep
+              existingRouteNames={existingRouteNames}
+              offer={result.offer}
+              onSubmit={(routeName) => submit({ routeName, shareString: shareString.trim() })}
+              pending={adding}
+            />
+          ) : (
+            <Step number={3} status="todo" title="Add it to your site" />
+          )}
+        </FlowLayout>
       </DialogContent>
     </Dialog>
   );
 }
 
-function validateShareString(shareString: string): FieldMessage | undefined {
-  return shareString.trim() ? undefined : fieldError("Required", "Paste the share string.");
+/** The message asking a friend to share a model, ready to copy. */
+const ASK_MESSAGE =
+  "Can you share a model with me on Dotcore? In your console, go to Models › Shares, click Share a model, and send me the share string it gives you.";
+
+function RefusalHint({ refusal }: { refusal: ShareRefusal }) {
+  return <p className="text-[12.5px] text-muted-foreground">{refusal.text}</p>;
 }
 
-// An empty route name takes the friend's name, so only a typed one is checked.
-function validateOptionalRouteName(
-  routeName: string,
-  existingRouteNames: readonly string[],
-): FieldMessage | undefined {
-  const trimmed = routeName.trim();
-  return trimmed ? validateRouteName(trimmed, { existingRouteNames }) : undefined;
+/** The last step before adding: the name to add the model under, prefilled with a free one. */
+function AddStep({
+  existingRouteNames,
+  offer,
+  onSubmit,
+  pending,
+}: {
+  existingRouteNames: readonly string[];
+  offer: CheckSharedModelResponse;
+  /** Adds the model; resolves to why it failed, or undefined once added. */
+  onSubmit: (routeName: string) => Promise<string | undefined>;
+  pending: boolean;
+}) {
+  const [routeName, setRouteName] = useState(offer.proposedRouteName);
+  const [nameError, setNameError] = useState<ReturnType<typeof validateRouteName>>();
+  const [error, setError] = useState<string>();
+  const dirtyFields = useDirtyFields<"routeName">(true);
+  const routeNameRef = useRef<HTMLInputElement>(null);
+  const validate = (value: string) => validateRouteName(value.trim(), { existingRouteNames });
+
+  // The share string field goes away with a good check, so focus moves on to the name.
+  useEffect(() => {
+    routeNameRef.current?.focus();
+  }, []);
+
+  const change = (value: string) => {
+    setRouteName(value);
+    dirtyFields.markDirty("routeName");
+    // An error on show is checked again as the operator types; a clean field waits for blur.
+    if (nameError) setNameError(validate(value));
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending) return;
+
+    const invalid = validate(routeName);
+    setNameError(invalid);
+    if (invalid) {
+      routeNameRef.current?.focus();
+      return;
+    }
+
+    setError(await onSubmit(routeName.trim()));
+  };
+
+  return (
+    <Step number={3} status="active" title="Add it to your site">
+      <form className="flex flex-col gap-3" noValidate onSubmit={(event) => void submit(event)}>
+        <Field controlId="friend-model-route-name" error={nameError} label="Name">
+          {(control) => (
+            <Input
+              {...control}
+              autoComplete="off"
+              disabled={pending}
+              onBlur={() => {
+                if (dirtyFields.isDirty("routeName")) setNameError(validate(routeName));
+              }}
+              onChange={(event) => change(event.target.value)}
+              ref={routeNameRef}
+              required
+              spellCheck={false}
+              value={routeName}
+            />
+          )}
+        </Field>
+        <div>
+          <ActionButton disabled={pending} error={pending ? undefined : error} type="submit">
+            {pending ? "Adding…" : "Add model"}
+          </ActionButton>
+        </div>
+      </form>
+    </Step>
+  );
+}
+
+/** Where the check of the pasted share string stands. */
+type ShareCheckResult =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "checked"; offer: CheckSharedModelResponse }
+  | { state: "refused"; refusal: ShareRefusal };
+
+/**
+ * Checks the share string as it changes: at once after a paste, after a pause in typing
+ * otherwise. Only the latest string's answer shows.
+ */
+function useShareCheck(check: (shareString: string) => Promise<CheckSharedModelResponse>) {
+  const [result, setResult] = useState<ShareCheckResult>({ state: "idle" });
+  const latestRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(
+    () => () => {
+      clearTimeout(timerRef.current);
+      latestRef.current += 1;
+    },
+    [],
+  );
+
+  const schedule = (shareString: string, now: boolean) => {
+    clearTimeout(timerRef.current);
+    const request = ++latestRef.current;
+    const trimmed = shareString.trim();
+    if (!trimmed) {
+      setResult({ state: "idle" });
+      return;
+    }
+
+    setResult({ state: "checking" });
+    const run = () => {
+      check(trimmed).then(
+        (offer) => {
+          if (request === latestRef.current) setResult({ state: "checked", offer });
+        },
+        (failure: unknown) => {
+          if (request === latestRef.current) {
+            setResult({ state: "refused", refusal: shareRefusal(failure) });
+          }
+        },
+      );
+    };
+    if (now) run();
+    else timerRef.current = setTimeout(run, timing().shareCheckInputMs);
+  };
+
+  return { result, schedule };
 }

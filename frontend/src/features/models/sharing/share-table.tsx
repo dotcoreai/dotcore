@@ -1,124 +1,166 @@
-import type { Timestamp } from "@bufbuild/protobuf/wkt";
+import { type Timestamp, timestampMs } from "@bufbuild/protobuf/wkt";
+import { ActivityIcon } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import type { DataTableUiDefinition } from "@/components/data-table/data-table";
+import type { DataTableDefinition } from "@/components/data-table/data-table-model";
+import { createDataTableViewCodec } from "@/components/data-table/data-table-view";
+import { ResourceMarker } from "@/components/ui/resource-marker";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { type ModelShareState, modelShareState, modelShareStatus } from "@/domain/model-shares";
 import type { ModelShareView } from "@/gen/dotcore/access/v1/model_shares_pb";
-import { formatCount, formatRelativeTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
+import { formatRelativeTime } from "@/lib/format";
+
+import { sharePanelId } from "./use-share-sidebar-host";
+
+/** A column of the shares table, in display order. */
+export type ShareColumnId = "lastUsed" | "model" | "requests" | "sharedWith" | "state";
+
+/** A filter field of the shares table. */
+export type ShareField = "state";
+
+/** One model share as the table shows it. */
+export interface ShareRow {
+  lastUsedAt?: Timestamp;
+  /** The shared route's current name, or the name it was shared as once the route is gone. */
+  modelName: string;
+  requests: number;
+  shareId: string;
+  sharedWith: string;
+  state: ModelShareState;
+}
 
 /**
- * The model shares as a table, newest first. Narrow screens fold the model, last use and request
- * count under who the share is for, and keep the revoke action on the row.
+ * The model shares as a data table: one row per share, filtered on its state. By default, shares
+ * waiting for the friend come first and revoked ones last, kept as history.
  */
-export function ShareTable({
-  onRevoke,
-  routeNames,
-  shares,
-}: {
-  onRevoke: (view: ModelShareView, opener: HTMLElement) => void;
-  /** The current name of each route by identity; a share falls back to the name it was shared as. */
-  routeNames: ReadonlyMap<string, string>;
-  shares: readonly ModelShareView[];
-}) {
-  return (
-    <Table aria-label="Model shares">
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          <TableHead>Shared with</TableHead>
-          <TableHead className="max-md:hidden">Model</TableHead>
-          <TableHead className="max-lg:hidden">First used</TableHead>
-          <TableHead className="max-md:hidden">Last used</TableHead>
-          <TableHead className="max-md:hidden">Requests</TableHead>
-          <TableHead>
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {shares.map((view) => (
-          <ShareRow
-            key={view.share?.modelShareId}
-            modelName={
-              routeNames.get(view.share?.inferenceRouteId ?? "") ?? view.share?.sharedName ?? ""
-            }
-            onRevoke={onRevoke}
-            view={view}
-          />
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
+export const shareTableDefinition: DataTableDefinition<
+  ShareRow,
+  ShareRow,
+  ShareColumnId,
+  ShareField
+> = {
+  columns: [
+    {
+      id: "sharedWith",
+      key: "shared-with",
+      label: "Shared with",
+      pinned: true,
+      sort: { kind: "name" },
+    },
+    {
+      defaultVisible: true,
+      id: "model",
+      key: "model",
+      label: "Model",
+      sort: { kind: "text", value: (row) => row.modelName },
+    },
+    {
+      defaultVisible: true,
+      id: "state",
+      key: "state",
+      label: "State",
+      sort: { kind: "value", value: (row) => stateOrder[row.state] },
+    },
+    {
+      defaultVisible: true,
+      id: "lastUsed",
+      key: "last-used",
+      label: "Last used",
+      sort: { kind: "value", value: (row) => row.lastUsedAt && timestampMs(row.lastUsedAt) },
+    },
+    {
+      defaultVisible: true,
+      id: "requests",
+      key: "requests",
+      label: "Requests",
+      sort: { kind: "value", value: (row) => row.requests },
+    },
+  ],
+  defaultSort: { column: "state", direction: "asc" },
+  fields: [
+    {
+      domain: {
+        kind: "closed",
+        values: (["waiting", "added", "revoked"] as const).map((state) => ({
+          label: modelShareStatus(state).label,
+          value: state,
+        })),
+      },
+      id: "state",
+      key: "state",
+      label: "State",
+      match: "any",
+      values: (row) => [row.state],
+    },
+  ],
+  rowId: (row) => row.shareId,
+  rowName: (row) => row.sharedWith,
+  searchText: (row) => [row.sharedWith, row.modelName],
+};
 
-function ShareRow({
-  modelName,
-  onRevoke,
-  view,
-}: {
-  modelName: string;
-  onRevoke: (view: ModelShareView, opener: HTMLElement) => void;
-  view: ModelShareView;
-}) {
-  const share = view.share;
-  if (!share) return null;
+/** The shares table view in the URL: `q`, `f`, `state`, `sort`, and `cols`. */
+export const shareViewCodec = createDataTableViewCodec(shareTableDefinition);
 
-  const active = !share.revokedAt;
-  const requestsLabel = formatCount(Number(view.usage?.requestCount ?? 0n), "request");
-
-  return (
-    <TableRow className={cn(!active && "text-muted-foreground")}>
-      <TableCell className="max-w-0 min-w-40 whitespace-normal">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className={cn("text-sm font-semibold", active && "text-foreground")}>
-            {share.sharedWith}
-          </span>
-          {active ? null : <Badge variant="outline">Revoked</Badge>}
+/** The shares as a rendered data table. */
+export const shareTableUi: DataTableUiDefinition<ShareRow, ShareRow, ShareColumnId, ShareField> = {
+  codec: shareViewCodec,
+  columns: {
+    lastUsed: { cell: ({ row }) => lastUsed(row.lastUsedAt), showFrom: "46rem" },
+    model: {
+      cell: ({ row }) => <span className="text-sm">{row.modelName}</span>,
+      showFrom: "34rem",
+    },
+    requests: {
+      cell: ({ row }) => <span className="tabular-nums">{row.requests}</span>,
+      showFrom: "56rem",
+    },
+    sharedWith: {
+      cell: ({ row }) => (
+        <div className="text-sm font-semibold">
+          <ResourceMarker colorKey={row.shareId} />
+          {row.sharedWith}
         </div>
-        {/* Below md the other columns fold into one line under the name. */}
-        <p className="mt-0.5 text-xs md:hidden">
-          {[modelName, requestsLabel, lastUsedText(view.usage?.lastUsedAt)].join(" · ")}
-        </p>
-      </TableCell>
-      <TableCell className="max-md:hidden">{modelName}</TableCell>
-      <TableCell className="max-lg:hidden">
-        <TimeText empty="Never" value={share.firstUsedAt} />
-      </TableCell>
-      <TableCell className="max-md:hidden">
-        <TimeText empty="Not used since start" value={view.usage?.lastUsedAt} />
-      </TableCell>
-      <TableCell className="tabular-nums max-md:hidden">{requestsLabel}</TableCell>
-      <TableCell className="text-right">
-        {active ? (
-          <Button
-            aria-label={`Revoke share for ${share.sharedWith}`}
-            onClick={(event) => onRevoke(view, event.currentTarget)}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Revoke
-          </Button>
-        ) : null}
-      </TableCell>
-    </TableRow>
-  );
+      ),
+    },
+    state: { cell: ({ row }) => <StatusBadge status={modelShareStatus(row.state)} /> },
+  },
+  definition: shareTableDefinition,
+  fields: { state: { icon: ActivityIcon } },
+  label: "Model shares",
+  noun: { one: "share", other: "shares" },
+  panelId: sharePanelId,
+};
+
+/**
+ * The table rows of the listed shares. `routeNames` gives each route's current name by identity; a
+ * share whose route is gone keeps the name it was shared as.
+ */
+export function shareRows(
+  views: readonly ModelShareView[],
+  routeNames: ReadonlyMap<string, string>,
+): ShareRow[] {
+  return views.flatMap((view) => {
+    const share = view.share;
+    if (!share) return [];
+
+    return [
+      {
+        lastUsedAt: view.usage?.lastUsedAt,
+        modelName: routeNames.get(share.inferenceRouteId) ?? share.sharedName,
+        requests: Number(view.usage?.requestCount ?? 0n),
+        shareId: share.modelShareId,
+        sharedWith: share.sharedWith,
+        state: modelShareState(share),
+      },
+    ];
+  });
 }
 
-function TimeText({ empty, value }: { empty: string; value?: Timestamp }) {
-  if (!value) return <span className="text-muted-foreground">{empty}</span>;
+const stateOrder: Record<ModelShareState, number> = { added: 1, revoked: 2, waiting: 0 };
+
+function lastUsed(value: Timestamp | undefined) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
 
   const { text, title } = formatRelativeTime(value);
   return <span title={title}>{text}</span>;
-}
-
-function lastUsedText(lastUsedAt: Timestamp | undefined): string {
-  return lastUsedAt ? `used ${formatRelativeTime(lastUsedAt).text}` : "not used since start";
 }

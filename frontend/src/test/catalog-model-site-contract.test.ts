@@ -87,6 +87,7 @@ describe("separate catalog and model read contracts", () => {
     expect(file_dotcore_model_v1_service.services[0]?.methods.map(({ name }) => name)).toEqual([
       "ListModelDeployments",
       "CreateModelDeployment",
+      "CheckSharedModel",
       "PreviewLocalModelDeployment",
       "EstimateLocalModelResources",
       "ListModelProfileCompatibility",
@@ -120,6 +121,8 @@ describe("separate catalog and model read contracts", () => {
       "LocalModelDeploymentConfiguration",
       "CreateUpstreamModelDeploymentRequest",
       "CreateSharedModelDeploymentRequest",
+      "CheckSharedModelRequest",
+      "CheckSharedModelResponse",
       "ModelDeploymentExposure",
       "DirectRouteExposure",
       "HiddenDeploymentExposure",

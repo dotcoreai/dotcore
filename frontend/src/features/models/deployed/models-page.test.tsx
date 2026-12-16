@@ -18,7 +18,11 @@ import {
   queryResult,
   staticWatch,
 } from "@/features/metrics/metric-test-support";
-import { CreateModelShareResponseSchema } from "@/gen/dotcore/access/v1/model_shares_pb";
+import {
+  CreateModelShareResponseSchema,
+  ModelShareSchema,
+  ModelShareViewSchema,
+} from "@/gen/dotcore/access/v1/model_shares_pb";
 import { ModelArtifactSchema, ModelSchema } from "@/gen/dotcore/catalog/v1/model_pb";
 import { ListModelsResponseSchema } from "@/gen/dotcore/catalog/v1/service_pb";
 import { AcceleratorMemoryObservationSchema } from "@/gen/dotcore/deployment/v1/accelerator_memory_pb";
@@ -35,6 +39,7 @@ import {
   ModelDeploymentSchema,
   ModelDeploymentSnapshotSchema,
   UpstreamModelDeploymentSnapshotSchema,
+  UpstreamModelDesiredConfigurationSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { RemoveModelDeploymentResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
 import {
@@ -176,6 +181,17 @@ describe("ModelsPage table", () => {
     const gemma = catalogModel("gemma", "Gemma", ["default"]);
     const qwen = catalogModel("qwen", "Qwen", ["default"]);
     const template = upstreamTemplate();
+    const provider = upstreamDeployment(template, ModelDeploymentStatus.READY);
+    provider.upstreamDesiredConfiguration = create(UpstreamModelDesiredConfigurationSchema, {
+      boundary: { trustDomain: "provider.example" },
+    });
+    const friend = upstreamDeployment(template, ModelDeploymentStatus.READY);
+    friend.modelDeploymentId = "upstream-friend";
+    friend.modelDeploymentName = "Friend gemma";
+    friend.upstreamDesiredConfiguration = create(UpstreamModelDesiredConfigurationSchema, {
+      boundary: { trustDomain: "friend.example" },
+      endpoint: { tailcatAddress: "tcp-address-credential" },
+    });
     renderModelsSection({
       deployments: [
         placedDeployment(
@@ -197,7 +213,8 @@ describe("ModelsPage table", () => {
             failure: { message: "Engine exited" },
           }),
         ),
-        upstreamDeployment(template, ModelDeploymentStatus.READY),
+        provider,
+        friend,
       ],
       machines: [readableMachine("gpu1", "Workstation")],
       metricsClient: trafficWatch().client,
@@ -208,9 +225,10 @@ describe("ModelsPage table", () => {
     const table = await screen.findByRole("table", { name: "Running models" });
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
+        "Friend gemma / Friend's model | Ready | Friend | 0 | —",
         "Gemma / Gemma · Q8_0 | Ready | Workstation | 3 | 4 GiB",
         "Gemma / Gemma · Q8_0 | Failed | — | 0 | —",
-        "Private model / External | Ready | Upstream | 1 | —",
+        "Private model / External · provider.example | Ready | Upstream | 1 | —",
         "Qwen / Qwen · Q8_0 | Ready | Workstation | 0 | 3 GiB",
       ]),
     );
@@ -709,7 +727,14 @@ describe("ModelsPage sharing", () => {
     const user = setupUser();
     const gemma = catalogModel("gemma", "Gemma", ["default"]);
     const createModelShare = vi.fn<ModelShareClient["createModelShare"]>(() =>
-      Promise.resolve(create(CreateModelShareResponseSchema, { shareString: "dcshare1.secret" })),
+      Promise.resolve(
+        create(CreateModelShareResponseSchema, {
+          share: create(ModelShareViewSchema, {
+            share: create(ModelShareSchema, { modelShareId: "share-1" }),
+          }),
+          shareString: "dcshare1.secret",
+        }),
+      ),
     );
     renderModelsSection({
       deployments: [
@@ -732,16 +757,23 @@ describe("ModelsPage sharing", () => {
       inferenceRouteId: "id-chat",
       sharedWith: "Alex",
     });
-    expect(await screen.findByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("Share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
   });
 
   it("keeps the share string on screen when the selection goes away", async () => {
     const user = setupUser();
     const gemma = catalogModel("gemma", "Gemma", ["default"]);
     const createModelShare = vi.fn<ModelShareClient["createModelShare"]>(() =>
-      Promise.resolve(create(CreateModelShareResponseSchema, { shareString: "dcshare1.secret" })),
+      Promise.resolve(
+        create(CreateModelShareResponseSchema, {
+          share: create(ModelShareViewSchema, {
+            share: create(ModelShareSchema, { modelShareId: "share-1" }),
+          }),
+          shareString: "dcshare1.secret",
+        }),
+      ),
     );
     const { router } = renderModelsSection({
       deployments: [
@@ -758,13 +790,13 @@ describe("ModelsPage sharing", () => {
     const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
     await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
     await user.click(within(dialog).getByRole("button", { name: "Create share" }));
-    expect(await screen.findByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
 
     await act(() => router.navigate("/models"));
 
-    expect(screen.getByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("Share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
   });
 
   it("closes an unfinished share dialog when another model is selected", async () => {

@@ -2,7 +2,7 @@ import { CodeCopyControl } from "@/components/ui/copy-control";
 import { cn } from "@/lib/utils";
 
 /**
- * A command in a terminal-styled pane titled for the machine it runs on. The command shows
+ * A command in a terminal-styled pane titled for the place it runs on. The command shows
  * in at most three lines that fade out; Copy takes the whole command. An expired command dims and
  * loses its Copy button.
  */

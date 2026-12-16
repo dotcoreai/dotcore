@@ -1,22 +1,21 @@
 import { type FormEvent, type RefObject, useRef, useState } from "react";
 
+import { CommandTerminal } from "@/components/flow/command-terminal";
+import { FlowLayout } from "@/components/flow/flow-layout";
+import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import { CodeCopyControl } from "@/components/ui/copy-control";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { CopyField } from "@/components/ui/copy-field";
+import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import { fieldError, type FieldMessage } from "@/lib/field-message";
+import { useWatchedModelShares } from "@/resource-watch/resource-watch";
+
+import type { CreatedModelShare } from "./create-model-share";
 
 /** A route the operator can share, by identity and the name callers know it by. */
 export interface ShareableRoute {
@@ -24,37 +23,57 @@ export interface ShareableRoute {
   name: string;
 }
 
+/** A model the operator can share, with the routes that reach it. */
+export interface ShareableModel {
+  id: string;
+  name: string;
+  routes: readonly ShareableRoute[];
+}
+
 /**
- * The dialog that shares a model with a friend's site. The first screen asks who the share is for
- * and which of the model's routes to share; once created, the second shows the share string, the
- * only time it is available, so only Done leaves it.
+ * The dialog that shares a model with a friend's site, in three steps: who the share is for, the
+ * share string to send them, then the friend adding it, which turns done live once their site has.
+ * With several models it first asks which one; with several routes to the model, which route. The
+ * share string shows only once, so while the friend has not added the share, only a close press
+ * leaves the dialog.
  */
 export function ModelShareDialog({
-  modelName,
+  models,
   onCreate,
   onOpenChange,
   open,
-  routes,
 }: {
-  modelName: string;
-  /** Creates the share and resolves to its share string; rejects with the reason it failed. */
-  onCreate: (inferenceRouteId: string, sharedWith: string) => Promise<string>;
+  models: readonly ShareableModel[];
+  /** Creates the share for a route; rejects with the reason it failed. */
+  onCreate: (inferenceRouteId: string, sharedWith: string) => Promise<CreatedModelShare>;
   onOpenChange: (open: boolean) => void;
   open: boolean;
-  routes: readonly ShareableRoute[];
 }) {
-  const [chosenRouteId, setChosenRouteId] = useState(routes[0]?.inferenceRouteId ?? "");
+  const [chosenModelId, setChosenModelId] = useState(models[0]?.id ?? "");
+  const [chosenRouteId, setChosenRouteId] = useState("");
   const [sharedWith, setSharedWith] = useState("");
   const [sharedWithError, setSharedWithError] = useState<FieldMessage>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const [created, setCreated] = useState<{ shareString: string; sharedWith: string }>();
+  const [created, setCreated] = useState<CreatedShare>();
   const dirtyFields = useDirtyFields<"sharedWith">(open);
   const sharedWithRef = useRef<HTMLInputElement>(null);
-  // The watched routes can drop the chosen one; fall back to the first so the select and submit agree.
+  const watchedShares = useWatchedModelShares({ enabled: Boolean(created) });
+  // The watched models and routes can drop the chosen one; fall back to the first so the selects
+  // and submit agree.
+  const model = models.find((candidate) => candidate.id === chosenModelId) ?? models[0];
+  const routes = model?.routes ?? [];
   const routeId = routes.some((route) => route.inferenceRouteId === chosenRouteId)
     ? chosenRouteId
     : (routes[0]?.inferenceRouteId ?? "");
+  const added = Boolean(
+    created &&
+    watchedShares?.value?.shares.some(
+      (view) => view.share?.modelShareId === created.modelShareId && view.share.acceptedAt,
+    ),
+  );
+  const title =
+    models.length > 1 && !created ? "Share a model" : `Share ${created?.modelName ?? model?.name}`;
 
   const changeSharedWith = (value: string) => {
     setSharedWith(value);
@@ -80,7 +99,8 @@ export function ModelShareDialog({
     setPending(true);
     setError(undefined);
     try {
-      setCreated({ shareString: await onCreate(routeId, name), sharedWith: name });
+      const share = await onCreate(routeId, name);
+      setCreated({ ...share, modelName: model?.name ?? "", sharedWith: name });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The share could not be created.");
     } finally {
@@ -94,82 +114,120 @@ export function ModelShareDialog({
       modal
       onOpenChange={(next, details) => {
         if (pending) return;
-        // Only Done (a close press) leaves the share string screen.
-        if (created && details.reason !== "close-press") return;
+        // Until the friend adds the share, only a close press leaves the shown-once share string.
+        if (created && !added && details.reason !== "close-press") return;
         onOpenChange(next);
       }}
       open={open}
     >
       <DialogContent
-        aria-describedby="model-share-description"
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-[46rem]"
+        // Centres the close button on the title row and aligns its icon with the header gutter.
+        closeButtonClassName="top-4 right-4 max-sm:top-2.5"
         initialFocus={created ? undefined : sharedWithRef}
-        showCloseButton={!created}
       >
-        {created ? (
-          <ShareStringScreen created={created} modelName={modelName} />
-        ) : (
-          <ShareForm
-            error={error}
-            modelName={modelName}
-            onBlurSharedWith={blurSharedWith}
-            onChangeSharedWith={changeSharedWith}
-            onChangeRoute={setChosenRouteId}
-            onSubmit={(event) => void submit(event)}
-            pending={pending}
-            routeId={routeId}
-            routes={routes}
-            sharedWith={sharedWith}
-            sharedWithError={sharedWithError}
-            sharedWithRef={sharedWithRef}
-          />
-        )}
+        <FlowLayout
+          footer={
+            <DialogClose
+              render={
+                <Button disabled={pending} type="button" variant="outline">
+                  {created ? "Done" : "Cancel"}
+                </Button>
+              }
+            />
+          }
+          title={title}
+        >
+          {created ? (
+            <>
+              <Step number={1} status="done" title={`Shared with ${created.sharedWith}`} />
+              <Step
+                number={2}
+                status={added ? "done" : "active"}
+                title={`Send ${created.sharedWith} the share`}
+              >
+                {added ? null : <SendShare created={created} />}
+              </Step>
+              <Step
+                number={3}
+                status={added ? "done" : "active"}
+                title={`${created.sharedWith} ${added ? "added it" : "adds it"}`}
+              />
+            </>
+          ) : (
+            <>
+              <Step number={1} status="active" title="Who is it for">
+                <ShareForm
+                  error={error}
+                  model={model}
+                  models={models}
+                  onBlurSharedWith={blurSharedWith}
+                  onChangeModel={setChosenModelId}
+                  onChangeRoute={setChosenRouteId}
+                  onChangeSharedWith={changeSharedWith}
+                  onSubmit={(event) => void submit(event)}
+                  pending={pending}
+                  routeId={routeId}
+                  sharedWith={sharedWith}
+                  sharedWithError={sharedWithError}
+                  sharedWithRef={sharedWithRef}
+                />
+              </Step>
+              <Step number={2} status="todo" title="Send them the share" />
+              <Step number={3} status="todo" title="They add it" />
+            </>
+          )}
+        </FlowLayout>
       </DialogContent>
     </Dialog>
   );
 }
 
-/** The first screen: who the share is for and, when the model has several, which route to share. */
+/** A created share as the dialog shows it, with the names it was created for. */
+interface CreatedShare extends CreatedModelShare {
+  modelName: string;
+  sharedWith: string;
+}
+
+/** Who the share is for and, when there is a choice, which model and route to share. */
 function ShareForm({
   error,
-  modelName,
+  model,
+  models,
   onBlurSharedWith,
+  onChangeModel,
   onChangeRoute,
   onChangeSharedWith,
   onSubmit,
   pending,
   routeId,
-  routes,
   sharedWith,
   sharedWithError,
   sharedWithRef,
 }: {
   error?: string;
-  modelName: string;
+  model?: ShareableModel;
+  models: readonly ShareableModel[];
   onBlurSharedWith: () => void;
+  onChangeModel: (modelId: string) => void;
   onChangeRoute: (routeId: string) => void;
   onChangeSharedWith: (value: string) => void;
   onSubmit: (event: FormEvent) => void;
   pending: boolean;
   routeId: string;
-  routes: readonly ShareableRoute[];
   sharedWith: string;
   sharedWithError?: FieldMessage;
   sharedWithRef: RefObject<HTMLInputElement | null>;
 }) {
+  const routes = model?.routes ?? [];
+
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Share {modelName}</DialogTitle>
-        <DialogDescription id="model-share-description">
-          Their requests wake the model like any other request, and can pause models that take turns
-          with it in a swap group.
-        </DialogDescription>
-      </DialogHeader>
-      <form className="grid gap-4" id="model-share-form" noValidate onSubmit={onSubmit}>
+    <form className="flex flex-col gap-3" noValidate onSubmit={onSubmit}>
+      <div className="flex flex-wrap gap-3">
         <Field
+          className={fieldClass}
           controlId="model-share-with"
           error={sharedWithError}
-          help="A name for you to recognize the share by, such as your friend's name."
           label="Who is it for"
         >
           {(control) => (
@@ -184,12 +242,27 @@ function ShareForm({
             />
           )}
         </Field>
+        {models.length > 1 ? (
+          <Field className={fieldClass} controlId="model-share-model" label="Model">
+            {(control) => (
+              <NativeSelect
+                className="w-full"
+                disabled={pending}
+                onChange={(event) => onChangeModel(event.target.value)}
+                value={model?.id ?? ""}
+                {...control}
+              >
+                {models.map((option) => (
+                  <NativeSelectOption key={option.id} value={option.id}>
+                    {option.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        ) : null}
         {routes.length > 1 ? (
-          <Field
-            controlId="model-share-route"
-            help="The route your friend's requests use. The model's other routes stay private."
-            label="Route"
-          >
+          <Field className={fieldClass} controlId="model-share-route" label="Route">
             {(control) => (
               <NativeSelect
                 className="w-full"
@@ -207,58 +280,64 @@ function ShareForm({
             )}
           </Field>
         ) : null}
-      </form>
-      <DialogFooter>
-        <DialogClose
-          render={
-            <Button disabled={pending} type="button" variant="outline">
-              Cancel
-            </Button>
-          }
-        />
-        <ActionButton
-          disabled={pending}
-          error={pending ? undefined : error}
-          form="model-share-form"
-          type="submit"
-        >
+      </div>
+      <div>
+        <ActionButton disabled={pending} error={pending ? undefined : error} type="submit">
           {pending ? "Creating…" : "Create share"}
         </ActionButton>
-      </DialogFooter>
+      </div>
+    </form>
+  );
+}
+
+/** The share string to send, as the friend uses it in their console or with the command line. */
+function SendShare({ created }: { created: CreatedShare }) {
+  const [via, setVia] = useState<Via>("console");
+
+  return (
+    <>
+      <SegmentedControl
+        aria-label={`How ${created.sharedWith} adds it`}
+        className="self-start"
+        onValueChange={setVia}
+        options={VIA_OPTIONS}
+        value={via}
+      />
+      {via === "console" ? (
+        <>
+          <p className="text-[13.5px]">
+            In their console, under{" "}
+            <span className="font-semibold whitespace-nowrap">Models › Catalog</span>,{" "}
+            <kbd className="rounded-[0.35rem] border border-input bg-muted px-1.5 py-px font-sans text-xs font-semibold">
+              Add from a friend
+            </kbd>{" "}
+            takes this share string.
+          </p>
+          <CopyField label="share string" value={created.shareString} />
+        </>
+      ) : (
+        <CommandTerminal
+          command={`dotc model share add ${created.shareString}`}
+          copyLabel="command"
+          title={`on ${created.sharedWith}'s machine`}
+        />
+      )}
+      <p className="text-[12.5px] text-muted-foreground">
+        Shown only once. Send it privately: it works like a password.
+      </p>
     </>
   );
 }
 
-/** The second screen: the share string, available only once, with a copy button. */
-function ShareStringScreen({
-  created,
-  modelName,
-}: {
-  created: { shareString: string; sharedWith: string };
-  modelName: string;
-}) {
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>Share string for {created.sharedWith}</DialogTitle>
-        <DialogDescription id="model-share-description">
-          Send it to {created.sharedWith} privately. It is shown only once, and anyone who has it
-          can use {modelName} until you revoke the share.
-        </DialogDescription>
-      </DialogHeader>
-      <p
-        aria-label="Share string"
-        className="max-h-32 overflow-y-auto rounded-lg border border-input bg-card p-2.5 font-mono text-xs break-all select-all"
-      >
-        {created.shareString}
-      </p>
-      <DialogFooter>
-        <CodeCopyControl label="share string" value={created.shareString} />
-        <DialogClose render={<Button type="button">Done</Button>} />
-      </DialogFooter>
-    </>
-  );
-}
+type Via = "cli" | "console";
+
+const VIA_OPTIONS: readonly SegmentedControlOption<Via>[] = [
+  { label: "Console", value: "console" },
+  { label: "Command line", value: "cli" },
+];
+
+// Fields share the row and wrap one per line once it is too narrow for them.
+const fieldClass = "min-w-0 flex-[1_1_12rem]";
 
 function validateSharedWith(sharedWith: string): FieldMessage | undefined {
   return sharedWith.trim() ? undefined : fieldError("Required", "Enter who the share is for.");

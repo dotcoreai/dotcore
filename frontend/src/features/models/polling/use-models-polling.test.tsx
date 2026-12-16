@@ -322,6 +322,7 @@ function clientFor(listModels: ModelClient["catalog"]["listModels"]): ModelClien
       ),
     },
     model: {
+      checkSharedModel: vi.fn(),
       createModelDeployment: vi.fn(),
       listModelDeployments: vi.fn(),
       listCatalogSupport: vi.fn(),

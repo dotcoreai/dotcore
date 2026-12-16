@@ -4,6 +4,9 @@ import { Check, RefreshCw } from "lucide-react";
 import { type RefObject, useState } from "react";
 
 import type { SiteRescanClient } from "@/api/site-rescan-client";
+import { CommandTerminal } from "@/components/flow/command-terminal";
+import { FlowLayout } from "@/components/flow/flow-layout";
+import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,11 +16,8 @@ import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
 import { executionTargetKey, ociPlatformLabel } from "@/domain/execution-target";
 import { AttemptLog, type AttemptRow } from "@/features/machines/add-machine/attempt-log";
-import { CommandTerminal } from "@/features/machines/add-machine/command-terminal";
-import { FlowLayout } from "@/features/machines/add-machine/flow-layout";
 import { CountdownPill, ExpiredBadge } from "@/features/machines/add-machine/join-countdown";
 import { formatClock } from "@/features/machines/add-machine/join-format";
-import { Step } from "@/features/machines/add-machine/join-steps";
 import type { RescanAwaitingApproval, RescanProposal } from "@/gen/dotcore/site/v1/rescan_pb";
 import type { ExecutionTarget } from "@/gen/dotcore/site/v1/site_pb";
 

@@ -1,5 +1,12 @@
 export type PanelPage =
-  "app-catalog" | "apps" | "machines" | "model-catalog" | "models" | "routes" | "scheduling";
+  | "app-catalog"
+  | "apps"
+  | "machines"
+  | "model-catalog"
+  | "models"
+  | "routes"
+  | "scheduling"
+  | "shares";
 
 export type PanelScreen =
   | "catalog"
@@ -13,7 +20,8 @@ export type PanelScreen =
   | "machine"
   | "logs"
   | "route"
-  | "rule";
+  | "rule"
+  | "share";
 
 export interface PanelEntry {
   page: PanelPage;
@@ -88,6 +96,7 @@ const screens: Record<PanelPage, readonly PanelScreen[]> = {
   models: ["configuration", "deployment", "edit", "logs"],
   routes: ["connect", "create", "edit", "route"],
   scheduling: ["create", "edit", "rule"],
+  shares: ["share"],
 };
 
 /** Screens that only exist beneath a parent panel, never as the first entry of a stack. */
@@ -305,6 +314,7 @@ export function panelPagePath(page: PanelPage): string {
     models: "/models",
     routes: "/routes",
     scheduling: "/models/scheduling",
+    shares: "/models/shares",
   }[page];
 }
 
