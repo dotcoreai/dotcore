@@ -37,7 +37,7 @@
    * The adapter sizes the device context pool in bytes from the configuration's pool record
      sizes. Check them against upstream's pool layout (`src/core/context_pool.cpp` and the model's
      state and KV layout) when it changes.
-2. Add a release folder keyed by the short SHA (`40dec5f`) with a `docker-image.pins.json`: `rev`
+2. Add a release folder keyed by the short SHA (`10fed7e`) with a `docker-image.pins.json`: `rev`
    is the full 40-character SHA and `hash` comes from `nix flake prefetch
    github:Neroued/ninfer/<sha>`.
 3. `just image-store <key>` on an x86_64 Linux host: it updates the `linux/amd64` entry of the
