@@ -737,6 +737,58 @@ describe("ModelsPage sharing", () => {
     expect(screen.queryByLabelText("Share string")).not.toBeInTheDocument();
   });
 
+  it("keeps the share string on screen when the selection goes away", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const createModelShare = vi.fn<ModelShareClient["createModelShare"]>(() =>
+      Promise.resolve(create(CreateModelShareResponseSchema, { shareString: "dcshare1.secret" })),
+    );
+    const { router } = renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      initialEntry: "/models?panel=models%2Fdeployment%3Adeployment-a",
+      listRoutes: chatRoute(),
+      modelShareClient: { createModelShare, revokeModelShare: vi.fn() },
+      models: [gemma],
+    });
+
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    await chooseMoreAction(user, "Share", inspector);
+    const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
+    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
+    expect(await screen.findByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+
+    await act(() => router.navigate("/models"));
+
+    expect(screen.getByLabelText("Share string")).toHaveTextContent("dcshare1.secret");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByLabelText("Share string")).not.toBeInTheDocument();
+  });
+
+  it("closes an unfinished share dialog when another model is selected", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const { router } = renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      initialEntry: "/models?panel=models%2Fdeployment%3Adeployment-a",
+      listRoutes: chatRoute(),
+      modelShareClient: { createModelShare: vi.fn(), revokeModelShare: vi.fn() },
+      models: [gemma],
+    });
+
+    const inspector = await screen.findByRole("complementary", { name: "Gemma" });
+    await chooseMoreAction(user, "Share", inspector);
+    await screen.findByRole("dialog", { name: "Share Gemma" });
+
+    await act(() => router.navigate("/models"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
   it("disables Share for a model no route serves", async () => {
     const user = setupUser();
     const gemma = catalogModel("gemma", "Gemma", ["default"]);

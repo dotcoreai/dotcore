@@ -98,15 +98,15 @@ describe("SharesPage", () => {
       "gemma-chat",
       "2 hours ago",
       "2 hours ago",
-      "12",
+      "12 requests",
       "Revoke",
     ]);
     expect(rowCells("Sam")).toEqual([
-      "Samgemma-chat · 0 requests · not used yet",
+      "Samgemma-chat · 0 requests · not used since start",
       "gemma-chat",
       "Never",
-      "Not since start",
-      "0",
+      "Not used since start",
+      "0 requests",
       "Revoke",
     ]);
   });

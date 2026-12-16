@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
 
 import { useClients } from "@/api/clients";
 import { ActionButton } from "@/components/ui/action-button";
@@ -54,8 +54,9 @@ export function SharesPage() {
     setError(undefined);
     try {
       const response = await modelShareClient.revokeModelShare({ modelShareId: shareId(view) });
-      if (!response.share) throw new Error("The service returned no share.");
-      setRevoked((current) => new Map(current).set(shareId(view), response.share!));
+      const share = response.share;
+      if (!share) throw new Error("The service returned no share.");
+      setRevoked((current) => new Map(current).set(shareId(view), share));
       setRevoking(undefined);
     } catch (failure) {
       setError(
@@ -76,30 +77,17 @@ export function SharesPage() {
         </PageHeader>
         <section aria-labelledby="shares-heading" className="flex flex-col gap-4">
           <PageSectionHeading id="shares-heading">Model shares</PageSectionHeading>
-          {watched?.failed && !shares ? (
-            <Notice role="alert" tone="destructive">
-              Loading shares failed: the resource watch is unavailable.
-            </Notice>
-          ) : loadingVisible ? (
-            <Status>Loading shares…</Status>
-          ) : !shares ? null : shares.length ? (
-            <ShareTable
-              onRevoke={(view, opener) => {
-                openerRef.current = opener;
-                setError(undefined);
-                setRevoking(view);
-              }}
-              routeNames={routeNames}
-              shares={shares}
-            />
-          ) : (
-            <EmptyState
-              action={<AddAction icon={ModelsSectionIcon} label="Go to models" to="/models" />}
-              description="Open a model on the Models page and choose Share to let a friend's site use it."
-              icon={SharesSectionIcon}
-              title="No shares yet"
-            />
-          )}
+          <SharesContent
+            failed={Boolean(watched?.failed)}
+            loadingVisible={loadingVisible}
+            onRevoke={(view, opener) => {
+              openerRef.current = opener;
+              setError(undefined);
+              setRevoking(view);
+            }}
+            routeNames={routeNames}
+            shares={shares}
+          />
         </section>
       </div>
       <Dialog
@@ -144,6 +132,44 @@ export function SharesPage() {
       </Dialog>
     </div>
   );
+}
+
+function SharesContent({
+  failed,
+  loadingVisible,
+  onRevoke,
+  routeNames,
+  shares,
+}: {
+  failed: boolean;
+  loadingVisible: boolean;
+  onRevoke: ComponentProps<typeof ShareTable>["onRevoke"];
+  routeNames: ReadonlyMap<string, string>;
+  shares: readonly ModelShareView[] | undefined;
+}) {
+  if (failed && !shares) {
+    return (
+      <Notice role="alert" tone="destructive">
+        Loading shares failed: the resource watch is unavailable.
+      </Notice>
+    );
+  }
+  if (loadingVisible) return <Status>Loading shares…</Status>;
+  // Not loaded yet, and the loading look isn't due.
+  if (!shares) return null;
+
+  if (!shares.length) {
+    return (
+      <EmptyState
+        action={<AddAction icon={ModelsSectionIcon} label="Go to models" to="/models" />}
+        description="Open a model on the Models page and choose Share to let a friend's site use it."
+        icon={SharesSectionIcon}
+        title="No shares yet"
+      />
+    );
+  }
+
+  return <ShareTable onRevoke={onRevoke} routeNames={routeNames} shares={shares} />;
 }
 
 function shareId(view: ModelShareView): string {

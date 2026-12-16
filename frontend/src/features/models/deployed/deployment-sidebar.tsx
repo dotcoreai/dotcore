@@ -18,7 +18,10 @@ import {
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
 import { createModelShare } from "@/features/models/sharing/create-model-share";
-import { ModelShareDialog } from "@/features/models/sharing/model-share-dialog";
+import {
+  ModelShareDialog,
+  type ShareableRoute,
+} from "@/features/models/sharing/model-share-dialog";
 import { UpstreamEditInspector } from "@/features/models/upstream/upstream-edit-inspector";
 import { UpstreamInspector } from "@/features/models/upstream/upstream-inspector";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
@@ -82,7 +85,7 @@ export function DeploymentSidebar({
   const location = useLocation();
   const panelNavigation = usePanelNavigation();
   const [selection, setSelection] = useState<DeploymentSelection>();
-  const [sharing, setSharing] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareTarget>();
   const urlSelection = deploymentSelectionFromEntry(entry);
   const editingDeployment = entry?.page === "models" && entry.screen === "edit";
   const viewingLogs = entry?.page === "models" && entry.screen === "logs";
@@ -161,6 +164,15 @@ export function DeploymentSidebar({
         (deployment) => deployment.modelDeploymentId === selection.modelDeploymentId,
       )
     : undefined;
+  // A share dialog that has not started creating its share follows the selection; from then on it
+  // stays until Done, so the share string is never lost to a selection change.
+  if (
+    shareTarget &&
+    !shareTarget.creating &&
+    urlSelection?.modelDeploymentId !== shareTarget.deploymentId
+  ) {
+    setShareTarget(undefined);
+  }
   usePublishPanelTitles([
     ...(snapshot?.runningModels ?? []).map((deployment) =>
       panelTitle(
@@ -363,7 +375,18 @@ export function DeploymentSidebar({
               void resume(selectedDeployment);
             }}
             onEdit={() => openChildScreen(selectedDeployment, "edit")}
-            onShare={() => setSharing(true)}
+            onShare={() =>
+              setShareTarget({
+                creating: false,
+                deploymentId: selectedDeployment.modelDeploymentId,
+                modelName: modelDeploymentPresentationName(selectedDeployment),
+                routes: containingRoutesForDeployment(
+                  routeViews,
+                  selectedDeployment.modelDeploymentId,
+                  location,
+                ),
+              })
+            }
             onUnload={() => unload(selectedDeployment)}
             open={Boolean(urlSelection)}
             openerRef={openerRef}
@@ -399,7 +422,7 @@ export function DeploymentSidebar({
               }),
             }))}
             screen={deploymentScreen}
-            suspendDismissal={viewingLogs || sharing}
+            suspendDismissal={viewingLogs || Boolean(shareTarget)}
             wakesOnRequest={wakesOnRequest(
               schedulingRules ?? [],
               selectedDeployment.modelDeploymentId,
@@ -407,21 +430,18 @@ export function DeploymentSidebar({
           />
         </DeploymentMetricsProvider>
       ) : null}
-      {sharing && selectedDeployment ? (
+      {shareTarget ? (
         <ModelShareDialog
-          modelName={modelDeploymentPresentationName(selectedDeployment)}
-          onCreate={(routeId, sharedWith) =>
-            createModelShare(modelShareClient, routeId, sharedWith)
-          }
+          modelName={shareTarget.modelName}
+          onCreate={(routeId, sharedWith) => {
+            setShareTarget((target) => target && { ...target, creating: true });
+            return createModelShare(modelShareClient, routeId, sharedWith);
+          }}
           onOpenChange={(open) => {
-            if (!open) setSharing(false);
+            if (!open) setShareTarget(undefined);
           }}
           open
-          routes={containingRoutesForDeployment(
-            routeViews,
-            selectedDeployment.modelDeploymentId,
-            location,
-          )}
+          routes={shareTarget.routes}
         />
       ) : null}
       {editingDeployment &&
@@ -459,6 +479,15 @@ export function DeploymentSidebar({
       ) : null}
     </>
   );
+}
+
+/** What the share dialog was opened for, kept apart from the selection so the dialog outlives it. */
+interface ShareTarget {
+  /** Whether the share is being created or already shown, so the dialog must outlive the selection. */
+  creating: boolean;
+  deploymentId: string;
+  modelName: string;
+  routes: readonly ShareableRoute[];
 }
 
 const noMachines: readonly Machine[] = [];

@@ -1,13 +1,10 @@
 import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
-import {
-  FRIEND_MODEL_NAME,
-  friendConnectionView,
-  sharedModelStateLabel,
-} from "@/domain/friend-model";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { SharingSiteConnection } from "@/gen/dotcore/model/v1/state_pb";
 import { formatExactTokens } from "@/lib/format";
+
+import { FRIEND_MODEL_NAME, friendConnectionView, sharedModelStateLabel } from "./friend-model";
 
 /**
  * The Source section of a friend's model: who shares it, the connection to their site and the
@@ -19,6 +16,11 @@ export function FriendModelSource({ deployment }: { deployment: ModelDeployment 
   const connection = friendConnectionView(observation);
   const connected = observation?.connection === SharingSiteConnection.CONNECTED;
   const modelState = connected ? sharedModelStateLabel(observation.sharedModelState) : undefined;
+  const contextPerRequest =
+    connected && observation.contextPerRequest !== undefined
+      ? `${formatExactTokens(Number(observation.contextPerRequest))} tokens`
+      : undefined;
+  const imageInput = connected ? (observation.imageInput ? "Yes" : "No") : undefined;
 
   return (
     <section aria-labelledby="friend-source-heading">
@@ -29,20 +31,8 @@ export function FriendModelSource({ deployment }: { deployment: ModelDeployment 
         <Detail label="Shared name" value={config?.upstreamModelId || "Unknown"} />
         <Detail label="Connection" message={connection.message} value={connection.label} />
         <Detail label="Their model" value={modelState ?? <NotReported />} />
-        <Detail
-          label="Context per request"
-          value={
-            connected && observation.contextPerRequest !== undefined ? (
-              `${formatExactTokens(Number(observation.contextPerRequest))} tokens`
-            ) : (
-              <NotReported />
-            )
-          }
-        />
-        <Detail
-          label="Image input"
-          value={connected ? observation.imageInput ? "Yes" : "No" : <NotReported />}
-        />
+        <Detail label="Context per request" value={contextPerRequest ?? <NotReported />} />
+        <Detail label="Image input" value={imageInput ?? <NotReported />} />
       </DetailList>
     </section>
   );

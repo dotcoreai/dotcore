@@ -198,7 +198,7 @@ export function ModelCatalogPage() {
             Catalog
           </PageHeaderHeading>
           <PageActions>
-            <AddFriendModelAction onClick={deploy.openFriendDialog} />
+            <AddFriendModelAction onClick={deploy.friendAdd.openDialog} />
             {upstreamTemplates?.length ? (
               <ConnectUpstreamModelAction
                 onSelect={deploy.selectUpstreamTemplate}
@@ -357,18 +357,18 @@ export function ModelCatalogPage() {
             pending={deployPending(deployModel.modelId)}
           />
         ) : null}
-        {deploy.friendDialogOpen ? (
+        {deploy.friendAdd.open ? (
           <FriendModelDialog
-            error={deploy.friendError}
+            error={deploy.friendAdd.error}
             existingRouteNames={routeViews.flatMap((view) => (view.route ? [view.route.name] : []))}
             onOpenChange={(open) => {
-              if (!open) deploy.closeFriendDialog();
+              if (!open) deploy.friendAdd.closeDialog();
             }}
             onSubmit={(values) => {
-              void deploy.addFriendModel(values);
+              void deploy.friendAdd.add(values);
             }}
             open
-            pending={deploy.friendPending}
+            pending={deploy.friendAdd.pending}
           />
         ) : null}
         {deployTemplate ? (

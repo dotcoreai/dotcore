@@ -71,7 +71,7 @@ function ShareRow({
   if (!share) return null;
 
   const active = !share.revokedAt;
-  const requests = Number(view.usage?.requestCount ?? 0n);
+  const requestsLabel = formatCount(Number(view.usage?.requestCount ?? 0n), "request");
 
   return (
     <TableRow className={cn(!active && "text-muted-foreground")}>
@@ -84,7 +84,7 @@ function ShareRow({
         </div>
         {/* Below md the other columns fold into one line under the name. */}
         <p className="mt-0.5 text-xs md:hidden">
-          {[modelName, requestsText(requests), lastUsedText(view.usage?.lastUsedAt)].join(" · ")}
+          {[modelName, requestsLabel, lastUsedText(view.usage?.lastUsedAt)].join(" · ")}
         </p>
       </TableCell>
       <TableCell className="max-md:hidden">{modelName}</TableCell>
@@ -92,9 +92,9 @@ function ShareRow({
         <TimeText empty="Never" value={share.firstUsedAt} />
       </TableCell>
       <TableCell className="max-md:hidden">
-        <TimeText empty="Not since start" value={view.usage?.lastUsedAt} />
+        <TimeText empty="Not used since start" value={view.usage?.lastUsedAt} />
       </TableCell>
-      <TableCell className="tabular-nums max-md:hidden">{requests}</TableCell>
+      <TableCell className="tabular-nums max-md:hidden">{requestsLabel}</TableCell>
       <TableCell className="text-right">
         {active ? (
           <Button
@@ -119,10 +119,6 @@ function TimeText({ empty, value }: { empty: string; value?: Timestamp }) {
   return <span title={title}>{text}</span>;
 }
 
-function requestsText(requests: number): string {
-  return formatCount(requests, "request");
-}
-
 function lastUsedText(lastUsedAt: Timestamp | undefined): string {
-  return lastUsedAt ? `used ${formatRelativeTime(lastUsedAt).text}` : "not used yet";
+  return lastUsedAt ? `used ${formatRelativeTime(lastUsedAt).text}` : "not used since start";
 }

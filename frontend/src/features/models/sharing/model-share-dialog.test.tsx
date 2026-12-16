@@ -122,4 +122,64 @@ describe("ModelShareDialog", () => {
 
     await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Sam"));
   });
+
+  describe("who is it for validation", () => {
+    const field = () => screen.getByRole("textbox", { name: "Who is it for" });
+    // The dialog moves focus to the field after it opens; tabbing before that starts elsewhere.
+    const waitForInitialFocus = () => waitFor(() => expect(field()).toHaveFocus());
+
+    it("leaves an untouched field alone when focus passes through it", async () => {
+      const user = setupUser();
+      renderDialog(vi.fn());
+
+      await waitForInitialFocus();
+      await user.tab();
+      await user.tab();
+
+      expect(field()).not.toHaveAttribute("aria-invalid", "true");
+      expect(screen.queryByText("Required")).not.toBeInTheDocument();
+    });
+
+    it("flags an emptied field on blur", async () => {
+      const user = setupUser();
+      renderDialog(vi.fn());
+
+      await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), "A");
+      await user.clear(field());
+      await user.tab();
+
+      expect(field()).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("Required")).toBeVisible();
+    });
+
+    it("keeps Required while only spaces are typed, and clears it once a name is", async () => {
+      const user = setupUser();
+      renderDialog(vi.fn());
+
+      await user.click(await screen.findByRole("button", { name: "Create share" }));
+      expect(screen.getByText("Required")).toBeVisible();
+
+      await user.type(field(), "  ");
+      expect(field()).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("Required")).toBeVisible();
+
+      await user.type(field(), "Al");
+      expect(field()).not.toHaveAttribute("aria-invalid", "true");
+      expect(screen.queryByText("Required")).not.toBeInTheDocument();
+    });
+
+    it("focuses the field when the share is submitted empty", async () => {
+      const user = setupUser();
+      const onCreate = vi.fn();
+      renderDialog(onCreate);
+
+      await waitForInitialFocus();
+      await user.tab();
+      await user.click(screen.getByRole("button", { name: "Create share" }));
+
+      expect(onCreate).not.toHaveBeenCalled();
+      expect(field()).toHaveFocus();
+      expect(field()).toHaveAttribute("aria-invalid", "true");
+    });
+  });
 });

@@ -21,7 +21,6 @@ import {
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
-import { isFriendModel } from "@/domain/friend-model";
 import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { UPSTREAM_MODEL_NAME } from "@/domain/upstream-presentation";
 import type { ChatTarget, ConnectTarget } from "@/features/chat/chattable-route";
@@ -33,6 +32,8 @@ import { deploymentConnectAction } from "@/features/models/deployment-connect-ac
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { FriendModelSource } from "@/features/models/upstream/friend-model-source";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+
+import { isFriendModel } from "./friend-model";
 
 /**
  * Shows an upstream model deployment: its routes, its upstream source and its request metrics,

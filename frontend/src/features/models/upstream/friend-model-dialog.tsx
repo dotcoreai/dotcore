@@ -82,17 +82,16 @@ export function FriendModelDialog({
       ["routeName", errorFor("routeName", values)],
     ]);
     setFieldErrors(errors);
-    if (
+    if (errors.size) {
       focusFirstInvalidField(
         errors,
         new Map([
           ["shareString", shareStringRef.current],
           ["routeName", routeNameRef.current],
         ]),
-      )
-    )
+      );
       return;
-    if (errors.size) return;
+    }
 
     onSubmit({ routeName: values.routeName.trim(), shareString: values.shareString.trim() });
   };
