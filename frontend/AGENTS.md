@@ -89,6 +89,10 @@ frontend/src/
   `vi.mock`: another file may already hold the real module. Mock a package from `node_modules`
   only with `vi.resetModules()` and a dynamic `import()` of the module under test.
 - Wait for an inspector's opening focus (`waitForInspectorFocus`) before typing into it.
+- After a lookup over asynchronously loaded data, call `settleReact()`
+  ([`src/test/settle-react.ts`](src/test/settle-react.ts)) before a pointer interaction whose
+  listener an effect attaches, such as hovering a tooltip: the lookup can resolve before React runs
+  those effects, and the event then finds no listener.
 - Create user-event through `setupUser()` ([`src/test/user.ts`](src/test/user.ts)), never
   `userEvent.setup()`; it removes the pause between keystrokes. Wait for results on observable
   state.
