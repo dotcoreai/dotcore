@@ -15,4 +15,4 @@ mod tests;
 pub(crate) use connection::handle_inference_connection;
 pub use errors::ConnectionError;
 pub(crate) use policy::PublicListenerPolicy;
-pub(crate) use share::SharePolicy;
+pub(crate) use share::{ShareConnectionPolicy, SharePolicy};

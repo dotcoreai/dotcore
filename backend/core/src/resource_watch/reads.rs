@@ -3,8 +3,8 @@
 //!
 //! Site reads take the node coordinator's lock, which is held across disk writes, so they run on
 //! the blocking thread pool, as do the capacity component's node memory read, which reads the
-//! node registry, and the model share read; model and application reads take their owner's operation lock, so a slow
-//! mutation delays only that kind.
+//! node registry, and the model share read; model and application reads take their owner's
+//! operation lock, so a slow mutation delays only that kind.
 
 use std::sync::Arc;
 

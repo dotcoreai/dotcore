@@ -36,6 +36,10 @@ const BINDING_TOKEN_DOMAIN: &[u8] = b"dotcore.model-binding-token.v1\0";
 /// the router reads node and upstream targets, and a node's private serving reads its local ones.
 pub(crate) trait PublishedServingTarget: Clone + PartialEq + Send + Sync + 'static {
     fn deployment_id(&self) -> &ModelDeploymentId;
+
+    /// Whether requests admitted to `previous` stay valid once this target replaces it: it
+    /// dispatches the same way, so only facts observed about the target may differ.
+    fn keeps_leases_of(&self, previous: &Self) -> bool;
 }
 
 /// A cloneable private reader of one serving-target view.
@@ -163,6 +167,13 @@ impl PublishedServingTarget for ServingTarget {
     fn deployment_id(&self) -> &ModelDeploymentId {
         ServingTarget::deployment_id(self)
     }
+
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        match (self, previous) {
+            (Self::Upstream(target), Self::Upstream(previous)) => target.keeps_leases_of(previous),
+            _ => self == previous,
+        }
+    }
 }
 
 /// Source-neutral eligibility and capability evidence for a serving target.
@@ -258,6 +269,10 @@ impl Eq for LocalServingTarget {}
 impl PublishedServingTarget for LocalServingTarget {
     fn deployment_id(&self) -> &ModelDeploymentId {
         &self.deployment_id
+    }
+
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        self == previous
     }
 }
 
@@ -420,6 +435,18 @@ impl UpstreamServingTarget {
     /// Returns the dispatch view to the router adapter after target selection.
     pub(crate) fn dispatch(&self) -> &UpstreamDispatch {
         &self.dispatch
+    }
+
+    /// Whether this target differs from `previous` at most in what probes observe of the
+    /// endpoint, image input and context per request, which change as a sharing site's model
+    /// sleeps and wakes and never change how a request in flight is dispatched.
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        *self
+            == Self {
+                supports_image: self.supports_image,
+                context_per_request: self.context_per_request,
+                ..previous.clone()
+            }
     }
 }
 
@@ -604,10 +631,9 @@ impl TargetLeaseRegistry {
     fn replace<T: PublishedServingTarget>(&mut self, previous: &[T], replacement: &[T]) {
         for target in previous {
             let id = target.deployment_id();
-            if !replacement
-                .iter()
-                .any(|candidate| candidate.deployment_id() == id && candidate == target)
-                && let Some(lease) = self.leases.remove(&id.0)
+            if !replacement.iter().any(|candidate| {
+                candidate.deployment_id() == id && candidate.keeps_leases_of(target)
+            }) && let Some(lease) = self.leases.remove(&id.0)
             {
                 lease
                     .revocation

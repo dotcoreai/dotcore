@@ -643,6 +643,53 @@ fn an_active_model_share_refuses_route_removal_and_upstream_members_until_revoke
 }
 
 #[test]
+fn an_upstream_member_conflict_names_the_first_active_share_of_a_repeatedly_shared_route() {
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let mut original = site_with_deployments();
+    original
+        .model_deployments
+        .push(crate::test_support::upstream_model_deployment(
+            "upstream-one",
+        ));
+    original.inference_routes = vec![sole_member_route()];
+    let mut revoked = model_share("share-1");
+    revoked.revoked_at = Some(timestamp(20));
+    original.model_shares = vec![revoked, model_share("share-2"), model_share("share-3")];
+    fs::write(
+        &path,
+        yaml::to_string(&original).expect("desired site YAML"),
+    )
+    .expect("desired site fixture");
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .expect("owner-only site file");
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .expect("desired site");
+
+    let result = site.mutate_inference_routes(|transaction| {
+        transaction.routes[0].fallback_groups.push(FallbackGroup {
+            selection: FallbackGroupSelection::Single as i32,
+            model_deployment_ids: vec!["upstream-one".to_owned()],
+        });
+        Ok::<(), std::convert::Infallible>(())
+    });
+    let after = site.snapshot().expect("site after refusal");
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+
+    let ScopedSiteMutationError::Repository(error) = result.expect_err("refused change");
+    let SiteRepositoryError::ModelShareConflict(conflict) = &error else {
+        panic!("model share conflict, got {error:?}");
+    };
+    assert_eq!(conflict.model_share_id, "share-2");
+    assert_eq!(
+        error.to_string(),
+        "inference route \"route-one\" is shared through model share \"share-2\", so it can't \
+         take upstream model deployment \"upstream-one\"; revoke the share first"
+    );
+    assert_eq!(after, original);
+}
+
+#[test]
 fn scheduling_rule_naming_an_unknown_or_tearing_down_deployment_is_rejected_without_change() {
     let directory = test_directory();
     let path = directory.join("site.yaml");

@@ -1,4 +1,10 @@
 //! Process-level contracts for `dotc share`, run against the in-process fake manager.
+//!
+//! They cover that creating a share prints its share string once, as text or inside the
+//! manager's YAML response, while listing never shows it; that adding a friend's model sends the
+//! share string from its file, waits until the model is ready and stops with the reason when the
+//! sharing site refuses for good; and that commands fail before calling the manager when they
+//! lack consent or input.
 
 use std::process::{Child, Command, Output, Stdio};
 

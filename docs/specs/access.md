@@ -240,7 +240,7 @@ Neither site trusts the other's machines or runs workloads there.
 
 - A model share grants one route, held by its identity, so it follows the route's members, renames
   and scheduling rules. The name the receiving site calls it by is fixed when you create the share,
-  and is never the route's own name. The share also names who it's for.
+  and is the route's own name unless you pick another. The share also names who it's for.
 - Only a route whose members all run on your own machines can be shared. While a route has an
   active share, the site refuses to delete it or add an upstream member to it, and names the share:
   you revoke the share first. A share's requests never reach an upstream endpoint.
@@ -256,9 +256,14 @@ Neither site trusts the other's machines or runs workloads there.
   management API, the console, app access, private node interfaces or any route the token doesn't
   allow. Every other name or path gets the same not-found answer, so a share reveals nothing else
   the site runs.
-- The share entry point has its own connections and limits, apart from the public inference API,
-  per share and per connecting peer. Over a limit, a request is told to retry later. Model discovery
-  has its own limit, so a busy share never fails the receiving site's health check.
+- The share entry point has its own connections and limits, apart from the public inference API.
+  A request whose token is checked counts against its share's limits; over one, it is told to
+  retry later. Model discovery has its own limit, so a busy share never fails the receiving site's
+  health check.
+- Before its token is checked, a connection counts against its connecting site's limit, or is
+  closed over it. A site is known once it has presented the token of an active share, until that
+  share is revoked. Sites not yet known share one small limit, so tunnel keys made for free never
+  take a known site's places.
 - You see each share's first use, last use and request count, never request content.
 - A share string and the share entry point carry a version. A mismatch tells the person on the
   older side to update Dotcore.

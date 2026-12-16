@@ -102,9 +102,9 @@ impl InferenceRouter {
     /// Holds a request on a wake of `candidates` until it is admitted, refused or cancelled, or
     /// the wake ends, and returns the admission, its hold outcome and how the wake ended.
     /// `held_for` is the member a waiting route holds for. Every target or route change retries
-    /// admission against the route `selector` picks now: a deleted or disabled one stops admitting, one that
-    /// stops waiting admits from every group, and one that now waits for another member signals
-    /// a wake of it.
+    /// admission against the route `selector` picks now: a deleted or disabled one stops
+    /// admitting, one that stops waiting admits from every group, and one that now waits for
+    /// another member signals a wake of it.
     async fn hold_until_admitted(
         &self,
         wakes: &RouterWakes,

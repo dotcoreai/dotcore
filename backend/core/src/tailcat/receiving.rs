@@ -14,14 +14,21 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use dotcore_domain::{deployment::secret::SecretValue, real_time, timing::SharingTiming};
-use tailcat::{Client, PrivateKey};
+use dotcore_domain::{
+    clock::Clock,
+    deployment::secret::SecretValue,
+    diagnostic::diagnostic_chain,
+    real_time,
+    timing::{RetrySchedule, SharingTiming},
+};
+use tailcat::{Client, ConnInfo, PrivateKey};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, watch},
+    time::Instant,
 };
 use tracing::{Instrument, debug, info, info_span, warn};
 
@@ -39,14 +46,20 @@ pub(crate) struct TailcatClients {
 
 impl TailcatClients {
     /// Tunnels keeping their key in the trust folder at `trust_root`, meeting sharing sites
-    /// through `relays`.
-    pub(crate) fn new(trust_root: PathBuf, relays: Relays, timing: SharingTiming) -> Self {
+    /// through `relays`, and timing their idleness on `clock`.
+    pub(crate) fn new(
+        trust_root: PathBuf,
+        relays: Relays,
+        timing: SharingTiming,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             shared: Arc::new(ClientsShared {
                 connection: Arc::new(Connection {
                     folder: IdentityFolder::new(trust_root),
                     relays,
                     timing,
+                    clock,
                     key: tokio::sync::Mutex::new(None),
                 }),
                 tunnels: Mutex::new(HashMap::new()),
@@ -56,6 +69,11 @@ impl TailcatClients {
     }
 
     /// The tunnel to `address`, opened now when the site has none.
+    ///
+    /// The tunnel is reached through a loopback port that any process on the host can connect to,
+    /// and its connections count against the sharing site's limit for this site's key. Hosts are
+    /// trusted to run only their own users and apps, so a local process holding connections open
+    /// can crowd out this site's requests; the share token still protects the model itself.
     fn tunnel(
         &self,
         address: &SecretValue,
@@ -69,7 +87,7 @@ impl TailcatClients {
             *tunnel
                 .last_reach
                 .lock()
-                .unwrap_or_else(|reach| reach.into_inner()) = Instant::now();
+                .unwrap_or_else(|reach| reach.into_inner()) = self.shared.connection.clock.now();
             return Ok((tunnel.state.clone(), tunnel.port));
         }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
@@ -78,7 +96,7 @@ impl TailcatClients {
         let port = listener.local_addr()?.port();
         let id = self.shared.next_tunnel.fetch_add(1, Ordering::Relaxed);
         let (state, observed) = watch::channel(TunnelState::Connecting);
-        let last_reach = Arc::new(Mutex::new(Instant::now()));
+        let last_reach = Arc::new(Mutex::new(self.shared.connection.clock.now()));
         let task = TunnelTask {
             id,
             address: address.clone(),
@@ -180,7 +198,7 @@ impl UpstreamTransport for TailcatClients {
             let (mut state, port) = self.tunnel(address).map_err(|error| {
                 warn!(
                     event_kind = "tailcat_tunnel_failed",
-                    error = %error,
+                    error = %diagnostic_chain(&error),
                     "tunnel to a sharing site could not open its loopback port"
                 );
                 EndpointUnreachable::Offline
@@ -234,6 +252,7 @@ struct Connection {
     folder: IdentityFolder,
     relays: Relays,
     timing: SharingTiming,
+    clock: Arc<dyn Clock>,
 
     /// The receiving key once read or created.
     key: tokio::sync::Mutex<Option<PrivateKey>>,
@@ -278,8 +297,14 @@ struct TunnelTask {
 
 impl TunnelTask {
     async fn run(self, listener: TcpListener) {
+        let forwarding = forward(
+            listener,
+            self.state.subscribe(),
+            self.client.subscribe(),
+            Arc::clone(&self.check),
+        );
         tokio::select! {
-            () = forward(listener, self.state.subscribe(), self.client.subscribe(), Arc::clone(&self.check)) => {}
+            () = forwarding => {}
             () = self.keep_connected() => {}
         }
     }
@@ -287,31 +312,37 @@ impl TunnelTask {
     /// Connects, then checks the sharing site until the tunnel has been idle long enough to close.
     async fn keep_connected(&self) {
         let timing = self.connection.timing;
-        if tailcat::parse_addr(self.address.expose()).is_err() {
-            self.state.send_replace(TunnelState::Invalid);
+        let clock = &self.connection.clock;
+        if refused_for_good(&self.address) {
+            self.publish(TunnelState::Invalid);
             warn!(
                 event_kind = "tailcat_tunnel_invalid",
                 "tunnel to a sharing site has an invalid address"
             );
-        }
-        let mut pause = timing.tunnel_retry.initial;
-        let client = loop {
-            if *self.state.borrow() != TunnelState::Invalid {
-                match self.connect().await {
-                    Ok(client) => break Arc::new(client),
-                    Err(error) => {
-                        self.publish(TunnelState::Offline);
-                        debug!(
-                            event_kind = "tailcat_tunnel_connect_failed",
-                            error = format!("{error:#}"),
-                            retry_in_ms = pause.as_millis(),
-                            "tunnel to a sharing site could not connect; retrying"
-                        );
-                    }
+            // Nothing to connect to: the tunnel only waits until it is unused.
+            loop {
+                clock.sleep(timing.tunnel_ping_interval).await;
+                if self.close_when_idle() {
+                    return;
                 }
             }
-            real_time::pause(pause).await;
-            pause = pause.saturating_mul(2).min(timing.tunnel_retry.max);
+        }
+        let mut retry = RetrySchedule::new(timing.tunnel_retry);
+        let client = loop {
+            let pause = retry.next(None);
+            match self.connect().await {
+                Ok(client) => break Arc::new(client),
+                Err(error) => {
+                    self.publish(TunnelState::Offline);
+                    debug!(
+                        event_kind = "tailcat_tunnel_connect_failed",
+                        error = %diagnostic_chain(&*error),
+                        retry_in_ms = pause.as_millis(),
+                        "tunnel to a sharing site could not connect; retrying"
+                    );
+                }
+            }
+            clock.sleep(pause).await;
             if self.close_when_idle() {
                 return;
             }
@@ -320,7 +351,7 @@ impl TunnelTask {
         self.publish(TunnelState::Connected);
         loop {
             tokio::select! {
-                () = real_time::pause(timing.tunnel_ping_interval) => {}
+                () = clock.sleep(timing.tunnel_ping_interval) => {}
                 () = self.check.notified() => {}
             }
             if self.close_when_idle() {
@@ -368,11 +399,15 @@ impl TunnelTask {
             .lock()
             .unwrap_or_else(|tunnels| tunnels.into_inner());
         // Read under the tunnels' lock, so a request reaching it now keeps it open.
-        let idle = self
+        let last_reach = *self
             .last_reach
             .lock()
-            .unwrap_or_else(|reach| reach.into_inner())
-            .elapsed();
+            .unwrap_or_else(|reach| reach.into_inner());
+        let idle = self
+            .connection
+            .clock
+            .now()
+            .saturating_duration_since(last_reach);
         if idle <= self.connection.timing.tunnel_idle {
             return false;
         }
@@ -408,7 +443,7 @@ async fn forward(
         let socket = match accepted {
             Ok((socket, _)) => socket,
             Err(error) => {
-                debug!(error = %error, "tunnel loopback port failed to accept");
+                debug!(error = %diagnostic_chain(&error), "tunnel loopback port failed to accept");
                 continue;
             }
         };
@@ -420,6 +455,24 @@ async fn forward(
     }
 }
 
+/// Whether tailcat refuses `address` whatever the network: it doesn't parse, lacks a disco or
+/// server key, or names other than one relay region (a region id alone resolves to one).
+fn refused_for_good(address: &SecretValue) -> bool {
+    let Ok(info) = tailcat::parse_addr(address.expose()) else {
+        return true;
+    };
+    let ConnInfo {
+        server_public,
+        server_disco_public,
+        region,
+        region_id,
+        ..
+    } = info;
+    let one_region = region.len() == 1 || (region.is_empty() && region_id != 0);
+
+    server_disco_public.is_none_or(|key| key == [0; 32]) || server_public == [0; 32] || !one_region
+}
+
 async fn pipe(mut socket: TcpStream, client: Arc<Client>, check: Arc<Notify>) {
     match client.dial_tcp_port(SHARE_PORT).await {
         Ok(mut stream) => {
@@ -428,7 +481,7 @@ async fn pipe(mut socket: TcpStream, client: Arc<Client>, check: Arc<Notify>) {
         Err(error) => {
             debug!(
                 event_kind = "tailcat_tunnel_dial_failed",
-                error = format!("{error:#}"),
+                error = %diagnostic_chain(&*error),
                 "connection through a tunnel failed; checking the sharing site"
             );
             check.notify_one();
@@ -438,7 +491,10 @@ async fn pipe(mut socket: TcpStream, client: Arc<Client>, check: Arc<Notify>) {
 
 #[cfg(test)]
 mod tests {
-    use dotcore_domain::timing::Timing;
+    use dotcore_domain::{
+        clock::{ManualClock, SystemClock},
+        timing::Timing,
+    };
     use tokio::io::AsyncReadExt;
 
     use super::*;
@@ -497,21 +553,103 @@ mod tests {
         assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
     }
 
+    #[test]
+    fn addresses_tailcat_refuses_for_good_are_invalid() {
+        let relay_region = tailcat::Region {
+            region_id: 1,
+            ..tailcat::Region::default()
+        };
+        let valid = || tailcat::ConnInfo {
+            region: vec![relay_region.clone()],
+            ..tailcat::ConnInfo::for_key(&tailcat::PrivateKey::new())
+        };
+        let cases = [
+            ("valid", valid(), false),
+            (
+                "no disco key",
+                tailcat::ConnInfo {
+                    server_disco_public: None,
+                    ..valid()
+                },
+                true,
+            ),
+            (
+                "zero server key",
+                tailcat::ConnInfo {
+                    server_public: [0; 32],
+                    ..valid()
+                },
+                true,
+            ),
+            (
+                "two regions",
+                tailcat::ConnInfo {
+                    region: vec![relay_region.clone(), relay_region.clone()],
+                    ..valid()
+                },
+                true,
+            ),
+            (
+                "no region and no region id",
+                tailcat::ConnInfo {
+                    region: Vec::new(),
+                    ..valid()
+                },
+                true,
+            ),
+            (
+                "a region id to resolve",
+                tailcat::ConnInfo {
+                    region: Vec::new(),
+                    region_id: -1,
+                    ..valid()
+                },
+                false,
+            ),
+        ];
+
+        for (name, info, refused) in cases {
+            let address = SecretValue::new(info.addr().expect("address"));
+
+            assert_eq!(refused_for_good(&address), refused, "{name}");
+        }
+        assert!(refused_for_good(&SecretValue::new("not-an-address")));
+    }
+
     #[tokio::test]
-    async fn an_unused_tunnel_closes() {
+    async fn an_address_tailcat_refuses_for_good_is_invalid_not_offline() {
+        let relay = LocalRelay::start().await;
+        let mut info = tailcat::parse_addr(&relay.sharing_address()).expect("address");
+        info.server_public = [0; 32];
+        let address = info.addr().expect("address");
+        let trust = tempfile::tempdir().expect("trust folder");
+        let clients = clients(&trust, relay.relays(), Timing::test().sharing);
+        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address));
+
+        let reached = clients.reach(&endpoint, WAIT_DEADLINE).await;
+
+        assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
+    }
+
+    #[tokio::test]
+    async fn an_unused_tunnel_closes_when_the_backend_clock_passes_the_idle_time() {
         let relay = LocalRelay::start().await;
         let address = relay.sharing_address();
         relay.set_online(false);
         let trust = tempfile::tempdir().expect("trust folder");
+        let clock = ManualClock::new();
         let timing = SharingTiming {
-            tunnel_idle: Duration::from_millis(100),
+            tunnel_idle: Duration::from_secs(3600),
             ..Timing::test().sharing
         };
-        let clients = clients(&trust, relay.relays(), timing);
+        let clients = clients_on(&trust, relay.relays(), timing, Arc::new(clock.clone()));
         let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address.clone()));
 
         let reached = clients.reach(&endpoint, Duration::ZERO).await;
         let opened = clients.tunnel_port(&address).is_some();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let open_before = clients.tunnel_port(&address).is_some();
+        clock.advance(Duration::from_secs(3601));
         tokio::time::timeout(WAIT_DEADLINE, async {
             while clients.tunnel_port(&address).is_some() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -522,9 +660,19 @@ mod tests {
 
         assert_eq!(reached, Err(EndpointUnreachable::Connecting));
         assert!(opened);
+        assert!(open_before);
     }
 
     fn clients(trust: &tempfile::TempDir, relays: Relays, timing: SharingTiming) -> TailcatClients {
-        TailcatClients::new(trust.path().to_owned(), relays, timing)
+        clients_on(trust, relays, timing, Arc::new(SystemClock))
+    }
+
+    fn clients_on(
+        trust: &tempfile::TempDir,
+        relays: Relays,
+        timing: SharingTiming,
+        clock: Arc<dyn Clock>,
+    ) -> TailcatClients {
+        TailcatClients::new(trust.path().to_owned(), relays, timing, clock)
     }
 }

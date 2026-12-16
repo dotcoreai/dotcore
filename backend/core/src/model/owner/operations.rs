@@ -21,6 +21,7 @@ use dotcore_proto::dotcore::model::v1::{
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
     repository::{ModelSiteSnapshot, SiteRepositoryError},
+    validation::EndpointProblem,
 };
 use futures_util::future::BoxFuture;
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
@@ -38,8 +39,10 @@ use crate::model::lifecycle::{
 use crate::model::memory_evidence::ProjectedDeployment;
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
-use crate::model::upstream_verification::{ProbeClassification, VerificationTarget};
-use crate::upstream_transport::EndpointUnreachable;
+use crate::model::upstream_verification::{
+    ProbeClassification, VerificationTarget, sharing_site_message,
+};
+use crate::upstream_transport::{EndpointUnreachable, InvalidEndpoint, UpstreamEndpoint};
 use dotcore_domain::deployment::ModelDeploymentId;
 
 impl ModelLifecycleController for crate::model::owner::InferenceController {
@@ -592,19 +595,24 @@ async fn preflight_upstream_candidate(
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
         invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
     })?;
-    let share = !endpoint.tailcat_address.trim().is_empty();
+    let target = VerificationTarget::of_configuration(configuration)
+        .map_err(|_| invalid_endpoint_preflight_error(endpoint))?;
+    let share = target.endpoint().is_share();
     // A tailcat address is a credential, so errors name the sharing site instead.
-    let request_label = if share {
-        SHARE_REQUEST_LABEL.to_owned()
-    } else {
-        validate_base_url(endpoint)?.to_string()
+    let request_label = match target.endpoint() {
+        UpstreamEndpoint::Tailcat(_) => SHARE_REQUEST_LABEL.to_owned(),
+        UpstreamEndpoint::BaseUrl(base) => target
+            .request(base)
+            .map_err(|cause| {
+                invalid_preflight_error_with_source(
+                    &endpoint.base_url,
+                    "The upstream endpoint URL cannot accept the /models path.",
+                    anyhow::anyhow!(cause),
+                )
+            })?
+            .url
+            .to_string(),
     };
-    if share && (!endpoint.base_url.is_empty() || endpoint.allow_insecure_http) {
-        return Err(invalid_preflight_error(
-            &request_label,
-            "The upstream endpoint names both a tailcat address and a base URL.",
-        ));
-    }
     let boundary = configuration.boundary.as_ref().ok_or_else(|| {
         invalid_preflight_error(
             &request_label,
@@ -617,13 +625,6 @@ async fn preflight_upstream_candidate(
             "The upstream endpoint trust domain is blank.",
         ));
     }
-    let target = VerificationTarget::of_configuration(configuration).map_err(|cause| {
-        invalid_preflight_error_with_source(
-            &request_label,
-            "The upstream endpoint is invalid.",
-            anyhow::anyhow!(cause),
-        )
-    })?;
     let connect_within = if share {
         inner.timing.upstream_connect_wait
     } else {
@@ -681,44 +682,26 @@ async fn preflight_upstream_candidate(
 /// What errors call a friend's model's model discovery request, in place of its address.
 const SHARE_REQUEST_LABEL: &str = "the sharing site's model list";
 
-/// The model discovery URL of a base URL endpoint, when its URL and transport security are
-/// valid.
-fn validate_base_url(
+/// The preflight error of an endpoint configuration that names no single valid endpoint.
+fn invalid_endpoint_preflight_error(
     endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
-) -> Result<url::Url, ModelLifecycleError> {
-    let mut models = url::Url::parse(&endpoint.base_url).map_err(|error| {
-        invalid_preflight_error_with_source(
-            &endpoint.base_url,
-            "The upstream endpoint URL is invalid.",
-            anyhow::Error::new(error).context("Upstream endpoint URL parsing failed"),
-        )
-    })?;
-    if !models.path().ends_with('/') {
-        let path = format!("{}/", models.path());
-        models.set_path(&path);
-    }
-    let models = models.join("models").map_err(|error| {
-        invalid_preflight_error_with_source(
-            &endpoint.base_url,
-            "The upstream endpoint URL cannot accept the /models path.",
-            anyhow::Error::new(error).context("Upstream endpoint URL join failed"),
-        )
-    })?;
-    if !matches!(models.scheme(), "https" | "http")
-        || models.host().is_none()
-        || !models.username().is_empty()
-        || models.password().is_some()
-        || models.query().is_some()
-        || models.fragment().is_some()
-        || (models.scheme() == "http" && !endpoint.allow_insecure_http)
-        || (models.scheme() == "https" && endpoint.allow_insecure_http)
-    {
-        return Err(invalid_preflight_error(
-            &endpoint.base_url,
-            "The upstream endpoint URL or transport security configuration is invalid.",
-        ));
-    }
-    Ok(models)
+) -> ModelLifecycleError {
+    let cause = match UpstreamEndpoint::from_configuration(endpoint) {
+        Err(InvalidEndpoint(EndpointProblem::BothAddresses)) => {
+            "The upstream endpoint names both a tailcat address and a base URL."
+        }
+        Err(InvalidEndpoint(EndpointProblem::TailcatAddress)) => {
+            "The upstream endpoint tailcat address is invalid."
+        }
+        Err(InvalidEndpoint(EndpointProblem::InsecureHttp)) => {
+            "The upstream endpoint URL or transport security configuration is invalid."
+        }
+        _ => "The upstream endpoint URL is invalid.",
+    };
+    let source = url::Url::parse(&endpoint.base_url)
+        .err()
+        .map(|error| anyhow::Error::new(error).context("Upstream endpoint URL parsing failed"));
+    invalid_preflight_error_with_optional_source(&endpoint.base_url, cause, source)
 }
 
 /// The preflight error of an endpoint the transport can't reach.
@@ -749,38 +732,38 @@ fn unreachable_preflight_error(
 
 /// The summary of an endpoint's refusal: why a sharing site refused, else a generic rejection.
 fn rejection_summary(sharing_site: Option<&SharingSiteObservation>) -> &'static str {
-    match sharing_site.map(SharingSiteObservation::connection) {
-        Some(SharingSiteConnection::Revoked) => {
-            "The sharing site refused the share token; the share may have been revoked"
-        }
-        Some(SharingSiteConnection::VersionMismatch) => {
-            "The sharing site runs a Dotcore version this site can't share with"
-        }
-        _ => "The endpoint rejected the verification request",
-    }
+    sharing_site
+        .filter(|observation| {
+            matches!(
+                observation.connection(),
+                SharingSiteConnection::Revoked | SharingSiteConnection::VersionMismatch
+            )
+        })
+        .and_then(sharing_site_message)
+        .unwrap_or("The endpoint rejected the verification request")
 }
 
-fn invalid_preflight_error(request_url: &str, cause: &'static str) -> ModelLifecycleError {
-    invalid_preflight_error_with_optional_source(request_url, cause, None)
+fn invalid_preflight_error(request_label: &str, cause: &'static str) -> ModelLifecycleError {
+    invalid_preflight_error_with_optional_source(request_label, cause, None)
 }
 
 fn invalid_preflight_error_with_source(
-    request_url: &str,
+    request_label: &str,
     cause: &'static str,
     source: anyhow::Error,
 ) -> ModelLifecycleError {
-    invalid_preflight_error_with_optional_source(request_url, cause, Some(source))
+    invalid_preflight_error_with_optional_source(request_label, cause, Some(source))
 }
 
 fn invalid_preflight_error_with_optional_source(
-    request_url: &str,
+    request_label: &str,
     cause: &'static str,
     source: Option<anyhow::Error>,
 ) -> ModelLifecycleError {
     ModelLifecycleError::upstream_preflight(
         "The endpoint configuration is invalid",
         cause,
-        request_url,
+        request_label,
         None,
         None,
         source,
@@ -1705,43 +1688,38 @@ mod tests {
                 body: body.as_bytes().to_vec(),
             })
         };
-        let cases: [(Option<FakeTunnel>, _, &str); 5] = [
+        let cases: [(FakeTunnel, _, &str); 5] = [
             (
-                Some(FakeTunnel::Offline),
+                FakeTunnel::Offline,
                 None,
                 "Upstream endpoint preflight failed: The sharing site is offline; request URL: \
                  the sharing site's model list; cause: sharing site offline",
             ),
             (
-                Some(FakeTunnel::Connecting),
+                FakeTunnel::Connecting,
                 None,
                 "Upstream endpoint preflight failed: The tunnel to the sharing site did not \
                  connect in time; request URL: the sharing site's model list; cause: tunnel \
                  still connecting",
             ),
             (
-                Some(FakeTunnel::Invalid),
+                FakeTunnel::Invalid,
                 None,
                 "Upstream endpoint preflight failed: The share's tailcat address is invalid; \
                  request URL: the sharing site's model list; cause: invalid tailcat address",
             ),
             (
-                Some(FakeTunnel::Connected(
-                    "http://127.0.0.1:9/v1".parse().expect("tunnel URL"),
-                )),
+                FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
                 Some(refusal(
                     401,
                     r#"{"error":{"message":"The share token is not valid.","code":"invalid_share_token"}}"#,
                 )),
-                "Upstream endpoint preflight failed: The sharing site refused the share token; \
-                 the share may have been revoked; request URL: the sharing site's model list; \
-                 HTTP status: 401; response: {\"error\":{\"message\":\"The share token is not \
+                "Upstream endpoint preflight failed: The share was revoked; request URL: the \
+                 sharing site's model list; HTTP status: 401; response: {\"error\":{\"message\":\"The share token is not \
                  valid.\",\"code\":\"invalid_share_token\"}}",
             ),
             (
-                Some(FakeTunnel::Connected(
-                    "http://127.0.0.1:9/v1".parse().expect("tunnel URL"),
-                )),
+                FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
                 Some(refusal(400, version_refusal)),
                 "Upstream endpoint preflight failed: The sharing site runs a Dotcore version \
                  this site can't share with; request URL: the sharing site's model list; HTTP \
@@ -1754,14 +1732,9 @@ mod tests {
         for (tunnel, answer, message) in cases {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desired = TestDesired::new(calls.clone());
-            let transport: Arc<dyn crate::upstream_transport::UpstreamTransport> = match tunnel {
-                Some(tunnel) => {
-                    let fake = FakeTailcatTransport::default();
-                    fake.set(FRIEND_ADDRESS, tunnel);
-                    Arc::new(fake)
-                }
-                None => Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
-            };
+            let fake = FakeTailcatTransport::default();
+            fake.set(FRIEND_ADDRESS, tunnel);
+            let transport: Arc<dyn crate::upstream_transport::UpstreamTransport> = Arc::new(fake);
             let controller = InferenceController::new_with_upstream(
                 desired.clone(),
                 TestCurrent::new(calls),
@@ -1845,58 +1818,6 @@ mod tests {
             source
                 .source()
                 .expect("URL parse leaf")
-                .is::<url::ParseError>()
-        );
-    }
-
-    #[tokio::test]
-    async fn upstream_endpoint_join_failure_retains_its_url_parse_error() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
-        let current = TestCurrent::new(calls);
-        let controller = InferenceController::new_with_verification(
-            desired,
-            current,
-            Arc::new(ScriptedVerificationHttp::new([])),
-        )
-        .expect("controller");
-        let mut configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
-        configuration.endpoint.as_mut().expect("endpoint").base_url =
-            "mailto:ops@example.test".to_owned();
-
-        let result = controller
-            .load_upstream_model(
-                CreateUpstreamModelDeploymentRequest {
-                    upstream_model_template_id: "openai-compatible".to_owned(),
-                    desired_configuration: Some(configuration),
-                },
-                ModelDeploymentExposureIntent::Direct {
-                    route_name: "external".to_owned(),
-                },
-                None,
-            )
-            .await;
-
-        let Err(ModelLifecycleError::UpstreamPreflight {
-            primary_cause,
-            source,
-            ..
-        }) = result
-        else {
-            panic!("endpoint without a hierarchical base must fail preflight")
-        };
-        assert_eq!(
-            primary_cause,
-            "The upstream endpoint URL cannot accept the /models path."
-        );
-        let source = source.expect("URL join source");
-        assert_eq!(source.to_string(), "Upstream endpoint URL join failed");
-        assert!(
-            source
-                .source()
-                .expect("URL join leaf")
                 .is::<url::ParseError>()
         );
     }

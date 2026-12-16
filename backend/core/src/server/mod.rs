@@ -19,7 +19,7 @@ use crate::router::InferenceRouter;
 pub(crate) use address::BoundTransports;
 pub use address::ServerAddresses;
 pub(crate) use inference::check_hold_bounds;
-pub(crate) use share::{ShareConnection, ShareListener, TunnelPeer};
+pub(crate) use share::{ShareConnection, ShareListener};
 
 pub struct Server {
     management: Pin<Box<dyn Future<Output = ServerResult<()>> + Send>>,

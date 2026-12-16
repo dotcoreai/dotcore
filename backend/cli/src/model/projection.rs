@@ -86,8 +86,8 @@ pub(crate) fn desired_state_label(desired: ModelDeploymentDesiredState) -> &'sta
 }
 
 /// What a wait shows of the deployment and where it stands: ready once its status is, failed when
-/// it failed or its sharing site refused the share for good, ended by a requested pause or
-/// teardown, and starting otherwise, including while unavailable or paused by the scheduler.
+/// it failed or its sharing site refused the share, ended by a requested pause or teardown, and
+/// starting otherwise, including while unavailable or paused by the scheduler.
 pub(crate) fn wait_view(deployment: &ModelDeployment) -> WaitView {
     let state = deployment.state.as_ref();
     let status = effective_status(deployment);
@@ -126,8 +126,9 @@ pub(crate) fn wait_view(deployment: &ModelDeployment) -> WaitView {
     }
 }
 
-/// Why a friend's model's sharing site refused the share for good, the manager's message when it
-/// gave one. A revoked share or a version mismatch is never probed again, so waiting can't end it.
+/// Why a friend's model's sharing site refused the share, the manager's message when it gave one.
+/// A revoked share stays revoked and a version mismatch lasts until one of the sites updates
+/// Dotcore, so waiting doesn't end either.
 fn share_refusal(state: Option<&ModelDeploymentState>) -> Option<String> {
     let state = state?;
     let refusal = match state.sharing_site?.connection() {
@@ -601,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_share_refused_for_good_fails_the_wait_and_an_offline_one_keeps_waiting() {
+    fn a_refused_share_fails_the_wait_and_an_offline_one_keeps_waiting() {
         let unavailable = |connection: SharingSiteConnection, message: &str| ModelDeployment {
             state: Some(ModelDeploymentState {
                 status: ModelDeploymentStatus::Unavailable as i32,

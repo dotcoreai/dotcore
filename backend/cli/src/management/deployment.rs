@@ -15,9 +15,9 @@ use super::{
     single_line,
 };
 use crate::{
-    output::{OutputFormat, present, require_consent, write_yaml},
+    output::{OutputFormat, confirm, present, require_consent, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
-    terminal::{ConfirmPrompt, Message, PromptError, open_terminal},
+    terminal::Message,
 };
 
 /// A kind of deployment the management commands handle alike, implemented by the model and the
@@ -151,7 +151,7 @@ pub(crate) async fn teardown<T: ManagedDeployment>(
     let manager = manager.connect().await?;
     let deployment = find_deployment::<T>(&manager, reference).await?;
     if !yes {
-        confirm_teardown(format!(
+        confirm(format!(
             "Tear down {}? {}",
             single_line(deployment.name()),
             deployment.teardown_consequence()
@@ -226,13 +226,4 @@ fn require_teardown_approval(
             group.indefinite_noun()
         ),
     )
-}
-
-/// Asks the operator on the terminal to confirm a teardown, cancelling by default.
-fn confirm_teardown(question: String) -> anyhow::Result<()> {
-    if open_terminal().confirm(&ConfirmPrompt::new(question, false))? {
-        Ok(())
-    } else {
-        Err(PromptError::Cancelled.into())
-    }
 }

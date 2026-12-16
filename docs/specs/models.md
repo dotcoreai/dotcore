@@ -270,10 +270,12 @@ credential is the share token.
 - It is external, and its trust domain is the sharing site.
 - Its state on the sharing site (ready, sleeping, starting or unavailable), its context per request
   and whether it takes image input are observed on every health check, never copied when you add
-  it, so later changes on the sharing site reach you. They are the sharing site's claims, never
-  trusted as configuration.
-- Its readiness says why it isn't ready: still connecting, the sharing site is offline, or the share
-  was revoked. A revoked share withdraws readiness at the next health check.
+  it, so later changes on the sharing site reach you without ending requests in flight. They are
+  the sharing site's claims, never trusted as configuration.
+- Its readiness says why it isn't ready: still connecting, the sharing site is offline, the two
+  sites' Dotcore versions can't share, or the share was revoked. A revoked share withdraws readiness
+  at the next health check and stays revoked. A version mismatch clears at the first health check
+  after the older side updates.
 - The share string, address included, is a credential. It is never logged, shown or put in
   diagnostics or errors.
 - The receiving site keeps one tunnel per sharing site, however many of its models it adds.

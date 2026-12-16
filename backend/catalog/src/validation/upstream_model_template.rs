@@ -3,7 +3,8 @@
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::{UpstreamModelTemplate, UpstreamWireProtocol};
 
-const OPENAI_COMPATIBLE_TEMPLATE_ID: &str = "openai-compatible";
+/// The identity of the catalog's generic upstream model template.
+pub const OPENAI_COMPATIBLE_TEMPLATE_ID: &str = "openai-compatible";
 const OPENAI_COMPATIBLE_TEMPLATE_DISPLAY_NAME: &str = "OpenAI-compatible";
 
 pub fn validate_upstream_model_template(template: &UpstreamModelTemplate) -> Vec<anyhow::Error> {

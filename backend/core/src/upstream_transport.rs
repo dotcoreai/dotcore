@@ -10,6 +10,7 @@ use std::{fmt, future::Future, pin::Pin, time::Duration};
 
 use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration;
+use dotcore_site::validation::{EndpointProblem, check_upstream_endpoint};
 
 use crate::access::{SHARE_VERSION, SHARE_VERSION_HEADER};
 
@@ -40,22 +41,20 @@ pub(crate) enum UpstreamEndpoint {
 }
 
 impl UpstreamEndpoint {
-    /// The endpoint a configuration names: its tailcat address when it has one, else its base URL.
+    /// The endpoint a configuration names, when it passes the site's endpoint rule: its tailcat
+    /// address when it has one, else its base URL.
     pub(crate) fn from_configuration(
         configuration: &OpenAiCompatibleEndpointConfiguration,
     ) -> Result<Self, InvalidEndpoint> {
-        match (
-            configuration.base_url.trim().is_empty(),
-            configuration.tailcat_address.trim().is_empty(),
-        ) {
-            (true, false) => Ok(Self::Tailcat(SecretValue::new(
+        check_upstream_endpoint(configuration).map_err(InvalidEndpoint)?;
+        if !configuration.tailcat_address.is_empty() {
+            return Ok(Self::Tailcat(SecretValue::new(
                 configuration.tailcat_address.clone(),
-            ))),
-            (false, true) => url::Url::parse(&configuration.base_url)
-                .map(Self::BaseUrl)
-                .map_err(|_| InvalidEndpoint::BaseUrl),
-            _ => Err(InvalidEndpoint::Ambiguous),
+            )));
         }
+        url::Url::parse(&configuration.base_url)
+            .map(Self::BaseUrl)
+            .map_err(|_| InvalidEndpoint(EndpointProblem::BaseUrl))
     }
 
     /// Whether the endpoint is another Dotcore site's share entry point.
@@ -84,13 +83,8 @@ impl fmt::Debug for UpstreamEndpoint {
 
 /// An endpoint configuration names no single valid endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum InvalidEndpoint {
-    #[error("upstream endpoint needs exactly one of a base URL and a tailcat address")]
-    Ambiguous,
-
-    #[error("upstream endpoint base URL is invalid")]
-    BaseUrl,
-}
+#[error("upstream endpoint {0}")]
+pub(crate) struct InvalidEndpoint(pub(crate) EndpointProblem);
 
 /// Why an endpoint can't be reached now. It never names the endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -125,21 +119,15 @@ mod tests {
 
     #[test]
     fn a_configuration_names_one_endpoint_whose_debug_hides_it() {
-        let base = UpstreamEndpoint::from_configuration(&configuration(
-            "https://provider.example/v1?key=secret",
-            "",
-        ))
-        .expect("base URL");
+        let base =
+            UpstreamEndpoint::from_configuration(&configuration("https://provider.example/v1", ""))
+                .expect("base URL");
         let tailcat = UpstreamEndpoint::from_configuration(&configuration("", "tailcat-secret"))
             .expect("tailcat address");
 
         assert_eq!(
             base,
-            UpstreamEndpoint::BaseUrl(
-                "https://provider.example/v1?key=secret"
-                    .parse()
-                    .expect("URL")
-            )
+            UpstreamEndpoint::BaseUrl("https://provider.example/v1".parse().expect("URL"))
         );
         assert_eq!(
             tailcat,
@@ -152,15 +140,23 @@ mod tests {
         );
         assert_eq!(
             UpstreamEndpoint::from_configuration(&configuration("https://a.example", "t")),
-            Err(InvalidEndpoint::Ambiguous)
+            Err(InvalidEndpoint(EndpointProblem::BothAddresses))
         );
         assert_eq!(
             UpstreamEndpoint::from_configuration(&configuration(" ", "")),
-            Err(InvalidEndpoint::Ambiguous)
+            Err(InvalidEndpoint(EndpointProblem::BaseUrl))
         );
         assert_eq!(
             UpstreamEndpoint::from_configuration(&configuration("not a url", "")),
-            Err(InvalidEndpoint::BaseUrl)
+            Err(InvalidEndpoint(EndpointProblem::BaseUrl))
+        );
+        assert_eq!(
+            UpstreamEndpoint::from_configuration(&configuration("", " padded ")),
+            Err(InvalidEndpoint(EndpointProblem::TailcatAddress))
+        );
+        assert_eq!(
+            UpstreamEndpoint::from_configuration(&configuration("http://a.example", "")),
+            Err(InvalidEndpoint(EndpointProblem::InsecureHttp))
         );
     }
 

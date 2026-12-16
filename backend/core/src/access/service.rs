@@ -1,7 +1,8 @@
-//! The `ModelShareService` management adapter over the access manager's model shares.
+//! The management adapter through which the console and `dotc` list, create and revoke the
+//! access manager's model shares.
 //!
-//! It lists, creates and revokes shares for the console and `dotc`. A refusal carries its
-//! actionable message; a failure carries a fixed one, so no internal detail reaches a client.
+//! A refusal carries its actionable message; a failure carries a fixed one, so no internal
+//! detail reaches a client.
 
 use dotcore_proto::dotcore::access::v1::{
     CreateModelShareRequest, CreateModelShareResponse, ListModelSharesRequest,
@@ -87,8 +88,9 @@ fn status(error: ModelShareError) -> Status {
         ModelShareError::Unavailable => {
             Status::unavailable("Model share site store is unavailable")
         }
-        ModelShareError::Randomness(_) | ModelShareError::Repository(_) => {
-            Status::internal("Model share site repository failed")
+        ModelShareError::Randomness(_) => {
+            Status::internal("Model share token could not be generated")
         }
+        ModelShareError::Repository(_) => Status::internal("Model share site repository failed"),
     }
 }

@@ -22,23 +22,19 @@ use dotcore_domain::deployment::metadata::{DeploymentMetadataPatch, DeploymentMe
 use dotcore_domain::diagnostic::truncate_utf8_with_ellipsis;
 use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
-use dotcore_proto::dotcore::catalog::v1::{
-    UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality, UseCase,
-};
+use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
     CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-    CreateUpstreamModelDeploymentRequest, EstimateLocalModelResourcesRequest,
-    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
-    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
-    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
-    ListModelRecommendationsResponse, OpenAiCompatibleEndpointConfiguration, PauseModelRequest,
+    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
+    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
+    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
+    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
     PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
-    UpdateModelDeploymentRequest, UpdateModelDeploymentResponse, UpstreamModelDesiredConfiguration,
-    UpstreamModelInputCapabilities,
+    UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
     create_model_deployment_request::Source as CreateModelDeploymentSource,
     model_deployment_exposure::Kind as ModelDeploymentExposureKind,
     model_deployment_service_server::ModelDeploymentService as ModelDeploymentServiceContract,
@@ -47,6 +43,7 @@ use futures_util::Stream;
 use tonic::{Request, Response, Status};
 use tracing::{Instrument, Span, debug_span, error, field, info_span, warn};
 
+use super::shared_model::shared_model_request;
 use super::{
     ModelTeardownApplicationRouteBlocker,
     domain::ModelDeploymentExposureIntent,
@@ -1115,37 +1112,6 @@ fn valid_optional_binding_id(binding_id: &str) -> bool {
     binding_id.is_empty() || valid_id(binding_id)
 }
 
-/// The upstream deployment of a friend's model: the OpenAI-compatible template reaching the
-/// sharing site's tailcat address with the share token, external and trusted as the sharing site.
-/// It declares no image input: routing takes image input and context per request from what the
-/// sharing site shows on each health check.
-fn shared_model_request(share: ShareString) -> CreateUpstreamModelDeploymentRequest {
-    CreateUpstreamModelDeploymentRequest {
-        upstream_model_template_id: OPENAI_COMPATIBLE_TEMPLATE_ID.to_owned(),
-        desired_configuration: Some(UpstreamModelDesiredConfiguration {
-            upstream_model_id: share.shared_name,
-            api_key: share.token.expose().to_owned(),
-            input_capabilities: Some(UpstreamModelInputCapabilities {
-                supports_text: true,
-                supports_image: false,
-            }),
-            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-                base_url: String::new(),
-                allow_insecure_http: false,
-                tailcat_address: share.address.expose().to_owned(),
-            }),
-            boundary: Some(UpstreamModelBoundary {
-                locality: UpstreamModelLocality::PublicExternal as i32,
-                trust_domain: share.shared_by,
-                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
-            }),
-        }),
-    }
-}
-
-/// The catalog's generic upstream template, which a friend's model uses like any upstream model.
-const OPENAI_COMPATIBLE_TEMPLATE_ID: &str = "openai-compatible";
-
 fn parse_exposure(
     exposure: Option<dotcore_proto::dotcore::model::v1::ModelDeploymentExposure>,
 ) -> Result<ModelDeploymentExposureIntent, Status> {
@@ -1204,6 +1170,9 @@ mod tests {
     };
 
     use dotcore_domain::test_support::tracing::{Record, capture_records_async};
+    use dotcore_proto::dotcore::catalog::v1::{
+        UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality,
+    };
     use dotcore_proto::dotcore::model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
         CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,

@@ -2,28 +2,30 @@
 //!
 //! It keeps the site's active shares in memory, synchronized with every accepted site change, and
 //! answers which route a presented share token allows, so a revocation applies from the next
-//! request. It also keeps each share's usage: the first use is written to the site once, off the
-//! request path, while the last use and the request count stay in memory.
+//! request. While a share stays active it also holds the share's request slots and the sites that
+//! presented its token; revoking it drops both. It keeps each share's usage too: the first use is
+//! written to the site once, off the request path, while the last use and the request count stay
+//! in memory.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, RwLock},
     time::SystemTime,
 };
 
-use dotcore_domain::clock::Clock;
+use dotcore_domain::{clock::Clock, timing::SharingTiming};
 use dotcore_proto::{
     dotcore::access::v1::{CreateModelShareRequest, ModelShare, ModelShareUsage, ModelShareView},
     timestamp::timestamp_from,
 };
 use dotcore_site::repository::SiteRepository;
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tracing::{debug, error, info, warn};
 
 use super::{
     ShareString,
     address::ShareAddressSource,
-    repository::{ModelShareError, ModelShareRepository},
+    repository::{ModelShareError, ModelShareRepository, share_sequence},
     token,
 };
 
@@ -39,32 +41,36 @@ pub(crate) struct AccessManager {
 
 impl AccessManager {
     /// Builds the manager over the site's shares, following every accepted site change, reading
-    /// share string addresses from `addresses` and timestamps from `clock`.
+    /// share string addresses from `addresses`, timestamps from `clock` and each share's request
+    /// slots from `timing`.
     pub(crate) fn new(
         site: SiteRepository,
         addresses: Arc<dyn ShareAddressSource>,
         clock: Arc<dyn Clock>,
+        timing: SharingTiming,
     ) -> Result<Self, ModelShareError> {
         let repository = ModelShareRepository::new(site);
-        let active = active_shares(&repository.shares()?);
+        let active = active_shares(&repository.shares()?, &BTreeMap::new(), timing);
         let shared = Arc::new(AccessShared {
             sharing: watch::channel(!active.is_empty()).0,
             active: RwLock::new(Arc::new(active)),
             repository,
             addresses,
             clock,
+            timing,
             usage: Mutex::new(BTreeMap::new()),
         });
 
         let observed = Arc::downgrade(&shared);
         shared.repository.observe_changes(move |site| {
             if let Some(shared) = observed.upgrade() {
-                let active = active_shares(&site.model_shares);
-                let sharing = !active.is_empty();
-                *shared
+                let mut active = shared
                     .active
                     .write()
-                    .unwrap_or_else(|value| value.into_inner()) = Arc::new(active);
+                    .unwrap_or_else(|value| value.into_inner());
+                *active = Arc::new(active_shares(&site.model_shares, &active, shared.timing));
+                let sharing = !active.is_empty();
+                drop(active);
                 shared
                     .sharing
                     .send_if_modified(|current| std::mem::replace(current, sharing) != sharing);
@@ -78,15 +84,38 @@ impl AccessManager {
         self.shared.sharing.subscribe()
     }
 
-    /// The grant a presented share token holds: none for an unknown, revoked or wrong token.
-    pub(crate) fn authorize(&self, presented: &str) -> Option<ShareGrant> {
+    /// The grant a share token presented by `peer` holds: none for an unknown, revoked or wrong
+    /// token. A granted token makes `peer` known to its share while the share stays active.
+    pub(crate) fn authorize(&self, presented: &str, peer: TunnelPeer) -> Option<ShareGrant> {
         let model_share_id = token::share_id(presented)?;
         let active = self.shared.active();
         let share = active.get(model_share_id)?;
-        token::matches(presented, &share.token_sha256).then(|| ShareGrant {
+        if !token::matches(presented, &share.token_sha256) {
+            return None;
+        }
+        share
+            .runtime
+            .peers
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .insert(peer);
+        Some(ShareGrant {
             model_share_id: model_share_id.to_owned(),
             inference_route_id: share.inference_route_id.clone(),
             shared_name: share.shared_name.clone(),
+            runtime: Arc::clone(&share.runtime),
+        })
+    }
+
+    /// Whether `peer` presented the token of a share that is still active.
+    pub(crate) fn knows(&self, peer: TunnelPeer) -> bool {
+        self.shared.active().values().any(|share| {
+            share
+                .runtime
+                .peers
+                .lock()
+                .unwrap_or_else(|value| value.into_inner())
+                .contains(&peer)
         })
     }
 
@@ -103,10 +132,11 @@ impl AccessManager {
             let usage = usage.entry(grant.model_share_id.clone()).or_default();
             usage.last_used_at = Some(used_at);
             usage.request_count = usage.request_count.saturating_add(1);
-            usage.first_used_at.is_none() && {
+            let first = usage.first_used_at.is_none();
+            if first {
                 usage.first_used_at = Some(used_at);
-                true
             }
+            first
         };
         let recorded = self
             .shared
@@ -114,20 +144,31 @@ impl AccessManager {
             .get(&grant.model_share_id)
             .is_none_or(|share| share.first_use_recorded);
         if first_use && !recorded {
-            let repository = self.shared.repository.clone();
+            let shared = Arc::clone(&self.shared);
             let model_share_id = grant.model_share_id.clone();
             tokio::task::spawn_blocking(move || {
-                match repository.record_first_use(&model_share_id, used_at) {
+                match shared.repository.record_first_use(&model_share_id, used_at) {
                     Ok(()) => debug!(
                         event_kind = "model_share_first_use_recorded",
                         model_share_id, "model share first use recorded",
                     ),
-                    Err(error) => warn!(
-                        event_kind = "model_share_first_use_failed",
+                    // A write failure after the site accepted the change leaves it held in
+                    // memory, and the site writes it with its next successful write.
+                    Err(error @ ModelShareError::Persistence(_)) => warn!(
+                        event_kind = "model_share_first_use_unwritten",
                         model_share_id,
                         error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
-                        "model share first use could not be recorded",
+                        "model share first use is held in memory until the site can be written",
                     ),
+                    Err(error) => {
+                        warn!(
+                            event_kind = "model_share_first_use_failed",
+                            model_share_id,
+                            error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+                            "model share first use was not recorded; the next request tries again",
+                        );
+                        shared.forget_first_use(&model_share_id, used_at);
+                    }
                 }
             });
         }
@@ -143,7 +184,7 @@ impl AccessManager {
                         .created_at
                         .as_ref()
                         .map(|created| (created.seconds, created.nanos)),
-                    share_sequence(share),
+                    share_sequence(&share.model_share_id),
                 )
             };
             key(right).cmp(&key(left))
@@ -213,12 +254,14 @@ impl AccessManager {
     }
 }
 
-/// What a share token allows: one route, called by the share's shared name.
-#[derive(Clone, Debug, PartialEq)]
+/// What a share token allows: one route, called by the share's shared name, within the share's
+/// request slots.
+#[derive(Clone, Debug)]
 pub(crate) struct ShareGrant {
     model_share_id: String,
     inference_route_id: String,
     shared_name: String,
+    runtime: Arc<ShareRuntime>,
 }
 
 impl ShareGrant {
@@ -242,13 +285,30 @@ impl ShareGrant {
     pub(crate) fn shared_name(&self) -> &str {
         &self.shared_name
     }
+
+    /// Takes one of the share's chat slots until the permit drops, or none while all are in use.
+    pub(crate) fn take_chat_slot(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.runtime.chat).try_acquire_owned().ok()
+    }
+
+    /// Takes one of the share's model listing slots until the permit drops, or none while all are
+    /// in use.
+    pub(crate) fn take_listing_slot(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.runtime.listings).try_acquire_owned().ok()
+    }
 }
+
+/// The public tunnel key a connecting site authenticated with. It tells one site's connections
+/// apart from another's, never what the site may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TunnelPeer(pub(crate) [u8; 32]);
 
 /// State the manager's decisions, reads and changes share.
 struct AccessShared {
     repository: ModelShareRepository,
     addresses: Arc<dyn ShareAddressSource>,
     clock: Arc<dyn Clock>,
+    timing: SharingTiming,
 
     /// The site's active shares by identity, replaced whole on every accepted site change.
     active: RwLock<Arc<BTreeMap<String, ActiveShare>>>,
@@ -268,6 +328,20 @@ impl AccessShared {
                 .read()
                 .unwrap_or_else(|value| value.into_inner()),
         )
+    }
+
+    /// Forgets the in-memory first use of a share when it is still `used_at`, so the next request
+    /// writes it again.
+    fn forget_first_use(&self, model_share_id: &str, used_at: SystemTime) {
+        if let Some(usage) = self
+            .usage
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .get_mut(model_share_id)
+            .filter(|usage| usage.first_used_at == Some(used_at))
+        {
+            usage.first_used_at = None;
+        }
     }
 
     /// Projects one share for management reads, without its token hash.
@@ -302,6 +376,27 @@ struct ActiveShare {
 
     /// Whether the site already holds the share's first use.
     first_use_recorded: bool,
+
+    /// Kept across site changes while the share stays active.
+    runtime: Arc<ShareRuntime>,
+}
+
+/// One active share's request slots and the sites that presented its token.
+#[derive(Debug)]
+struct ShareRuntime {
+    chat: Arc<Semaphore>,
+    listings: Arc<Semaphore>,
+    peers: Mutex<HashSet<TunnelPeer>>,
+}
+
+impl ShareRuntime {
+    fn new(timing: SharingTiming) -> Self {
+        Self {
+            chat: Arc::new(Semaphore::new(timing.chat_requests_per_share)),
+            listings: Arc::new(Semaphore::new(timing.listings_per_share)),
+            peers: Mutex::default(),
+        }
+    }
 }
 
 /// One share's usage since the manager started.
@@ -312,11 +407,21 @@ struct Usage {
     request_count: u64,
 }
 
-fn active_shares(shares: &[ModelShare]) -> BTreeMap<String, ActiveShare> {
+/// The active shares among `shares`; one still active in `previous` keeps its slots and known
+/// sites, and a new one starts with free slots within `timing`.
+fn active_shares(
+    shares: &[ModelShare],
+    previous: &BTreeMap<String, ActiveShare>,
+    timing: SharingTiming,
+) -> BTreeMap<String, ActiveShare> {
     shares
         .iter()
         .filter(|share| share.revoked_at.is_none())
         .map(|share| {
+            let runtime = previous.get(&share.model_share_id).map_or_else(
+                || Arc::new(ShareRuntime::new(timing)),
+                |active| Arc::clone(&active.runtime),
+            );
             (
                 share.model_share_id.clone(),
                 ActiveShare {
@@ -324,15 +429,11 @@ fn active_shares(shares: &[ModelShare]) -> BTreeMap<String, ActiveShare> {
                     shared_name: share.shared_name.clone(),
                     token_sha256: share.token_sha256.clone(),
                     first_use_recorded: share.first_used_at.is_some(),
+                    runtime,
                 },
             )
         })
         .collect()
-}
-
-/// The number in a `share-<n>` identity, so `share-10` sorts after `share-9`.
-fn share_sequence(share: &ModelShare) -> Option<u64> {
-    share.model_share_id.strip_prefix("share-")?.parse().ok()
 }
 
 fn log_mutation_error(operation: &'static str, error: &ModelShareError) {
@@ -363,6 +464,7 @@ mod tests {
     use dotcore_domain::{
         clock::VirtualClock,
         test_support::tracing::{Record, capture_records_async},
+        timing::Timing,
     };
     use dotcore_proto::{
         dotcore::{
@@ -376,6 +478,9 @@ mod tests {
     use crate::access::address::{FixedShareAddress, UnavailableShareAddress};
 
     const ADDRESS: &str = "tailcat-address-fixture";
+
+    /// The receiving site most tests authorize from.
+    const PEER: TunnelPeer = TunnelPeer([1; 32]);
 
     #[tokio::test]
     async fn create_returns_a_share_string_that_decodes_to_a_working_grant() {
@@ -393,7 +498,7 @@ mod tests {
         assert_eq!(decoded.shared_name, "chat");
         assert_eq!(decoded.shared_by, "site-one");
         let grant = access
-            .authorize(decoded.token.expose())
+            .authorize(decoded.token.expose(), PEER)
             .expect("the token is granted");
         assert_eq!(grant.route_for("chat"), Some("route-1"));
         assert_eq!(
@@ -427,25 +532,32 @@ mod tests {
         let mut tampered = chat.token.expose().to_owned();
         tampered.replace_range(tampered.len() - 1.., "!");
 
-        let chat_grant = access.authorize(chat.token.expose()).expect("chat grant");
-        let code_grant = access.authorize(code.token.expose()).expect("code grant");
+        let chat_grant = access
+            .authorize(chat.token.expose(), PEER)
+            .expect("chat grant");
+        let code_grant = access
+            .authorize(code.token.expose(), PEER)
+            .expect("code grant");
 
         assert_eq!(chat_grant.route_for("chat"), Some("route-1"));
         assert_eq!(chat_grant.route_for("code"), None);
         assert_eq!(chat_grant.route_for("route-2"), None);
         assert_eq!(code_grant.route_for("code"), Some("route-2"));
-        assert_eq!(access.authorize(&tampered), None);
-        assert_eq!(access.authorize("share-9.unknown"), None);
-        assert_eq!(access.authorize("no-share-id"), None);
-        assert_eq!(access.authorize(""), None);
+        assert!(access.authorize(&tampered, PEER).is_none());
+        assert!(access.authorize("share-9.unknown", PEER).is_none());
+        assert!(access.authorize("no-share-id", PEER).is_none());
+        assert!(access.authorize("", PEER).is_none());
 
         let revoked = access.revoke("share-1").expect("revoked");
         let again = access.revoke("share-1").expect("revoked again");
 
-        assert_eq!(access.authorize(chat.token.expose()), None);
+        assert!(access.authorize(chat.token.expose(), PEER).is_none());
         assert_eq!(
-            access.authorize(code.token.expose()),
-            Some(code_grant),
+            access
+                .authorize(code.token.expose(), PEER)
+                .as_ref()
+                .map(ShareGrant::model_share_id),
+            Some(code_grant.model_share_id()),
             "other shares stay active"
         );
         assert_eq!(
@@ -453,6 +565,42 @@ mod tests {
             Some(at(1_000))
         );
         assert_eq!(again, revoked);
+    }
+
+    #[tokio::test]
+    async fn a_share_keeps_its_slots_and_known_sites_until_it_is_revoked() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let chat = fixture.create(&access, "route-1", "chat").await;
+        let code = fixture.create(&access, "route-2", "code").await;
+        let other = TunnelPeer([2; 32]);
+        let limit = Timing::test().sharing.chat_requests_per_share;
+
+        let known_before = (access.knows(PEER), access.knows(other));
+        let grant = access.authorize(chat.token.expose(), PEER).expect("grant");
+        let held = (0..limit)
+            .map(|_| grant.take_chat_slot().expect("free chat slot"))
+            .collect::<Vec<_>>();
+        // Another share's change replaces the active shares; this one keeps its state.
+        access.revoke("share-2").expect("other share revoked");
+        let after_change = access.authorize(chat.token.expose(), other).expect("grant");
+        let state_after_change = (
+            access.knows(PEER),
+            after_change.take_chat_slot().is_some(),
+            after_change.take_listing_slot().is_some(),
+        );
+        let slots = Arc::downgrade(&grant.runtime);
+        access.revoke("share-1").expect("revoked");
+        drop((grant, after_change, held));
+
+        assert_eq!(known_before, (false, false));
+        assert_eq!(state_after_change, (true, false, true));
+        assert!(access.authorize(code.token.expose(), PEER).is_none());
+        assert_eq!((access.knows(PEER), access.knows(other)), (false, false));
+        assert!(
+            slots.upgrade().is_none(),
+            "revoking drops the share's slots"
+        );
     }
 
     #[tokio::test]
@@ -519,6 +667,7 @@ mod tests {
             fixture.site.clone(),
             Arc::new(UnavailableShareAddress),
             Arc::new(fixture.clock.clone()),
+            Timing::test().sharing,
         )
         .expect("access manager");
 
@@ -543,7 +692,9 @@ mod tests {
         let fixture = Fixture::new();
         let access = fixture.access();
         let created = fixture.create(&access, "route-1", "chat").await;
-        let grant = access.authorize(created.token.expose()).expect("grant");
+        let grant = access
+            .authorize(created.token.expose(), PEER)
+            .expect("grant");
         let (written, mut first_use_written) = tokio::sync::watch::channel(());
         fixture
             .site
@@ -584,6 +735,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_share_view_leaves_out_the_token_hash() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let (created, _) = access
+            .create(request("route-1", "", "A friend"))
+            .await
+            .expect("created share");
+        let model_share_id = created
+            .share
+            .as_ref()
+            .expect("created share")
+            .model_share_id
+            .clone();
+
+        let revoked = access.revoke(&model_share_id).expect("revoked");
+        let listed = access.list().expect("listed");
+        let stored = fixture.site.snapshot().expect("site").model_shares;
+
+        assert_eq!(stored[0].token_sha256.len(), 64);
+        let hashes: Vec<_> = [&created, &revoked]
+            .into_iter()
+            .chain(&listed)
+            .map(|view| view.share.as_ref().expect("share").token_sha256.as_str())
+            .collect();
+        assert_eq!(hashes, ["", "", ""]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_use_write_forgets_only_the_first_use_it_wrote() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let created = fixture.create(&access, "route-1", "chat").await;
+        let grant = access
+            .authorize(created.token.expose(), PEER)
+            .expect("grant");
+        access.record_chat_request(&grant);
+        let first_used_at =
+            || access.shared.usage.lock().expect("usage")[&grant.model_share_id].first_used_at;
+        let before = first_used_at();
+
+        // A write that failed for another first use leaves this one in place.
+        access
+            .shared
+            .forget_first_use(&grant.model_share_id, UNIX_EPOCH);
+        let kept = first_used_at();
+        access.shared.forget_first_use(
+            &grant.model_share_id,
+            UNIX_EPOCH + Duration::from_secs(1_000),
+        );
+        let forgotten = first_used_at();
+
+        assert_eq!(before, Some(UNIX_EPOCH + Duration::from_secs(1_000)));
+        assert_eq!(kept, before);
+        assert_eq!(forgotten, None);
+    }
+
+    #[tokio::test]
+    async fn a_first_use_the_site_accepted_but_could_not_write_stays_shown() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let created = fixture.create(&access, "route-1", "chat").await;
+        let grant = access
+            .authorize(created.token.expose(), PEER)
+            .expect("grant");
+        let directory = fixture.path.parent().expect("site folder");
+        let writable = std::fs::metadata(directory).expect("folder").permissions();
+        let mut read_only = writable.clone();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut read_only, 0o500);
+        std::fs::set_permissions(directory, read_only).expect("read-only site folder");
+
+        access.record_chat_request(&grant);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !fixture.site.is_dirty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the failed write leaves the site dirty");
+        std::fs::set_permissions(directory, writable).expect("writable site folder");
+        let view = access.list().expect("listed").remove(0);
+
+        assert_eq!(
+            view.share.and_then(|share| share.first_used_at),
+            Some(at(1_000))
+        );
+    }
+
+    #[tokio::test]
     async fn logs_never_carry_the_token_or_the_share_string() {
         let fixture = Fixture::new();
         let access = fixture.access();
@@ -594,7 +833,7 @@ mod tests {
                 .await
                 .expect("created share");
             let token = ShareString::parse(&share_string).expect("decodes").token;
-            let grant = access.authorize(token.expose()).expect("grant");
+            let grant = access.authorize(token.expose(), PEER).expect("grant");
             access.record_chat_request(&grant);
             access.revoke("share-1").expect("revoked");
             let _ = access.create(request("route-3", "", "A friend")).await;
@@ -668,6 +907,7 @@ mod tests {
                 site,
                 Arc::new(FixedShareAddress(ADDRESS)),
                 Arc::new(self.clock.clone()),
+                Timing::test().sharing,
             )
             .expect("access manager")
         }

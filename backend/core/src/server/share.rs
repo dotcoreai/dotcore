@@ -3,29 +3,35 @@
 //!
 //! It runs apart from the public inference listener, with its own bounded set of connections and
 //! deadlines, and serves any byte stream, so the tunnel that accepts connections stays outside it.
-//! One connecting site holds only part of its connections, and each request is judged by the
-//! share policy before its body is read.
+//! A connection holds a place before its share check within its site's limit, and each request
+//! is judged by the share policy before its body is read.
 
-use std::{
-    collections::HashMap,
-    future::Future,
-    sync::{Arc, Mutex},
-};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use dotcore_domain::{real_time, timing::SharingTiming};
 use futures_util::{Stream, StreamExt};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tracing::{Instrument, debug, field, info_span, warn};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
+use tracing::{Instrument, Span, debug, field, info_span, warn};
 
 use super::inference::TIMEOUT_ANSWER_GRACE;
-use crate::{access::AccessManager, router::InferenceRouter};
+use crate::{
+    access::{AccessManager, TunnelPeer},
+    router::{
+        InferenceRouter,
+        http::{ShareConnectionPolicy, SharePolicy, handle_inference_connection},
+    },
+};
 
 /// The share entry point's listener over the site's router and model shares; clones share one
 /// policy, so a share's limits hold across them.
 #[derive(Clone)]
 pub(crate) struct ShareListener {
     router: InferenceRouter,
-    policy: Arc<crate::router::http::SharePolicy>,
+    policy: SharePolicy,
     timing: SharingTiming,
 }
 
@@ -39,14 +45,14 @@ impl ShareListener {
     ) -> Self {
         Self {
             router,
-            policy: Arc::new(crate::router::http::SharePolicy::new(access, timing)),
+            policy: SharePolicy::new(access, timing),
             timing,
         }
     }
 
-    /// Serves each connection `connections` yields, at most the configured number at once and
-    /// fewer per connecting site, until it ends or `shutdown` completes; either one ends the
-    /// connections still open. A connection over its site's limit is closed at once.
+    /// Serves each connection `connections` yields, at most the configured number at once, until
+    /// it ends or `shutdown` completes; either one ends the connections still open. A connection
+    /// over its site's places before the share check is closed at once.
     pub(crate) async fn serve<S, C, F>(&self, connections: C, shutdown: F)
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -59,63 +65,80 @@ impl ShareListener {
             transport = "openai_http",
             outcome = field::Empty
         );
-        let permits = Arc::new(tokio::sync::Semaphore::new(self.timing.connections));
-        let peers = PeerConnections::new(self.timing.connections_per_peer);
-        let mut serving = tokio::task::JoinSet::new();
+        let permits = Arc::new(Semaphore::new(self.timing.connections));
+        let mut serving = JoinSet::new();
         tokio::pin!(connections);
         tokio::pin!(shutdown);
         // A connection waits for a free place before it is taken, as the public listener's
         // backlog does.
-        let outcome = loop {
+        loop {
             let permit = tokio::select! {
-                () = &mut shutdown => break "stopped",
-                permit = Arc::clone(&permits).acquire_owned() => permit.expect("listener-owned share connection semaphore remains open"),
-            };
-            let admitted = loop {
-                let connection = tokio::select! {
-                    () = &mut shutdown => break None,
-                    Some(result) = serving.join_next(), if !serving.is_empty() => {
-                        if let Err(error) = result {
-                            warn!(parent: &span, error = %error, error_kind = "connection_task", "share connection task failed");
-                        }
-                        continue;
-                    }
-                    connection = connections.next() => connection,
-                };
-                let Some(connection) = connection else {
-                    break None;
-                };
-                match peers.admit(connection.peer) {
-                    Some(place) => break Some((connection.stream, place)),
-                    None => debug!(
-                        parent: &span,
-                        event_kind = "share_connection_refused",
-                        reason = "peer_limit",
-                        "share connection refused: its site holds its most connections"
-                    ),
+                () = &mut shutdown => break,
+                permit = Arc::clone(&permits).acquire_owned() => {
+                    permit.expect("listener-owned share connection semaphore remains open")
                 }
             };
-            let Some((stream, place)) = admitted else {
-                break "stopped";
+            let admitted = self
+                .next_admitted(&mut connections, &mut shutdown, &mut serving, &span)
+                .await;
+            let Some((stream, policy)) = admitted else {
+                break;
             };
             serving.spawn(
                 self.clone()
-                    .serve_connection(stream, permit, place)
+                    .serve_connection(stream, permit, policy)
                     .instrument(span.clone()),
             );
-        };
+        }
         serving.abort_all();
         while serving.join_next().await.is_some() {}
-        span.record("outcome", outcome);
+        span.record("outcome", "stopped");
         debug!(parent: &span, event_kind = "share_listener_stopped", "share listener stopped");
+    }
+
+    /// The next connection with a place before its share check, reaping finished connections
+    /// while it waits and closing those over their site's places; none once `connections` ends or
+    /// `shutdown` completes.
+    async fn next_admitted<S, C, F>(
+        &self,
+        connections: &mut Pin<&mut C>,
+        shutdown: &mut Pin<&mut F>,
+        serving: &mut JoinSet<()>,
+        span: &Span,
+    ) -> Option<(S, ShareConnectionPolicy)>
+    where
+        C: Stream<Item = ShareConnection<S>>,
+        F: Future<Output = ()>,
+    {
+        loop {
+            let connection = tokio::select! {
+                () = shutdown.as_mut() => return None,
+                Some(result) = serving.join_next(), if !serving.is_empty() => {
+                    if let Err(error) = result {
+                        warn!(
+                            parent: span,
+                            error = %error,
+                            error_kind = "connection_task",
+                            "share connection task failed"
+                        );
+                    }
+                    continue;
+                }
+                connection = connections.next() => connection?,
+            };
+            // A refused connection's stream drops here, which closes it.
+            if let Some(policy) = span.in_scope(|| self.policy.admit(connection.peer)) {
+                return Some((connection.stream, policy));
+            }
+        }
     }
 
     /// Serves one connection's request within the connection bound, then closes it.
     async fn serve_connection<S>(
         self,
         stream: S,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        _place: PeerPlace,
+        permit: OwnedSemaphorePermit,
+        policy: ShareConnectionPolicy,
     ) where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
@@ -126,13 +149,13 @@ impl ShareListener {
             .saturating_add(TIMEOUT_ANSWER_GRACE);
         let (reader, mut writer) = tokio::io::split(stream);
         let result = real_time::bound(bound, async {
-            let result = crate::router::http::handle_inference_connection(
+            let result = handle_inference_connection(
                 reader,
                 &mut writer,
                 self.router,
                 permit,
                 self.timing.request_timeout,
-                self.policy.as_ref(),
+                &policy,
             )
             .await;
             // A tunnel's stream may buffer, so the answer is flushed before the stream closes.
@@ -155,63 +178,6 @@ pub(crate) struct ShareConnection<S> {
     /// The connecting site, as its tunnel authenticated it.
     pub(crate) peer: TunnelPeer,
     pub(crate) stream: S,
-}
-
-/// The public tunnel key a connecting site authenticated with; it bounds the connections one site
-/// holds, never what it may reach.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TunnelPeer(pub(crate) [u8; 32]);
-
-/// The connections each connecting site holds now, up to a limit per site.
-#[derive(Clone)]
-struct PeerConnections {
-    held: Arc<Mutex<HashMap<TunnelPeer, usize>>>,
-    limit: usize,
-}
-
-impl PeerConnections {
-    fn new(limit: usize) -> Self {
-        Self {
-            held: Arc::default(),
-            limit,
-        }
-    }
-
-    /// A place for one more connection of `peer`, or none while it holds its limit.
-    fn admit(&self, peer: TunnelPeer) -> Option<PeerPlace> {
-        let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
-        let count = held.entry(peer).or_default();
-        if *count >= self.limit {
-            return None;
-        }
-        *count += 1;
-        Some(PeerPlace {
-            connections: self.clone(),
-            peer,
-        })
-    }
-}
-
-/// One connection's place among its site's; dropping it frees the place.
-struct PeerPlace {
-    connections: PeerConnections,
-    peer: TunnelPeer,
-}
-
-impl Drop for PeerPlace {
-    fn drop(&mut self) {
-        let mut held = self
-            .connections
-            .held
-            .lock()
-            .unwrap_or_else(|held| held.into_inner());
-        if let Some(count) = held.get_mut(&self.peer) {
-            *count -= 1;
-            if *count == 0 {
-                held.remove(&self.peer);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -239,9 +205,9 @@ mod tests {
         sync::{mpsc, oneshot, watch},
     };
 
-    use super::{ShareConnection, ShareListener, TunnelPeer};
+    use super::{ShareConnection, ShareListener};
     use crate::{
-        access::{AccessManager, FixedShareAddress, ShareAddressSource, ShareString},
+        access::{AccessManager, FixedShareAddress, ShareAddressSource, ShareString, TunnelPeer},
         router::{
             InferenceRouter, RouterDependencies,
             adapters::peer::PeerInferenceClient,
@@ -308,7 +274,12 @@ mod tests {
             timing,
             Arc::new(dotcore_domain::clock::SystemClock),
         );
-        let clients = TailcatClients::new(friend.path().to_owned(), relay.relays(), timing);
+        let clients = TailcatClients::new(
+            friend.path().to_owned(),
+            relay.relays(),
+            timing,
+            Arc::new(dotcore_domain::clock::SystemClock),
+        );
         let listener = sharing.listener.clone();
         let (_sharing, active) = watch::channel(true);
 
@@ -524,38 +495,119 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_site_holds_at_most_its_connections_while_another_is_still_served() {
+    async fn a_known_site_holds_at_most_its_connections_while_another_is_still_served() {
         // Connections that never finish their headers hold their places for the whole test.
         let timing = SharingTiming {
             header_deadline: WAIT_DEADLINE * 2,
             ..Timing::test().sharing
         };
         let sharing = Sharing::start_within(Script::Complete, timing).await;
-        let limit = timing.connections_per_peer;
+        let other = TunnelPeer([2; 32]);
+        for peer in [FRIEND, other] {
+            let known = sharing.exchange_from(peer, sharing.models()).await;
+            assert_eq!(known.status, 200, "{known:?}");
+        }
         let mut held = Vec::new();
-        for _ in 0..limit {
+        for _ in 0..timing.connections_per_peer {
+            held.push(sharing.send(unfinished(sharing.models())).await);
+        }
+
+        let refused = read_closed(sharing.send(sharing.models()).await).await;
+        let served = sharing.exchange_from(other, sharing.models()).await;
+        drop(held);
+
+        assert_eq!(refused, Vec::<u8>::new());
+        assert_eq!(served.status, 200, "{served:?}");
+        assert_eq!(served.json()["data"][0]["id"], "friend-chat");
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_unknown_keys_never_takes_a_known_sites_places() {
+        let timing = SharingTiming {
+            header_deadline: WAIT_DEADLINE * 2,
+            ..Timing::test().sharing
+        };
+        let sharing = Sharing::start_within(Script::Complete, timing).await;
+        let known = sharing.exchange(sharing.models()).await;
+        let unknown = |index: u8| TunnelPeer([index + 10; 32]);
+        let pool = u8::try_from(timing.unknown_peer_connections).expect("small pool");
+        let mut held = Vec::new();
+        for index in 0..pool {
             held.push(
                 sharing
-                    .send(sharing.models().replace("\r\n\r\n", "\r\n"))
+                    .send_from(unknown(index), unfinished(sharing.models()))
                     .await,
             );
         }
 
-        let mut refused = sharing.send(sharing.models()).await;
-        let mut received = Vec::new();
-        tokio::time::timeout(WAIT_DEADLINE, refused.read_to_end(&mut received))
-            .await
-            .expect("refused at once")
-            .expect("closed connection");
-        let other = sharing
-            .send_from(TunnelPeer([2; 32]), sharing.models())
-            .await;
-        let other = Sharing::read_response(other).await;
+        // As many unknown keys as the listener has places in all.
+        let flood = u8::try_from(timing.connections).expect("few places");
+        let mut refused = Vec::new();
+        for index in pool..flood {
+            let client = sharing
+                .send_from(unknown(index), unfinished(sharing.models()))
+                .await;
+            refused.push(read_closed(client).await);
+        }
+        let served = sharing.exchange(sharing.models()).await;
+        let chat = sharing.exchange(sharing.chat("friend-chat", false)).await;
         drop(held);
 
-        assert_eq!(received, Vec::<u8>::new());
-        assert_eq!(other.status, 200, "{other:?}");
-        assert_eq!(other.json()["data"][0]["id"], "friend-chat");
+        assert_eq!(known.status, 200, "{known:?}");
+        assert_eq!(refused, vec![Vec::<u8>::new(); usize::from(flood - pool)]);
+        assert_eq!(served.status, 200, "{served:?}");
+        assert_eq!(chat.status, 200, "{chat:?}");
+    }
+
+    #[tokio::test]
+    async fn two_shares_to_one_site_each_keep_their_chat_and_listing_slots() {
+        let sharing = Sharing::start(Script::AwaitCancellation).await;
+        let second = sharing.share_again("friend-chat-two").await;
+        let limit = Timing::test().sharing.chat_requests_per_share;
+        // The site's first check makes it known, so its chats don't wait in the unknown pool.
+        let known = sharing.exchange(sharing.models()).await;
+        let mut held = Vec::new();
+        for (token, name) in [
+            (&sharing.token, "friend-chat"),
+            (&second, "friend-chat-two"),
+        ] {
+            for _ in 0..limit {
+                let chat = request_with(token, "POST", "/v1/chat/completions", &chat_body(name));
+                held.push(sharing.send(chat).await);
+            }
+        }
+        sharing.wait_for_invocations(limit * 2).await;
+
+        let listings = [
+            sharing.exchange(sharing.models()).await,
+            sharing
+                .exchange(request_with(&second, "GET", "/v1/models", ""))
+                .await,
+        ];
+        let refused = sharing
+            .exchange(request_with(
+                &second,
+                "POST",
+                "/v1/chat/completions",
+                &chat_body("friend-chat-two"),
+            ))
+            .await;
+        drop(held);
+
+        let listed = listings
+            .iter()
+            .map(|listing| (listing.status, listing.json()["data"][0]["id"].clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            [
+                (200, serde_json::json!("friend-chat")),
+                (200, serde_json::json!("friend-chat-two"))
+            ]
+        );
+        assert_eq!(known.status, 200, "{known:?}");
+        assert_eq!(refused.status, 429, "{refused:?}");
+        assert_eq!(sharing.node.invoker.invoked_models().len(), limit * 2);
     }
 
     #[tokio::test]
@@ -713,6 +765,7 @@ mod tests {
                 routing.site.clone(),
                 Arc::new(FixedShareAddress("tailcat-address-fixture")),
                 clock,
+                timing,
             )
             .expect("access manager");
             let (_, share_string) = access
@@ -806,6 +859,25 @@ mod tests {
                 .map_or(0, |usage| usage.request_count)
         }
 
+        /// Creates another share of the `chat` route to the same site, as `shared_name`, and
+        /// returns its token.
+        async fn share_again(&self, shared_name: &str) -> String {
+            let (_, share_string) = self
+                .access
+                .create(CreateModelShareRequest {
+                    inference_route_id: route_id(&self.routing, "chat"),
+                    shared_name: shared_name.to_owned(),
+                    shared_with: "A friend".to_owned(),
+                })
+                .await
+                .expect("created share");
+            ShareString::parse(&share_string)
+                .expect("share string")
+                .token
+                .expose()
+                .to_owned()
+        }
+
         /// A chat request for `model` through the share.
         fn chat(&self, model: &str, stream: bool) -> String {
             self.request(
@@ -824,11 +896,7 @@ mod tests {
 
         /// A request with the share's version and token.
         fn request(&self, method: &str, path: &str, body: &str) -> String {
-            format!(
-                "{method} {path} HTTP/1.1\r\ndotcore-share-version: 1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
-                self.token,
-                body.len()
-            )
+            request_with(&self.token, method, path, body)
         }
 
         /// Hands the listener a connection carrying `request`, written before it is accepted.
@@ -854,7 +922,11 @@ mod tests {
         }
 
         async fn exchange(&self, request: String) -> Response {
-            Self::read_response(self.send(request).await).await
+            self.exchange_from(FRIEND, request).await
+        }
+
+        async fn exchange_from(&self, peer: TunnelPeer, request: String) -> Response {
+            Self::read_response(self.send_from(peer, request).await).await
         }
 
         /// Reads the whole answer on `client`; a non-streamed one declares its length.
@@ -929,6 +1001,35 @@ mod tests {
         fn json(&self) -> serde_json::Value {
             serde_json::from_str(&self.body).expect("JSON answer")
         }
+    }
+
+    /// `request` without the blank line that ends its headers, so it holds its place until the
+    /// header deadline.
+    fn unfinished(request: String) -> String {
+        request.replace("\r\n\r\n", "\r\n")
+    }
+
+    /// Reads `client` until the listener closes it, within the wait deadline.
+    async fn read_closed(mut client: DuplexStream) -> Vec<u8> {
+        let mut received = Vec::new();
+        tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
+            .await
+            .expect("closed at once")
+            .expect("closed connection");
+        received
+    }
+
+    /// A request with the share entry point's version and `token`.
+    fn request_with(token: &str, method: &str, path: &str, body: &str) -> String {
+        format!(
+            "{method} {path} HTTP/1.1\r\ndotcore-share-version: 1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A chat request body for `model`.
+    fn chat_body(model: &str) -> String {
+        format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"Hello"}}]}}"#)
     }
 
     /// A chat answered with one streamed `hello`.

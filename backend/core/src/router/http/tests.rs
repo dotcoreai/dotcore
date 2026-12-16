@@ -181,7 +181,7 @@ async fn a_chat_streams_over_a_duplex_stream() {
 }
 
 #[tokio::test]
-async fn a_duplicate_authorization_or_content_length_is_answered_with_400() {
+async fn a_duplicate_authorization_share_version_or_content_length_is_answered_with_400() {
     let router = MeteredRouter::start().await;
     let cases = [
         (
@@ -191,6 +191,10 @@ async fn a_duplicate_authorization_or_content_length_is_answered_with_400() {
         (
             "Content-Length: 2\r\ncontent-length: 2\r\n",
             "Request has more than one Content-Length header.",
+        ),
+        (
+            "dotcore-share-version: 1\r\nDotcore-Share-Version: 1\r\nContent-Length: 2\r\n",
+            "Request has more than one share version header.",
         ),
     ];
 

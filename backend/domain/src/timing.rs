@@ -146,6 +146,7 @@ impl Timing {
                 chat_requests_per_share: 2,
                 listings_per_share: 2,
                 connections_per_peer: 4,
+                unknown_peer_connections: 2,
                 tunnel_retry: Backoff {
                     initial: Duration::from_secs(1),
                     max: Duration::from_secs(60),
@@ -242,8 +243,10 @@ impl Timing {
         let per_share = sharing.chat_requests_per_share + sharing.listings_per_share;
         if sharing.chat_requests_per_share == 0
             || sharing.listings_per_share == 0
-            || per_share > sharing.connections_per_peer
-            || sharing.connections_per_peer >= sharing.connections
+            || sharing.connections_per_peer == 0
+            || sharing.unknown_peer_connections == 0
+            || per_share + sharing.unknown_peer_connections > sharing.connections
+            || sharing.connections_per_peer + sharing.unknown_peer_connections > sharing.connections
         {
             return Err(TimingError::SharingLimits);
         }
@@ -463,9 +466,9 @@ pub enum TimingError {
     SharingDeadlines,
 
     #[error(
-        "each share must be able to serve a chat request and a model listing at once within one \
-         site's connections, and one site must never hold every connection of the share entry \
-         point"
+        "each share must be able to serve its chat requests and model listings at once, and a \
+         known site must find its places before its share check, while sites not yet known hold \
+         all of theirs"
     )]
     SharingLimits,
 
@@ -784,9 +787,15 @@ pub struct SharingTiming {
     /// still answers the receiving site's health check.
     pub listings_per_share: usize,
 
-    /// Most connections one connecting site holds at once, so a single site never takes every
-    /// place of the share entry point.
+    /// Most connections one known site holds at once before its share check, so a single site
+    /// never takes every place of the share entry point. A site is known once it has presented the
+    /// token of an active share; checked requests count against their share's limits instead.
     pub connections_per_peer: usize,
+
+    /// Most connections all sites not yet known hold at once before their share check. Tunnel keys
+    /// cost nothing to make, so unknown ones share this one small pool and never take a known
+    /// site's places.
+    pub unknown_peer_connections: usize,
 
     /// Pauses between attempts to start this site's tunnel, or to connect to another site's,
     /// while the network or that site can't be reached.
@@ -811,6 +820,35 @@ pub struct SharingTiming {
 pub struct Backoff {
     pub initial: Duration,
     pub max: Duration,
+}
+
+/// Deterministic retry delays over a [`Backoff`]: each call to `next` returns the current delay and
+/// doubles it up to the longest. Jitter is applied by the caller.
+#[derive(Clone, Copy, Debug)]
+pub struct RetrySchedule {
+    backoff: Backoff,
+    delay: Duration,
+}
+
+impl RetrySchedule {
+    pub fn new(backoff: Backoff) -> Self {
+        Self {
+            backoff,
+            delay: backoff.initial,
+        }
+    }
+
+    /// The delay before the next attempt, at least `minimum` when given.
+    pub fn next(&mut self, minimum: Option<Duration>) -> Duration {
+        let delay = self.delay.max(minimum.unwrap_or_default());
+        self.delay = self.delay.saturating_mul(2).min(self.backoff.max);
+        delay
+    }
+
+    /// Starts over from the first delay.
+    pub fn reset(&mut self) {
+        self.delay = self.backoff.initial;
+    }
 }
 
 /// When an observer runs its next reconciliation pass: soon and backing off while work is
@@ -1079,11 +1117,19 @@ mod tests {
         );
         assert_eq!(checked(|timing| timing.sharing.connections = 3), limits);
         assert_eq!(
-            checked(|timing| timing.sharing.connections_per_peer = 3),
+            checked(|timing| timing.sharing.connections_per_peer = 0),
             limits
         );
         assert_eq!(
-            checked(|timing| timing.sharing.connections_per_peer = timing.sharing.connections),
+            checked(|timing| timing.sharing.connections_per_peer = 7),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.unknown_peer_connections = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.unknown_peer_connections = 5),
             limits
         );
 

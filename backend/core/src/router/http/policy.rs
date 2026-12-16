@@ -6,8 +6,20 @@
 
 use std::time::Duration;
 
-use super::{request::OpenAiRequestHead, share::SharedRouteAccess};
-use crate::router::openai::OpenAiResponse;
+use tracing::Span;
+
+use super::{
+    connection::{ChatRoute, OpenAiRoute, selection_response},
+    request::OpenAiRequestHead,
+    share::{SharedRoute, SharedRouteAccess, not_found},
+};
+use crate::{
+    inference::{InferencePassthroughResponse, InferenceRequest},
+    router::{
+        openai::{self, OpenAiResponse},
+        selection::{InferenceRouter, InferenceTargetLease, RouteSelector, TargetSelectionError},
+    },
+};
 
 /// Decides from a request's head whether the request may go on to have its body read, and what
 /// it may reach.
@@ -29,6 +41,37 @@ pub(crate) enum RequestAccess {
     SharedRoute(SharedRouteAccess),
 }
 
+impl RequestAccess {
+    /// Model discovery as this access shows it.
+    pub(super) fn models(&self, router: &InferenceRouter) -> OpenAiResponse {
+        match self {
+            Self::AnyRoute => openai::models(router.available_models()),
+            Self::SharedRoute(shared) => shared.models(router),
+        }
+    }
+
+    /// The routes a `request` arriving on `route` may reach, or the answer refusing it.
+    pub(super) fn scope(
+        &self,
+        route: OpenAiRoute<'_>,
+        request: &InferenceRequest,
+    ) -> Result<RouteScope<'_>, OpenAiResponse> {
+        match self {
+            Self::AnyRoute => Ok(RouteScope::Any),
+            Self::SharedRoute(shared) => match route {
+                OpenAiRoute::Chat(ChatRoute::Completions) => shared
+                    .admit_chat(request.model_id())
+                    .map(RouteScope::Shared),
+                // A share's policy admits only discovery and chat; this guards the endpoints it
+                // never admits.
+                OpenAiRoute::Chat(ChatRoute::Responses(_)) | OpenAiRoute::Decision(_) => {
+                    Err(not_found())
+                }
+            },
+        }
+    }
+}
+
 /// The public inference listener's policy: it admits every request to every route.
 pub(crate) struct PublicListenerPolicy;
 
@@ -39,5 +82,62 @@ impl RequestHeadPolicy for PublicListenerPolicy {
 
     fn check(&self, _head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
         Ok(RequestAccess::AnyRoute)
+    }
+}
+
+/// The routes one admitted request may reach, kept from resolution through holds and fallback to
+/// the name its answer carries.
+#[derive(Clone, Copy)]
+pub(super) enum RouteScope<'a> {
+    /// Every enabled route, by its name.
+    Any,
+
+    /// The one route a model share allows, by its identity, answered under its shared name.
+    Shared(SharedRoute<'a>),
+}
+
+impl<'a> RouteScope<'a> {
+    /// How the request's route is resolved.
+    pub(super) fn selector(self) -> RouteSelector<'a> {
+        match self {
+            Self::Any => RouteSelector::Named,
+            Self::Shared(shared) => shared.selector(),
+        }
+    }
+
+    /// Whether `lease` may serve the request.
+    pub(super) fn admits(self, lease: &InferenceTargetLease, span: &Span) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Shared(shared) => shared.admits(lease, span),
+        }
+    }
+
+    /// The answer to a request no target was selected for. A shared request gets the share's one
+    /// not-found answer, so it never learns which routes exist.
+    pub(super) fn refusal(self, error: TargetSelectionError) -> OpenAiResponse {
+        match (self, error) {
+            (Self::Shared(_), TargetSelectionError::NotFound) => not_found(),
+            (_, error) => selection_response(error),
+        }
+    }
+
+    /// The model name the answer carries for a request served by `route_name`.
+    pub(super) fn answer_name<'b>(self, route_name: &'b str) -> &'b str
+    where
+        'a: 'b,
+    {
+        match self {
+            Self::Any => route_name,
+            Self::Shared(shared) => shared.name(),
+        }
+    }
+
+    /// The answer to an engine's unsuccessful response.
+    pub(super) fn engine_refusal(self, response: InferencePassthroughResponse) -> OpenAiResponse {
+        match self {
+            Self::Any => openai::upstream(response.status, response.headers, response.body),
+            Self::Shared(shared) => shared.engine_refusal(response),
+        }
     }
 }

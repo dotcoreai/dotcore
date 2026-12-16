@@ -538,6 +538,7 @@ where
                 trust_root.clone(),
                 settings.relays(),
                 timing.sharing,
+                Arc::clone(&clock),
             )),
             tailcat_server: crate::tailcat::TailcatServer::new(
                 trust_root,
@@ -776,6 +777,7 @@ fn manager_services_for(
         inputs.site_repository.clone(),
         Arc::new(foundation.tailcat_server.clone()),
         Arc::clone(&foundation.clock),
+        timing.sharing,
     )
     .map_err(|error| {
         CompositionError::composition_with_source("Access manager composition", error)

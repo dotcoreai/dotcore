@@ -9,16 +9,14 @@ use std::time::SystemTime;
 
 use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_proto::{
-    dotcore::{
-        access::v1::ModelShare, model::v1::model_deployment_snapshot::Source, site::v1::Site,
-    },
+    dotcore::{access::v1::ModelShare, site::v1::Site},
     timestamp::timestamp_from,
 };
 use dotcore_site::{
     repository::{
         ModelShareSiteTransaction, ScopedSiteMutationError, SiteRepository, SiteRepositoryError,
     },
-    validation::is_valid_display_name,
+    validation::{ModelShareConflict, ModelShareConflictKind, is_valid_display_name},
 };
 
 use super::token::ShareToken;
@@ -183,28 +181,6 @@ fn shared_name_for(
         .iter()
         .find(|route| route.inference_route_id == inference_route_id)
         .ok_or_else(|| ModelShareError::RouteNotFound(inference_route_id.to_owned()))?;
-    for deployment_id in route
-        .fallback_groups
-        .iter()
-        .flat_map(|group| &group.model_deployment_ids)
-    {
-        let upstream = transaction.deployments.iter().any(|deployment| {
-            deployment.model_deployment_id == *deployment_id
-                && matches!(
-                    deployment
-                        .snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.source.as_ref()),
-                    Some(Source::Upstream(_))
-                )
-        });
-        if upstream {
-            return Err(ModelShareError::UpstreamMember {
-                inference_route_id: inference_route_id.to_owned(),
-                model_deployment_id: deployment_id.clone(),
-            });
-        }
-    }
 
     let shared_name = if requested.is_empty() {
         route.name.clone()
@@ -221,17 +197,16 @@ fn shared_name_for(
 fn next_share_id(shares: &[ModelShare]) -> String {
     let next = shares
         .iter()
-        .filter_map(|share| {
-            share
-                .model_share_id
-                .strip_prefix("share-")?
-                .parse::<u64>()
-                .ok()
-        })
+        .filter_map(|share| share_sequence(&share.model_share_id))
         .max()
         .unwrap_or(0)
         .saturating_add(1);
     format!("share-{next}")
+}
+
+/// The number in a `share-<n>` identity, so `share-10` sorts after `share-9`.
+pub(super) fn share_sequence(model_share_id: &str) -> Option<u64> {
+    model_share_id.strip_prefix("share-")?.parse().ok()
 }
 
 fn share_mut<'a>(
@@ -258,6 +233,14 @@ fn site_error(error: SiteRepositoryError) -> ModelShareError {
             ModelShareError::Persistence(SiteRepositoryError::Storage(error))
         }
         SiteRepositoryError::Unavailable => ModelShareError::Unavailable,
+        SiteRepositoryError::ModelShareConflict(ModelShareConflict {
+            inference_route_id,
+            kind: ModelShareConflictKind::UpstreamMember(model_deployment_id),
+            ..
+        }) => ModelShareError::UpstreamMember {
+            inference_route_id,
+            model_deployment_id,
+        },
         error => ModelShareError::Repository(error),
     }
 }

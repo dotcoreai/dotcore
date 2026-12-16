@@ -74,6 +74,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["realizer"],
     &["repository"],
     &["owner"],
+    &["shared_model"],
     &["service", "test_support"],
 ];
 

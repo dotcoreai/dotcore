@@ -26,16 +26,12 @@ use tokio::{
 
 use super::{AbortOnDrop, Relays};
 
-/// Bounds each wait on a tunnel: a tunnel's own checks wait up to 10 s, and a dial up to 20 s.
+/// Bounds each wait on a tunnel, above tailcat's own check and dial timeouts.
 pub(crate) const WAIT_DEADLINE: Duration = Duration::from_secs(45);
 
 /// A relay on loopback behind a network switch.
 pub struct LocalRelay {
     /// The network switch; the gate and the map stop at once when it drops.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only unit tests turn the network off")
-    )]
     online: watch::Sender<bool>,
 
     map_url: String,
@@ -136,8 +132,7 @@ impl LocalRelay {
     }
 
     /// Turns the network on or off; turning it off cuts the open relay connections.
-    #[cfg(test)]
-    pub(crate) fn set_online(&self, online: bool) {
+    pub fn set_online(&self, online: bool) {
         self.online.send_replace(online);
     }
 

@@ -240,7 +240,7 @@ route from entry to dispatch.
 - It turns the shared name into the route's identity before the route is resolved, so a request
   for any other name never wakes, holds or reaches anything. The router resolves and admits by that
   identity, through holds and fallback, and dispatches only a local member of that route.
-- Answers carry the shared name, never the route's own name.
+- Answers carry the shared name, which is the route's own name unless you picked another.
 - An engine's client error reaches the friend as is, since it describes their own request; an
   engine's server error is replaced by a fixed message, so your host's details never leave.
 - Normal wake rules apply: a request through a share wakes a sleeping member and, in a swap group,
@@ -249,7 +249,7 @@ route from entry to dispatch.
 - Model discovery through a share always lists exactly the shared route, even when it is
   unavailable, so the receiving site can show why. It gives the shared name, the route's state
   (ready, sleeping, starting or unavailable), its context per request and whether it takes image
-  input. It never shows deployments, members, nodes, hardware or the route's own name.
+  input. It never shows deployments, members, nodes or hardware.
 - The receiving site reads that state on every health check, so it can tell when your model wakes
   and so when it's in use.
 

@@ -2,15 +2,20 @@
 //! text the sharing operator sends.
 //!
 //! It holds the sharing site's tailcat address, the share token, the shared name and who the share
-//! is from, under its own version, for example `dcshare1.eyJ...`. It is a bearer secret, so the
+//! is from, under its own family and version prefix. It is a bearer secret, so the
 //! type prints redacted and only its encoding exposes the address and token.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use dotcore_domain::deployment::secret::SecretValue;
+use dotcore_domain::{
+    deployment::secret::SecretValue, inference_route::is_valid_route_name, valid_id,
+};
 use serde::{Deserialize, Serialize};
 
-const FAMILY: &str = "dcshare";
-const VERSION: u32 = 1;
+/// The prefix naming a share string, apart from other strings Dotcore hands out.
+const FORMAT_FAMILY: &str = "dcshare";
+
+/// The version of the share string encoding; it changes when the encoded fields change.
+const FORMAT_VERSION: u32 = 1;
 
 /// A decoded share string.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +44,7 @@ impl ShareString {
         };
         let json = serde_json::to_vec(&wire).expect("share string fields always serialize");
         SecretValue::new(format!(
-            "{FAMILY}{VERSION}.{}",
+            "{FORMAT_FAMILY}{FORMAT_VERSION}.{}",
             URL_SAFE_NO_PAD.encode(json)
         ))
     }
@@ -52,12 +57,12 @@ impl ShareString {
             .split_once('.')
             .ok_or(ShareStringError::NotAShareString)?;
         let version = label
-            .strip_prefix(FAMILY)
+            .strip_prefix(FORMAT_FAMILY)
             .ok_or(ShareStringError::NotAShareString)?;
-        if version != VERSION.to_string() {
+        if version != FORMAT_VERSION.to_string() {
             return Err(ShareStringError::UnsupportedVersion {
                 found: version.to_owned(),
-                supported: VERSION,
+                supported: FORMAT_VERSION,
             });
         }
 
@@ -74,6 +79,8 @@ impl ShareString {
         ]
         .iter()
         .any(|field| field.trim().is_empty())
+            || !is_valid_route_name(&wire.shared_name)
+            || !valid_id(&wire.shared_by)
         {
             return Err(ShareStringError::Damaged);
         }
@@ -114,15 +121,6 @@ struct WireShareString {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn share_string() -> ShareString {
-        ShareString {
-            address: SecretValue::new("tailcat-address-fixture"),
-            token: SecretValue::new("share-1.secret-fixture"),
-            shared_name: "gemma".to_owned(),
-            shared_by: "home".to_owned(),
-        }
-    }
 
     #[test]
     fn a_share_string_round_trips_every_field() {
@@ -175,6 +173,32 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_name_or_site_id_that_is_not_a_name_or_id_is_damaged() {
+        for (shared_name, shared_by) in [
+            ("Gemma 4", "home"),
+            ("gemma\n", "home"),
+            ("gemma", "ho me"),
+            ("gemma", "home\nsite"),
+            ("gemma", &"h".repeat(200)),
+        ] {
+            let text = ShareString {
+                shared_name: shared_name.to_owned(),
+                shared_by: shared_by.to_owned(),
+                ..share_string()
+            }
+            .encode();
+
+            assert!(
+                matches!(
+                    ShareString::parse(text.expose()),
+                    Err(ShareStringError::Damaged)
+                ),
+                "{shared_name:?} from {shared_by:?}"
+            );
+        }
+    }
+
+    #[test]
     fn debug_output_hides_the_address_and_token() {
         let debug = format!("{:?}", share_string());
 
@@ -183,5 +207,14 @@ mod tests {
             "ShareString { address: SecretValue(<redacted>), token: SecretValue(<redacted>), \
              shared_name: \"gemma\", shared_by: \"home\" }"
         );
+    }
+
+    fn share_string() -> ShareString {
+        ShareString {
+            address: SecretValue::new("tailcat-address-fixture"),
+            token: SecretValue::new("share-1.secret-fixture"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
     }
 }

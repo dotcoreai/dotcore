@@ -16,8 +16,8 @@ use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 /// site speaks.
 #[derive(Debug)]
 pub(crate) struct OpenAiRequestHead {
-    pub(crate) method: String,
-    pub(crate) path: String,
+    pub(super) method: String,
+    pub(super) path: String,
     authorization: Option<SecretValue>,
     share_version: Option<String>,
     content_length: usize,
@@ -140,28 +140,26 @@ pub(super) fn parse_openai_request_head(
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return Err(OpenAiBodyReadError::BadRequest(
-                    "Request has more than one Content-Length header.",
-                ));
-            }
-            content_length = Some(value.parse::<usize>().map_err(|error| {
+            let parsed = value.parse::<usize>().map_err(|error| {
                 OpenAiBodyReadError::source("OpenAI content length is invalid", error)
-            })?);
+            })?;
+            set_once(
+                &mut content_length,
+                parsed,
+                "Request has more than one Content-Length header.",
+            )?;
         } else if name.eq_ignore_ascii_case("authorization") {
-            if authorization.is_some() {
-                return Err(OpenAiBodyReadError::BadRequest(
-                    "Request has more than one Authorization header.",
-                ));
-            }
-            authorization = Some(SecretValue::new(value));
+            set_once(
+                &mut authorization,
+                SecretValue::new(value),
+                "Request has more than one Authorization header.",
+            )?;
         } else if name.eq_ignore_ascii_case(crate::access::SHARE_VERSION_HEADER) {
-            if share_version.is_some() {
-                return Err(OpenAiBodyReadError::BadRequest(
-                    "Request has more than one share version header.",
-                ));
-            }
-            share_version = Some(value.to_owned());
+            set_once(
+                &mut share_version,
+                value.to_owned(),
+                "Request has more than one share version header.",
+            )?;
         }
     }
     let content_length = content_length.unwrap_or(0);
@@ -186,4 +184,18 @@ pub(super) fn parse_openai_request_head(
         content_length,
         buffered_body: bytes[body_start..].to_vec(),
     })
+}
+
+/// Stores a header's value, refusing the request when the header already appeared.
+fn set_once<T>(
+    slot: &mut Option<T>,
+    value: T,
+    duplicate: &'static str,
+) -> Result<(), OpenAiBodyReadError> {
+    if slot.is_some() {
+        return Err(OpenAiBodyReadError::BadRequest(duplicate));
+    }
+    *slot = Some(value);
+
+    Ok(())
 }

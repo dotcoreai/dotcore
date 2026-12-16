@@ -4,13 +4,18 @@
 //! The server starts in the background on the first active share and keeps retrying while the
 //! network or the relay can't be reached, so a site never waits on it to start or serve locally.
 //! It stops a grace period after the last share goes, so receiving sites hear that their share
-//! was revoked rather than finding the site offline. Each connection to the share port reaches the share entry
-//! point with the key of the site that opened it. The address comes from the stored identity, so
-//! shares can be created while the server still connects.
+//! was revoked rather than finding the site offline. Each connection to the share port reaches
+//! the share entry point with the key of the site that opened it. The address comes from the
+//! stored identity, so shares can be created while the server still connects.
 
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
-use dotcore_domain::{clock::Clock, real_time, timing::SharingTiming};
+use dotcore_domain::{
+    clock::Clock,
+    diagnostic::diagnostic_chain,
+    real_time,
+    timing::{RetrySchedule, SharingTiming},
+};
 use tailcat::{Server, TcpHandler, runtime::CONNECTION_INFO};
 use tokio::{
     io::DuplexStream,
@@ -24,8 +29,8 @@ use super::{
     identity::{IdentityFolder, ServerIdentity},
 };
 use crate::{
-    access::{AddressFuture, ShareAddressSource},
-    server::{ShareConnection, TunnelPeer},
+    access::{AddressFuture, ShareAddressSource, TunnelPeer},
+    server::ShareConnection,
 };
 
 /// The connections the tunnel server hands the share entry point.
@@ -116,8 +121,7 @@ impl TailcatServer {
         sharing: &mut watch::Receiver<bool>,
         connections: mpsc::Sender<ShareConnection<DuplexStream>>,
     ) -> Option<Server> {
-        let retry = self.shared.timing.tunnel_retry;
-        let mut pause = retry.initial;
+        let mut retry = RetrySchedule::new(self.shared.timing.tunnel_retry);
         loop {
             let attempt = async {
                 let identity = self.shared.identity().await?;
@@ -129,11 +133,12 @@ impl TailcatServer {
                 outcome = attempt => outcome,
                 _ = sharing.wait_for(|active| !*active) => return None,
             };
+            let pause = retry.next(None);
             match outcome {
                 Ok(server) => return Some(server),
                 Err(error) => warn!(
                     event_kind = "tailcat_server_start_failed",
-                    error = format!("{error:#}"),
+                    error = %diagnostic_chain(&*error),
                     retry_in_ms = pause.as_millis(),
                     "tailcat server could not start; retrying"
                 ),
@@ -142,7 +147,6 @@ impl TailcatServer {
                 () = real_time::pause(pause) => {}
                 _ = sharing.wait_for(|active| !*active) => return None,
             }
-            pause = pause.saturating_mul(2).min(retry.max);
         }
     }
 }
@@ -209,10 +213,16 @@ fn share_port(
     let handler: TcpHandler = Arc::new(move |stream| {
         let connections = connections.clone();
         Box::pin(async move {
-            // The tunnel names the authenticated site while its handler runs.
-            let peer = CONNECTION_INFO
-                .try_with(|info| info.peer_key)
-                .unwrap_or_default();
+            // The tunnel names the authenticated site while its handler runs. Without it the
+            // connection is refused, since every site would otherwise share one key's places.
+            let Ok(peer) = CONNECTION_INFO.try_with(|info| info.peer_key) else {
+                warn!(
+                    event_kind = "share_connection_refused",
+                    reason = "unnamed_peer",
+                    "share connection refused: the tunnel did not name the site that opened it"
+                );
+                return;
+            };
             let connection = ShareConnection {
                 peer: TunnelPeer(peer),
                 stream,
@@ -235,9 +245,10 @@ mod tests {
 
     use dotcore_domain::{
         clock::{ManualClock, SystemClock},
+        test_support::tracing::capture_records_async,
         timing::Timing,
     };
-    use tokio::sync::watch;
+    use tokio::{io::AsyncReadExt, sync::watch};
 
     use super::*;
     use crate::{
@@ -275,7 +286,12 @@ mod tests {
         let (entry_point, served) = serving_entry_point();
         let _task = server.start(active, entry_point);
         let recipient = tempfile::tempdir().expect("recipient trust folder");
-        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let clients = TailcatClients::new(
+            recipient.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let endpoint = UpstreamEndpoint::Tailcat(address.clone());
         let offline = clients.reach(&endpoint, WAIT_DEADLINE).await;
         let address_while_connecting = server.address().await.expect("address while offline");
@@ -305,7 +321,12 @@ mod tests {
         let (entry_point, served) = serving_entry_point();
         let _task = server.start(active, entry_point);
         let recipient = tempfile::tempdir().expect("recipient trust folder");
-        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let clients = TailcatClients::new(
+            recipient.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let endpoint = UpstreamEndpoint::Tailcat(server.address().await.expect("address"));
 
         let before = served.runs();
@@ -347,7 +368,12 @@ mod tests {
         let task = first.start(active.clone(), entry_point);
         let address = first.address().await.expect("address");
         let recipient = tempfile::tempdir().expect("recipient trust folder");
-        let clients = TailcatClients::new(recipient.path().to_owned(), relay.relays(), timing);
+        let clients = TailcatClients::new(
+            recipient.path().to_owned(),
+            relay.relays(),
+            timing,
+            system_clock(),
+        );
         let endpoint = UpstreamEndpoint::Tailcat(address.clone());
         let before = get(&clients.wait_connected(&endpoint).await).await;
 
@@ -370,6 +396,27 @@ mod tests {
         assert_eq!(before, "shared");
         assert_eq!(after, "shared");
         assert_eq!(served.peers()[0], clients.public_key().await);
+    }
+
+    #[tokio::test]
+    async fn a_connection_without_the_site_that_opened_it_is_refused() {
+        let (connections, mut accepted) = mpsc::channel(1);
+        let handler = share_port(connections)(SHARE_PORT).expect("share port handler");
+        let (mut client, stream) = tokio::io::duplex(64);
+
+        let ((), _, logs) = capture_records_async(|| handler(stream)).await;
+        let mut received = Vec::new();
+        let read = tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received)).await;
+
+        assert!(
+            accepted.try_recv().is_err(),
+            "no connection reaches the listener"
+        );
+        assert_eq!(read.expect("closed at once").expect("closed"), 0);
+        assert!(
+            logs.contains("the tunnel did not name the site that opened it"),
+            "{logs}"
+        );
     }
 
     fn system_clock() -> Arc<dyn Clock> {

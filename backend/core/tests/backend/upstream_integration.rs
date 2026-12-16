@@ -1736,21 +1736,8 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     }
     .encode();
 
-    let added = model
-        .create_model_deployment(CreateModelDeploymentRequest {
-            source: Some(create_model_deployment_request::Source::Shared(
-                CreateSharedModelDeploymentRequest {
-                    share_string: share_string.expose().to_owned(),
-                },
-            )),
-            ..Default::default()
-        })
-        .await
-        .expect("friend's model added")
-        .into_inner()
-        .deployment
-        .expect("friend's deployment");
-    let ready = wait_for_lifecycle(&mut model, &added, ModelDeploymentStatus::Ready).await;
+    let (added, ready) =
+        add_friends_model_when_ready(&mut model, share_string.expose(), READY_TIMEOUT).await;
 
     assert_eq!(
         ready.state.and_then(|state| state.sharing_site),
@@ -1934,110 +1921,35 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
 async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_revoked() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner_fixture = support::temporary_fast_fixture();
-    fs::set_permissions(
-        owner_fixture.join("site.yaml"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .expect("Site permissions");
-    // The sharing site's revocation grace ends only when the test advances this clock.
-    let owner_clock = ManualClock::new();
-    let owner = support::RunningBackend::start_with_overrides(
-        support::configuration(&owner_fixture),
-        BackendOptions::test(),
-        BackendTestOverrides {
-            simulated_runtime: Some(SimulatedRuntimeTestSupport::with_stop_failures(0)),
-            relays: Some(relay.relays()),
-            clock: Some(Arc::new(owner_clock.clone())),
-            ..BackendTestOverrides::test()
-        },
-    )
-    .await;
-    let receiving_fixture = upstream_fixture();
-    // Health checks of the friend's model run only when the test advances this clock.
-    let clock = ManualClock::new();
-    let receiving = support::RunningBackend::start_with_overrides(
-        support::configuration(&receiving_fixture),
-        BackendOptions::test(),
-        BackendTestOverrides {
-            clock: Some(Arc::new(clock.clone())),
-            relays: Some(relay.relays()),
-            ..BackendTestOverrides::test()
-        },
-    )
-    .await;
+    let owner = RelaySite::start_sharing(&relay).await;
+    let receiving = RelaySite::start_receiving(&relay).await;
     let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
 
     // The sharing site runs two models and shares one under a name of its own.
-    let mut owner_models = owner.model_client();
-    let local = owner_models
-        .create_model_deployment(local_creation_request("fixture-model".to_owned()))
-        .await
-        .expect("shared local model")
-        .into_inner()
-        .deployment
-        .expect("shared local deployment");
-    let unshared = owner_models
-        .create_model_deployment(CreateModelDeploymentRequest {
-            exposure: Some(direct_exposure("unshared-model")),
-            ..local_creation_request("fixture-model".to_owned())
-        })
-        .await
-        .expect("unshared local model")
-        .into_inner()
-        .deployment
-        .expect("unshared local deployment");
-    wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Ready).await;
-    wait_for_lifecycle(&mut owner_models, &unshared, ModelDeploymentStatus::Ready).await;
-    let shared_route = wait_for_eligible_route_members(&owner, "fixture-model")
-        .await
-        .into_iter()
-        .filter_map(|view| view.route)
-        .find(|route| route.name == "fixture-model")
-        .expect("shared route");
-    let mut shares = owner.share_client();
-    let created = shares
-        .create_model_share(CreateModelShareRequest {
-            inference_route_id: shared_route.inference_route_id.clone(),
-            shared_name: SHARED_LOCAL_MODEL.to_owned(),
-            shared_with: "friend".to_owned(),
-        })
-        .await
-        .expect("share created")
-        .into_inner();
-    guard_credential(&created.share_string);
-    let share = ShareString::parse(&created.share_string).expect("share string");
-    guard_credential(share.address.expose());
-    guard_credential(share.token.expose());
-    let model_share_id = created
-        .share
-        .and_then(|view| view.share)
-        .expect("created share")
-        .model_share_id;
-
-    // The receiving site adds the friend's model from the share string alone.
-    let mut receiving_models = receiving.model_client();
-    let added = receiving_models
-        .create_model_deployment(CreateModelDeploymentRequest {
-            source: Some(create_model_deployment_request::Source::Shared(
-                CreateSharedModelDeploymentRequest {
-                    share_string: created.share_string.clone(),
-                },
-            )),
-            ..Default::default()
-        })
-        .await
-        .expect("friend's model added")
-        .into_inner()
-        .deployment
-        .expect("friend's deployment");
-    let ready = wait_for_lifecycle_with_timeout(
-        &mut receiving_models,
-        &added,
-        ModelDeploymentStatus::Ready,
-        TUNNEL_TIMEOUT,
+    let mut owner_models = owner.backend.model_client();
+    let local = create_ready_local_model(
+        &mut owner_models,
+        local_creation_request("fixture-model".to_owned()),
     )
     .await;
+    create_ready_local_model(
+        &mut owner_models,
+        CreateModelDeploymentRequest {
+            exposure: Some(direct_exposure("unshared-model")),
+            ..local_creation_request("fixture-model".to_owned())
+        },
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let share = &created.share;
+    let model_share_id = created.model_share_id.clone();
+    let mut shares = owner.backend.share_client();
+
+    // The receiving site adds the friend's model from the share string alone.
+    let mut receiving_models = receiving.backend.model_client();
+    let (added, ready) =
+        add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
+            .await;
     assert_eq!(
         ready.state.and_then(|state| state.sharing_site),
         Some(friends_model_observation(SharedModelState::Ready))
@@ -2049,7 +1961,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
 
     // A streamed answer comes back whole, under the shared name.
     let streamed = request_at_with_timeout(
-        receiving.inference_address(),
+        receiving.backend.inference_address(),
         "POST",
         "/v1/chat/completions",
         format!(
@@ -2091,7 +2003,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
             .collect::<Vec<_>>(),
         [(
             model_share_id.clone(),
-            shared_route.inference_route_id.clone(),
+            created.route.inference_route_id.clone(),
             SHARED_LOCAL_MODEL.to_owned(),
             "friend".to_owned(),
             true,
@@ -2111,7 +2023,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         .expect("shared model paused");
     wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Paused).await;
     wait_for_shared_state(&relay, address, token, "unavailable").await;
-    clock.advance(next_health_check);
+    receiving.clock.advance(next_health_check);
     let paused = wait_for_sharing_site(
         &mut receiving_models,
         &added,
@@ -2126,7 +2038,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         .expect("shared model resumed");
     wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Ready).await;
     wait_for_shared_state(&relay, address, token, "ready").await;
-    clock.advance(next_health_check);
+    receiving.clock.advance(next_health_check);
     let resumed = wait_for_sharing_site(
         &mut receiving_models,
         &added,
@@ -2192,8 +2104,8 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         "every other request gets the same not-found answer"
     );
     for port in [
-        owner.management_address().port(),
-        owner.inference_address().port(),
+        owner.backend.management_address().port(),
+        owner.backend.inference_address().port(),
     ] {
         assert_eq!(
             relay
@@ -2223,7 +2135,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         .await
         .expect("share revoked");
     let refused = share_request(&relay, address, token, "GET", "/v1/models", b"").await;
-    clock.advance(next_health_check);
+    receiving.clock.advance(next_health_check);
     let revoked = wait_for_lifecycle(
         &mut receiving_models,
         &added,
@@ -2259,11 +2171,13 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         .deployment
         .expect("plain upstream deployment");
     wait_for_lifecycle(&mut receiving_models, &plain, ModelDeploymentStatus::Ready).await;
-    owner_clock.advance(Timing::test().sharing.revoked_share_grace);
-    owner.stop().await;
+    owner
+        .clock
+        .advance(Timing::test().sharing.revoked_share_grace);
+    owner.backend.stop().await;
     for _ in 0..2 {
         let probes = upstream.probe_count();
-        clock.advance(next_health_check);
+        receiving.clock.advance(next_health_check);
         upstream.wait_for_probe_count(probes + 1).await;
     }
     let after_grace = wait_for_lifecycle(
@@ -2285,7 +2199,119 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         )
     );
 
-    receiving.stop().await;
+    receiving.backend.stop().await;
+    upstream.stop().await;
+}
+
+/// Sites that restart while the network is down start at once, keep serving their own models, and
+/// reconnect to each other when the network returns.
+#[tokio::test]
+async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_returns() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let owner = RelaySite::start_sharing(&relay).await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    let upstream = ScriptedUpstream::start().await;
+    let mut owner_models = owner.backend.model_client();
+    create_ready_local_model(
+        &mut owner_models,
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let mut receiving_models = receiving.backend.model_client();
+    let plain = receiving_models
+        .create_model_deployment(upstream_creation_request(
+            PUBLIC_MODEL,
+            endpoint_configuration_for_model(&upstream, PUBLIC_MODEL),
+        ))
+        .await
+        .expect("plain upstream model")
+        .into_inner()
+        .deployment
+        .expect("plain upstream deployment");
+    wait_for_lifecycle(&mut receiving_models, &plain, ModelDeploymentStatus::Ready).await;
+    let (added, _) =
+        add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
+            .await;
+
+    relay.set_online(false);
+    let owner = tokio::time::timeout(READY_TIMEOUT, owner.restart(&relay))
+        .await
+        .expect("the sharing site starts without waiting for the network");
+    let receiving = tokio::time::timeout(READY_TIMEOUT, receiving.restart(&relay))
+        .await
+        .expect("the receiving site starts without waiting for the network");
+    let own_chat = |model: &'static str| {
+        format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"local"}}]}}"#)
+    };
+    let owner_answer = request(
+        &owner.backend,
+        "POST",
+        "/v1/chat/completions",
+        own_chat("fixture-model").as_bytes(),
+    )
+    .await;
+    let receiving_answer = request(
+        &receiving.backend,
+        "POST",
+        "/v1/chat/completions",
+        own_chat(PUBLIC_MODEL).as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        (
+            owner_answer.status,
+            json(&owner_answer)["choices"][0]["message"]["content"].clone(),
+            receiving_answer.status,
+            json(&receiving_answer)["model"].clone(),
+        ),
+        (
+            200,
+            serde_json::json!("Simulated response."),
+            200,
+            serde_json::json!(PUBLIC_MODEL),
+        ),
+        "each site serves its own models with no network"
+    );
+
+    relay.set_online(true);
+    let address = created.share.address.expose();
+    let token = created.share.token.expose();
+    wait_for_shared_state(&relay, address, token, "ready").await;
+    let mut receiving_models = receiving.backend.model_client();
+    receiving
+        .clock
+        .advance(Timing::test().model.upstream_healthy_interval * 2);
+    wait_for_lifecycle_with_timeout(
+        &mut receiving_models,
+        &added,
+        ModelDeploymentStatus::Ready,
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    let shared_answer = request_at_with_timeout(
+        receiving.backend.inference_address(),
+        "POST",
+        "/v1/chat/completions",
+        format!(
+            r#"{{"model":"{SHARED_LOCAL_MODEL}","messages":[{{"role":"user","content":"hello"}}]}}"#
+        )
+        .as_bytes(),
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    assert_eq!(
+        (
+            shared_answer.status,
+            json(&shared_answer)["choices"][0]["message"]["content"].clone()
+        ),
+        (200, serde_json::json!("Simulated response.")),
+        "the friend's model serves once the network returns"
+    );
+
+    owner.backend.stop().await;
+    receiving.backend.stop().await;
     upstream.stop().await;
 }
 
@@ -3275,6 +3301,163 @@ async fn wait_for_state_release(fixture: &Path) {
     })
     .await
     .expect("state release timeout");
+}
+
+/// One site of a two-site test: its backend on the test relay, the clock that paces its timed
+/// behavior, and the fixture holding its state so the site can restart on the same state.
+struct RelaySite {
+    backend: support::RunningBackend,
+    /// Advancing it ends a sharing site's revocation grace and runs a receiving site's next health
+    /// check of its friend's models.
+    clock: ManualClock,
+    fixture: support::TemporaryFixture,
+    simulated: bool,
+}
+
+impl RelaySite {
+    /// A site that runs simulated models and shares them.
+    async fn start_sharing(relay: &LocalRelay) -> Self {
+        let fixture = support::temporary_fast_fixture();
+        fs::set_permissions(fixture.join("site.yaml"), fs::Permissions::from_mode(0o600))
+            .expect("Site permissions");
+        Self::start(relay, fixture, ManualClock::new(), true).await
+    }
+
+    /// A site with no models of its own that adds friends' models.
+    async fn start_receiving(relay: &LocalRelay) -> Self {
+        Self::start(relay, upstream_fixture(), ManualClock::new(), false).await
+    }
+
+    /// Stops the site and starts it again on its stored state and clock.
+    async fn restart(self, relay: &LocalRelay) -> Self {
+        self.backend.stop().await;
+        wait_for_state_release(&self.fixture).await;
+        Self::start(relay, self.fixture, self.clock, self.simulated).await
+    }
+
+    async fn start(
+        relay: &LocalRelay,
+        fixture: support::TemporaryFixture,
+        clock: ManualClock,
+        simulated: bool,
+    ) -> Self {
+        let mut overrides = BackendTestOverrides {
+            relays: Some(relay.relays()),
+            clock: Some(Arc::new(clock.clone())),
+            ..BackendTestOverrides::test()
+        };
+        if simulated {
+            overrides.simulated_runtime = Some(SimulatedRuntimeTestSupport::with_stop_failures(0));
+        }
+        let backend = support::RunningBackend::start_with_overrides(
+            support::configuration(&fixture),
+            BackendOptions::test(),
+            overrides,
+        )
+        .await;
+
+        Self {
+            backend,
+            clock,
+            fixture,
+            simulated,
+        }
+    }
+}
+
+/// A share the sharing site created, with the route it covers.
+struct CreatedShare {
+    route: InferenceRoute,
+    share_string: String,
+    share: ShareString,
+    model_share_id: String,
+}
+
+/// Creates a local model from `request` and waits until it is ready.
+async fn create_ready_local_model(
+    client: &mut ModelClient,
+    request: CreateModelDeploymentRequest,
+) -> ModelDeployment {
+    let created = client
+        .create_model_deployment(request)
+        .await
+        .expect("local model created")
+        .into_inner()
+        .deployment
+        .expect("local deployment");
+
+    wait_for_lifecycle(client, &created, ModelDeploymentStatus::Ready).await
+}
+
+/// Shares the route named `route_name` of `owner` as `shared_name` with `shared_with`, and guards
+/// the credentials the share carries.
+async fn share_route(
+    owner: &RelaySite,
+    route_name: &str,
+    shared_name: &str,
+    shared_with: &str,
+) -> CreatedShare {
+    let route = wait_for_eligible_route_members(&owner.backend, route_name)
+        .await
+        .into_iter()
+        .filter_map(|view| view.route)
+        .find(|route| route.name == route_name)
+        .expect("route to share");
+    let created = owner
+        .backend
+        .share_client()
+        .create_model_share(CreateModelShareRequest {
+            inference_route_id: route.inference_route_id.clone(),
+            shared_name: shared_name.to_owned(),
+            shared_with: shared_with.to_owned(),
+        })
+        .await
+        .expect("share created")
+        .into_inner();
+    guard_credential(&created.share_string);
+    let share = ShareString::parse(&created.share_string).expect("share string");
+    guard_credential(share.address.expose());
+    guard_credential(share.token.expose());
+    let model_share_id = created
+        .share
+        .and_then(|view| view.share)
+        .expect("created share")
+        .model_share_id;
+
+    CreatedShare {
+        route,
+        share_string: created.share_string,
+        share,
+        model_share_id,
+    }
+}
+
+/// Adds the friend's model `share_string` names and waits, up to `timeout`, until it is ready.
+/// Returns the deployment as added and as ready.
+async fn add_friends_model_when_ready(
+    client: &mut ModelClient,
+    share_string: &str,
+    timeout: Duration,
+) -> (ModelDeployment, ModelDeployment) {
+    let added = client
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: share_string.to_owned(),
+                },
+            )),
+            ..Default::default()
+        })
+        .await
+        .expect("friend's model added")
+        .into_inner()
+        .deployment
+        .expect("friend's deployment");
+    let ready =
+        wait_for_lifecycle_with_timeout(client, &added, ModelDeploymentStatus::Ready, timeout)
+            .await;
+
+    (added, ready)
 }
 
 struct HttpResponse {

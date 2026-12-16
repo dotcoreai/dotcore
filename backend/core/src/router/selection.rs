@@ -717,17 +717,6 @@ pub(crate) enum RouteState {
     Unavailable,
 }
 
-impl RouteState {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Starting => "starting",
-            Self::Sleeping => "sleeping",
-            Self::Unavailable => "unavailable",
-        }
-    }
-}
-
 /// A request cannot select a route or exactly one private READY target.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TargetSelectionError {

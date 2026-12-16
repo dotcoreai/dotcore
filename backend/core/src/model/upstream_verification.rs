@@ -10,7 +10,7 @@ use std::{
 use dotcore_domain::{
     deployment::secret::SecretValue,
     real_time,
-    timing::{Backoff, ModelTiming},
+    timing::{ModelTiming, RetrySchedule},
 };
 use dotcore_proto::dotcore::model::v1::{
     SharedModelState, SharingSiteConnection, SharingSiteObservation,
@@ -19,7 +19,10 @@ use dotcore_proto::dotcore::model::v1::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport};
+use crate::{
+    access::{ListedModelState, SharedModelListing, is_version_mismatch},
+    upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+};
 
 /// Longest one verification of an upstream endpoint may take.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -130,12 +133,11 @@ impl VerificationHttp for ReqwestVerificationHttp {
             for (name, value) in request.headers {
                 outbound = outbound.header(name, value);
             }
-            let request = outbound;
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => Err(VerificationTransportError::Cancelled),
                 result = real_time::bound(PROBE_TIMEOUT, async {
-                    let response = request.send().await.map_err(classify_reqwest_error)?;
+                    let response = outbound.send().await.map_err(classify_reqwest_error)?;
                     let status = response.status().as_u16();
                     let minimum_retry = minimum_retry_delay(response.headers(), real_time::wall_now());
                     let mut body = Vec::new();
@@ -219,30 +221,6 @@ impl HealthState {
     }
 }
 
-/// Deterministic retry delay calculation. Jitter is applied by the scheduler.
-#[derive(Clone, Debug)]
-pub(crate) struct RetrySchedule {
-    backoff: Backoff,
-    delay: Duration,
-}
-
-impl RetrySchedule {
-    pub(crate) fn new(backoff: Backoff) -> Self {
-        Self {
-            backoff,
-            delay: backoff.initial,
-        }
-    }
-    pub(crate) fn next(&mut self, minimum: Option<Duration>) -> Duration {
-        let delay = self.delay.max(minimum.unwrap_or_default());
-        self.delay = self.delay.saturating_mul(2).min(self.backoff.max);
-        delay
-    }
-    pub(crate) fn reset(&mut self) {
-        self.delay = self.backoff.initial;
-    }
-}
-
 /// Injected stable per-target healthy-probe jitter source.
 pub(crate) trait HealthJitter: Send + Sync {
     fn fraction(&self, deployment_id: &str) -> f64;
@@ -320,6 +298,14 @@ impl HealthSchedule {
             }
         }
         changed
+    }
+    /// Applies at monotonic time `now` one failure that lasts until something changes at the
+    /// endpoint, such as a version mismatch: it withdraws the target and probes again at the
+    /// healthy pace rather than backing off.
+    pub(crate) fn record_lasting_failure(&mut self, now: Instant, jitter_fraction: f64) {
+        self.health.record(ProbeClassification::ImmediateWithdrawal);
+        self.next_probe_at =
+            now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
     }
     /// Withdraws an otherwise eligible target once no successful evidence remains fresh.
     pub(crate) fn withdraw_if_stale(&mut self, now: Instant) -> bool {
@@ -416,24 +402,30 @@ impl VerificationTarget {
         if !self.endpoint.is_share() {
             return (classify_observation(result), None);
         }
+        if let Ok(observation) = &result
+            && (200..300).contains(&observation.status)
+        {
+            return match shared_model_listing(&observation.body, &self.model_id) {
+                Some(observation) => (ProbeClassification::Success, Some(observation)),
+                None => (
+                    ProbeClassification::ImmediateWithdrawal,
+                    Some(sharing_site(SharingSiteConnection::Failed)),
+                ),
+            };
+        }
         let (classification, connection) = match &result {
-            Ok(observation) if (200..300).contains(&observation.status) => {
-                return match shared_model_listing(&observation.body, &self.model_id) {
-                    Some(observation) => (ProbeClassification::Success, Some(observation)),
-                    None => (
-                        ProbeClassification::ImmediateWithdrawal,
-                        Some(sharing_site(SharingSiteConnection::Failed)),
-                    ),
-                };
-            }
             Ok(observation) if observation.status == 401 => (
                 ProbeClassification::ImmediateWithdrawal,
                 SharingSiteConnection::Revoked,
             ),
-            Ok(observation) if is_version_mismatch(observation) => (
-                ProbeClassification::ImmediateWithdrawal,
-                SharingSiteConnection::VersionMismatch,
-            ),
+            Ok(observation)
+                if observation.status == 400 && is_version_mismatch(&observation.body) =>
+            {
+                (
+                    ProbeClassification::ImmediateWithdrawal,
+                    SharingSiteConnection::VersionMismatch,
+                )
+            }
             // A sharing site at its request limits is busy, not broken; its Retry-After paces the
             // next probe.
             Ok(observation) if matches!(observation.status, 429 | 503) => (
@@ -473,6 +465,26 @@ pub(crate) fn unreachable_sharing_site(error: EndpointUnreachable) -> SharingSit
     })
 }
 
+/// What a friend's model shows while its sharing site can't serve it: why, in the operator's
+/// words. None when the sharing site serves the model or hasn't answered yet.
+pub(crate) fn sharing_site_message(observation: &SharingSiteObservation) -> Option<&'static str> {
+    match observation.connection() {
+        SharingSiteConnection::Connecting => Some("Connecting to the sharing site"),
+        SharingSiteConnection::Offline => Some("The sharing site is offline or busy"),
+        SharingSiteConnection::Revoked => Some("The share was revoked"),
+        SharingSiteConnection::VersionMismatch => {
+            Some("The sharing site runs a Dotcore version this site can't share with")
+        }
+        SharingSiteConnection::Failed => Some("The sharing site answered with an error"),
+        SharingSiteConnection::Connected
+            if observation.shared_model_state() == SharedModelState::Unavailable =>
+        {
+            Some("The model is unavailable on the sharing site")
+        }
+        SharingSiteConnection::Connected | SharingSiteConnection::Unspecified => None,
+    }
+}
+
 /// Classifies one verification result of a generic upstream endpoint.
 pub(crate) fn classify_observation(
     result: Result<VerificationObservation, VerificationTransportError>,
@@ -499,46 +511,20 @@ fn sharing_site(connection: SharingSiteConnection) -> SharingSiteObservation {
 /// The shared model `shared_name` as a sharing site's model listing shows it, or none when the
 /// listing doesn't parse or doesn't list it.
 fn shared_model_listing(body: &[u8], shared_name: &str) -> Option<SharingSiteObservation> {
-    let listing: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let model =
-        listing.get("data")?.as_array()?.iter().find(|model| {
-            model.get("id").and_then(serde_json::Value::as_str) == Some(shared_name)
-        })?;
-    let dotcore = model.get("dotcore");
-    let state = match dotcore
-        .and_then(|dotcore| dotcore.get("state"))
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("ready") => SharedModelState::Ready,
-        Some("sleeping") => SharedModelState::Sleeping,
-        Some("starting") => SharedModelState::Starting,
-        Some("unavailable") => SharedModelState::Unavailable,
-        _ => SharedModelState::Unspecified,
+    let model = SharedModelListing::decode(body)?.into_model(shared_name)?;
+    let state = match model.dotcore.state {
+        ListedModelState::Ready => SharedModelState::Ready,
+        ListedModelState::Sleeping => SharedModelState::Sleeping,
+        ListedModelState::Starting => SharedModelState::Starting,
+        ListedModelState::Unavailable => SharedModelState::Unavailable,
+        ListedModelState::Unknown => SharedModelState::Unspecified,
     };
     Some(SharingSiteObservation {
         connection: SharingSiteConnection::Connected as i32,
         shared_model_state: state as i32,
-        context_per_request: model
-            .get("context_length")
-            .and_then(serde_json::Value::as_u64),
-        image_input: dotcore
-            .and_then(|dotcore| dotcore.get("image_input"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+        context_per_request: model.context_length,
+        image_input: model.dotcore.image_input,
     })
-}
-
-/// Whether a sharing site refused the request for the share entry point version it named.
-fn is_version_mismatch(observation: &VerificationObservation) -> bool {
-    observation.status == 400
-        && serde_json::from_slice::<serde_json::Value>(&observation.body)
-            .ok()
-            .and_then(|body| {
-                body.pointer("/error/code")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|code| code == "share_version_mismatch")
-            })
-            .unwrap_or(false)
 }
 
 fn minimum_retry_delay(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<Duration> {

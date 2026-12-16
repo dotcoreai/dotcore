@@ -313,6 +313,13 @@ fn validate_model_shares(
     site: &Site,
     local_deployments: &BTreeMap<String, i32>,
 ) -> Result<(), SiteRepositoryError> {
+    let routes: BTreeMap<&str, &InferenceRoute> = site
+        .inference_routes
+        .iter()
+        .map(|route| (route.inference_route_id.as_str(), route))
+        .collect();
+    // Routes whose members the first active share of each already vouched for.
+    let mut checked_routes = BTreeSet::new();
     let mut share_ids = BTreeSet::new();
     for share in &site.model_shares {
         validate_model_share_shape(share)?;
@@ -331,11 +338,12 @@ fn validate_model_shares(
             inference_route_id: share.inference_route_id.clone(),
             kind,
         };
-        let route = site
-            .inference_routes
-            .iter()
-            .find(|route| route.inference_route_id == share.inference_route_id)
+        let route = routes
+            .get(share.inference_route_id.as_str())
             .ok_or_else(|| conflict(ModelShareConflictKind::RouteRemoved))?;
+        if !checked_routes.insert(route.inference_route_id.as_str()) {
+            continue;
+        }
         if let Some(deployment_id) = route
             .fallback_groups
             .iter()
@@ -368,7 +376,7 @@ fn validate_model_share_shape(share: &ModelShare) -> Result<(), SiteRepositoryEr
     }
     if !is_valid_display_name(&share.shared_with) {
         return invalid_site(format!(
-            "site.yaml model share {id:?} has an invalid recipient"
+            "site.yaml model share {id:?} has an invalid shared with value"
         ));
     }
     if share.token_sha256.len() != 64
@@ -739,23 +747,44 @@ fn validate_upstream_model_template_snapshot(
     Ok(())
 }
 
-/// An endpoint names exactly one of a base URL and a tailcat address. A tailcat address is kept
-/// as given, never with the local port a tunnel to it uses.
+/// Site validation of an upstream model endpoint.
 fn validate_endpoint(
     endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
 ) -> Result<(), SiteRepositoryError> {
+    check_upstream_endpoint(endpoint)
+        .or_else(|problem| invalid_site(format!("site.yaml upstream model endpoint {problem}")))
+}
+
+/// Why an upstream model endpoint configuration names no single valid endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EndpointProblem {
+    #[error("names both a base URL and a tailcat address")]
+    BothAddresses,
+
+    #[error("has an invalid tailcat address")]
+    TailcatAddress,
+
+    #[error("requires an absolute HTTP(S) base URL")]
+    BaseUrl,
+
+    #[error("has invalid insecure-HTTP opt-in")]
+    InsecureHttp,
+}
+
+/// Checks that an endpoint names exactly one of a base URL and a tailcat address, and that the
+/// one it names is valid. A tailcat address is kept as given, never with the local port a tunnel
+/// to it uses. The site's validation and every caller that accepts an endpoint share this rule.
+pub fn check_upstream_endpoint(
+    endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
+) -> Result<(), EndpointProblem> {
     if !endpoint.tailcat_address.is_empty() {
         if !endpoint.base_url.is_empty() || endpoint.allow_insecure_http {
-            return invalid_site(
-                "site.yaml upstream model endpoint names both a base URL and a tailcat address",
-            );
+            return Err(EndpointProblem::BothAddresses);
         }
         if endpoint.tailcat_address.trim() != endpoint.tailcat_address
             || endpoint.tailcat_address.chars().any(char::is_control)
         {
-            return invalid_site(
-                "site.yaml upstream model endpoint has an invalid tailcat address",
-            );
+            return Err(EndpointProblem::TailcatAddress);
         }
         return Ok(());
     }
@@ -766,14 +795,12 @@ fn validate_endpoint(
             && url.query().is_none()
             && url.fragment().is_none()
     }) else {
-        return invalid_site(
-            "site.yaml upstream model endpoint requires an absolute HTTP(S) base URL",
-        );
+        return Err(EndpointProblem::BaseUrl);
     };
     match url.scheme() {
         "https" if !endpoint.allow_insecure_http => Ok(()),
         "http" if endpoint.allow_insecure_http => Ok(()),
-        _ => invalid_site("site.yaml upstream model endpoint has invalid insecure-HTTP opt-in"),
+        _ => Err(EndpointProblem::InsecureHttp),
     }
 }
 
@@ -1130,7 +1157,8 @@ fn validate_simulated_runtime(
 /// exists, or one with an upstream member. The operator revokes the share first.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "inference route {inference_route_id:?} is shared through model share {model_share_id:?}, so {kind}; revoke the share first"
+    "inference route {inference_route_id:?} is shared through model share {model_share_id:?}, \
+     so {kind}; revoke the share first"
 )]
 pub struct ModelShareConflict {
     /// The active model share granting the route.
@@ -1144,13 +1172,21 @@ pub struct ModelShareConflict {
 }
 
 /// What a change would do to a route an active model share grants.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ModelShareConflictKind {
-    #[error("it can't be removed")]
     RouteRemoved,
-
-    #[error("it can't take upstream model deployment {0:?}")]
     UpstreamMember(String),
+}
+
+impl std::fmt::Display for ModelShareConflictKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RouteRemoved => write!(formatter, "it can't be removed"),
+            Self::UpstreamMember(id) => {
+                write!(formatter, "it can't take upstream model deployment {id:?}")
+            }
+        }
+    }
 }
 
 fn invalid_site<T>(message: impl Into<String>) -> Result<T, SiteRepositoryError> {
