@@ -25,18 +25,18 @@ use dotcore_proto::dotcore::{
         application_deployment_service_server::ApplicationDeploymentService as ApplicationDeploymentServiceContract,
     },
     model::v1::{
-        CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-        EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-        FollowDeploymentLogsRequest, ListCatalogSupportRequest, ListCatalogSupportResponse,
-        ListModelDeploymentsRequest, ListModelDeploymentsResponse,
-        ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-        ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
-        PauseModelResponse, PreviewLocalModelDeploymentRequest,
-        PreviewLocalModelDeploymentResponse, ReadDeploymentLogsRequest, ReadDeploymentLogsResponse,
-        RemoveModelDeploymentRequest, RemoveModelDeploymentResponse, ResumeModelRequest,
-        ResumeModelResponse, UpdateModelDeploymentMetadataRequest,
-        UpdateModelDeploymentMetadataResponse, UpdateModelDeploymentRequest,
-        UpdateModelDeploymentResponse,
+        CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+        CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
+        EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest,
+        ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
+        ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
+        ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
+        ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
+        PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+        ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
+        RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
+        UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
+        UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
         model_deployment_service_server::ModelDeploymentService as ModelDeploymentServiceContract,
     },
 };
@@ -122,6 +122,13 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
         request: Request<ListModelDeploymentsRequest>,
     ) -> Result<Response<ListModelDeploymentsResponse>, Status> {
         self.service.list_model_deployments(request).await
+    }
+
+    async fn check_shared_model(
+        &self,
+        request: Request<CheckSharedModelRequest>,
+    ) -> Result<Response<CheckSharedModelResponse>, Status> {
+        self.service.check_shared_model(request).await
     }
 
     async fn preview_local_model_deployment(

@@ -5,7 +5,7 @@
 //! request. While a share stays active it also holds the share's request slots and the sites that
 //! presented its token; revoking it drops both. It keeps each share's usage too: the first use is
 //! written to the site once, off the request path, while the last use and the request count stay
-//! in memory.
+//! in memory. The receiving site's add is recorded the same way, as the share's acceptance.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -168,6 +168,62 @@ impl AccessManager {
                             "model share first use was not recorded; the next request tries again",
                         );
                         shared.forget_first_use(&model_share_id, used_at);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Marks `grant`'s share as added by the receiving site, written to the site in the
+    /// background. The first mark wins; later ones change nothing.
+    pub(crate) fn record_acceptance(&self, grant: &ShareGrant) {
+        let accepted_at = self.shared.clock.wall_now();
+        let first = {
+            let mut usage = self
+                .shared
+                .usage
+                .lock()
+                .unwrap_or_else(|value| value.into_inner());
+            let usage = usage.entry(grant.model_share_id.clone()).or_default();
+            let first = usage.accepted_at.is_none();
+            if first {
+                usage.accepted_at = Some(accepted_at);
+            }
+            first
+        };
+        let recorded = self
+            .shared
+            .active()
+            .get(&grant.model_share_id)
+            .is_none_or(|share| share.acceptance_recorded);
+        if first && !recorded {
+            let shared = Arc::clone(&self.shared);
+            let model_share_id = grant.model_share_id.clone();
+            tokio::task::spawn_blocking(move || {
+                match shared
+                    .repository
+                    .record_acceptance(&model_share_id, accepted_at)
+                {
+                    Ok(()) => debug!(
+                        event_kind = "model_share_acceptance_recorded",
+                        model_share_id, "model share acceptance recorded",
+                    ),
+                    // The site holds the change in memory and writes it with its next
+                    // successful write.
+                    Err(error @ ModelShareError::Persistence(_)) => warn!(
+                        event_kind = "model_share_acceptance_unwritten",
+                        model_share_id,
+                        error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+                        "model share acceptance is held in memory until the site can be written",
+                    ),
+                    Err(error) => {
+                        warn!(
+                            event_kind = "model_share_acceptance_failed",
+                            model_share_id,
+                            error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+                            "model share acceptance was not recorded; the next add tries again",
+                        );
+                        shared.forget_acceptance(&model_share_id, accepted_at);
                     }
                 }
             });
@@ -344,6 +400,20 @@ impl AccessShared {
         }
     }
 
+    /// Forgets the in-memory acceptance of a share when it is still `accepted_at`, so the next
+    /// add writes it again.
+    fn forget_acceptance(&self, model_share_id: &str, accepted_at: SystemTime) {
+        if let Some(usage) = self
+            .usage
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .get_mut(model_share_id)
+            .filter(|usage| usage.accepted_at == Some(accepted_at))
+        {
+            usage.accepted_at = None;
+        }
+    }
+
     /// Projects one share for management reads, without its token hash.
     fn view(&self, mut share: ModelShare) -> ModelShareView {
         share.token_sha256.clear();
@@ -357,6 +427,9 @@ impl AccessShared {
         // The first use shows at once, before its background write lands.
         if share.first_used_at.is_none() {
             share.first_used_at = usage.first_used_at.map(timestamp_from);
+        }
+        if share.accepted_at.is_none() {
+            share.accepted_at = usage.accepted_at.map(timestamp_from);
         }
         ModelShareView {
             share: Some(share),
@@ -376,6 +449,9 @@ struct ActiveShare {
 
     /// Whether the site already holds the share's first use.
     first_use_recorded: bool,
+
+    /// Whether the site already holds the share's acceptance.
+    acceptance_recorded: bool,
 
     /// Kept across site changes while the share stays active.
     runtime: Arc<ShareRuntime>,
@@ -403,6 +479,7 @@ impl ShareRuntime {
 #[derive(Clone, Default)]
 struct Usage {
     first_used_at: Option<SystemTime>,
+    accepted_at: Option<SystemTime>,
     last_used_at: Option<SystemTime>,
     request_count: u64,
 }
@@ -429,6 +506,7 @@ fn active_shares(
                     shared_name: share.shared_name.clone(),
                     token_sha256: share.token_sha256.clone(),
                     first_use_recorded: share.first_used_at.is_some(),
+                    acceptance_recorded: share.accepted_at.is_some(),
                     runtime,
                 },
             )
@@ -513,6 +591,7 @@ mod tests {
                     created_at: Some(at(1_000)),
                     first_used_at: None,
                     revoked_at: None,
+                    accepted_at: None,
                 }),
                 usage: Some(ModelShareUsage::default()),
             }
@@ -731,6 +810,50 @@ mod tests {
         assert!(
             !first_use_written.has_changed().expect("site observer"),
             "the first use is written once"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_acceptance_is_written_once_and_survives_a_restart() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let created = fixture.create(&access, "route-1", "chat").await;
+        let grant = access
+            .authorize(created.token.expose(), PEER)
+            .expect("grant");
+        let (written, mut acceptance_written) = tokio::sync::watch::channel(());
+        fixture
+            .site
+            .register_change_observer(Arc::new(move |_| written.send_replace(())));
+        let before = access.list().expect("listed").remove(0);
+
+        access.record_acceptance(&grant);
+        fixture.clock.advance(Duration::from_secs(5));
+        access.record_acceptance(&grant);
+        tokio::time::timeout(Duration::from_secs(10), acceptance_written.changed())
+            .await
+            .expect("acceptance written within the progress deadline")
+            .expect("site observer");
+        let view = access.list().expect("listed").remove(0);
+        let restarted = fixture.restarted().list().expect("listed").remove(0);
+
+        assert_eq!(
+            before
+                .share
+                .map(|share| (share.accepted_at, share.first_used_at)),
+            Some((None, None))
+        );
+        for shown in [view, restarted] {
+            assert_eq!(
+                shown
+                    .share
+                    .map(|share| (share.accepted_at, share.first_used_at)),
+                Some((Some(at(1_000)), None))
+            );
+        }
+        assert!(
+            !acceptance_written.has_changed().expect("site observer"),
+            "the acceptance is written once"
         );
     }
 

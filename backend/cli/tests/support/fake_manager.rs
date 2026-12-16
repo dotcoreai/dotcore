@@ -47,7 +47,8 @@ use dotcore_proto::dotcore::{
         route_service_server::{RouteService, RouteServiceServer},
     },
     model::v1::{
-        self as model, CreateModelDeploymentRequest, CreateModelDeploymentResponse,
+        self as model, CheckSharedModelRequest, CheckSharedModelResponse,
+        CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
         FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
         ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
@@ -938,6 +939,13 @@ impl ModelDeploymentService for FakeModels {
         &self,
         _request: Request<ListCatalogSupportRequest>,
     ) -> Result<Response<ListCatalogSupportResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn check_shared_model(
+        &self,
+        _request: Request<CheckSharedModelRequest>,
+    ) -> Result<Response<CheckSharedModelResponse>, Status> {
         Err(not_faked())
     }
 

@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 /// Request header in which a receiving site names the share entry point version it speaks.
 pub(crate) const SHARE_VERSION_HEADER: &str = "dotcore-share-version";
 
+/// Request header in which a receiving site says why it asks for the shared model's listing.
+pub(crate) const SHARE_INTENT_HEADER: &str = "dotcore-share-intent";
+
+/// The intent a receiving site names when it adds the share: its first such listing marks the
+/// share as added.
+pub(crate) const SHARE_INTENT_ADD: &str = "add";
+
 /// The share entry point version this build speaks.
 pub(crate) const SHARE_VERSION: u32 = 1;
 

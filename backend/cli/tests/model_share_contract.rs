@@ -134,6 +134,10 @@ fn create_of_an_unknown_route_fails_listing_the_routes() {
 fn list_prints_each_share_with_its_route_state_and_use() {
     let mut state = with_routes();
     let mut used = model_share_view("share-2", "route-2", "sams-coder", "Sam");
+    let mut added = model_share_view("share-3", "route-1", "chat", "Alex");
+    if let Some(share) = added.share.as_mut() {
+        share.accepted_at = Some(at(1_767_323_060));
+    }
     if let Some(share) = used.share.as_mut() {
         share.first_used_at = Some(at(1_767_323_100));
         share.revoked_at = Some(at(1_767_323_200));
@@ -144,6 +148,7 @@ fn list_prints_each_share_with_its_route_state_and_use() {
     });
     state.shares.shares = vec![
         used,
+        added,
         model_share_view("share-1", "route-1", "chat", "A friend"),
     ];
     let manager = FakeManager::start(state);
@@ -154,7 +159,7 @@ fn list_prints_each_share_with_its_route_state_and_use() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         text(&output.stdout),
-        "  ID       NAME        ROUTE  WITH      STATE    FIRST USE             LAST USE              REQUESTS\n  share-2  sams-coder  code   Sam       Revoked  2026-01-02T03:05:00Z  2026-01-02T03:05:50Z  3\n  share-1  chat        chat   A friend  Active   -                     -                     0\n"
+        "  ID       NAME        ROUTE  WITH      STATE    FIRST USE             LAST USE              REQUESTS\n  share-2  sams-coder  code   Sam       Revoked  2026-01-02T03:05:00Z  2026-01-02T03:05:50Z  3\n  share-3  chat        chat   Alex      Added    -                     -                     0\n  share-1  chat        chat   A friend  Waiting  -                     -                     0\n"
     );
 }
 
@@ -272,6 +277,56 @@ fn add_sends_the_share_string_from_its_file_and_waits_until_the_model_is_ready()
 }
 
 #[test]
+fn add_takes_the_share_string_from_its_argument() {
+    let manager = FakeManager::start(FakeState::default());
+    let watch = manager.script_watch();
+
+    let child = spawn_add(&manager, &[&format!(" {}\n", friend_share_string())]);
+    watch.wait_subscribed();
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
+    let output = child.wait_with_output().expect("dotc model share add");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "✔ Upstream model is ready\n");
+    assert_eq!(
+        manager.state().catalog.create_requests,
+        [CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: friend_share_string(),
+                },
+            )),
+            exposure: None,
+            model_deployment_name: None,
+        }]
+    );
+}
+
+#[test]
+fn add_refuses_a_share_string_argument_together_with_a_file() {
+    let manager = FakeManager::start(FakeState::default());
+    let file = share_string_file();
+
+    let output = run(
+        &manager,
+        &[
+            "add",
+            &friend_share_string(),
+            "--share-string-file",
+            file.path().to_str().expect("UTF-8 path"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        text(&output.stderr).contains("cannot be used with"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(manager.state().catalog.create_requests, []);
+}
+
+#[test]
 fn add_stops_with_the_reason_when_the_sharing_site_refuses_the_share_for_good() {
     let manager = FakeManager::start(FakeState::default());
     let watch = manager.script_watch();
@@ -339,7 +394,7 @@ fn add_without_a_share_string_file_or_terminal_fails_before_calling_the_manager(
     assert_eq!(text(&output.stdout), "");
     assert!(
         text(&output.stderr).contains(
-            "no share string; pass --share-string-file, or run in a terminal to enter it"
+            "no share string; pass it as an argument or with --share-string-file, or run in a terminal to enter it"
         ),
         "{}",
         text(&output.stderr)

@@ -20,8 +20,9 @@ pub(crate) use address::FixedShareAddress;
 pub(crate) use address::{AddressFuture, ShareAddressSource};
 pub(crate) use manager::{AccessManager, ShareGrant, TunnelPeer};
 pub(crate) use protocol::{
-    ListedModelState, SHARE_VERSION, SHARE_VERSION_HEADER, SharedModelEntry, SharedModelFacts,
-    SharedModelListing, VERSION_MISMATCH_CODE, is_version_mismatch,
+    ListedModelState, SHARE_INTENT_ADD, SHARE_INTENT_HEADER, SHARE_VERSION, SHARE_VERSION_HEADER,
+    SharedModelEntry, SharedModelFacts, SharedModelListing, VERSION_MISMATCH_CODE,
+    is_version_mismatch,
 };
 pub(crate) use service::ModelShareService;
 pub use share_string::ShareString;

@@ -2277,6 +2277,11 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
                 "CreateModelDeploymentResponse",
             ),
             (
+                "CheckSharedModel",
+                "CheckSharedModelRequest",
+                "CheckSharedModelResponse",
+            ),
+            (
                 "PreviewLocalModelDeployment",
                 "PreviewLocalModelDeploymentRequest",
                 "PreviewLocalModelDeploymentResponse",

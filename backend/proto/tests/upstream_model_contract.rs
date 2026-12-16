@@ -237,6 +237,11 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 "CreateModelDeploymentResponse",
             ),
             (
+                "CheckSharedModel",
+                "CheckSharedModelRequest",
+                "CheckSharedModelResponse",
+            ),
+            (
                 "PreviewLocalModelDeployment",
                 "PreviewLocalModelDeploymentRequest",
                 "PreviewLocalModelDeploymentResponse",

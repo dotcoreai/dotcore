@@ -75,8 +75,9 @@ enum ShareSubcommand {
     /// Add a friend's model from the share string they sent
     ///
     /// Waits for the connection to their site and checks that the share works, then until the
-    /// model is ready or fails, showing its start steps. The share string is asked
-    /// for on a terminal, hidden, unless a file holds it.
+    /// model is ready or fails, showing its start steps. The share string is the argument, or a
+    /// file's content, or asked for on a terminal, hidden. An argument stays in the shell
+    /// history.
     Add(ShareAddArgs),
 }
 
@@ -137,6 +138,10 @@ struct ShareRevokeArgs {
 /// Arguments for adding a friend's model from a share string.
 #[derive(Debug, Args)]
 struct ShareAddArgs {
+    /// The share string the friend sent.
+    #[arg(value_name = "SHARE_STRING", conflicts_with = "share_string_file")]
+    share_string: Option<String>,
+
     /// Name of the route that serves the model; the shared name by default.
     #[arg(long, value_name = "ROUTE")]
     route: Option<String>,
@@ -220,7 +225,10 @@ async fn share_create(arguments: ShareCreateArgs, format: OutputFormat) -> anyho
 
 /// Adds a friend's model from a share string read from a file or a hidden prompt.
 async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Result<()> {
-    let share_string = read_share_string(arguments.share_string_file.as_deref(), format)?;
+    let share_string = match arguments.share_string {
+        Some(share_string) => share_string.trim().to_owned(),
+        None => read_share_string(arguments.share_string_file.as_deref(), format)?,
+    };
     let manager = arguments.manager.connect().await?;
 
     let response = manager
@@ -269,7 +277,7 @@ fn read_share_string(file: Option<&Path>, format: OutputFormat) -> anyhow::Resul
         || controlling_terminal_condition() != TerminalCondition::Interactive
     {
         anyhow::bail!(
-            "no share string; pass --share-string-file, or run in a terminal to enter it"
+            "no share string; pass it as an argument or with --share-string-file, or run in a terminal to enter it"
         );
     }
     let text = open_terminal().secret(&InputPrompt::new("Share string (hidden)"))?;
@@ -369,8 +377,10 @@ fn table(shares: &[ModelShareView], routes: &HashMap<String, String>) -> Message
                 single_line(&share.shared_with),
                 if share.revoked_at.is_some() {
                     "Revoked"
+                } else if share.accepted_at.is_some() {
+                    "Added"
                 } else {
-                    "Active"
+                    "Waiting"
                 }
                 .to_owned(),
                 time_label(share.first_used_at.as_ref()),

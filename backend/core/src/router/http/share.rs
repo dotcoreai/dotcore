@@ -24,8 +24,8 @@ use super::{
 };
 use crate::{
     access::{
-        AccessManager, ListedModelState, SHARE_VERSION, ShareGrant, SharedModelEntry,
-        SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
+        AccessManager, ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant,
+        SharedModelEntry, SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
     },
     inference::InferencePassthroughResponse,
     router::{
@@ -143,6 +143,7 @@ impl SharePolicy {
         Ok(RequestAccess::SharedRoute(SharedRouteAccess {
             grant,
             access: self.access.clone(),
+            adds: head.share_intent() == Some(SHARE_INTENT_ADD),
             _slot: slot,
         }))
     }
@@ -176,13 +177,20 @@ impl RequestHeadPolicy for ShareConnectionPolicy {
 pub(crate) struct SharedRouteAccess {
     grant: ShareGrant,
     access: AccessManager,
+
+    /// Whether the request names the add as its intent.
+    adds: bool,
     _slot: OwnedSemaphorePermit,
 }
 
 impl SharedRouteAccess {
     /// Model discovery through the share: exactly the shared route under its shared name, with
-    /// its state, context per request and image input, whatever its state.
+    /// its state, context per request and image input, whatever its state. A listing that names
+    /// the add as its intent also marks the share as added.
     pub(super) fn models(&self, router: &InferenceRouter) -> OpenAiResponse {
+        if self.adds {
+            self.access.record_acceptance(&self.grant);
+        }
         let status = router.route_status(self.grant.inference_route_id());
         let model = SharedModelEntry::new(
             self.grant.shared_name(),

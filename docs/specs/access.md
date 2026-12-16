@@ -264,7 +264,8 @@ Neither site trusts the other's machines or runs workloads there.
   closed over it. A site is known once it has presented the token of an active share, until that
   share is revoked. Sites not yet known share one small limit, so tunnel keys made for free never
   take a known site's places.
-- You see each share's first use, last use and request count, never request content.
+- You see whether your friend has added each share, and its first use, last use and request
+  count, never request content.
 - A share string and the share entry point carry a version. A mismatch tells the person on the
   older side to update Dotcore.
 

@@ -24,13 +24,14 @@ use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
-    CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
-    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
-    PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+    CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+    CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
+    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
+    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
+    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
+    ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
+    PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
@@ -293,6 +294,26 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         .await;
         record_model_result(&span, &result, "model_lifecycle");
         result
+    }
+
+    async fn check_shared_model(
+        &self,
+        request: Request<CheckSharedModelRequest>,
+    ) -> Result<Response<CheckSharedModelResponse>, Status> {
+        let share = ShareString::parse(&request.into_inner().share_string)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        let shared_name = share.shared_name.clone();
+        let shared_by = share.shared_by.clone();
+        let proposed_route_name = self
+            .lifecycle
+            .check_upstream_model(shared_model_request(share), shared_name.clone())
+            .await
+            .map_err(Self::translate_controller_error)?;
+        Ok(Response::new(CheckSharedModelResponse {
+            shared_name,
+            shared_by,
+            proposed_route_name,
+        }))
     }
 
     async fn preview_local_model_deployment(
@@ -1846,7 +1867,52 @@ mod tests {
 
             assert_eq!(status.code(), tonic::Code::InvalidArgument);
             assert_eq!(status.message(), message);
+
+            let checked = ModelDeploymentServiceContract::check_shared_model(
+                &service,
+                Request::new(CheckSharedModelRequest {
+                    share_string: share_string.to_owned(),
+                }),
+            )
+            .await
+            .expect_err("refused share string");
+
+            assert_eq!(
+                (checked.code(), checked.message()),
+                (status.code(), status.message())
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn check_handler_names_what_a_share_string_offers() {
+        let service = test_service(TestController::accepted());
+        let share_string = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode();
+
+        let checked = ModelDeploymentServiceContract::check_shared_model(
+            &service,
+            Request::new(CheckSharedModelRequest {
+                share_string: share_string.expose().to_owned(),
+            }),
+        )
+        .await
+        .expect("checked share string")
+        .into_inner();
+
+        assert_eq!(
+            checked,
+            CheckSharedModelResponse {
+                shared_name: "gemma".to_owned(),
+                shared_by: "home".to_owned(),
+                proposed_route_name: "gemma".to_owned(),
+            }
+        );
     }
 
     #[tokio::test]
@@ -2610,6 +2676,14 @@ mod tests {
                 upstream_desired_configuration: request.desired_configuration,
                 ..Default::default()
             })))
+        }
+        /// Proposes the requested route name as it is.
+        fn check_upstream_model(
+            &self,
+            _request: CreateUpstreamModelDeploymentRequest,
+            route_name: String,
+        ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+            Box::pin(ready(Ok(route_name)))
         }
         fn update_metadata(
             &self,

@@ -74,6 +74,7 @@ impl ModelShareRepository {
                     created_at: Some(timestamp_from(created_at)),
                     first_used_at: None,
                     revoked_at: None,
+                    accepted_at: None,
                 };
                 transaction.shares.push(share.clone());
                 Ok(CreatedShare {
@@ -113,6 +114,22 @@ impl ModelShareRepository {
                 share_mut(transaction, model_share_id)?
                     .first_used_at
                     .get_or_insert_with(|| timestamp_from(used_at));
+                Ok(())
+            })
+            .map_err(scoped_error)
+    }
+
+    /// Records that share `model_share_id` was added at `accepted_at`, unless that is recorded.
+    pub(super) fn record_acceptance(
+        &self,
+        model_share_id: &str,
+        accepted_at: SystemTime,
+    ) -> Result<(), ModelShareError> {
+        self.site
+            .mutate_model_shares(|transaction| {
+                share_mut(transaction, model_share_id)?
+                    .accepted_at
+                    .get_or_insert_with(|| timestamp_from(accepted_at));
                 Ok(())
             })
             .map_err(scoped_error)

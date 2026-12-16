@@ -12,14 +12,15 @@ use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation
 use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
 /// A parsed inference request head: the request line, the declared body length, the
-/// `Authorization` value, which prints redacted, and the share entry point version a receiving
-/// site speaks.
+/// `Authorization` value, which prints redacted, and the share entry point version and intent a
+/// receiving site names.
 #[derive(Debug)]
 pub(crate) struct OpenAiRequestHead {
     pub(super) method: String,
     pub(super) path: String,
     authorization: Option<SecretValue>,
     share_version: Option<String>,
+    share_intent: Option<String>,
     content_length: usize,
     buffered_body: Vec<u8>,
 }
@@ -33,6 +34,11 @@ impl OpenAiRequestHead {
     /// The share entry point version the request names, when it names one.
     pub(crate) fn share_version(&self) -> Option<&str> {
         self.share_version.as_deref()
+    }
+
+    /// The intent the request names for a share's listing, when it names one.
+    pub(crate) fn share_intent(&self) -> Option<&str> {
+        self.share_intent.as_deref()
     }
 }
 
@@ -137,6 +143,7 @@ pub(super) fn parse_openai_request_head(
     let mut content_length = None;
     let mut authorization = None;
     let mut share_version = None;
+    let mut share_intent = None;
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
@@ -160,6 +167,12 @@ pub(super) fn parse_openai_request_head(
                 value.to_owned(),
                 "Request has more than one share version header.",
             )?;
+        } else if name.eq_ignore_ascii_case(crate::access::SHARE_INTENT_HEADER) {
+            set_once(
+                &mut share_intent,
+                value.to_owned(),
+                "Request has more than one share intent header.",
+            )?;
         }
     }
     let content_length = content_length.unwrap_or(0);
@@ -181,6 +194,7 @@ pub(super) fn parse_openai_request_head(
         path,
         authorization,
         share_version,
+        share_intent,
         content_length,
         buffered_body: bytes[body_start..].to_vec(),
     })

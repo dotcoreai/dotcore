@@ -395,6 +395,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_listing_that_names_the_add_marks_an_active_share_as_added() {
+        let sharing = Sharing::start(Script::Complete).await;
+        let token = sharing.token.clone();
+        let revoked_token = sharing.share_again("friend-chat-two").await;
+        sharing.access.revoke("share-2").expect("revoked");
+        let marked = |token: &str, method: &str, path: &str| {
+            let body = if method == "POST" {
+                chat_body("friend-chat")
+            } else {
+                String::new()
+            };
+            format!(
+                "{method} {path} HTTP/1.1\r\ndotcore-share-version: 1\r\ndotcore-share-intent: add\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let accepted = |model_share_id: &str| {
+            sharing
+                .access
+                .list()
+                .expect("shares")
+                .into_iter()
+                .filter_map(|view| view.share)
+                .find(|share| share.model_share_id == model_share_id)
+                .expect("share")
+                .accepted_at
+        };
+        let wrong_token = format!("{}.wrong", token.split_once('.').expect("token").0);
+
+        // Listings and chat without the marker, and marked ones the share refuses, mark nothing.
+        let unmarked = sharing.exchange(sharing.models()).await;
+        let chat = sharing.exchange(sharing.chat("friend-chat", false)).await;
+        let bad_key = sharing
+            .exchange(marked(&wrong_token, "GET", "/v1/models"))
+            .await;
+        let revoked = sharing
+            .exchange(marked(&revoked_token, "GET", "/v1/models"))
+            .await;
+        let marked_chat = sharing
+            .exchange(marked(&token, "POST", "/v1/chat/completions"))
+            .await;
+        assert_eq!(
+            [&unmarked, &chat, &bad_key, &revoked, &marked_chat].map(|response| response.status),
+            [200, 200, 401, 401, 200]
+        );
+        assert_eq!(
+            (accepted("share-1"), accepted("share-2")),
+            (None, None),
+            "only an add listing through an active share marks it"
+        );
+
+        let listed = sharing.exchange(marked(&token, "GET", "/v1/models")).await;
+        assert_eq!(listed.status, 200, "{listed:?}");
+        let marked_at = accepted("share-1");
+        assert!(marked_at.is_some());
+        sharing.exchange(marked(&token, "GET", "/v1/models")).await;
+        assert_eq!(accepted("share-1"), marked_at, "the first mark stays");
+    }
+
+    #[tokio::test]
     async fn a_share_reaches_only_its_own_model_and_endpoints() {
         let sharing = Sharing::start(Script::Complete).await;
         let requests = [

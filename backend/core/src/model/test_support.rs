@@ -411,6 +411,17 @@ impl ModelRealizationResults for TestDesired {
 }
 
 impl ModelDeclarationRepository for TestDesired {
+    fn route_names(&self) -> Result<std::collections::BTreeSet<String>, ModelDeclarationError> {
+        Ok(self
+            .state
+            .lock()
+            .expect("desired state")
+            .inference_routes
+            .iter()
+            .map(|route| route.name.clone())
+            .collect())
+    }
+
     fn with_declared_deployment_ids(
         &self,
         read: &mut crate::model::repository::DeclaredDeploymentIds<'_>,

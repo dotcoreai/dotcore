@@ -25,12 +25,12 @@ use dotcore_proto::dotcore::{
         InferenceRouteView, ListRoutesRequest, ReplaceRouteRequest,
     },
     model::v1::{
-        CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest,
-        CreateUpstreamModelDeploymentRequest, DirectRouteExposure, ModelDeployment,
-        ModelDeploymentExposure, ModelDeploymentMetadata, ModelDeploymentStatus,
-        OpenAiCompatibleEndpointConfiguration, PauseModelRequest, RemoveModelDeploymentRequest,
-        ResumeModelRequest, SharedModelState, SharingSiteConnection, SharingSiteObservation,
-        UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
+        CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+        CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
+        DirectRouteExposure, ModelDeployment, ModelDeploymentExposure, ModelDeploymentMetadata,
+        ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration, PauseModelRequest,
+        RemoveModelDeploymentRequest, ResumeModelRequest, SharedModelState, SharingSiteConnection,
+        SharingSiteObservation, UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
         UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
         create_model_deployment_request, model_deployment_exposure,
     },
@@ -1945,8 +1945,37 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     let model_share_id = created.model_share_id.clone();
     let mut shares = owner.backend.share_client();
 
-    // The receiving site adds the friend's model from the share string alone.
+    // Checking the share string shows what it offers and stores nothing: the receiving site
+    // keeps no deployment and the share keeps waiting for the friend.
     let mut receiving_models = receiving.backend.model_client();
+    let checked = check_shared_model(&mut receiving_models, &created.share_string).await;
+    let waiting = owner_share(&mut shares, &model_share_id).await;
+    assert_eq!(
+        checked,
+        CheckSharedModelResponse {
+            shared_name: SHARED_LOCAL_MODEL.to_owned(),
+            shared_by: created.share.shared_by.clone(),
+            proposed_route_name: SHARED_LOCAL_MODEL.to_owned(),
+        }
+    );
+    assert_eq!(
+        receiving_models
+            .list_model_deployments(
+                dotcore_proto::dotcore::model::v1::ListModelDeploymentsRequest {}
+            )
+            .await
+            .expect("receiving deployments")
+            .into_inner()
+            .deployments,
+        []
+    );
+    assert_eq!(
+        (waiting.accepted_at, waiting.first_used_at),
+        (None, None),
+        "checking a share string leaves the share waiting"
+    );
+
+    // The receiving site adds the friend's model from the share string alone.
     let (added, ready) =
         add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
             .await;
@@ -1957,6 +1986,28 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     assert!(
         relay.connections() >= 2,
         "both sites meet at the local relay, never at public ones"
+    );
+
+    // The add marks the share as added, before any chat request; the friend's site now holds
+    // the shared name, so a new check proposes another route name.
+    let added_share = owner_share(&mut shares, &model_share_id).await;
+    assert_eq!(
+        (
+            added_share.accepted_at.is_some(),
+            added_share.first_used_at.is_some()
+        ),
+        (true, false)
+    );
+    assert_eq!(
+        check_shared_model(&mut receiving_models, &created.share_string)
+            .await
+            .proposed_route_name,
+        format!("{SHARED_LOCAL_MODEL}-2")
+    );
+    assert_eq!(
+        owner_share(&mut shares, &model_share_id).await.accepted_at,
+        added_share.accepted_at,
+        "a later check leaves the added time as it was"
     );
 
     // A streamed answer comes back whole, under the shared name.
@@ -2010,6 +2061,13 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
             false,
             Some(1),
         )]
+    );
+
+    let used_share = owner_share(&mut shares, &model_share_id).await;
+    assert_eq!(
+        (used_share.accepted_at, used_share.first_used_at.is_some()),
+        (added_share.accepted_at, true),
+        "a chat request sets the first use and leaves the added time"
     );
 
     // The receiving site sees the sharing site's model state at its next health check.
@@ -2145,6 +2203,15 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     .state
     .expect("revoked state");
     assert_eq!(refused.status, 401);
+    let revoked_share = owner_share(&mut shares, &model_share_id).await;
+    assert_eq!(
+        (
+            revoked_share.accepted_at,
+            revoked_share.revoked_at.is_some()
+        ),
+        (added_share.accepted_at, true),
+        "revoking keeps the added time"
+    );
     assert_eq!(
         (revoked.status_message.as_str(), revoked.sharing_site),
         (
@@ -2154,6 +2221,30 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
                 ..Default::default()
             })
         )
+    );
+
+    // A revoked share string is refused by the check as the add refuses it.
+    let refused_check = receiving_models
+        .check_shared_model(CheckSharedModelRequest {
+            share_string: created.share_string.clone(),
+        })
+        .await
+        .expect_err("revoked share checked");
+    let refused_add = receiving_models
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: created.share_string.clone(),
+                },
+            )),
+            exposure: Some(direct_exposure("another-name")),
+            ..Default::default()
+        })
+        .await
+        .expect_err("revoked share added");
+    assert_eq!(
+        (refused_check.code(), refused_check.message()),
+        (refused_add.code(), refused_add.message())
     );
 
     // Once the grace ends the sharing site stops answering, yet the friend's model stays revoked:
@@ -2981,6 +3072,11 @@ type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_c
     tonic::transport::Channel,
 >;
 
+type ShareClient =
+    dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
+        tonic::transport::Channel,
+    >;
+
 async fn wait_for_lifecycle(
     client: &mut ModelClient,
     deployment: &ModelDeployment,
@@ -3430,6 +3526,37 @@ async fn share_route(
         share,
         model_share_id,
     }
+}
+
+/// Checks `share_string` on a receiving site, which must accept it.
+async fn check_shared_model(
+    client: &mut ModelClient,
+    share_string: &str,
+) -> CheckSharedModelResponse {
+    client
+        .check_shared_model(CheckSharedModelRequest {
+            share_string: share_string.to_owned(),
+        })
+        .await
+        .expect("share string checked")
+        .into_inner()
+}
+
+/// The sharing site's share `model_share_id`, as it lists it now.
+async fn owner_share(
+    shares: &mut ShareClient,
+    model_share_id: &str,
+) -> dotcore_proto::dotcore::access::v1::ModelShare {
+    shares
+        .list_model_shares(ListModelSharesRequest {})
+        .await
+        .expect("share list")
+        .into_inner()
+        .shares
+        .into_iter()
+        .filter_map(|view| view.share)
+        .find(|share| share.model_share_id == model_share_id)
+        .expect("listed share")
 }
 
 /// Adds the friend's model `share_string` names and waits, up to `timeout`, until it is ready.

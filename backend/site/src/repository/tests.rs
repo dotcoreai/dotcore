@@ -1826,6 +1826,7 @@ fn model_share(id: &str) -> ModelShare {
         created_at: Some(timestamp(10)),
         first_used_at: None,
         revoked_at: None,
+        accepted_at: None,
     }
 }
 

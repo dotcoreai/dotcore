@@ -45,6 +45,8 @@ use crate::model::upstream_verification::{
 use crate::upstream_transport::{EndpointUnreachable, InvalidEndpoint, UpstreamEndpoint};
 use dotcore_domain::deployment::ModelDeploymentId;
 
+use crate::access::{SHARE_INTENT_ADD, SHARE_INTENT_HEADER};
+
 impl ModelLifecycleController for crate::model::owner::InferenceController {
     fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
         let inner = self.inner.clone();
@@ -140,6 +142,32 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
                 if let Ok(deployment) = &result {
                     operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
                 }
+                record_upstream_operation_result(&operation_span, &result);
+                result
+            }
+            .instrument(span),
+        )
+    }
+
+    fn check_upstream_model(
+        &self,
+        request: CreateUpstreamModelDeploymentRequest,
+        route_name: String,
+    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+        let inner = self.inner.clone();
+        let span = info_span!(
+            "model_check_upstream",
+            operation = "model_check_upstream",
+            template_id = %request.upstream_model_template_id,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+            request_url = field::Empty,
+            http_status = field::Empty,
+        );
+        let operation_span = span.clone();
+        Box::pin(
+            async move {
+                let result = execute_check_upstream(&inner, &request, &route_name).await;
                 record_upstream_operation_result(&operation_span, &result);
                 result
             }
@@ -476,7 +504,7 @@ async fn execute_load_upstream(
         .desired_configuration
         .as_ref()
         .ok_or(ModelLifecycleError::InvalidArgument)?;
-    preflight_upstream_candidate(inner, configuration).await?;
+    preflight_upstream_candidate(inner, configuration, Intent::Add).await?;
     let _operation = inner.operation.lock().await;
     // An unknown template fails before an ID is reserved.
     let created = inner
@@ -506,6 +534,24 @@ async fn execute_load_upstream(
     };
     let state = record_load_intent(inner, &desired)?;
     inner.project_deployment(&desired, state)
+}
+
+async fn execute_check_upstream(
+    inner: &ModelOwner,
+    request: &CreateUpstreamModelDeploymentRequest,
+    route_name: &str,
+) -> Result<String, ModelLifecycleError> {
+    validate_id(&request.upstream_model_template_id)?;
+    let configuration = request
+        .desired_configuration
+        .as_ref()
+        .ok_or(ModelLifecycleError::InvalidArgument)?;
+    preflight_upstream_candidate(inner, configuration, Intent::Check).await?;
+    let taken = inner
+        .desired
+        .route_names()
+        .map_err(ModelLifecycleError::from_declaration)?;
+    Ok(free_route_name(route_name, &taken))
 }
 
 async fn execute_update_metadata(
@@ -559,7 +605,7 @@ async fn execute_update_upstream(
             candidate.upstream_model_id = current.upstream_model_id.clone();
         }
     }
-    preflight_upstream_candidate(inner, &candidate).await?;
+    preflight_upstream_candidate(inner, &candidate, Intent::Check).await?;
     let desired = match inner
         .desired
         .update_upstream_model(deployment_id, replacement)
@@ -586,11 +632,37 @@ async fn execute_update_upstream(
     inner.project_deployment(&desired, state)
 }
 
+/// Why an upstream endpoint is checked: to add its model, which a sharing site learns from the
+/// request, or only to see whether it could be added.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Add,
+    Check,
+}
+
+/// `name`, or the first of `name-2`, `name-3`, ... not in `taken`, kept within the route name
+/// length.
+fn free_route_name(name: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_owned();
+    }
+    (2_u32..)
+        .map(|number| {
+            let suffix = format!("-{number}");
+            let base_len = name.len().min(63 - suffix.len());
+            format!("{}{suffix}", &name[..base_len])
+        })
+        .find(|candidate| !taken.contains(candidate))
+        .expect("an unbounded sequence has a free name")
+}
+
 /// Checks that an upstream configuration's endpoint answers model discovery with its credential.
-/// For a friend's model it first waits for the tunnel to the sharing site.
+/// For a friend's model it first waits for the tunnel to the sharing site, and an add tells the
+/// sharing site through its request.
 async fn preflight_upstream_candidate(
     inner: &ModelOwner,
     configuration: &UpstreamModelDesiredConfiguration,
+    intent: Intent,
 ) -> Result<(), ModelLifecycleError> {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
         invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
@@ -635,12 +707,17 @@ async fn preflight_upstream_candidate(
         .reach(target.endpoint(), connect_within)
         .await
         .map_err(|unreachable| unreachable_preflight_error(unreachable, &request_label))?;
-    let request = target.request(&base).map_err(|_| {
+    let mut request = target.request(&base).map_err(|_| {
         invalid_preflight_error(
             &request_label,
             "The upstream endpoint URL cannot accept the /models path.",
         )
     })?;
+    if share && intent == Intent::Add {
+        request
+            .headers
+            .push((SHARE_INTENT_HEADER, SHARE_INTENT_ADD.to_owned()));
+    }
     let result = inner.upstream.verify(request).await;
     let (classification, sharing_site) = target.classify(result.clone());
     match result {
@@ -1229,6 +1306,8 @@ impl ModelOwner {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use super::free_route_name;
+
     use dotcore_catalog::CatalogModelId;
     use dotcore_domain::{
         clock::SystemClock,
@@ -1672,10 +1751,86 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(
                 "http://127.0.0.1:9/v1/models".to_owned(),
-                vec![("dotcore-share-version", "1".to_owned())]
+                vec![
+                    ("dotcore-share-version", "1".to_owned()),
+                    ("dotcore-share-intent", "add".to_owned())
+                ]
             )]
         );
         assert_eq!(desired.model_deployments().expect("declared").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn checking_a_friends_model_stores_nothing_and_keeps_the_add_marker_off_its_request() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .inference_routes = ["gemma", "gemma-2"]
+            .map(
+                |name| dotcore_proto::dotcore::inference::v1::InferenceRoute {
+                    name: name.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .to_vec();
+        let transport = FakeTailcatTransport::default();
+        transport.set(
+            FRIEND_ADDRESS,
+            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+        );
+        let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
+            VerificationObservation {
+                status: 200,
+                minimum_retry: None,
+                body: share_listing("ready"),
+            },
+        )]));
+        let controller = InferenceController::new_with_upstream(
+            desired.clone(),
+            TestCurrent::new(calls),
+            verification.clone(),
+            Arc::new(transport),
+            Arc::new(SystemClock),
+        )
+        .expect("controller");
+
+        let proposed = controller
+            .check_upstream_model(friend_request(), "gemma".to_owned())
+            .await
+            .expect("checked");
+
+        assert_eq!(proposed, "gemma-3");
+        assert_eq!(
+            verification
+                .requests()
+                .iter()
+                .map(|request| request.headers.clone())
+                .collect::<Vec<_>>(),
+            [vec![("dotcore-share-version", "1".to_owned())]]
+        );
+        assert_eq!(desired.model_deployments().expect("declared"), []);
+    }
+
+    #[test]
+    fn a_taken_route_name_gets_the_first_free_suffix_within_the_name_length() {
+        let taken = |names: &[&str]| -> std::collections::BTreeSet<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let long = "a".repeat(63);
+
+        assert_eq!(free_route_name("gemma", &taken(&[])), "gemma");
+        assert_eq!(free_route_name("gemma", &taken(&["gemma"])), "gemma-2");
+        assert_eq!(
+            free_route_name("gemma", &taken(&["gemma", "gemma-2", "gemma-4"])),
+            "gemma-3"
+        );
+        assert_eq!(
+            free_route_name(&long, &taken(&[&long])),
+            format!("{}-2", "a".repeat(61))
+        );
     }
 
     #[tokio::test]

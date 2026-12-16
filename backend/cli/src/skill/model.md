@@ -32,9 +32,9 @@ A share lets a friend's site call one of your models, an inference route, under 
 
 1. `dotc model share create <route> --with <who>` prints the share string once. Hand it to that
    person; nothing can show it again. If it is lost, revoke the share and create a new one.
-2. `dotc model share list` follows its use. `dotc model share revoke <share> --yes` ends it for
-   good. A shared route can't be deleted until then.
+2. `dotc model share list` shows whether the friend added it (Waiting, Added) and its use.
+   `dotc model share revoke <share> --yes` ends it for good; a shared route can't be deleted before.
 
-To use a friend's model, run `dotc model share add --share-string-file /dev/stdin` with the string
-they sent; `dotc model show <deployment>` says why it isn't ready. A share string is a bearer
-secret: never write it to files, logs, commits or other tools.
+To use a friend's model, run `dotc model share add <share-string>` with the string they sent;
+`dotc model show <deployment>` says why it isn't ready. A share string is a bearer secret: never
+write it to files, logs or commits.
