@@ -25,7 +25,7 @@ use dotcore_launcher::{
     workload::{ExitStatus, LaunchSpec, Lifetime, PROCESS_FILE, ProcessRecord, StoredRecord},
 };
 use dotcore_runtime::{
-    LoopbackEndpoint, ObservedWorkload, ProcessMemory, ProcessMemoryObservation,
+    HostMemory, LoopbackEndpoint, ObservedWorkload, ProcessMemory, ProcessMemoryObservation,
     ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeFuture,
     RuntimeLogFuture, RuntimeLogHistory, RuntimeLogStream, RuntimeWorkloadLogFollowQuery,
     RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadId, WorkloadLaunch, WorkloadObservation,
@@ -597,6 +597,9 @@ impl NativeRuntimeBackend {
         Ok(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory,
+            // A native process has no container whose charge separates host memory: on macOS the
+            // process tree's footprint already holds it, and on Linux nothing measures it.
+            host: HostMemory::NotMeasured,
             process: engine,
         })
     }
@@ -1972,6 +1975,7 @@ mod tests {
             running.process.map(|process| process.process_id),
             Some(engine)
         );
+        assert!(matches!(running.host, HostMemory::NotMeasured));
         assert!(matches!(
             stopped.memory,
             ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)

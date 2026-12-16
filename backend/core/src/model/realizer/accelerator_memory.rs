@@ -1633,6 +1633,7 @@ pub(in crate::model) mod tests {
                 ProcessMemoryObservation {
                     observed_at: UNIX_EPOCH + Duration::from_secs(30),
                     memory: ProcessMemory::Available { bytes: 512 },
+                    host: dotcore_runtime::HostMemory::NotMeasured,
                     process,
                 },
                 expected,

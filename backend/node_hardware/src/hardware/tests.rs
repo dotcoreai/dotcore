@@ -1284,6 +1284,119 @@ fn only_a_signal_the_device_does_not_support_is_left_out_of_its_supported_signal
 }
 
 #[test]
+fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendors() {
+    let processes = FakeProcessTable::new([(1, 0, 1), (41, 1, 700), (1275, 41, 800)]);
+    let collector = HardwareSnapshotCollector::new(
+        FakeHost(Ok(host_facts())),
+        vec![
+            Box::new(nvidia_adapter_with_processes(
+                FakeInventory {
+                    device_count: 1,
+                    driver_version: "570.42.01".to_owned(),
+                    models: vec!["Fixture GPU".to_owned()],
+                    device_ids: vec!["GPU-a".to_owned()],
+                    memories: vec![Ok(dotcore_nvml::DeviceMemory::Dedicated {
+                        total_bytes: 1_000,
+                        used_bytes: 400,
+                    })],
+                    processes: vec![vec![
+                        dotcore_nvml::ComputeProcessMemory {
+                            process_id: 1275,
+                            used_memory_bytes: Some(123),
+                        },
+                        dotcore_nvml::ComputeProcessMemory {
+                            process_id: 4242,
+                            used_memory_bytes: Some(77),
+                        },
+                    ]],
+                    device_count_calls: Arc::new(AtomicUsize::new(0)),
+                    indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
+                    uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+                },
+                Arc::new(processes),
+            )),
+            Box::new(FakeAccelerator {
+                vendor: AcceleratorVendor::Apple,
+                result: Ok(vec![AcceleratorFacts {
+                    vendor: AcceleratorVendor::Apple as i32,
+                    device_id: "apple-gpu".to_owned(),
+                    ..AcceleratorFacts::default()
+                }]),
+            }),
+        ],
+        Arc::new(FixedClock),
+    );
+    let host = Some(HostMemorySample {
+        total_bytes: 68_719_476_736,
+        available_bytes: 34_359_738_368,
+        cached_bytes: Some(8_589_934_592),
+    });
+    let pending = |vendor, source: &str| AcceleratorVendorProcessObservation {
+        vendor,
+        result: AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable {
+            code: "PROCESS_OBSERVATION_PENDING".to_owned(),
+            message: format!("{source} devices have not been discovered."),
+        }),
+    };
+
+    // Discovery belongs to the full snapshot, so rows before it are pending, never empty.
+    assert_eq!(
+        collector.sample_memory(),
+        MemorySample {
+            host,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+                pending(AcceleratorVendor::Nvidia, "NVIDIA"),
+                pending(AcceleratorVendor::Apple, "Apple"),
+            ]),
+        }
+    );
+    collector.collect_observation();
+    assert_eq!(
+        collector.sample_memory(),
+        MemorySample {
+            host,
+            accelerators: vec![AcceleratorSample {
+                memory_total_bytes: Some(1_000),
+                memory_used_bytes: Some(400),
+                ..AcceleratorSample::new("GPU-a".to_owned())
+            }],
+            accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+                AcceleratorVendorProcessObservation {
+                    vendor: AcceleratorVendor::Nvidia,
+                    result: AcceleratorVendorProcessResult::Observed(vec![
+                        ObservedAcceleratorProcess {
+                            device_id: "GPU-a".to_owned(),
+                            process_id: 1275,
+                            process_start_token: 800,
+                            ancestors: vec![
+                                ProcessLifetime {
+                                    process_id: 41,
+                                    start_token: 700,
+                                },
+                                ProcessLifetime {
+                                    process_id: 1,
+                                    start_token: 1,
+                                },
+                            ],
+                            used_memory_bytes: Some(123),
+                        }
+                    ]),
+                },
+                // A vendor whose workloads report their own memory has no rows to read.
+                AcceleratorVendorProcessObservation {
+                    vendor: AcceleratorVendor::Apple,
+                    result: AcceleratorVendorProcessResult::Unavailable(unavailable(
+                        UnavailableReason::Unsupported,
+                        "Apple"
+                    )),
+                },
+            ]),
+        }
+    );
+}
+
+#[test]
 fn a_collector_sample_reads_host_memory_and_only_discovered_accelerators() {
     let collector = HardwareSnapshotCollector::new(
         FakeHost(Ok(host_facts())),

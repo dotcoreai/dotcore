@@ -13,6 +13,7 @@ compile_error!("Dotcore supports only Linux and macOS targets");
 
 #[cfg(target_os = "macos")]
 pub mod apple;
+pub mod cgroup_memory;
 mod cpu;
 mod filesystem;
 pub mod hardware;

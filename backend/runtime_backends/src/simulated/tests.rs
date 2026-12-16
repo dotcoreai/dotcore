@@ -8,14 +8,15 @@ use std::{
 
 use dotcore_domain::{SiteNodeId, clock::VirtualClock};
 use dotcore_runtime::{
-    ExecutionTarget, ObservedWorkload, RuntimeBackend, RuntimeBackendError, RuntimeBackendId,
-    RuntimeLogEntry, RuntimeLogEvent, RuntimeLogFollowQuery, RuntimeLogQuery, RuntimeLogSource,
-    RuntimeLogSourceSelection, RuntimeLogStreamKind, RuntimeWorkloadLogFollowQuery,
-    RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadGroupBackend, WorkloadGroupId,
-    WorkloadGroupLaunch, WorkloadGroupObservation, WorkloadId, WorkloadIpcMode, WorkloadLaunch,
-    WorkloadObservation, WorkloadPublicationRequest, WorkloadStorageAttachment, WorkloadStorageKey,
-    WorkloadStorageKind, WorkloadUnitLaunch, WorkloadUnitName, WorkloadUnitResources,
-    WorkloadUnitResourcesUnavailable, WorkloadUnitState,
+    ExecutionTarget, HostMemory, ObservedWorkload, ProcessMemory, ProcessMemoryUnavailable,
+    RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeLogEntry, RuntimeLogEvent,
+    RuntimeLogFollowQuery, RuntimeLogQuery, RuntimeLogSource, RuntimeLogSourceSelection,
+    RuntimeLogStreamKind, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery,
+    WorkloadCorrelation, WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch,
+    WorkloadGroupObservation, WorkloadId, WorkloadIpcMode, WorkloadLaunch, WorkloadObservation,
+    WorkloadPublicationRequest, WorkloadStorageAttachment, WorkloadStorageKey, WorkloadStorageKind,
+    WorkloadUnitLaunch, WorkloadUnitName, WorkloadUnitResources, WorkloadUnitResourcesUnavailable,
+    WorkloadUnitState,
 };
 use futures_util::{FutureExt as _, StreamExt as _};
 
@@ -128,6 +129,16 @@ async fn a_stopped_model_workload_gives_its_memory_back_and_takes_it_again_when_
     };
     let running = snapshot();
     assert_ne!(running, idle);
+    let measured = runtime
+        .observe_process_memory(&observed.workload_id)
+        .await
+        .expect("observe running memory");
+    assert!(
+        matches!(measured.host, HostMemory::Estimate { bytes: 11 }),
+        "{measured:?}"
+    );
+    assert!(matches!(measured.memory, ProcessMemory::NotReported));
+    assert_eq!(measured.process, observed.host_process);
 
     runtime
         .stop_workload(&observed.workload_id)
@@ -142,6 +153,18 @@ async fn a_stopped_model_workload_gives_its_memory_back_and_takes_it_again_when_
         "{stopped:?}"
     );
     assert_eq!(snapshot(), idle);
+    let measured = runtime
+        .observe_process_memory(&observed.workload_id)
+        .await
+        .expect("observe stopped memory");
+    assert!(
+        matches!(
+            measured.host,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ),
+        "{measured:?}"
+    );
+    assert_eq!(measured.process, None);
 
     let started = runtime
         .start_workload(&observed.workload_id)
@@ -229,6 +252,34 @@ async fn a_model_workload_takes_its_expected_memory_on_the_declared_machine_unti
         .await
         .expect("remove");
     assert_eq!(machine.collect_snapshot().host, idle.host);
+}
+
+#[tokio::test]
+async fn a_model_workload_without_a_declared_machine_measures_no_host_memory() {
+    let runtime = InMemoryRuntimeBackend::with_config(SimulatedRuntimeConfig::default());
+    let mut launch = individual_workload_launch();
+    launch.spec.expected_memory.host_bytes = 11;
+    let WorkloadObservation::Running(created) =
+        runtime.create_workload(&launch).await.expect("create")
+    else {
+        panic!("a created workload with no ready delay runs");
+    };
+
+    let measured = runtime
+        .observe_process_memory(&created.workload_id)
+        .await
+        .expect("observe memory");
+
+    assert!(
+        matches!(measured.host, HostMemory::NotMeasured),
+        "{measured:?}"
+    );
+    assert!(
+        runtime
+            .observe_process_memory(&WorkloadId("missing".to_owned()))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

@@ -216,6 +216,12 @@ Each backend realizes workloads for one kind of target:
   memory. It's a passing observation, not product state or telemetry.
 - Return: the point-in-time CPU time and memory use of the workload groups they own, on request,
   where the infrastructure exposes it. Otherwise "unavailable", never an estimate.
+- Return: a local model workload's host memory at one instant, on request: the memory the host
+  can't take back, so clean file cache doesn't count and shared memory does. Each answer names the
+  method that measured it. A backend that can't measure it, or can't read a complete figure, returns
+  "unavailable", never zero or a partial figure. The simulated backend returns its host estimate,
+  named as an estimate. Whether host memory applies to a workload is the node's call from the
+  machine description, never the backend's.
 - Return: whether the workload's assets must be physically present on the host, or are virtualized.
 - Reject: an explicit requirement they don't support, before creating the workload, with no silent
   fallback.

@@ -9,18 +9,19 @@ use std::{
 
 use dotcore_domain::{ExecutionPlatform, host_process::HostProcessIdentity};
 use dotcore_runtime::{
-    AssignedWorkloadEndpoint, ObservedWorkload, ObservedWorkloadGroup, RuntimeBackend,
-    RuntimeBackendError, RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery,
-    RuntimeLogFuture, RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSourceHistory,
-    RuntimeLogSourceSelection, RuntimeLogSourceStream, RuntimeLogStream,
-    RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
-    WorkloadExpectedMemory, WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch,
-    WorkloadGroupObservation, WorkloadId, WorkloadLaunch, WorkloadMaterializationRequirements,
-    WorkloadObservation, WorkloadServiceBinding, WorkloadStartupActivity, WorkloadStartupObserver,
-    WorkloadStartupPhase, WorkloadStartupProgress, WorkloadStartupProgressUnit,
-    WorkloadStartupRequest, WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName,
-    WorkloadUnitObservation, WorkloadUnitResourceObservation, WorkloadUnitResources,
-    WorkloadUnitResourcesUnavailable, WorkloadUnitState,
+    AssignedWorkloadEndpoint, HostMemory, ObservedWorkload, ObservedWorkloadGroup, ProcessMemory,
+    ProcessMemoryObservation, ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError,
+    RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery, RuntimeLogFuture,
+    RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSourceHistory, RuntimeLogSourceSelection,
+    RuntimeLogSourceStream, RuntimeLogStream, RuntimeWorkloadLogFollowQuery,
+    RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadExpectedMemory, WorkloadGroupBackend,
+    WorkloadGroupId, WorkloadGroupLaunch, WorkloadGroupObservation, WorkloadId, WorkloadLaunch,
+    WorkloadMaterializationRequirements, WorkloadObservation, WorkloadServiceBinding,
+    WorkloadStartupActivity, WorkloadStartupObserver, WorkloadStartupPhase,
+    WorkloadStartupProgress, WorkloadStartupProgressUnit, WorkloadStartupRequest,
+    WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName, WorkloadUnitObservation,
+    WorkloadUnitResourceObservation, WorkloadUnitResources, WorkloadUnitResourcesUnavailable,
+    WorkloadUnitState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -828,6 +829,41 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
             }
             Ok(())
         })
+    }
+
+    /// A simulated workload holds no process memory of its own: memory attribution reads the
+    /// declared machine's process rows. Its host memory is the estimate it takes on the declared
+    /// machine while it runs.
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        let mut state = self.state.lock().expect("simulated runtime state");
+        let result = match state.workloads.get_mut(&workload_id.0) {
+            Some(workload) => {
+                // Brings a finished stop up to date, so a stopped workload holds nothing.
+                self.observation(workload);
+                let host = match (&self.config.machine, &workload.machine_process) {
+                    (None, _) => HostMemory::NotMeasured,
+                    (Some(_), Some(_)) => HostMemory::Estimate {
+                        bytes: workload.expected_memory.host_bytes,
+                    },
+                    (Some(_), None) => {
+                        HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+                    }
+                };
+                Ok(ProcessMemoryObservation {
+                    observed_at: self.config.clock.wall_now(),
+                    memory: ProcessMemory::NotReported,
+                    host,
+                    process: workload.identity.host_process.clone(),
+                })
+            }
+            None => Err(RuntimeBackendError::invalid_launch(
+                "simulated workload is unknown",
+            )),
+        };
+        Box::pin(std::future::ready(result))
     }
 
     fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
