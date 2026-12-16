@@ -28,6 +28,7 @@ pub struct Timing {
     pub terminal: TerminalTiming,
     pub scheduling: SchedulingTiming,
     pub sharing: SharingTiming,
+    pub telemetry: TelemetryTiming,
 }
 
 impl Timing {
@@ -160,6 +161,10 @@ impl Timing {
                 tunnel_idle: Duration::from_secs(20 * 60),
                 revoked_share_grace: Duration::from_secs(3 * 60),
             },
+            telemetry: TelemetryTiming {
+                startup_reading_interval: Duration::from_millis(250),
+                ready_reading_interval: Duration::from_secs(1),
+            },
         }
     }
 
@@ -287,6 +292,13 @@ impl Timing {
             < self.model.upstream_healthy_interval * 2 + self.model.upstream_retry.initial
         {
             return Err(TimingError::SharingRevokedGrace);
+        }
+
+        let telemetry = &self.telemetry;
+        if telemetry.startup_reading_interval.is_zero()
+            || telemetry.startup_reading_interval > telemetry.ready_reading_interval
+        {
+            return Err(TimingError::TelemetryReadings);
         }
         Ok(())
     }
@@ -420,6 +432,10 @@ impl Timing {
                 tunnel_ping_interval: Duration::from_millis(200),
                 ..production.sharing
             },
+            telemetry: TelemetryTiming {
+                startup_reading_interval: Duration::from_millis(10),
+                ready_reading_interval: Duration::from_millis(40),
+            },
         }
     }
 
@@ -519,6 +535,12 @@ pub enum TimingError {
          site's next health check, and its retry after one failed probe, has heard it"
     )]
     SharingRevokedGrace,
+
+    #[error(
+        "telemetry memory readings must be taken at a nonzero interval, no slower while an engine \
+         starts than once it is ready"
+    )]
+    TelemetryReadings,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -866,6 +888,17 @@ pub struct SharingTiming {
     /// receiving site's next health check hears the revocation instead of finding the site
     /// offline.
     pub revoked_share_grace: Duration,
+}
+
+/// Timing of the telemetry records the hosting node writes for its engine starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryTiming {
+    /// Interval between memory readings of an engine from its start until it is ready, short
+    /// enough to catch the brief peaks engines reach while they load and profile.
+    pub startup_reading_interval: Duration,
+
+    /// Interval between memory readings of an engine once it is ready.
+    pub ready_reading_interval: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1261,6 +1294,18 @@ mod tests {
                 <= production.scheduling.waiting_requests_per_deployment,
             "shared requests leave most places to wait for a waking deployment to others"
         );
+    }
+
+    #[test]
+    fn telemetry_readings_need_an_interval_no_slower_while_starting_than_once_ready() {
+        let mut zero = Timing::test();
+        zero.telemetry.startup_reading_interval = Duration::ZERO;
+        let mut slower_start = Timing::test();
+        slower_start.telemetry.startup_reading_interval =
+            slower_start.telemetry.ready_reading_interval + Duration::from_millis(1);
+
+        assert_eq!(zero.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(slower_start.check(), Err(TimingError::TelemetryReadings));
     }
 
     #[test]

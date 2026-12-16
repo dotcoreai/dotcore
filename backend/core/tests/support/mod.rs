@@ -2871,7 +2871,7 @@ impl RunningBackend {
     }
 
     /// Starts a backend running `options` with `overrides` whose node, unless it declares a
-    /// machine, reads `collector` as its hardware.
+    /// machine, reads `collector` as its hardware. It records telemetry where its site keeps it.
     pub async fn start_with_snapshot_collector<C>(
         site_paths: dotcore_domain::SitePaths,
         options: dotcore::composition::BackendOptions,
@@ -2883,10 +2883,12 @@ impl RunningBackend {
     {
         let (shutdown, signal) = oneshot::channel();
         wait_for_site_store_release(&site_paths).await;
+        let telemetry_directory =
+            dotcore::telemetry::resolve_directory(None, Some(&site_paths.root));
         let backend = dotcore::composition::Backend::prepare_with_snapshot_collector(
             dotcore::composition::BackendConfiguration {
                 site_paths,
-                telemetry_directory: None,
+                telemetry_directory,
                 dotcore_sources: Default::default(),
                 role: dotcore::composition::BackendRole::Manager(
                     dotcore::composition::ServerConfiguration {

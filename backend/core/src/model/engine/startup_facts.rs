@@ -1,5 +1,5 @@
 //! Extracts engine-reported memory facts, such as vLLM's KV cache token
-//! capacity, from a workload's startup output for workload resource telemetry.
+//! capacity, from a workload's startup output for telemetry records.
 //!
 //! Runtime log history returns a bounded page of the newest entries, and
 //! request logging quickly pushes startup lines out of that page. The reader

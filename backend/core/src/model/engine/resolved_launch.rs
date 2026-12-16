@@ -19,20 +19,22 @@ use dotcore_domain::{
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineArtifact, EngineRelease, HardwareRequirements, HuggingFaceArtifactSource,
-        ModelInputCapabilities, ParameterValues, StorageBinding,
+        ModelInputCapabilities, ParameterValues, StorageBinding, StorageKind,
         engine_artifact::Kind as EngineArtifactKind,
-        hugging_face_artifact_source::Content as HuggingFaceContent, nix_artifact::Provides,
-        parameter_value::Value as EngineParameterValueKind,
+        hugging_face_artifact_source::Content as HuggingFaceContent,
+        model_option_parameter_value::Value as OptionValueKind, nix_artifact::Provides,
+        parameter_definition::ParameterType, parameter_value::Value as EngineParameterValueKind,
     },
     deployment::v1::ArtifactPreparationPolicy,
     engine::v1::EngineKind,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentSnapshot, PortableModelLaunchPlan,
-        ResolvedLocalModelDeploymentSnapshot, ResolvedSizing, model_deployment_snapshot::Source,
+        ResolvedLocalModelDeploymentSnapshot, ResolvedSizing, deployment_memory_mode,
+        model_deployment_snapshot::Source,
         portable_model_artifact_binding::Artifact as BoundArtifact,
         portable_model_launch_argument_token::Value as ArgumentValue,
     },
-    telemetry::v1::WorkloadResourceInputs,
+    telemetry::{record::v1 as record, v1::WorkloadResourceInputs},
 };
 
 use crate::inference::{ResolvedModelImageInputCapacity, memory_mode::MemoryMode};
@@ -177,7 +179,7 @@ impl ResolvedModelLaunch {
         engine_storage_bindings(&self.snapshot)
     }
 
-    /// Resolved launch inputs recorded with workload resource telemetry.
+    /// Resolved launch inputs recorded with a development workload measurement.
     pub(crate) fn telemetry_inputs(&self) -> WorkloadResourceInputs {
         let snapshot = &self.snapshot;
         WorkloadResourceInputs {
@@ -226,6 +228,95 @@ impl ResolvedModelLaunch {
                 .collect(),
             custom_argument_tokens: mask_sensitive_arguments(&snapshot.custom_argument_tokens),
             memory_mode: snapshot.memory_mode,
+        }
+    }
+
+    /// What this launch runs, as a telemetry launch line records it: free-text and secret values
+    /// are left out, launch arguments are symbolic with no paths, and sensitive argument values are
+    /// masked. The memory free before start is the caller's to read.
+    pub(crate) fn launch_inputs(&self) -> record::LaunchInputs {
+        let snapshot = &self.snapshot;
+        let sizing = snapshot.sizing.as_ref();
+        let accelerator = sizing.and_then(|sizing| sizing.accelerator_memory_bytes);
+        let whole_pool_claim = sizing.is_some_and(|sizing| sizing.whole_pool_claim);
+        let host = sizing.and_then(|sizing| sizing.host_memory_bytes);
+        let memory = || record::LaunchMemory {
+            accelerator_bytes: accelerator,
+            host_bytes: host,
+        };
+        let memory_mode = match snapshot
+            .memory_mode
+            .as_ref()
+            .and_then(|mode| mode.mode.as_ref())
+        {
+            Some(deployment_memory_mode::Mode::ByContext(_)) => record::MemoryMode::ByContext,
+            Some(deployment_memory_mode::Mode::FullGpu(_)) => record::MemoryMode::FullGpu,
+            None => record::MemoryMode::Unspecified,
+        };
+        let engine_cache = if self
+            .engine_storage_bindings()
+            .iter()
+            .any(|binding| binding.kind() == StorageKind::Cache)
+        {
+            // Whether the cache was cold or warm is the runtime's to tell, and it doesn't yet.
+            record::EngineCacheState::Unspecified
+        } else {
+            record::EngineCacheState::None
+        };
+        record::LaunchInputs {
+            model_id: snapshot.model_id.clone(),
+            configuration_id: snapshot.configuration_id.clone(),
+            hardware_class_id: snapshot
+                .hardware_support
+                .as_ref()
+                .map(|support| support.hardware_class_id.clone())
+                .unwrap_or_default(),
+            model_artifact_id: snapshot
+                .model_artifact
+                .as_ref()
+                .map(|artifact| artifact.artifact_id.clone())
+                .unwrap_or_default(),
+            auxiliary_artifact_ids: snapshot
+                .auxiliary_artifacts
+                .iter()
+                .map(|artifact| artifact.auxiliary_artifact_id.clone())
+                .collect(),
+            engine_release_id: self.engine.release_id.clone(),
+            engine_artifact_id: self.engine.artifact_id.clone(),
+            engine_parameter_values: snapshot
+                .engine_parameter_values
+                .iter()
+                .flat_map(|values| &values.values)
+                .filter_map(|value| recorded_engine_value(snapshot, value))
+                .collect(),
+            option_values: snapshot
+                .resolved_options
+                .iter()
+                .filter_map(|option| option.values.as_ref())
+                .map(|option| record::OptionValues {
+                    option_id: option.option_id.clone(),
+                    values: option
+                        .values
+                        .iter()
+                        .filter_map(recorded_option_value)
+                        .collect(),
+                })
+                .collect(),
+            memory_mode: memory_mode.into(),
+            maximum_context_tokens: (snapshot.maximum_context_tokens > 0)
+                .then_some(snapshot.maximum_context_tokens),
+            estimate: (!whole_pool_claim && (accelerator.is_some() || host.is_some())).then(memory),
+            whole_pool_claim: whole_pool_claim.then(memory),
+            free_before_start: None,
+            engine_cache: engine_cache.into(),
+            launch_argument_tokens: launch_argument_tokens(snapshot, &self.plan),
+            custom_argument_tokens: mask_sensitive_arguments(
+                &snapshot
+                    .custom_argument_tokens
+                    .iter()
+                    .map(|token| without_path(token))
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 }
@@ -843,8 +934,124 @@ fn invalid(message: &'static str) -> CatalogError {
     CatalogError::Invalid(anyhow::anyhow!(message))
 }
 
+/// Records a boolean, whole number or choice engine value; free-text and secret values are never
+/// recorded.
+fn recorded_engine_value(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    value: &dotcore_proto::dotcore::catalog::v1::ParameterValue,
+) -> Option<record::ParameterValue> {
+    let definition = snapshot
+        .engine_parameter_schema
+        .iter()
+        .flat_map(|schema| &schema.parameters)
+        .find(|definition| definition.parameter_id == value.parameter_id)?;
+    let recorded = match (value.value.as_ref()?, definition.parameter_type.as_ref()?) {
+        (EngineParameterValueKind::Boolean(value), _) => {
+            record::parameter_value::Value::Boolean(*value)
+        }
+        (EngineParameterValueKind::UnsignedInteger(value), _) => {
+            record::parameter_value::Value::UnsignedInteger(*value)
+        }
+        (EngineParameterValueKind::String(value), ParameterType::StringEnum(_)) => {
+            record::parameter_value::Value::Choice(value.clone())
+        }
+        (EngineParameterValueKind::String(_), _) => return None,
+    };
+    Some(record::ParameterValue {
+        parameter_id: value.parameter_id.clone(),
+        value: Some(recorded),
+    })
+}
+
+/// Records an option parameter value; an option's string values are constrained choices.
+fn recorded_option_value(
+    value: &dotcore_proto::dotcore::catalog::v1::ModelOptionParameterValue,
+) -> Option<record::ParameterValue> {
+    let recorded = match value.value.as_ref()? {
+        OptionValueKind::Boolean(value) => record::parameter_value::Value::Boolean(*value),
+        OptionValueKind::UnsignedInteger(value) => {
+            record::parameter_value::Value::UnsignedInteger(*value)
+        }
+        OptionValueKind::String(value) => record::parameter_value::Value::Choice(value.clone()),
+    };
+    Some(record::ParameterValue {
+        parameter_id: value.parameter_id.clone(),
+        value: Some(recorded),
+    })
+}
+
+/// Renders the portable launch plan's arguments as recorded tokens: values the runtime resolves
+/// at launch stay symbolic, a literal that is a path or a secret parameter's value is masked, and
+/// sensitive flags' values are masked.
+fn launch_argument_tokens(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    plan: &PortableModelLaunchPlan,
+) -> Vec<String> {
+    let secrets = snapshot
+        .engine_parameter_values
+        .iter()
+        .flat_map(|values| &values.values)
+        .filter(|value| is_secret_value(snapshot, &value.parameter_id))
+        .filter_map(|value| match &value.value {
+            Some(EngineParameterValueKind::String(secret)) if !secret.is_empty() => {
+                Some(secret.as_str())
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let tokens = plan
+        .arguments
+        .iter()
+        .filter_map(|argument| argument.value.as_ref())
+        .map(|value| match value {
+            ArgumentValue::Literal(literal) if secrets.contains(literal.as_str()) => {
+                MASKED_ARGUMENT_VALUE.to_owned()
+            }
+            ArgumentValue::Literal(literal) => without_path(literal),
+            ArgumentValue::ArtifactBindingId(binding) => format!("<artifact:{binding}>"),
+            ArgumentValue::EngineExecutable(_) => "<engine>".to_owned(),
+            ArgumentValue::ServiceHost(service) => format!("<host:{service}>"),
+            ArgumentValue::ServicePort(service) => format!("<port:{service}>"),
+        })
+        .collect::<Vec<_>>();
+    mask_sensitive_arguments(&tokens)
+}
+
+/// The argument with any file system location or URL it names replaced by a placeholder: a flag's
+/// value as a whole, or the whole argument.
+fn without_path(token: &str) -> String {
+    if !names_location(token) {
+        return token.to_owned();
+    }
+    match token.split_once('=') {
+        Some((flag, _)) if flag.starts_with('-') && !names_location(flag) => {
+            format!("{flag}={PATH_ARGUMENT_VALUE}")
+        }
+        _ => PATH_ARGUMENT_VALUE.to_owned(),
+    }
+}
+
+/// Whether a token names a location anywhere in it: a URL, or a path that starts the token or
+/// follows a separator, as in nested flag values, lists and JSON.
+fn names_location(token: &str) -> bool {
+    let starts_path = |rest: &str| {
+        ["/", "~/", "./", "../"]
+            .iter()
+            .any(|prefix| rest.starts_with(prefix))
+    };
+    token.contains("://")
+        || starts_path(token)
+        || token.char_indices().any(|(index, separator)| {
+            (separator.is_whitespace() || "=:\"',;([{@".contains(separator))
+                && starts_path(&token[index + separator.len_utf8()..])
+        })
+}
+
 /// Stands in for the value of a sensitive launch flag in recorded custom arguments.
 const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
+
+/// Stands for a literal launch argument that names a file system location.
+const PATH_ARGUMENT_VALUE: &str = "<path>";
 
 /// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
 /// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
@@ -1455,6 +1662,97 @@ mod tests {
             inputs.custom_argument_tokens,
             ["--seed", "7", "--api-key", "<redacted>", "--verbose"]
         );
+    }
+
+    #[test]
+    fn a_launch_line_records_arguments_without_paths_or_secret_values() {
+        let snapshot = local_model_snapshot("fixture-model");
+        let mut launch = ResolvedModelLaunch::from_snapshot(&snapshot).expect("retained snapshot");
+        launch.plan.arguments.extend(
+            [
+                "--chat-template-file",
+                "/nix/store/template.jinja",
+                "--log-file=./engine.log",
+            ]
+            .map(|literal| {
+                dotcore_proto::dotcore::model::v1::PortableModelLaunchArgumentToken {
+                    value: Some(super::ArgumentValue::Literal(literal.to_owned())),
+                }
+            }),
+        );
+        launch.snapshot.custom_argument_tokens =
+            ["--seed", "7", "--api-key", "sk-1", "--lora=~/adapter.gguf"]
+                .map(str::to_owned)
+                .to_vec();
+
+        let inputs = launch.launch_inputs();
+
+        assert_eq!(
+            inputs.launch_argument_tokens[18..],
+            ["--chat-template-file", "<path>", "--log-file=<path>"]
+        );
+        assert_eq!(
+            inputs.custom_argument_tokens,
+            ["--seed", "7", "--api-key", "<redacted>", "--lora=<path>"]
+        );
+    }
+
+    #[test]
+    fn a_launch_line_records_no_location_anywhere_in_an_argument() {
+        let tokens = [
+            "--mount=type=bind,source=/data",
+            "--lora=adapter:/models/adapter.gguf",
+            r#"{"chat_template": "/nix/store/template.jinja"}"#,
+            "file:///models/model.gguf",
+            "--remote=https://models.example.ts.net/model",
+            "../model.gguf",
+            "--files=a.gguf;./b.gguf",
+            "1/2",
+            "--ratio=0.5",
+            r#"{"enable_thinking": false}"#,
+        ];
+
+        assert_eq!(
+            tokens.map(super::without_path),
+            [
+                "--mount=<path>",
+                "--lora=<path>",
+                "<path>",
+                "<path>",
+                "--remote=<path>",
+                "<path>",
+                "--files=<path>",
+                "1/2",
+                "--ratio=0.5",
+                r#"{"enable_thinking": false}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_launch_line_records_the_estimate_for_all_its_gpus_together() {
+        let snapshot = local_model_snapshot("fixture-model");
+        let mut launch = ResolvedModelLaunch::from_snapshot(&snapshot).expect("retained snapshot");
+        launch.snapshot.sizing = Some(dotcore_proto::dotcore::model::v1::ResolvedSizing {
+            accelerator_memory_bytes: Some(60_000_000_000),
+            host_memory_bytes: Some(2_000_000_000),
+            ..Default::default()
+        });
+        let estimate = launch.launch_inputs().estimate;
+        launch
+            .snapshot
+            .sizing
+            .as_mut()
+            .expect("sizing")
+            .whole_pool_claim = true;
+        let claimed = launch.launch_inputs();
+
+        let total = Some(super::record::LaunchMemory {
+            accelerator_bytes: Some(60_000_000_000),
+            host_bytes: Some(2_000_000_000),
+        });
+        assert_eq!(estimate, total);
+        assert_eq!((claimed.estimate, claimed.whole_pool_claim), (None, total));
     }
 
     #[test]

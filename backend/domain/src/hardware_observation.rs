@@ -238,6 +238,24 @@ pub trait HardwareSnapshotSource {
     }
 }
 
+impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for std::sync::Arc<S> {
+    fn collect_snapshot(&self) -> HardwareSnapshot {
+        (**self).collect_snapshot()
+    }
+
+    fn collect_observation(&self) -> NodeHardwareObservation {
+        (**self).collect_observation()
+    }
+
+    fn sample(&self) -> HardwareSample {
+        (**self).sample()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        (**self).sample_memory()
+    }
+}
+
 impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for Box<S> {
     fn collect_snapshot(&self) -> HardwareSnapshot {
         (**self).collect_snapshot()

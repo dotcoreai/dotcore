@@ -1,6 +1,6 @@
 //! Reads the memory figures vLLM prints while starting, for example
 //! `GPU KV cache size: 172,480 tokens` or `Model loading took 21.34 GiB`,
-//! into typed facts for workload resource telemetry, and its KV cache size in
+//! into typed facts for telemetry records, and its KV cache size in
 //! tokens.
 //!
 //! Only fixed marker text is matched, so unrelated or reworded lines leave

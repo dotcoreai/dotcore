@@ -64,6 +64,7 @@ use dotcore_proto::dotcore::{
         host_observation,
     },
     site::v1::{Site, execution_target, model_runtime_binding},
+    telemetry::record::v1::{HostMemoryMethod, LaunchLine, StartupOutcome, record_line::Line},
     watch::v1::{
         KeyedResource, ResourceSubscription, WatchResourcesRequest, WatchResourcesResponse,
         keyed_resource::Payload, resource_subscription,
@@ -251,6 +252,25 @@ async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_
         ),
     )
     .await;
+
+    // The footprint holds the engine's host memory, so host memory doesn't apply on the Mac.
+    let launch = wait_for_ready_launch(&root, &deployment_id).await;
+    assert_eq!(
+        launch.memory_method.map(|method| method.host()),
+        Some(HostMemoryMethod::NotApplicable)
+    );
+    let ready = launch
+        .startup
+        .and_then(|startup| startup.ready)
+        .expect("ready reading");
+    assert_eq!(
+        (
+            ready.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>(),
+            ready.host_bytes,
+            ready.total_bytes
+        ),
+        (vec![claim / 2], None, Some(claim / 2))
+    );
 
     // Nothing evaluated, built or downloaded the engine, and no artifact reached the cache.
     let nix_events = support::retained_json_records(&root)
@@ -1239,6 +1259,31 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
     })
     .await;
 
+    // Each launch line reads the engine's GPU memory and its host estimate apart.
+    for (deployment_id, bytes) in deployments.iter().zip(accelerator_bytes) {
+        let launch = wait_for_ready_launch(&root, deployment_id).await;
+        assert_eq!(
+            launch.memory_method.map(|method| method.host()),
+            Some(HostMemoryMethod::Estimate)
+        );
+        let ready = launch
+            .startup
+            .and_then(|startup| startup.ready)
+            .expect("ready reading");
+        assert_eq!(
+            (
+                ready.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>(),
+                ready.host_bytes,
+                ready.total_bytes,
+            ),
+            (
+                vec![*bytes],
+                Some(PROBE_HOST_BYTES),
+                Some(bytes + PROBE_HOST_BYTES)
+            )
+        );
+    }
+
     drop(watch);
     backend.stop().await;
 }
@@ -1528,6 +1573,37 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
 }
 
 /// Whether every pool holds only other use: nothing deployed is drawn.
+/// Waits for the launch line of the deployment's engine once it is ready.
+async fn wait_for_ready_launch(root: &Path, deployment_id: &str) -> LaunchLine {
+    let directory = dotcore::telemetry::resolve_directory(None, Some(root)).expect("telemetry");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let lines = dotcore::telemetry::RecordLines::read(std::slice::from_ref(&directory))
+            .map(|records| records.lines)
+            .unwrap_or_default();
+        let ready = lines.into_iter().find_map(|recorded| {
+            let key = recorded.line.key?;
+            let Some(Line::Launch(launch)) = recorded.line.line else {
+                return None;
+            };
+            (key.deployment_id == deployment_id
+                && launch
+                    .startup
+                    .as_ref()
+                    .is_some_and(|startup| startup.outcome() == StartupOutcome::Ready))
+            .then_some(launch)
+        });
+        if let Some(launch) = ready {
+            return launch;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no ready launch line for {deployment_id}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn idle_pools(pools: &[MemoryPool]) -> bool {
     pools.iter().all(|pool| {
         pool.segments

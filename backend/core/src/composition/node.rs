@@ -538,10 +538,25 @@ async fn node_model_for(
 ) -> Result<(NodeModel, NodeObservation), CompositionError> {
     // The node attributes accelerator memory from its reporter's own collections, so no second
     // hardware collector runs on the node.
+    let launch_recording =
+        sources
+            .telemetry_sink
+            .map(|sink| crate::model::realizer::LaunchRecording {
+                sink,
+                memory: observation.memory_source(),
+                node_revision: sources
+                    .nix
+                    .sources
+                    .packaged
+                    .as_ref()
+                    .map(|source| source.revision().to_owned()),
+                timing: sources.timing.telemetry,
+                clock: Arc::clone(&sources.clock),
+            });
     let accelerator_attribution =
         crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
             .with_process_memory(Arc::new(sources.runtimes.clone()))
-            .with_telemetry(sources.telemetry_sink);
+            .with_launch_recording(launch_recording);
     // Runtime-reported workload memory is read with each collection, tagged with its revision.
     let observation =
         observation.with_collection_reading(Arc::new(accelerator_attribution.clone()));
@@ -890,6 +905,10 @@ pub(super) struct NodeObservation {
     control: NodeControlObservations,
     inventory: Arc<NodeObservationInventory>,
 
+    /// The hardware collector the reporter collects from, for light memory reads between its
+    /// collections.
+    memory: Arc<dyn HardwareSnapshotSource + Send + Sync>,
+
     /// Whether the first report already completed, so the report loop starts one interval later.
     reported_initial: bool,
 }
@@ -913,10 +932,11 @@ impl NodeObservation {
             clock,
         } = inputs;
         let interval = Duration::from_secs(u64::from(observation_configuration.interval_seconds));
+        let memory: Arc<dyn HardwareSnapshotSource + Send + Sync> = Arc::from(hardware_collector);
         let reporter = NodeReporter::new(
             NodeObservationCollector::new(
                 observation_configuration,
-                Arc::new(LocalNodeCapability::new(hardware_collector)),
+                Arc::new(LocalNodeCapability::new(Arc::clone(&memory))),
                 probes,
                 Arc::clone(&clock),
             )
@@ -944,6 +964,7 @@ impl NodeObservation {
             reporter,
             control,
             inventory,
+            memory,
             reported_initial: false,
         })
     }
@@ -962,6 +983,11 @@ impl NodeObservation {
     ) -> Self {
         self.reporter = self.reporter.with_collection_reading(reading);
         self
+    }
+
+    /// The node's hardware collector, for light memory reads between collections.
+    fn memory_source(&self) -> Arc<dyn HardwareSnapshotSource + Send + Sync> {
+        Arc::clone(&self.memory)
     }
 
     /// Hardware inventory read from this node's own collections.
@@ -1034,7 +1060,7 @@ pub(super) fn hardware_collector(
 }
 
 type SiteNodeReporter = NodeReporter<
-    Box<dyn HardwareSnapshotSource + Send + Sync>,
+    Arc<dyn HardwareSnapshotSource + Send + Sync>,
     Arc<dyn ObservationReportSink + Send + Sync>,
 >;
 

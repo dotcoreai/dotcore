@@ -39,7 +39,7 @@ flowchart TB
     AM["Artifact manager: artifacts, caches, Nix roots"]
     NS["Node store: realization state"]
     FW["Metric forwarder"]
-    TS["Workload resource records"]
+    TS["Telemetry records"]
     W["Workloads"]
   end
   SRC["Source components"] -.->|"copies"| BK["Backups manager"]
@@ -50,7 +50,7 @@ flowchart TB
   MS -->|"queries, live streams"| API
   RT -->|"request lifecycle updates"| RH
   RH -->|"scoped live reads"| API
-  IC["Inference controller on the hosting node, development tooling"] -->|"telemetry sink"| TS
+  IC["Hosting node's model realization, development tooling"] -->|"telemetry sink"| TS
 ```
 
 - The artifact manager verifies, stores and transfers artifacts, and keeps their caches and Nix
@@ -236,12 +236,20 @@ Operator-triggered cleanup of one machine's disk.
 - Storage shared by an app, which teardown keeps, is removed only by this cleanup
   ([storage placements](apps.md#app-storage)).
 
-### Workload resource records
+### Telemetry records
 
-- A node-local dataset of the records written through observability's telemetry sink: resolved
-  launch inputs, the hardware class, observed GPU memory and, on unified memory, the workload's
-  total memory use, never protected values. The inference controller records them on the hosting
-  node for its ready local deployments, and development tooling for its own workload measurements.
+- A node-local dataset of record lines written through observability's telemetry sink, one file per
+  day. Lines carry identifiers, sizes, typed reasons and masked launch arguments, never log text,
+  paths, image references or protected values. An unknown value stays absent, never zero.
+- The hosting node writes one launch line per engine start of its local deployments: the resolved
+  launch inputs, the machine, the start peak of its memory readings from the start, and how the
+  start ended. A failed or stopped start is recorded with its figures, not only a ready one.
+- A start keeps its number and ready time across backend restarts: the node finds the running
+  engine's line on disk by its workload instance. A line still running is written again in each new
+  day's file with the same record ID, and readers count it once.
+- Recording is best effort: a failed write or a slow reading never delays a launch, readiness, a
+  stop or a request.
+- Development tooling records its own workload measurements.
 - They have no query, export or console surface. They're read only to fit catalog sizing constants
   per hardware class. A configuration's fit uses the records of its own release and of releases its
   engine line says hold memory the same way, except for configurations it names.
@@ -325,7 +333,7 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Own the site-wide metric store, hosted with the site manager behind a backend-neutral boundary.
 - Own the recent request history, in the site manager's memory
   ([keeping recent requests](#keeping-recent-requests)).
-- Keep the node-local workload resource records.
+- Keep the node-local telemetry records.
 
 #### Boundaries
 
@@ -369,6 +377,6 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
   folders.
 - Supported storage backends and protection enforcement.
 - Backup coverage, app data protection, retention, recovery objectives and restore coordination.
-- Durable telemetry, audit and batch result retention, and how workload resource records are
+- Durable telemetry, audit and batch result retention, and how telemetry records are
   retained and aggregated.
 - Health thresholds, metrics export requirements and external time-series backends.

@@ -17,6 +17,7 @@ pub(super) mod accelerator_memory;
 mod construction;
 pub(super) mod launch;
 mod launch_pins;
+mod launch_records;
 pub(crate) mod metrics;
 mod node_logs;
 mod node_view;
@@ -25,7 +26,6 @@ mod ports;
 mod preparation;
 mod realization;
 mod reconciliation;
-mod resource_telemetry;
 mod serving_targets;
 mod teardown;
 #[cfg(test)]
@@ -37,6 +37,7 @@ pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
 pub(crate) use launch_pins::NodePinnedModelInput;
+pub(crate) use launch_records::LaunchRecording;
 pub(crate) use node_logs::NodeModelLogs;
 #[cfg(test)]
 pub(crate) use node_view::deployment_status;

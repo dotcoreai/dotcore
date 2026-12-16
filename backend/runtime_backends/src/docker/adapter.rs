@@ -113,6 +113,10 @@ pub(super) struct DockerAdapter<C> {
     pub(super) config: DockerRuntimeConfig,
     managed_node_id: Option<SiteNodeId>,
     known: Mutex<BTreeMap<String, KnownWorkload>>,
+
+    /// The main process each running container had when its memory was last read, by container,
+    /// so later reads skip the Engine while that process lives.
+    main_processes: Mutex<BTreeMap<String, HostProcessIdentity>>,
     pub(super) groups: std::sync::OnceLock<Mutex<BTreeMap<String, super::group::KnownGroup>>>,
     /// Resolves the site host names group containers get as host entries.
     pub(super) host_resolver: Arc<dyn HostResolver>,
@@ -635,6 +639,7 @@ impl<C> DockerAdapter<C> {
             config,
             managed_node_id,
             known: Mutex::new(BTreeMap::new()),
+            main_processes: Mutex::new(BTreeMap::new()),
             groups: std::sync::OnceLock::new(),
             host_resolver: Arc::new(SystemHostResolver),
         }
@@ -1027,6 +1032,9 @@ impl<C: DockerClient> DockerAdapter<C> {
         workload_id: &WorkloadId,
         read_group: fn(u32) -> anyhow::Result<u64>,
     ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
+        if let Some(observation) = self.main_process_memory(workload_id, read_group).await {
+            return Ok(observation);
+        }
         let known = self.live_known_workload(workload_id).await?;
         let inspection = self
             .client
@@ -1052,11 +1060,60 @@ impl<C: DockerClient> DockerAdapter<C> {
         } else {
             HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
         };
+        let mut main_processes = self
+            .main_processes
+            .lock()
+            .expect("Docker container main processes");
+        match (&host, &process) {
+            (HostMemory::ControlGroup { .. }, Some(process)) => {
+                main_processes.insert(known.container_id.clone(), process.clone());
+            }
+            _ => {
+                main_processes.remove(&known.container_id);
+            }
+        }
+        drop(main_processes);
         Ok(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: ProcessMemory::NotReported,
             host,
             process,
+        })
+    }
+
+    /// Reads a container's memory from its control group alone when its main process is the one
+    /// an earlier read found and still lives, so frequent reads cost a few file reads and no
+    /// Engine request. `None` when the process changed or the group can't be read, which the
+    /// Engine then answers.
+    async fn main_process_memory(
+        &self,
+        workload_id: &WorkloadId,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> Option<ProcessMemoryObservation> {
+        let container_id = self.known_workload(workload_id).ok()?.container_id;
+        let process = self
+            .main_processes
+            .lock()
+            .expect("Docker container main processes")
+            .get(&container_id)
+            .cloned()?;
+        let (process_id, start_token) = (process.process_id, process.process_start_token);
+        let bytes = tokio::task::spawn_blocking(move || {
+            let alive = || {
+                dotcore_host_process::read_process_start_token(process_id).ok() == Some(start_token)
+            };
+            // Checked on both sides, so a process that exits mid-read never lends its figure.
+            let bytes = alive().then(|| read_group(process_id).ok()).flatten()?;
+            alive().then_some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        Some(ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: ProcessMemory::NotReported,
+            host: HostMemory::ControlGroup { bytes },
+            process: Some(process),
         })
     }
 
@@ -1218,10 +1275,17 @@ impl<C: DockerClient> DockerAdapter<C> {
     }
 
     fn forget_workload(&self, workload_id: &WorkloadId) {
-        self.known
+        let known = self
+            .known
             .lock()
             .expect("Docker workload registry")
             .remove(&workload_id.0);
+        if let Some(known) = known {
+            self.main_processes
+                .lock()
+                .expect("Docker container main processes")
+                .remove(&known.container_id);
+        }
     }
 }
 
@@ -2323,6 +2387,48 @@ mod tests {
         assert_eq!(observation.process, expected_host_process("node-test"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn host_memory_asks_the_engine_again_only_when_the_main_process_changed() {
+        let client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        let inspections = Arc::clone(&client.inspections);
+        let adapter = known_adapter(client);
+        let read = || async {
+            let observation = adapter
+                .process_memory(&known_workload_id(), |_| Ok(4_500))
+                .await
+                .expect("memory");
+            (
+                matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+                inspections.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        };
+
+        let first = read().await;
+        let second = read().await;
+        // Another process now holds the remembered process id.
+        let main = expected_host_process("node-test").expect("main process");
+        adapter
+            .main_processes
+            .lock()
+            .expect("main processes")
+            .insert(
+                "owned".to_owned(),
+                HostProcessIdentity {
+                    process_start_token: main.process_start_token + 1,
+                    ..main
+                },
+            );
+        let replaced = read().await;
+        let after = read().await;
+
+        // Each Engine read is an ownership inspect and a container inspect.
+        assert_eq!(
+            [first, second, replaced, after],
+            [(true, 2), (true, 2), (true, 4), (true, 4)]
+        );
+    }
+
     #[tokio::test]
     async fn host_memory_falls_back_to_engine_stats_of_either_group_version() {
         let host = |memory_stat: &[(&str, u64)]| {
@@ -2510,6 +2616,7 @@ mod tests {
         stopped_exit_status: Option<i64>,
         bind_sources: Vec<std::path::PathBuf>,
         stats: Option<DockerContainerStats>,
+        inspections: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl TestDockerClient {
@@ -2524,67 +2631,40 @@ mod tests {
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
                 stats: None,
+                inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
         }
 
         fn with_logs(logs: Vec<Result<DockerLogOutput, ClientError>>) -> Self {
             Self {
-                mutations: Arc::new(Mutex::new(0)),
-                live: owned_container(),
-                discovered: Vec::new(),
-                create_error: Arc::new(Mutex::new(None)),
                 logs: Arc::new(Mutex::new(logs)),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
-                stats: None,
+                ..Self::new(Arc::new(Mutex::new(0)))
             }
         }
 
         fn with_discovered(mutations: Arc<Mutex<usize>>, discovered: Vec<DockerContainer>) -> Self {
             Self {
-                mutations,
-                live: owned_container(),
                 discovered,
-                create_error: Arc::new(Mutex::new(None)),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
-                stats: None,
+                ..Self::new(mutations)
             }
         }
 
         fn create_failure(mutations: Arc<Mutex<usize>>, error: ClientError) -> Self {
             Self {
-                mutations,
-                live: owned_container(),
-                discovered: Vec::new(),
                 create_error: Arc::new(Mutex::new(Some(error))),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
-                stats: None,
+                ..Self::new(mutations)
             }
         }
 
         fn unowned(mutations: Arc<Mutex<usize>>) -> Self {
             Self {
-                mutations,
                 live: DockerContainer {
                     id: "replacement".to_owned(),
                     name: "dotcore_site-one_deployment-one_1".to_owned(),
                     name_is_unambiguous: true,
                     labels: BTreeMap::new(),
                 },
-                discovered: Vec::new(),
-                create_error: Arc::new(Mutex::new(None)),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
-                stats: None,
+                ..Self::new(mutations)
             }
         }
     }
@@ -2629,6 +2709,8 @@ mod tests {
             &self,
             _container_id: &str,
         ) -> impl Future<Output = Result<DockerContainer, ClientError>> + Send {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ready(Ok(self.live.clone()))
         }
         fn container_exists(
@@ -2654,6 +2736,8 @@ mod tests {
             &self,
             _workload_id: &str,
         ) -> impl Future<Output = Result<ContainerInspection, ClientError>> + Send {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ready(Ok(ContainerInspection {
                 running: self.stopped_exit_status.is_none(),
                 exit_status: self.stopped_exit_status,

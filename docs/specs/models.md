@@ -4,7 +4,7 @@ A model deployment is one deployed model: a local workload on one target, or an 
 The inference controller owns model deployments, from intent to serving eligibility.
 
 Code: `backend/core/src/model/` (inference controller, resolution, engine adapters),
-`backend/core/src/telemetry/` (workload resource records). Model recommendations are on the
+`backend/core/src/telemetry/` (telemetry records). Model recommendations are on the
 [recommendations](recommendations.md) page.
 
 ## Capabilities
@@ -41,7 +41,7 @@ flowchart TB
   IC -->|"records"| SS["Site store"]
   IC -->|"snapshot in node view"| NODE["Hosting node: node-local reconciliation"]
   NODE -->|"status, readiness, attributed memory"| IC
-  NODE -->|"resource telemetry from the hosting node"| OBS["Observability"]
+  NODE -->|"launch lines from the hosting node"| OBS["Observability"]
   IC -->|"serving targets"| RTR["Route manager and inference router"]
   IC -->|"upstream verification"| UP["Upstream endpoint"]
 ```
@@ -195,8 +195,8 @@ sequenceDiagram
   IC->>N: Snapshot in node view
   N->>N: Pin launch identity once
   N->>RT: Realize the launch plan
+  N->>OBS: Launch line per engine start
   N->>IC: Status, pinned identity
-  IC->>OBS: Resource telemetry
 ```
 
 - The hosting node realizes the deployment through node-local reconciliation on its runtime
@@ -222,8 +222,10 @@ sequenceDiagram
 - Any other readiness error is retried while the deployment keeps starting.
 - A failed deployment stays failed, with its diagnostics, until you act, also when the model
   scheduler resumed it. Nothing pauses or resumes it again on its own.
-- The inference controller records workload resource telemetry on the hosting node for its ready
-  local deployments ([storage](storage.md#workload-resource-records)).
+- The hosting node records a launch line for each engine start of a local deployment: its memory
+  readings from the start, more often while it starts, and how the start ended, ready, failed or
+  stopped ([storage](storage.md#telemetry-records)). A crash restart is a new start; a backend
+  restart that finds the engine still running keeps its start.
 
 ### Running an upstream deployment
 

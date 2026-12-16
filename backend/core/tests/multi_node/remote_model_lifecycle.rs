@@ -9,8 +9,8 @@
 //! logs from the worker, its retained preparation steps included, while Ready and Paused, and
 //! reports them unavailable while the worker is disconnected and not found once torn down, when
 //! the worker has also removed its preparation logs. Another scenario simulates accelerator memory on
-//! the worker to prove the worker attributes it, the manager lists it, and resource telemetry is
-//! recorded on the worker only. A further scenario holds worker inference mid-attempt to prove
+//! the worker to prove the worker attributes it, the manager lists it, and the engine's launch line
+//! is recorded on the worker only. A further scenario holds worker inference mid-attempt to prove
 //! that the manager falls back only when the worker provably did no work, for example when the
 //! worker is gone before the request reaches it, and never once output may have been produced.
 //!
@@ -49,7 +49,7 @@ use dotcore_proto::dotcore::{
         model_deployment_service_client::ModelDeploymentServiceClient, model_deployment_snapshot,
     },
     site::{store::v1::NodeCurrentState, v1::NodeObservationState},
-    telemetry::v1::{WorkloadResourceObservationKind, WorkloadResourceRecord},
+    telemetry::record::v1::{LaunchLine, StartupOutcome, record_line::Line},
 };
 use dotcore_proto::google::protobuf::Duration as ProtoDuration;
 use prost::Message;
@@ -70,8 +70,7 @@ const SIMULATED_WORKLOAD_LINES: u64 = 12;
 const FALLBACK_ROUTE_NAME: &str = "worker-then-manager";
 /// Stream events a held worker stream sends before it holds: Started and the text delta.
 const HELD_STREAM_EVENTS: usize = 2;
-/// Deadline for the first resource telemetry record, sampled one hardware refresh interval after
-/// readiness.
+/// Deadline for the engine's launch line, written at the first memory reading after readiness.
 const TELEMETRY_DEADLINE: Duration = Duration::from_secs(30);
 /// Worker action lease standing in for the production one, a few republications long.
 const SHORT_ACTION_LEASE: Duration = Duration::from_secs(8);
@@ -1176,32 +1175,35 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
         "every recorded second holds the attributed bytes: {history:?}"
     );
 
-    // Resource telemetry of the worker-hosted deployment is recorded on the worker only.
-    let records = tokio::time::timeout(TELEMETRY_DEADLINE, async {
+    // The engine's launch line is recorded on the worker only.
+    let launches = tokio::time::timeout(TELEMETRY_DEADLINE, async {
         loop {
-            let records = deployment_telemetry(harness.worker().site_root(), &deployment_id);
-            if !records.is_empty() {
-                return records;
+            let launches = ready_launches(harness.worker().site_root(), &deployment_id);
+            if !launches.is_empty() {
+                return launches;
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await
     .expect("worker telemetry deadline");
-    let observation = records[0].observation.as_ref().expect("record observation");
+    let ready = launches[0]
+        .startup
+        .as_ref()
+        .and_then(|startup| startup.ready.as_ref())
+        .expect("ready reading");
     assert_eq!(
-        observation.kind,
-        WorkloadResourceObservationKind::Startup as i32
+        ready.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>(),
+        [support::SIZED_FIXTURE_MODEL_ACCELERATOR_BYTES]
     );
     assert_eq!(
-        observation.attributed_memory_bytes,
-        support::SIZED_FIXTURE_MODEL_ACCELERATOR_BYTES
-    );
-    assert_eq!(
-        records[0].node.as_ref().map(|node| node.node_id.as_str()),
+        launches[0]
+            .machine
+            .as_ref()
+            .map(|machine| machine.node_id.as_str()),
         Some(support::WORKER_NODE_ID)
     );
-    assert!(deployment_telemetry(harness.manager().site_root(), &deployment_id).is_empty());
+    assert!(ready_launches(harness.manager().site_root(), &deployment_id).is_empty());
 }
 
 #[tokio::test]
@@ -2234,8 +2236,6 @@ async fn listed_deployment(
         .expect("listed deployment")
 }
 
-/// Reads the workload resource records a backend wrote under its site root for one deployment;
-/// a backend that wrote none has no telemetry directory.
 /// Waits until the manager serves accelerator memory history of `deployment_id`, then returns its
 /// only series.
 async fn deployment_memory_history(
@@ -2289,23 +2289,28 @@ async fn deployment_memory_history(
     .expect("deployment memory history deadline")
 }
 
-fn deployment_telemetry(
-    site_root: &std::path::Path,
-    deployment_id: &str,
-) -> Vec<WorkloadResourceRecord> {
+/// Reads the launch lines of one deployment's ready engines a backend wrote under its site root;
+/// a backend that wrote none has no telemetry directory.
+fn ready_launches(site_root: &std::path::Path, deployment_id: &str) -> Vec<LaunchLine> {
     let directory = site_root.join("telemetry");
     if !directory.is_dir() {
         return Vec::new();
     }
-    dotcore::telemetry::WorkloadResourceRecords::read(&[directory])
+    dotcore::telemetry::RecordLines::read(&[directory])
         .expect("telemetry records")
-        .records
+        .lines
         .into_iter()
-        .filter(|record| {
-            record
-                .realization
-                .as_ref()
-                .is_some_and(|realization| realization.owner_id == deployment_id)
+        .filter_map(|recorded| {
+            let key = recorded.line.key?;
+            let Some(Line::Launch(launch)) = recorded.line.line else {
+                return None;
+            };
+            (key.deployment_id == deployment_id
+                && launch
+                    .startup
+                    .as_ref()
+                    .is_some_and(|startup| startup.outcome() == StartupOutcome::Ready))
+            .then_some(launch)
         })
         .collect()
 }

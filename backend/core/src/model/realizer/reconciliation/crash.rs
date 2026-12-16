@@ -295,6 +295,13 @@ impl ModelRealizerInner {
     ) -> Result<bool, ModelLifecycleError> {
         let mut output = self.stopped_output(desired, target, workload, launch).await;
         output.engine_reported = engine_reported;
+        self.record_engine_ended(
+            desired,
+            crate::model::realizer::launch_records::LaunchEnd::Exited {
+                exit_status,
+                refusal: output.refusal.clone(),
+            },
+        );
         let recorded = self.commit_status_operation(operation, binding, || {
             apply_crash_failure(self.state.as_ref(), desired, |previous| {
                 engine_crash_failed_state(previous, &failure, exit_status, &output)
