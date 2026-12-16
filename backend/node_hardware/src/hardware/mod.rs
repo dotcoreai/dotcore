@@ -685,9 +685,11 @@ impl HostFactsAdapter for SystemHostFactsAdapter {
         )
         .map_err(|_| UnavailableReason::CollectionFailed)?;
         let host_name = System::host_name().map_err(|_| UnavailableReason::Unsupported)?;
-        let operating_system_or_kernel = System::long_os_version()
-            .or_else(|_| System::kernel_version())
-            .map_err(|_| UnavailableReason::Unsupported)?;
+        let (operating_system_or_kernel, kernel_version) = host_versions(
+            System::long_os_version().ok(),
+            System::kernel_version().ok(),
+        )
+        .ok_or(UnavailableReason::Unsupported)?;
         let cpu_count = u32::try_from(system.cpus().len())
             .ok()
             .filter(|count| *count > 0)
@@ -697,6 +699,7 @@ impl HostFactsAdapter for SystemHostFactsAdapter {
         Ok(HostFacts {
             host_name,
             operating_system_or_kernel,
+            kernel_version,
             cpu_count,
             total_memory_bytes: memory.total_bytes,
             available_memory_bytes: memory.available_bytes,
@@ -748,6 +751,7 @@ impl AcceleratorVendorAdapter for SystemNvidiaAcceleratorAdapter {
             return Err(AcceleratorUnavailable::stable(UnavailableReason::NoDevice));
         }
         let driver_version = inventory.driver_version()?;
+        let cuda_driver_version = cuda_driver_version(inventory.as_ref());
         (0..device_count)
             .map(|index| {
                 let memory = NvidiaMemoryFacts::from(inventory.device_memory(index)?);
@@ -757,6 +761,7 @@ impl AcceleratorVendorAdapter for SystemNvidiaAcceleratorAdapter {
                     memory_architecture: memory.architecture as i32,
                     total_memory_bytes: memory.total_bytes,
                     driver_or_runtime_version: driver_version.clone(),
+                    cuda_driver_version: cuda_driver_version.clone(),
                     device_id: inventory.device_uuid(index)?,
                     vendor_index: Some(index),
                     used_memory_bytes: memory.used_bytes,
@@ -786,6 +791,7 @@ struct NvidiaDevice {
 impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
     fn poll(&self) -> Result<AcceleratorVendorObservation, UnavailableReason> {
         let driver_version = self.inventory.driver_version()?;
+        let cuda_driver_version = cuda_driver_version(self.inventory.as_ref());
         let mut facts = Vec::with_capacity(self.devices.len());
         let mut processes = Vec::new();
         for device in &self.devices {
@@ -797,6 +803,7 @@ impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
                 memory_architecture: memory.architecture as i32,
                 total_memory_bytes: memory.total_bytes,
                 driver_or_runtime_version: driver_version.clone(),
+                cuda_driver_version: cuda_driver_version.clone(),
                 device_id: device_id.clone(),
                 vendor_index: Some(device.index),
                 used_memory_bytes: memory.used_bytes,
@@ -872,6 +879,31 @@ impl AcceleratorMemoryReader for NvidiaMemoryReader {
         }
         Ok(AcceleratorMemoryRead { devices, processes })
     }
+}
+
+/// The host's operating system, or its kernel when the system names none, and its kernel release
+/// when the first doesn't already hold it; none when the host reports neither.
+fn host_versions(
+    operating_system: Option<String>,
+    kernel: Option<String>,
+) -> Option<(String, String)> {
+    let operating_system_or_kernel = operating_system.or_else(|| kernel.clone())?;
+    let kernel = kernel
+        .filter(|kernel| *kernel != operating_system_or_kernel)
+        .unwrap_or_default();
+    Some((operating_system_or_kernel, kernel))
+}
+
+/// The CUDA version the NVIDIA driver supports, as major and minor; empty when the driver reports
+/// none, so a driver that can't answer never fails an observation.
+fn cuda_driver_version(inventory: &dyn NvidiaObservationSource) -> String {
+    // NVML encodes it as 1000 times the major version plus 10 times the minor.
+    inventory
+        .cuda_driver_version()
+        .ok()
+        .filter(|version| *version > 0)
+        .map(|version| format!("{}.{}", version / 1000, version % 1000 / 10))
+        .unwrap_or_default()
 }
 
 /// Returns the compute process rows of one NVIDIA device whose process lifetime holds across the
@@ -1052,6 +1084,7 @@ impl AcceleratorVendorAdapter for SystemAmdAcceleratorAdapter {
                     used_memory_bytes: None,
                     working_set_limit_bytes: None,
                     supported_signals: Vec::new(),
+                    cuda_driver_version: String::new(),
                 }
             })
             .collect();

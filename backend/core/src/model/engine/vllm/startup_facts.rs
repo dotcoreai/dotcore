@@ -1,29 +1,33 @@
-//! Reads the memory figures vLLM prints while starting, for example
+//! Reads the figures vLLM prints while starting, for example
 //! `GPU KV cache size: 172,480 tokens` or `Model loading took 21.34 GiB`,
-//! into typed facts for telemetry records, and its KV cache size in
-//! tokens.
+//! into typed figures for telemetry records, and its KV cache size in
+//! tokens. It also tells whether its compiled graphs came from the compile
+//! cache and how long compiling the others took.
 //!
 //! Only fixed marker text is matched, so unrelated or reworded lines leave
-//! the matching fact unset instead of failing. When a line repeats, the last
+//! the matching figure unset instead of failing. When a line repeats, the last
 //! occurrence wins. GiB figures are printed with two decimals, so converted
 //! byte values are accurate to about 5 MiB.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use dotcore_domain::real_time;
-use dotcore_proto::dotcore::telemetry::v1::{
-    VllmStartupFacts, workload_resource_observation::EngineFacts,
-};
+use dotcore_proto::dotcore::telemetry::record::v1::{VllmFigures, startup::EngineFigures};
 
 use crate::model::engine::{
     started_context::StartupOutput,
     startup_facts::{ExtractedStartupFacts, StartupFactExtractor, read_startup_facts},
 };
 
-/// Version of this extractor, recorded with every fact set it produces.
-pub(crate) const EXTRACTOR_VERSION: u32 = 1;
+/// Version of this extractor, recorded with every figure set it produces.
+pub(crate) const EXTRACTOR_VERSION: u32 = 2;
 
 const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
+
+// vLLM v0.34.0 `vllm/compilation/backends.py`, `CompilerManager.compile`: one line per compile
+// range once its last graph is loaded from the cache or compiled.
+const CACHE_LOAD_MARKER: &str = "Directly load the compiled graph(s) for compile range ";
+const COMPILE_MARKER: &str = "Compiling a graph for compile range ";
 
 /// Bound on reading the startup output for the started context, a real runtime read that holds the
 /// deployment from becoming ready while it runs.
@@ -34,7 +38,8 @@ pub(crate) struct VllmStartupFactExtractor;
 
 impl StartupFactExtractor for VllmStartupFactExtractor {
     fn extract(&self, output: &str) -> ExtractedStartupFacts {
-        let facts = VllmStartupFacts {
+        let compile = compile_figures(output);
+        let facts = VllmFigures {
             extractor_version: EXTRACTOR_VERSION,
             kv_cache_token_capacity: last_value(output, "GPU KV cache size: ", " tokens")
                 .and_then(tokens),
@@ -48,7 +53,11 @@ impl StartupFactExtractor for VllmStartupFactExtractor {
                 .and_then(gib_bytes),
             startup_cuda_free_bytes: last_value(output, "Initial free memory ", " GiB")
                 .and_then(gib_bytes),
+            compile_cache_hit: compile.cache_hit,
+            compile_ms: compile.compile_ms,
         };
+        // vLLM compiles between loading the model and sizing its KV cache, so output holding the
+        // figures below holds the compile lines too; a launch that compiles nothing prints none.
         let missing = [
             ("kv_cache_token_capacity", facts.kv_cache_token_capacity),
             ("kv_cache_reserved_bytes", facts.kv_cache_reserved_bytes),
@@ -60,7 +69,7 @@ impl StartupFactExtractor for VllmStartupFactExtractor {
         .filter_map(|(name, value)| value.is_none().then_some(name))
         .collect();
         ExtractedStartupFacts {
-            facts: EngineFacts::Vllm(facts),
+            facts: EngineFigures::Vllm(facts),
             missing,
         }
     }
@@ -75,10 +84,68 @@ pub(super) async fn kv_cache_tokens(output: &dyn StartupOutput) -> anyhow::Resul
     .await
     .map_err(|_| anyhow::anyhow!("vLLM startup output took too long to read"))??;
     match read.map(|read| read.extracted.facts) {
-        Some(EngineFacts::Vllm(facts)) => facts.kv_cache_token_capacity,
+        Some(EngineFigures::Vllm(facts)) => facts.kv_cache_token_capacity,
         _ => None,
     }
     .ok_or_else(|| anyhow::anyhow!("vLLM printed no KV cache size while starting"))
+}
+
+/// Whether vLLM's compiled graphs came from its compile cache, and the time compiling took.
+#[derive(Debug, Default, PartialEq)]
+struct CompileFigures {
+    /// True when every compile range loaded from the cache, false when any was compiled; none
+    /// when vLLM printed neither.
+    cache_hit: Option<bool>,
+
+    /// Time spent compiling the ranges that weren't cached; none when none was compiled.
+    compile_ms: Option<u64>,
+}
+
+/// Reads vLLM's compile lines: one per compile range of each compiled model part, either loaded
+/// from the cache or compiled. Every tensor parallel worker prints its own lines for the same
+/// ranges at the same time, so a range's time is the longest any worker printed, and the ranges'
+/// times add up.
+fn compile_figures(output: &str) -> CompileFigures {
+    let mut loaded = false;
+    let mut compiled = BTreeMap::<(&str, &str), f64>::new();
+    let mut unreadable = false;
+    for line in output.lines() {
+        if line.contains(CACHE_LOAD_MARKER) {
+            loaded = true;
+            continue;
+        }
+        let Some(start) = line.find(COMPILE_MARKER) else {
+            continue;
+        };
+        let rest = &line[start + COMPILE_MARKER.len()..];
+        let parsed = rest.split_once(" takes ").and_then(|(range, time)| {
+            let seconds = time.strip_suffix(" s")?.trim().parse::<f64>().ok()?;
+            (seconds.is_finite() && seconds >= 0.0).then_some((range, seconds))
+        });
+        match parsed {
+            Some((range, seconds)) => {
+                let longest = compiled.entry((part(&line[..start]), range)).or_default();
+                *longest = longest.max(seconds);
+            }
+            None => unreadable = true,
+        }
+    }
+    let any_compiled = unreadable || !compiled.is_empty();
+    CompileFigures {
+        cache_hit: (loaded || any_compiled).then_some(!any_compiled),
+        compile_ms: (!unreadable && !compiled.is_empty())
+            .then(|| (compiled.values().sum::<f64>() * 1_000.0).round() as u64),
+    }
+}
+
+/// The compiled model part a compile line names in the brackets just before its message, or
+/// nothing for the main model.
+fn part(before_message: &str) -> &str {
+    before_message
+        .strip_suffix("] ")
+        .and_then(|text| text.rfind('[').map(|start| &text[start + 1..]))
+        .filter(|part| !part.contains(':'))
+        .unwrap_or("")
 }
 
 /// Returns the text between the last `prefix` and the following `suffix` on the same line.
@@ -126,13 +193,16 @@ mod tests {
         assert_eq!(
             extract(V2_STARTUP),
             ExtractedStartupFacts {
-                facts: EngineFacts::Vllm(VllmStartupFacts {
+                facts: EngineFigures::Vllm(VllmFigures {
                     extractor_version: EXTRACTOR_VERSION,
                     kv_cache_token_capacity: Some(172_480),
                     kv_cache_reserved_bytes: Some(gib(5.59)),
                     model_loading_bytes: Some(gib(21.34)),
                     cuda_graph_bytes: Some(gib(0.56)),
                     startup_cuda_free_bytes: Some(gib(30.86)),
+                    // The point V2 launch compiled nothing: it printed no compile line.
+                    compile_cache_hit: None,
+                    compile_ms: None,
                 }),
                 missing: Vec::new(),
             }
@@ -146,12 +216,12 @@ mod tests {
         assert_eq!(
             extract(&truncated),
             ExtractedStartupFacts {
-                facts: EngineFacts::Vllm(VllmStartupFacts {
+                facts: EngineFigures::Vllm(VllmFigures {
                     extractor_version: EXTRACTOR_VERSION,
                     kv_cache_reserved_bytes: Some(gib(5.59)),
                     model_loading_bytes: Some(gib(21.34)),
                     startup_cuda_free_bytes: Some(gib(30.86)),
-                    ..VllmStartupFacts::default()
+                    ..VllmFigures::default()
                 }),
                 missing: vec!["kv_cache_token_capacity", "cuda_graph_bytes"],
             }
@@ -163,7 +233,9 @@ mod tests {
         let output =
             "(EngineCore pid=9) INFO [gpu_worker.py:400] Available KV cache memory: 12.25 GiB";
 
-        let EngineFacts::Vllm(facts) = extract(output).facts;
+        let EngineFigures::Vllm(facts) = extract(output).facts else {
+            panic!("vLLM figures expected");
+        };
 
         assert_eq!(facts.kv_cache_reserved_bytes, Some(gib(12.25)));
     }
@@ -188,11 +260,87 @@ mod tests {
         );
     }
 
+    /// Compile lines in vLLM v0.34.0's format (`vllm/compilation/backends.py`), as two tensor
+    /// parallel workers print them for a main model with two compile ranges and a vision encoder.
+    const COLD_COMPILE: &str = "\
+(Worker_TP0 pid=210) INFO 12-16 10:02:11 [backends.py:1110] Using cache directory: /var/cache/dotcore-engine/vllm/torch_compile_cache/5f1e2d3c4b/rank_0_0/backbone for vLLM's torch.compile
+(Worker_TP0 pid=210) INFO 12-16 10:02:30 [backends.py:422] Compiling a graph for compile range (1, 8192) takes 18.42 s
+(Worker_TP1 pid=211) INFO 12-16 10:02:30 [backends.py:422] Compiling a graph for compile range (1, 8192) takes 18.97 s
+(Worker_TP0 pid=210) INFO 12-16 10:02:41 [backends.py:422] Compiling a graph for compile range (8193, 16384) takes 10.11 s
+(Worker_TP1 pid=211) INFO 12-16 10:02:41 [backends.py:422] Compiling a graph for compile range (8193, 16384) takes 9.80 s
+(Worker_TP0 pid=210) INFO 12-16 10:02:49 [backends.py:422] [encoder] Compiling a graph for compile range (1, 8192) takes 4.25 s
+(Worker_TP1 pid=211) INFO 12-16 10:02:49 [backends.py:422] [encoder] Compiling a graph for compile range (1, 8192) takes 4.25 s
+(Worker_TP0 pid=210) INFO 12-16 10:02:50 [monitor.py:62] torch.compile took 45.03 s in total";
+
+    /// The same launch again, every graph loaded from the compile cache.
+    const WARM_COMPILE: &str = "\
+(Worker_TP0 pid=210) INFO 12-16 10:12:20 [backends.py:315] Directly load the compiled graph(s) for compile range (1, 8192) from the cache, took 2.118 s
+(Worker_TP0 pid=210) INFO 12-16 10:12:21 [backends.py:315] Directly load the compiled graph(s) for compile range (8193, 16384) from the cache, took 1.020 s
+(Worker_TP0 pid=210) INFO 12-16 10:12:22 [monitor.py:62] torch.compile took 4.31 s in total";
+
+    #[test]
+    fn a_cold_start_compiles_every_range_once_across_workers() {
+        let EngineFigures::Vllm(facts) = extract(COLD_COMPILE).facts else {
+            panic!("vLLM figures expected");
+        };
+
+        // 18.97 s, the slower worker's (1, 8192), plus 10.11 s and the encoder's 4.25 s.
+        assert_eq!(
+            (facts.compile_cache_hit, facts.compile_ms),
+            (Some(false), Some(33_330))
+        );
+    }
+
+    #[test]
+    fn a_warm_start_loads_every_range_from_the_cache() {
+        let EngineFigures::Vllm(facts) = extract(WARM_COMPILE).facts else {
+            panic!("vLLM figures expected");
+        };
+
+        assert_eq!(
+            (facts.compile_cache_hit, facts.compile_ms),
+            (Some(true), None)
+        );
+    }
+
+    #[test]
+    fn one_compiled_range_among_loaded_ones_is_a_cache_miss() {
+        let output = format!(
+            "{WARM_COMPILE}\n{}",
+            COLD_COMPILE.lines().nth(3).expect("line")
+        );
+
+        let EngineFigures::Vllm(facts) = extract(&output).facts else {
+            panic!("vLLM figures expected");
+        };
+
+        assert_eq!(
+            (facts.compile_cache_hit, facts.compile_ms),
+            (Some(false), Some(10_110))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_compile_time_leaves_the_time_absent_but_still_misses() {
+        let output = "(Worker_TP0 pid=210) INFO 12-16 10:02:30 [backends.py:422] Compiling a graph for compile range (1, 8192) takes many s";
+
+        let EngineFigures::Vllm(facts) = extract(output).facts else {
+            panic!("vLLM figures expected");
+        };
+
+        assert_eq!(
+            (facts.compile_cache_hit, facts.compile_ms),
+            (Some(false), None)
+        );
+    }
+
     #[test]
     fn last_occurrence_wins_and_malformed_values_are_ignored() {
         let output = "GPU KV cache size: 1,000 tokens\nGPU KV cache size: 2,000 tokens\nModel loading took lots GiB memory";
 
-        let EngineFacts::Vllm(facts) = extract(output).facts;
+        let EngineFigures::Vllm(facts) = extract(output).facts else {
+            panic!("vLLM figures expected");
+        };
 
         assert_eq!(facts.kv_cache_token_capacity, Some(2_000));
         assert_eq!(facts.model_loading_bytes, None);

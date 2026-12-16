@@ -1,5 +1,6 @@
-//! Extracts engine-reported memory facts, such as vLLM's KV cache token
-//! capacity, from a workload's startup output for telemetry records.
+//! Extracts the figures an engine prints about itself while starting, such as vLLM's KV cache
+//! token capacity or the layers llama.cpp loaded on the GPU, from a workload's startup output for
+//! telemetry records.
 //!
 //! Runtime log history returns a bounded page of the newest entries, and
 //! request logging quickly pushes startup lines out of that page. The reader
@@ -9,7 +10,7 @@
 
 use std::{future::Future, num::NonZeroU16, time::Duration};
 
-use dotcore_proto::dotcore::telemetry::v1::workload_resource_observation::EngineFacts;
+use dotcore_proto::dotcore::telemetry::record::v1::startup::EngineFigures;
 use dotcore_runtime::{MAX_RUNTIME_LOG_ENTRIES, RuntimeLogHistory, RuntimeLogQuery};
 
 /// Maximum history pages read per extraction, bounding the cost of long-running workloads.
@@ -21,10 +22,10 @@ pub(crate) trait StartupFactExtractor: Send + Sync {
     fn extract(&self, output: &str) -> ExtractedStartupFacts;
 }
 
-/// Facts found so far, and the names of the facts the extractor knows but did not find.
+/// Figures found so far, and the names of the figures the extractor needs but did not find.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExtractedStartupFacts {
-    pub(crate) facts: EngineFacts,
+    pub(crate) facts: EngineFigures,
     pub(crate) missing: Vec<&'static str>,
 }
 
@@ -141,7 +142,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use dotcore_proto::dotcore::telemetry::v1::VllmStartupFacts;
+    use dotcore_proto::dotcore::telemetry::record::v1::VllmFigures;
     use dotcore_runtime::{RuntimeLogEntry, RuntimeLogSource, RuntimeLogStreamKind};
 
     use super::*;
@@ -224,11 +225,11 @@ mod tests {
         }
     }
 
-    fn facts(first: bool, second: bool) -> EngineFacts {
-        EngineFacts::Vllm(VllmStartupFacts {
+    fn facts(first: bool, second: bool) -> EngineFigures {
+        EngineFigures::Vllm(VllmFigures {
             kv_cache_token_capacity: first.then_some(1),
             model_loading_bytes: second.then_some(2),
-            ..VllmStartupFacts::default()
+            ..VllmFigures::default()
         })
     }
 

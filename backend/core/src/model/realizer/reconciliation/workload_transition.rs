@@ -43,6 +43,7 @@ pub(super) enum WorkloadTransition {
     StartUnconfirmed {
         workload: ObservedWorkload,
         exit_status: Option<i64>,
+        out_of_memory_killed: bool,
     },
 
     /// A resume waits to start the stopped workload.
@@ -56,6 +57,7 @@ pub(super) enum WorkloadTransition {
         execution_target_id: String,
         workload: ObservedWorkload,
         exit_status: Option<i64>,
+        out_of_memory_killed: bool,
     },
 
     /// The workload is starting or running.
@@ -173,9 +175,11 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
         WorkloadObservation::Stopped {
             workload,
             exit_status,
+            out_of_memory_killed,
         } if start_unconfirmed => WorkloadTransition::StartUnconfirmed {
             workload,
             exit_status,
+            out_of_memory_killed,
         },
         WorkloadObservation::Stopped { workload, .. } if resume_start => {
             WorkloadTransition::ResumeStart {
@@ -186,10 +190,12 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
         WorkloadObservation::Stopped {
             workload,
             exit_status,
+            out_of_memory_killed,
         } => WorkloadTransition::Stopped {
             execution_target_id,
             workload,
             exit_status,
+            out_of_memory_killed,
         },
         observation @ (WorkloadObservation::Starting(_) | WorkloadObservation::Running(_)) => {
             WorkloadTransition::Running(observation)
@@ -273,6 +279,7 @@ mod tests {
         let stopped = |workload: &ObservedWorkload| WorkloadObservation::Stopped {
             workload: workload.clone(),
             exit_status: Some(9),
+            out_of_memory_killed: false,
         };
         let unknown = WorkloadObservation::Unknown {
             workload_id: WorkloadId("unknown".to_owned()),
@@ -377,6 +384,7 @@ mod tests {
                 WorkloadTransition::StartUnconfirmed {
                     workload: current.clone(),
                     exit_status: Some(9),
+                    out_of_memory_killed: false,
                 },
             ),
             (
@@ -661,6 +669,7 @@ mod tests {
             execution_target_id: TARGET.to_owned(),
             workload: workload.clone(),
             exit_status: Some(9),
+            out_of_memory_killed: false,
         }
     }
 }

@@ -257,6 +257,7 @@ impl AcceleratorVendorAdapter for FakeNvidiaProbe {
             used_memory_bytes: None,
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         }])
     }
 }

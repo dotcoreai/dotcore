@@ -27,6 +27,7 @@ use dotcore_proto::dotcore::{
         v1::{EngineKind, ResolvedEngineModelState},
     },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::startup::EngineFigures,
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -175,6 +176,21 @@ impl EngineDefinition for Basalt {
             let pool = plan::context_pool(snapshot)
                 .map_err(|error| StartedContextReadError::Unavailable(anyhow::Error::new(error)))?;
             readiness::started_context(endpoint, &snapshot.model_id, pool).await
+        })
+    }
+
+    /// An elastic pool reports its expert cache separately so readiness need not wait for it.
+    /// Bounded pools report it with context, and dense models have no expert cache.
+    fn reported_figures(
+        &self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
+        matches!(plan::context_pool(snapshot), Ok(plan::ContextPool::Elastic)).then(|| {
+            Box::pin(readiness::started_figures(
+                endpoint,
+                snapshot.model_id.clone(),
+            )) as InferenceFuture<'static, _>
         })
     }
 

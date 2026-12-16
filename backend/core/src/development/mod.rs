@@ -832,7 +832,7 @@ impl DirectWorkloadFacade {
         .map_err(DirectWorkloadTeardownError::Runtime)?;
         drop(transaction);
         drop(scope);
-        Ok(facts.map(|read| read.extracted.facts))
+        Ok(facts.and_then(|read| telemetry::record_engine_facts(read.extracted.facts)))
     }
 
     /// Reads the context the engine of the running workload started with and applies the
@@ -899,7 +899,7 @@ impl DirectWorkloadFacade {
         drop(scope);
         let (pending, started, failure) = match read {
             None | Some(Ok(StartedContextRead::Pending(_))) => (true, None, None),
-            Some(Ok(StartedContextRead::Started(started))) => (false, started, None),
+            Some(Ok(StartedContextRead::Started { context, .. })) => (false, context, None),
             Some(Err(below)) => (
                 false,
                 None,

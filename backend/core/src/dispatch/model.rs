@@ -323,6 +323,32 @@ impl RuntimeTargetMap {
         .await
     }
 
+    /// Reports whether storage exists under one owner key on the target `execution_target_id`
+    /// selects.
+    pub(crate) async fn storage_exists(
+        &self,
+        execution_target_id: &str,
+        storage: &WorkloadStorageKey,
+    ) -> Result<bool, RuntimeTargetError> {
+        let adapter = self.adapter(execution_target_id)?;
+        let span = debug_span!(
+            "runtime_storage_exists",
+            operation = "runtime_storage_exists",
+            execution_target_id = %execution_target_id,
+            namespace = %storage.namespace,
+            key = %storage.key,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        dispatch_adapter_action(
+            execution_target_id,
+            span,
+            "storage_exists",
+            adapter.storage_exists(storage),
+        )
+        .await
+    }
+
     /// Measures a workload's process memory through the adapter selected by `execution_target_id`.
     pub async fn observe_process_memory(
         &self,

@@ -41,7 +41,9 @@ use dotcore_proto::dotcore::{
         model_deployment_service_client::ModelDeploymentServiceClient, model_deployment_snapshot,
     },
     site::v1::Site,
-    telemetry::record::v1::{StartupOutcome, record_line::Line, startup::EngineFigures},
+    telemetry::record::v1::{
+        EngineCacheState, StartupOutcome, record_line::Line, startup::EngineFigures,
+    },
 };
 use dotcore_runtime_backends::docker::OWNERSHIP_SCHEMA;
 use dotcore_site::{
@@ -565,6 +567,22 @@ async fn assert_startup_telemetry(
     anyhow::ensure!(
         inputs.model_id == MODEL_ID && inputs.engine_release_id == case.engine.engine_release_id,
         "launch line inputs differ from the deployment: {inputs:?}"
+    );
+    anyhow::ensure!(
+        matches!(
+            inputs.engine_cache(),
+            EngineCacheState::Cold | EngineCacheState::Existing
+        ),
+        "launch line has no engine cache state: {inputs:?}"
+    );
+    let machine = launch.machine.context("launch line has no machine")?;
+    anyhow::ensure!(
+        !machine.kernel_version.is_empty()
+            && machine
+                .gpus
+                .iter()
+                .all(|gpu| !gpu.cuda_driver_version.is_empty()),
+        "launch line machine lacks its kernel or CUDA version: {machine:?}"
     );
     let startup = launch.startup.context("launch line has no startup")?;
     let attributed_bytes = startup

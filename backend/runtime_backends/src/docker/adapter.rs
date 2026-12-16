@@ -304,6 +304,22 @@ impl RuntimeBackend for DockerRuntimeBackend {
         Box::pin(async move { self.adapter().await?.remove_workload(workload_id).await })
     }
 
+    // Unlike a group's data, an engine's storage is only checked, so the daemon isn't needed. The
+    // lookup runs off the async workers, since a stalled filesystem would block one.
+    fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        let (config, storage) = (self.config.clone(), storage.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || storage_folder_exists(&config, &storage))
+                .await
+                .map_err(|error| {
+                    RuntimeBackendError::docker_with_source(
+                        "Workload storage existence check stopped",
+                        error,
+                    )
+                })?
+        })
+    }
+
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
         Box::pin(remove_storage_folder(&self.config, storage))
     }
@@ -393,14 +409,7 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
             self.connected().await?;
-            match std::fs::symlink_metadata(storage_key_path(&self.config, storage)?) {
-                Ok(_) => Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(RuntimeBackendError::docker_with_source(
-                    "Workload storage existence check failed",
-                    error,
-                )),
-            }
+            storage_folder_exists(&self.config, storage)
         })
     }
 
@@ -613,6 +622,21 @@ fn connect_cause(error: RuntimeBackendError) -> ConnectCause {
 }
 
 /// Removes the folder one storage key names under the backend's data root; it needs no daemon.
+/// Whether the storage folder of one owner key exists on the host.
+fn storage_folder_exists(
+    config: &DockerRuntimeConfig,
+    storage: &WorkloadStorageKey,
+) -> Result<bool, RuntimeBackendError> {
+    match std::fs::symlink_metadata(storage_key_path(config, storage)?) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(RuntimeBackendError::docker_with_source(
+            "Workload storage existence check failed",
+            error,
+        )),
+    }
+}
+
 async fn remove_storage_folder(
     config: &DockerRuntimeConfig,
     storage: &WorkloadStorageKey,
@@ -1191,6 +1215,7 @@ impl<C: DockerClient> DockerAdapter<C> {
             return Ok(WorkloadObservation::Stopped {
                 workload: known.identity,
                 exit_status: inspection.exit_status,
+                out_of_memory_killed: inspection.out_of_memory_killed,
             });
         }
         let loopback_endpoints = loopback_endpoints(&known, &inspection)?;
@@ -1430,20 +1455,29 @@ mod tests {
             std::fs::create_dir_all(folder).expect("data folder");
         }
 
-        assert!(backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         RuntimeBackend::remove_storage(&backend, &group)
             .await
             .expect("data removal");
 
         assert!(!data_root.join("deployment/open-webui-1").exists());
-        assert!(!backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            !WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         for folder in kept {
             assert!(folder.is_dir(), "{}", folder.display());
         }
     }
 
     #[tokio::test]
-    async fn storage_removal_needs_no_daemon_and_an_existence_check_reports_the_outage() {
+    async fn storage_removal_and_a_workload_storage_check_need_no_daemon_and_a_group_check_reports_the_outage()
+     {
         let directory = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
             .expect("data root");
         let data_root = directory.path().to_path_buf();
@@ -1466,8 +1500,7 @@ mod tests {
         assert!(!data_root.join("deployment/open-webui-1").exists());
         assert_eq!(daemon.attempts(), 0, "removal never reaches the daemon");
 
-        let error = backend
-            .storage_exists(&group)
+        let error = WorkloadGroupBackend::storage_exists(&backend, &group)
             .await
             .expect_err("existence can't be answered while the daemon is down");
         assert_eq!(
@@ -1475,6 +1508,24 @@ mod tests {
             UNREACHABLE_CHAIN
         );
         assert_eq!(daemon.attempts(), 1, "the existence check tried the daemon");
+
+        // A workload's storage check answers from the folders alone.
+        std::fs::create_dir_all(&data).expect("data folder");
+        assert!(
+            RuntimeBackend::storage_exists(&backend, &group)
+                .await
+                .expect("existence without the daemon")
+        );
+        assert!(
+            !RuntimeBackend::storage_exists(&backend, &deployment_data("open-webui-2"))
+                .await
+                .expect("absence without the daemon")
+        );
+        assert_eq!(
+            daemon.attempts(),
+            1,
+            "the workload check never reaches the daemon"
+        );
     }
 
     #[tokio::test]
@@ -1682,11 +1733,19 @@ mod tests {
             );
         }
 
-        assert!(backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         RuntimeBackend::remove_storage(&backend, &group)
             .await
             .expect("root-owned data removal");
-        assert!(!backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            !WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         WorkloadGroupBackend::remove_storage(&backend, &group)
             .await
             .expect("absent data is already removed");
@@ -2491,9 +2550,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopped_inspection_exposes_terminal_exit_status() {
+    async fn stopped_inspection_exposes_terminal_exit_status_and_out_of_memory_kill() {
+        for killed in [false, true] {
+            assert_eq!(
+                stopped_inspection(Some(17), killed).await,
+                (Some(17), killed)
+            );
+        }
+    }
+
+    /// The exit status and out-of-memory kill a stopped container's inspection reports.
+    async fn stopped_inspection(exit_status: Option<i64>, killed: bool) -> (Option<i64>, bool) {
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
-        client.stopped_exit_status = Some(17);
+        client.stopped_exit_status = exit_status;
+        client.out_of_memory_killed = killed;
         let adapter = DockerAdapter::new(client, config());
         let workload_id = WorkloadId("dotcore_site-one_deployment-one_1".to_owned());
         adapter.known.lock().expect("registry").insert(
@@ -2516,12 +2586,13 @@ mod tests {
         let WorkloadObservation::Stopped {
             workload,
             exit_status,
+            out_of_memory_killed,
         } = observation
         else {
             panic!("expected a stopped workload");
         };
-        assert_eq!(exit_status, Some(17));
         assert_eq!(workload.workload_id, workload_id);
+        (exit_status, out_of_memory_killed)
     }
 
     fn known_workload_id() -> WorkloadId {
@@ -2614,6 +2685,7 @@ mod tests {
         logs: Arc<Mutex<Vec<Result<DockerLogOutput, ClientError>>>>,
         host_port: Arc<Mutex<u16>>,
         stopped_exit_status: Option<i64>,
+        out_of_memory_killed: bool,
         bind_sources: Vec<std::path::PathBuf>,
         stats: Option<DockerContainerStats>,
         inspections: Arc<std::sync::atomic::AtomicUsize>,
@@ -2629,6 +2701,7 @@ mod tests {
                 logs: Arc::new(Mutex::new(Vec::new())),
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
+                out_of_memory_killed: false,
                 bind_sources: Vec::new(),
                 stats: None,
                 inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -2741,6 +2814,7 @@ mod tests {
             ready(Ok(ContainerInspection {
                 running: self.stopped_exit_status.is_none(),
                 exit_status: self.stopped_exit_status,
+                out_of_memory_killed: self.out_of_memory_killed,
                 process_id: self.stopped_exit_status.is_none().then(std::process::id),
                 host_ports: BTreeMap::from([(8080, *self.host_port.lock().expect("host port"))]),
                 bind_sources: self.bind_sources.clone(),

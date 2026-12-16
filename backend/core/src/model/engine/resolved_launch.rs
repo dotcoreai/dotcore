@@ -19,7 +19,7 @@ use dotcore_domain::{
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineArtifact, EngineRelease, HardwareRequirements, HuggingFaceArtifactSource,
-        ModelInputCapabilities, ParameterValues, StorageBinding, StorageKind,
+        ModelInputCapabilities, ParameterValues, StorageBinding,
         engine_artifact::Kind as EngineArtifactKind,
         hugging_face_artifact_source::Content as HuggingFaceContent,
         model_option_parameter_value::Value as OptionValueKind, nix_artifact::Provides,
@@ -256,9 +256,9 @@ impl ResolvedModelLaunch {
         let engine_cache = if self
             .engine_storage_bindings()
             .iter()
-            .any(|binding| binding.kind() == StorageKind::Cache)
+            .any(crate::workload_storage::is_engine_cache)
         {
-            // Whether the cache was cold or warm is the runtime's to tell, and it doesn't yet.
+            // Whether the cache existed is known only just before the engine starts.
             record::EngineCacheState::Unspecified
         } else {
             record::EngineCacheState::None

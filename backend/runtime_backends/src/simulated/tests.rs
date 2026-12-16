@@ -422,7 +422,11 @@ async fn group_storage_outlives_its_group_until_removed_without_test_support() {
     let runtime = InMemoryRuntimeBackend::new(dotcore_domain::ExecutionPlatform::linux_amd64());
     let group = group_launch();
     let storage = group_storage(&group);
-    assert!(!runtime.storage_exists(&storage).await.expect("probe"));
+    assert!(
+        !WorkloadGroupBackend::storage_exists(&runtime, &storage)
+            .await
+            .expect("probe")
+    );
 
     runtime
         .create_workload_group(&group)
@@ -432,12 +436,20 @@ async fn group_storage_outlives_its_group_until_removed_without_test_support() {
         .remove_workload_group(&group)
         .await
         .expect("remove group");
-    assert!(runtime.storage_exists(&storage).await.expect("probe"));
+    assert!(
+        WorkloadGroupBackend::storage_exists(&runtime, &storage)
+            .await
+            .expect("probe")
+    );
 
     WorkloadGroupBackend::remove_storage(&runtime, &storage)
         .await
         .expect("remove storage");
-    assert!(!runtime.storage_exists(&storage).await.expect("probe"));
+    assert!(
+        !WorkloadGroupBackend::storage_exists(&runtime, &storage)
+            .await
+            .expect("probe")
+    );
 }
 
 #[tokio::test]

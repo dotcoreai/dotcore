@@ -1674,6 +1674,7 @@ mod tests {
                         fstype: "ext4".to_owned(),
                         size_bytes: 100_000,
                     }],
+                    kernel_version: String::new(),
                 })),
             }),
             accelerators: Vec::new(),
@@ -1706,6 +1707,7 @@ mod tests {
                                 used_memory_bytes: Some(0),
                                 working_set_limit_bytes: None,
                                 supported_signals: Vec::new(),
+                                cuda_driver_version: String::new(),
                             })
                             .collect(),
                     },

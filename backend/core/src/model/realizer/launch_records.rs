@@ -46,18 +46,18 @@ use dotcore_proto::dotcore::{
     site::v1::ExecutionTarget,
     telemetry::{
         record::v1::{
-            AttributedScope, Build, CatalogOrigin, Eligibility, Gpu, GpuReading, HostMemoryMethod,
-            LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture, MemoryMethod,
-            MemoryPeak, MemoryReading, PoolBytes, RecordLine, StartedContext, Startup,
-            StartupFailure, StartupFailureReason, StartupOutcome, VllmFigures, record_line::Line,
+            AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu, GpuReading,
+            HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
+            MemoryMethod, MemoryPeak, MemoryReading, PoolBytes, RecordLine, StartedContext,
+            Startup, StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
             startup::EngineFigures,
         },
-        v1::{AttributedMemoryScope, workload_resource_observation::EngineFacts},
+        v1::AttributedMemoryScope,
     },
 };
 use dotcore_runtime::{
     HostMemory, ObservedWorkload, ProcessMemory, ProcessMemoryObservation, RuntimeLogHistory,
-    RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId,
+    RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId, WorkloadServiceAccess,
 };
 use dotcore_site::node::hardware_inventory::HardwareCollection;
 use tokio::sync::{Notify, OnceCell, oneshot};
@@ -89,7 +89,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const FIGURES_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Engine startup figures read once when an engine becomes ready.
-pub(super) type EngineFactsFuture = Pin<Box<dyn Future<Output = Option<EngineFacts>> + Send>>;
+pub(super) type EngineFiguresFuture = Pin<Box<dyn Future<Output = Option<EngineFigures>> + Send>>;
 
 /// What launch lines are recorded with on this node.
 pub(crate) struct LaunchRecording {
@@ -135,6 +135,7 @@ impl LaunchRecords {
         EngineStartMark {
             at: self.context.recording.clock.wall_now(),
             collection,
+            engine_cache: None,
         }
     }
 
@@ -150,6 +151,7 @@ impl LaunchRecords {
         self.begin(
             Origin::Started { at: mark.at },
             &mark.collection,
+            mark.engine_cache,
             desired,
             target,
             workload,
@@ -180,7 +182,14 @@ impl LaunchRecords {
                 return;
             }
         }
-        self.begin(Origin::Rediscovered, collection, desired, target, workload);
+        self.begin(
+            Origin::Rediscovered,
+            collection,
+            None,
+            desired,
+            target,
+            workload,
+        );
     }
 
     /// Tells the deployment's launch its engine is ready, with the context it started with; only
@@ -189,7 +198,7 @@ impl LaunchRecords {
         &self,
         deployment_id: &str,
         started_context: Option<DeploymentStartedContext>,
-        figures: impl FnOnce() -> EngineFactsFuture,
+        figures: impl FnOnce() -> EngineFiguresFuture,
     ) {
         let launches = self.lock();
         let Some(tracked) = launches.get(deployment_id) else {
@@ -222,6 +231,7 @@ impl LaunchRecords {
         &self,
         origin: Origin,
         collection: &HardwareCollection,
+        engine_cache: Option<EngineCacheState>,
         desired: &ModelDeploymentDeclaration,
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
@@ -252,7 +262,14 @@ impl LaunchRecords {
             origin,
             execution_target_id: target.execution_target_id.clone(),
             workload_id: workload.workload_id.clone(),
-            facts: launch_facts(&self.context.recording, &launch, collection, target, source),
+            facts: launch_facts(
+                &self.context.recording,
+                &launch,
+                collection,
+                engine_cache,
+                target,
+                source,
+            ),
         };
         let replaced = self.lock().insert(
             desired.model_deployment_id.clone(),
@@ -321,10 +338,23 @@ impl Drop for LaunchRecords {
     }
 }
 
-/// The moment just before an engine started, with the node's latest hardware collection then.
+/// The moment just before an engine started, with the node's latest hardware collection then and
+/// whether the engine's cache existed.
 pub(super) struct EngineStartMark {
     at: SystemTime,
     collection: HardwareCollection,
+    engine_cache: Option<EngineCacheState>,
+}
+
+impl EngineStartMark {
+    /// Adds whether the engine's cache existed just before it started, for an engine that keeps
+    /// one.
+    pub(super) fn with_engine_cache(self, engine_cache: Option<EngineCacheState>) -> Self {
+        Self {
+            engine_cache,
+            ..self
+        }
+    }
 }
 
 /// How a launch's engine ended.
@@ -333,9 +363,11 @@ pub(super) enum LaunchEnd {
     /// Dotcore stopped or replaced the engine.
     Stopped,
 
-    /// The engine exited on its own, with its exit status and the refusal it printed.
+    /// The engine exited on its own, with its exit status, whether an out-of-memory killer ended
+    /// it, and the refusal it printed. The flag is what a stop after ready records as its reason.
     Exited {
         exit_status: Option<i64>,
+        out_of_memory_killed: bool,
         refusal: Option<StartupRefusal>,
     },
 }
@@ -409,7 +441,7 @@ struct ReadySignal {
     started_context: Option<StartedContext>,
 
     /// Taken by the task when it writes the launch line.
-    figures: Option<EngineFactsFuture>,
+    figures: Option<EngineFiguresFuture>,
 }
 
 impl ReadySignal {
@@ -419,7 +451,7 @@ impl ReadySignal {
     ) -> (
         SystemTime,
         Option<StartedContext>,
-        Option<EngineFactsFuture>,
+        Option<EngineFiguresFuture>,
     ) {
         (self.at, self.started_context, self.figures.take())
     }
@@ -708,12 +740,13 @@ async fn record_launch(
                 },
                 at: clock.wall_now(),
                 figures: figures.map(|figures| {
+                    let expiry = clock.sleep(FIGURES_TIMEOUT);
                     Box::pin(async move {
-                        real_time::bound(FIGURES_TIMEOUT, figures)
-                            .await
-                            .ok()
-                            .flatten()
-                    }) as EngineFactsFuture
+                        tokio::select! {
+                            figures = figures => figures,
+                            () = expiry => None,
+                        }
+                    }) as EngineFiguresFuture
                 }),
             };
             if ready.figures.is_some() {
@@ -774,11 +807,11 @@ struct PendingReady {
     at: SystemTime,
 
     /// The bounded read of the engine's startup figures.
-    figures: Option<EngineFactsFuture>,
+    figures: Option<EngineFiguresFuture>,
 }
 
 /// Waits for the pending ready line's figures; never completes without one.
-async fn pending_figures(pending: &mut Option<PendingReady>) -> Option<EngineFacts> {
+async fn pending_figures(pending: &mut Option<PendingReady>) -> Option<EngineFigures> {
     match pending
         .as_mut()
         .and_then(|pending| pending.figures.as_mut())
@@ -795,10 +828,10 @@ async fn write_ready(
     shared: &LaunchShared,
     launch: &mut RecordedLaunch,
     ready: PendingReady,
-    figures: Option<EngineFacts>,
+    figures: Option<EngineFigures>,
 ) {
     let startup = Startup {
-        engine_figures: figures.and_then(engine_figures),
+        engine_figures: figures,
         ..ready.startup
     };
     let line = launch_line(plan, launch, shared, startup);
@@ -997,10 +1030,15 @@ fn ended_startup(
         LaunchEnd::Stopped => (StartupOutcome::Stopped, None),
         LaunchEnd::Exited {
             exit_status,
+            out_of_memory_killed,
             refusal,
         } => (
             StartupOutcome::Failed,
-            Some(startup_failure(*exit_status, refusal.as_ref())),
+            Some(startup_failure(
+                *exit_status,
+                *out_of_memory_killed,
+                refusal.as_ref(),
+            )),
         ),
     };
     Startup {
@@ -1014,14 +1052,23 @@ fn ended_startup(
     }
 }
 
-/// A failed start's typed reason and figures, from the refusal the engine printed; an engine that
-/// printed none exited without a recognized reason.
-fn startup_failure(exit_status: Option<i64>, refusal: Option<&StartupRefusal>) -> StartupFailure {
+/// A failed start's typed reason and figures: an out-of-memory kill, whatever the engine printed
+/// before it, else the refusal the engine printed; an engine that printed none exited without a
+/// recognized reason.
+fn startup_failure(
+    exit_status: Option<i64>,
+    out_of_memory_killed: bool,
+    refusal: Option<&StartupRefusal>,
+) -> StartupFailure {
     let mut failure = StartupFailure {
         reason: StartupFailureReason::EngineExit.into(),
         exit_code: exit_status.and_then(|status| i32::try_from(status).ok()),
         ..StartupFailure::default()
     };
+    if out_of_memory_killed {
+        failure.reason = StartupFailureReason::OutOfMemoryKill.into();
+        return failure;
+    }
     match refusal {
         Some(StartupRefusal::InsufficientFreeMemory {
             needed_bytes,
@@ -1145,6 +1192,7 @@ fn launch_facts(
     recording: &LaunchRecording,
     launch: &ResolvedModelLaunch,
     collection: &HardwareCollection,
+    engine_cache: Option<EngineCacheState>,
     target: &ExecutionTarget,
     source: AttributionSource,
 ) -> LaunchFacts {
@@ -1186,6 +1234,12 @@ fn launch_facts(
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default();
     let mut inputs = launch.launch_inputs();
+    // Only an engine whose launch keeps a cache waits for the state its start saw.
+    if let Some(engine_cache) = engine_cache
+        && inputs.engine_cache() == EngineCacheState::Unspecified
+    {
+        inputs.engine_cache = engine_cache.into();
+    }
     inputs.free_before_start = Some(PoolBytes {
         gpu_bytes: gpu_free,
         host_bytes: host.map(|host| host.available_memory_bytes),
@@ -1209,7 +1263,7 @@ fn launch_facts(
                 .map_or_else(String::new, |platform| platform.architecture.clone()),
             os_version: host
                 .map_or_else(String::new, |host| host.operating_system_or_kernel.clone()),
-            kernel_version: String::new(),
+            kernel_version: host.map_or_else(String::new, |host| host.kernel_version.clone()),
             host_memory_bytes: host.map(|host| host.total_memory_bytes),
             gpus: devices
                 .iter()
@@ -1276,7 +1330,8 @@ fn gpu(device_id: &str, facts: Option<&AcceleratorFacts>) -> Gpu {
             .and_then(|facts| facts.total_memory_bytes),
         driver_version: facts
             .map_or_else(String::new, |facts| facts.driver_or_runtime_version.clone()),
-        cuda_driver_version: String::new(),
+        cuda_driver_version: facts
+            .map_or_else(String::new, |facts| facts.cuda_driver_version.clone()),
         working_set_limit_bytes: facts.and_then(|facts| facts.working_set_limit_bytes),
     }
 }
@@ -1303,22 +1358,6 @@ fn accelerator_facts(snapshot: &HardwareSnapshot) -> impl Iterator<Item = &Accel
         .flatten()
 }
 
-/// The launch line's engine figures from the facts an engine's startup output gave.
-fn engine_figures(facts: EngineFacts) -> Option<EngineFigures> {
-    match facts {
-        EngineFacts::Vllm(facts) => Some(EngineFigures::Vllm(VllmFigures {
-            extractor_version: facts.extractor_version,
-            kv_cache_token_capacity: facts.kv_cache_token_capacity,
-            kv_cache_reserved_bytes: facts.kv_cache_reserved_bytes,
-            model_loading_bytes: facts.model_loading_bytes,
-            cuda_graph_bytes: facts.cuda_graph_bytes,
-            startup_cuda_free_bytes: facts.startup_cuda_free_bytes,
-            compile_cache_hit: None,
-            compile_ms: None,
-        })),
-    }
-}
-
 fn max(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     left.max(right)
 }
@@ -1335,16 +1374,23 @@ fn unix_ms(at: SystemTime) -> u64 {
     offset(Some(UNIX_EPOCH), at)
 }
 
-/// Reads engine startup facts of a deployment's workload through its execution target's runtime.
-pub(super) fn engine_facts_future(
+/// Reads an engine's startup figures: those it printed, from its deployment's workload output
+/// through its execution target's runtime, else those its `service` reports; none for an engine
+/// with neither.
+pub(super) fn engine_figures_future(
     registry: Arc<EngineIntegrationRegistry>,
     runtimes: RuntimeTargetMap,
     snapshot: ResolvedLocalModelDeploymentSnapshot,
+    service: Option<WorkloadServiceAccess>,
     execution_target_id: String,
     workload_id: WorkloadId,
-) -> EngineFactsFuture {
+) -> EngineFiguresFuture {
     Box::pin(async move {
-        let extractor = registry.startup_fact_extractor(&snapshot)?;
+        let Some(extractor) = registry.startup_fact_extractor(&snapshot) else {
+            let reported =
+                service.and_then(|service| registry.reported_figures(&snapshot, &service));
+            return reported?.await;
+        };
         let output = WorkloadOutput {
             runtimes,
             execution_target_id,
@@ -1422,15 +1468,17 @@ mod tests {
         },
     };
     use dotcore_proto::dotcore::{
-        catalog::v1::OciPlatform,
-        model::v1::ModelDeploymentDesiredState,
+        catalog::v1::{OciPlatform, StorageBinding, StorageKind, StoragePlacement},
+        model::v1::{
+            ModelDeploymentDesiredState,
+            model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
+        },
         observation::v1::{
             AcceleratorFactsSet, AcceleratorObservation, AcceleratorVendor, HostObservation,
             ObservationUnavailable,
         },
-        telemetry::{
-            record::v1::{LaunchInputs, MemoryMode, OptionValues, ParameterValue, parameter_value},
-            v1::VllmStartupFacts,
+        telemetry::record::v1::{
+            LaunchInputs, MemoryMode, OptionValues, ParameterValue, VllmFigures, parameter_value,
         },
     };
     use dotcore_runtime::{ProcessMemoryUnavailable, RuntimeBackendId, WorkloadCorrelation};
@@ -1558,6 +1606,7 @@ mod tests {
             LaunchEnd::Exited {
                 exit_status: Some(137),
                 refusal: None,
+                out_of_memory_killed: false,
             },
         );
         let lines = node.lines(1).await;
@@ -1613,13 +1662,14 @@ mod tests {
             LaunchEnd::Exited {
                 exit_status: Some(137),
                 refusal: None,
+                out_of_memory_killed: false,
             },
         );
         let written_before_figures = node.written().len();
-        let _ = figures.send(EngineFacts::Vllm(VllmStartupFacts {
+        let _ = figures.send(EngineFigures::Vllm(VllmFigures {
             extractor_version: 1,
             kv_cache_token_capacity: Some(172_480),
-            ..VllmStartupFacts::default()
+            ..VllmFigures::default()
         }));
         let lines = node.lines(1).await;
 
@@ -1645,6 +1695,37 @@ mod tests {
                     ..VllmFigures::default()
                 })),
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_figures_read_that_never_answers_leaves_the_ready_line_without_figures() {
+        let node = Node::new(None);
+        let records = node.records();
+        node.set_engine((41, 700), 1_000, 100);
+
+        records.started(
+            node.mark(&records),
+            &desired(),
+            &docker_target(),
+            &engine(41, 700),
+        );
+        node.reading(1).await;
+        records.ready("deployment", Some(context(32_768, 8_192)), || {
+            Box::pin(std::future::pending())
+        });
+        node.reading(2).await;
+        assert_eq!(node.written().len(), 0, "the line waits for the figures");
+        node.advance(FIGURES_TIMEOUT);
+        let lines = node.lines(1).await;
+
+        let Some(Line::Launch(launch)) = &lines[0].0.line else {
+            panic!("launch line expected");
+        };
+        let startup = launch.startup.clone().expect("startup");
+        assert_eq!(
+            (startup.outcome(), startup.ready, startup.engine_figures),
+            (StartupOutcome::Ready, Some(reading(1_000, 100)), None)
         );
     }
 
@@ -1721,6 +1802,7 @@ mod tests {
             LaunchEnd::Exited {
                 exit_status: Some(137),
                 refusal: None,
+                out_of_memory_killed: false,
             },
         );
         node.advance(Duration::from_secs(5));
@@ -1807,6 +1889,7 @@ mod tests {
                     free_bytes: 28_000 * MIB,
                     line: "free memory on device is less than desired".to_owned(),
                 }),
+                out_of_memory_killed: false,
             },
         );
         let lines = node.lines(1).await;
@@ -1838,6 +1921,94 @@ mod tests {
             })
         );
         assert_eq!(records.identity("deployment"), None, "the launch ended");
+    }
+
+    #[tokio::test]
+    async fn an_out_of_memory_kill_is_the_failed_starts_reason_over_what_the_engine_printed() {
+        let node = Node::new(None);
+        let records = node.records();
+        node.set_engine((41, 700), 1_000, 100);
+
+        records.started(
+            node.mark(&records),
+            &desired(),
+            &docker_target(),
+            &engine(41, 700),
+        );
+        node.reading(1).await;
+        records.ended(
+            "deployment",
+            LaunchEnd::Exited {
+                exit_status: Some(137),
+                out_of_memory_killed: true,
+                refusal: Some(StartupRefusal::InsufficientFreeMemory {
+                    needed_bytes: 30_000 * MIB,
+                    free_bytes: 28_000 * MIB,
+                    line: "free memory on device is less than desired".to_owned(),
+                }),
+            },
+        );
+        let lines = node.lines(1).await;
+
+        let Some(Line::Launch(launch)) = &lines[0].0.line else {
+            panic!("launch line expected");
+        };
+        let startup = launch.startup.as_ref().expect("startup");
+        assert_eq!(startup.outcome(), StartupOutcome::Failed);
+        assert_eq!(
+            startup.failure,
+            Some(StartupFailure {
+                reason: StartupFailureReason::OutOfMemoryKill.into(),
+                needed_bytes: None,
+                available_bytes: None,
+                context_tokens: None,
+                exit_code: Some(137),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one_keeps_none() {
+        let cached = desired_with_engine_cache();
+        let cases = [
+            (
+                &cached,
+                Some(EngineCacheState::Cold),
+                EngineCacheState::Cold,
+            ),
+            (
+                &cached,
+                Some(EngineCacheState::Existing),
+                EngineCacheState::Existing,
+            ),
+            (&cached, None, EngineCacheState::Unspecified),
+            (
+                &desired(),
+                Some(EngineCacheState::Cold),
+                EngineCacheState::None,
+            ),
+        ];
+        for (desired, seen, expected) in cases {
+            let node = Node::new(None);
+            let records = node.records();
+            node.set_engine((41, 700), 1_000, 100);
+
+            records.started(
+                node.mark(&records).with_engine_cache(seen),
+                desired,
+                &docker_target(),
+                &engine(41, 700),
+            );
+            node.reading(1).await;
+            records.ended("deployment", LaunchEnd::Stopped);
+            let lines = node.lines(1).await;
+
+            let Some(Line::Launch(launch)) = &lines[0].0.line else {
+                panic!("launch line expected");
+            };
+            let inputs = launch.inputs.as_ref().expect("inputs");
+            assert_eq!(inputs.engine_cache(), expected, "{seen:?}");
+        }
     }
 
     #[tokio::test]
@@ -1935,6 +2106,7 @@ mod tests {
             LaunchEnd::Exited {
                 exit_status: None,
                 refusal: None,
+                out_of_memory_killed: false,
             },
         );
         after.started(
@@ -2318,6 +2490,7 @@ mod tests {
                     host: Some(HostObservation {
                         result: Some(host_observation::Result::Facts(HostFacts {
                             operating_system_or_kernel: "Linux 24.04 Ubuntu".to_owned(),
+                            kernel_version: "6.12.0-55-generic".to_owned(),
                             total_memory_bytes: 64_000 * MIB,
                             available_memory_bytes: 41_000 * MIB,
                             ..HostFacts::default()
@@ -2334,6 +2507,7 @@ mod tests {
                                         .into(),
                                     total_memory_bytes: Some(32_000 * MIB),
                                     driver_or_runtime_version: "580.95".to_owned(),
+                                    cuda_driver_version: "13.0".to_owned(),
                                     device_id: "GPU-a".to_owned(),
                                     vendor_index: Some(0),
                                     used_memory_bytes: Some(2_000 * MIB),
@@ -2412,7 +2586,7 @@ mod tests {
             os: "linux".to_owned(),
             architecture: "amd64".to_owned(),
             os_version: "Linux 24.04 Ubuntu".to_owned(),
-            kernel_version: String::new(),
+            kernel_version: "6.12.0-55-generic".to_owned(),
             host_memory_bytes: Some(64_000 * MIB),
             gpus: vec![Gpu {
                 device_id: "GPU-a".to_owned(),
@@ -2420,7 +2594,7 @@ mod tests {
                 memory_architecture: MemoryArchitecture::Dedicated.into(),
                 memory_bytes: Some(32_000 * MIB),
                 driver_version: "580.95".to_owned(),
-                cuda_driver_version: String::new(),
+                cuda_driver_version: "13.0".to_owned(),
                 working_set_limit_bytes: None,
             }],
         }
@@ -2434,6 +2608,31 @@ mod tests {
                 ModelDeploymentDesiredState::Present,
             )
         }
+    }
+
+    /// The test deployment, on an engine that keeps a cache shared by its artifact's deployments.
+    fn desired_with_engine_cache() -> ModelDeploymentDeclaration {
+        let mut desired = desired();
+        let Some(ModelDeploymentSnapshotSource::Local(local)) = desired
+            .snapshot
+            .as_mut()
+            .and_then(|snapshot| snapshot.source.as_mut())
+        else {
+            panic!("local snapshot expected");
+        };
+        local
+            .engine_artifact
+            .as_mut()
+            .expect("engine artifact")
+            .storage_bindings
+            .push(StorageBinding {
+                binding_name: "engine-cache".to_owned(),
+                mount_path: "/var/cache/dotcore-engine".to_owned(),
+                kind: StorageKind::Cache.into(),
+                placements: vec![StoragePlacement::EngineArtifact.into()],
+                ..StorageBinding::default()
+            });
+        desired
     }
 
     fn docker_target() -> ExecutionTarget {
@@ -2477,18 +2676,16 @@ mod tests {
         }
     }
 
-    fn no_figures() -> EngineFactsFuture {
+    fn no_figures() -> EngineFiguresFuture {
         Box::pin(std::future::ready(None))
     }
 
-    fn vllm_figures() -> EngineFactsFuture {
-        Box::pin(std::future::ready(Some(EngineFacts::Vllm(
-            VllmStartupFacts {
-                extractor_version: 1,
-                kv_cache_token_capacity: Some(172_480),
-                ..VllmStartupFacts::default()
-            },
-        ))))
+    fn vllm_figures() -> EngineFiguresFuture {
+        Box::pin(std::future::ready(Some(EngineFigures::Vllm(VllmFigures {
+            extractor_version: 1,
+            kv_cache_token_capacity: Some(172_480),
+            ..VllmFigures::default()
+        }))))
     }
 
     fn t0() -> SystemTime {

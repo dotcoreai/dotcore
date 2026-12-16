@@ -40,7 +40,7 @@ use dotcore_site::node::{
 use tracing::debug;
 
 use super::launch_records::{
-    EngineFactsFuture, EngineStartMark, LaunchEnd, LaunchRecording, LaunchRecords,
+    EngineFiguresFuture, EngineStartMark, LaunchEnd, LaunchRecording, LaunchRecords,
 };
 use crate::{
     dispatch::model::RuntimeTargetMap,
@@ -154,7 +154,7 @@ impl AcceleratorAttribution {
         &self,
         deployment_id: &str,
         started_context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
-        figures: impl FnOnce() -> EngineFactsFuture,
+        figures: impl FnOnce() -> EngineFiguresFuture,
     ) {
         if let Some(launches) = &self.launches {
             launches.ready(deployment_id, started_context, figures);
