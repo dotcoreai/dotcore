@@ -1,5 +1,6 @@
 # Strata's CUDA 13 build plus Dotcore's keyless start wrapper, built by
-# `engines/strata/docker-image.nix`, loaded from its stored image or built locally on the hosting
+# `engines/strata/docker-image.nix` from the pins in its release folder,
+# `engines/strata/releases/0-2-23/`, loaded from its stored image or built locally on the hosting
 # node.
 engineReleaseId: "strata-0-2-23"
 engineKind: "ENGINE_KIND_STRATA"
@@ -92,7 +93,7 @@ artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata.docker"
+      package: "engines.strata-0-2-23.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -104,7 +105,7 @@ artifacts:
   - artifactId: "linux-arm64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata.docker"
+      package: "engines.strata-0-2-23.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

@@ -1,6 +1,6 @@
-# ninfer image built from the pinned source of `engines/ninfer/docker-image.nix`, loaded from its
-# stored image or built locally on the hosting node. ninfer compiles only for
-# the GB202 chip (sm_120a) of the RTX 5090 and RTX PRO 6000.
+# ninfer image built by `engines/ninfer/docker-image.nix` from the source pinned in its release
+# folder, `engines/ninfer/releases/40dec5f/`, loaded from its stored image or built locally on the
+# hosting node. ninfer compiles only for the GB202 chip (sm_120a) of the RTX 5090 and RTX PRO 6000.
 engineReleaseId: "ninfer-40dec5f"
 engineKind: "ENGINE_KIND_NINFER"
 version: "40dec5f"
@@ -75,7 +75,7 @@ artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.ninfer.docker"
+      package: "engines.ninfer-40dec5f.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

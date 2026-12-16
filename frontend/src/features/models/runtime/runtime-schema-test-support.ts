@@ -13,9 +13,9 @@ import {
 import { MemoryPool, ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import { EngineKind } from "@/gen/dotcore/engine/v1/engine_pb";
 
-// Engine releases and a model mirroring the master catalog `catalog/engines/{llama-cpp,vllm,ninfer}.yaml`
-// parameter schemas and the `qwen3-8-27b` profiles that run on them. The llama.cpp configuration
-// declares the MTP speculative option; the vLLM and ninfer ones leave it out.
+// Engine releases and a model mirroring the parameter schemas of the master catalog's llama.cpp,
+// vLLM and ninfer releases, and the `qwen3-8-27b` profiles that run on them. The llama.cpp
+// configuration declares the MTP speculative option; the vLLM and ninfer ones leave it out.
 
 // The host memory group the vLLM and ninfer schemas put their host budget in.
 const hostMemoryGroup = {
@@ -188,7 +188,7 @@ export const ninferRelease = create(EngineReleaseSchema, {
 
 export const runtimeSchemaReleases = [llamaCppRelease, vllmRelease, ninferRelease];
 
-// A Strata release mirroring `catalog/engines/strata.yaml`, with its expert memory group.
+// A Strata release mirroring the master catalog's Strata release, with its expert memory group.
 export const strataRelease = create(EngineReleaseSchema, {
   engineReleaseId: "strata-2026-11-01",
   engineKind: EngineKind.STRATA,

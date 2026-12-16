@@ -2,11 +2,16 @@
 
 ## How it is built
 
-* [`Dockerfile`](Dockerfile) has a stage per platform: linux/amd64 is upstream's CUDA 13 image pinned
-  by digest; linux/arm64 is upstream's signed control and engine packages on Ubuntu. Both run the
-  same release, so they bump together.
+* Each release is a pin folder, `releases/<key>/`, named after its catalog release (`strata-<key>`)
+  and built as `engines.strata-<key>.docker`. Its `docker-image.pins.json` holds the release's pins,
+  which the build passes to the shared [`Dockerfile`](Dockerfile) as build arguments, and its
+  `docker-image.stored.json` the stored image records.
+* The `Dockerfile` has a stage per platform: linux/amd64 is upstream's CUDA 13 image pinned by
+  digest; linux/arm64 is upstream's signed control and engine packages on Ubuntu. Both run the same
+  release, so they bump together. Every release shares the `Dockerfile` and [`start.py`](start.py),
+  so a change to either makes every release's stored records stale.
 * Upstream's entrypoint always turns an API key on, so the deployment's command is our wrapper,
-  [`start.py`](start.py) (`dotcore-strata-start --help`). The adapter owns which arguments it gets.
+  `start.py` (`dotcore-strata-start --help`). The adapter owns which arguments it gets.
 * The wrapper has three engine paths, picked by its arguments, never guessed from the files. On
   the main engine: a single GGUF read in place, and a pack with a separate draft layer. With
   `--inkling`, the Inkling engine (`strata-inkling`) reads one Inkling model file in place, a
@@ -32,6 +37,12 @@
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 
+## Release roles
+
+* Each release has a role in the `strata` engine line (`catalog/engine-lines/strata.yaml`, which
+  owns the roles); the `bump-engines` skill says how a release moves between roles.
+* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
+
 ## Update
 
 1. Read the digest of the release's `cuda13` tag:
@@ -49,21 +60,25 @@
    `terminal/tools/iq_pack.py` and its `native_experts.txt`, the image's paths, data files and
    environment, and the pinned model files, including the Inkling packs' Hugging Face revision (a
    changed digest means a new artifact).
-4. Update the amd64 digest and the arm64 release, package names (control, engine and the
-   `strata-inkling` shape engine), engine folders and checksums in [`Dockerfile`](Dockerfile)
-   together. The arm64 folders match the amd64 image's, under `components/`.
-5. Any `Dockerfile` or `start.py` change makes both records in `docker-image.stored.json` stale:
-   run `just image-store` on an x86_64 Linux host and on a GB10 host and commit both; see
-   [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs. A remote
-   `just dev::remote::run` leaves its record in the remote workspace: copy its `linux/arm64` entry
-   into the local file, then run `just dev::docker-images-check`.
-6. Declare a new engine release in the catalog and make it the candidate of the `strata` engine line
-   (`catalog/engine-lines/`); the `bump-engines` skill promotes it. This engine has no pin folders
-   yet, so a release is not kept beside the default.
+4. Add a release folder keyed like the release id (`0-2-23`) with a `docker-image.pins.json`
+   holding the amd64 image digest and the arm64 packages (control, engine and the
+   `strata-inkling` shape engine): their URLs, checksums and engine versions, together. The
+   engine versions name the arm64 folders, which match the amd64 image's under `components/`.
+   Copy the current default's file for the argument names; a new argument needs a matching `ARG`
+   in the `Dockerfile`.
+5. Run `just image-store <key>` on an x86_64 Linux host and on a GB10 host and commit both records;
+   see [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs. A
+   `Dockerfile` or `start.py` change does the same for every release. A remote
+   `just dev::remote::run` leaves its record in the remote workspace, and the next run's sync
+   overwrites it: copy its `linux/arm64` entry into the local file right away, then run
+   `just dev::docker-images-check`.
+6. Declare the release in `catalog/engines/strata-<key>.yaml`, with its package path, and make it
+   the candidate of the `strata` engine line (`catalog/engine-lines/`); the `bump-engines` skill
+   promotes it.
 
 ## Validate
 
-1. `just image-test` on both platforms: the wrapper's refusals, its run configuration for each
+1. `just image-test <key>` on both platforms: the wrapper's refusals, its run configuration for each
    model file layout ([`test_start.py`](test_start.py)), then the keyless mock engine.
 2. From the root, through `just dev::remote::run`: `just backend::test-nvidia-5090 strata` and
    `just backend::test-gb10 strata`. Check the host's free memory first; the tests need it.

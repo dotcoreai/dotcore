@@ -41,11 +41,13 @@ holds the build code. These rules cover what agents get wrong.
 
 - Each image folder owns its recipes and its `AGENTS.md`. Use the `add-app` skill to add an image;
   [Images](../docs/development/images.md) explains loads, locks, store records and troubleshooting.
-- An engine with releases keeps its build files (`package.nix`, `docker-image.nix`) in its folder,
-  each a function of one release's pin folder, `engines/<engine>/releases/<key>/`, which holds only
-  pins. `flake.nix` lists the pin folders: each release builds as `engines.<engine>-<key>`, also its
-  image name, with every kind its engine folder builds. Its Just module imports
-  `docker-images/releases.just`, whose recipes take the key.
+- Every engine keeps its build files (`package.nix`, `docker-image.nix`) and shared build inputs in
+  its folder, each build file a function of one release's pin folder,
+  `engines/<engine>/releases/<key>/`, which holds only pins and, for a Dockerfile image, its stored
+  image records. `flake.nix` lists the pin folders: each release builds as
+  `engines.<engine>-<key>`, also its image name, with every kind its engine folder builds; no engine
+  has a bare or role-named package. Its Just module imports `docker-images/registry-releases.just`
+  or `docker-images/dockerfile-releases.just`, whose recipes take the key.
 - Load, build and store catalog images only through their packages; recipes never run
   `docker build` or `docker pull`.
 - Change a registry lock only with that folder's `image-lock` recipe, never by hand.

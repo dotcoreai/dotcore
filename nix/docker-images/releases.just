@@ -1,8 +1,7 @@
-# Recipes of an engine folder whose releases are pin folders, `releases/<key>/`, each pinning the
-# registry Docker image `<engine>-<key>`. Recipes take the release key and run from the repository
-# root so the flake resolves.
-
-import 'registry-lock.just'
+# Recipes shared by every engine folder whose releases are pin folders, `releases/<key>/`, each
+# building as the Docker image `<engine>-<key>`. Recipes take the release key and run from the
+# repository root so the flake resolves. `registry-releases.just` and `dockerfile-releases.just` add
+# the recipes of each image kind.
 
 engine_root := parent_directory(parent_directory(source_directory()))
 engine := file_name(module_directory())
@@ -16,7 +15,3 @@ image-load key:
 [group('image')]
 image-info key:
     cd {{quote(engine_root)}} && nix run .#engines.{{engine}}-{{key}}.docker -- info
-
-# Regenerate release <key>'s docker-image.lock.json, creating its pin folder, from an upstream `repository:tag` or `repository@sha256:…` (default: the lock's own), for the lock's platforms or the given `platform[=tag|sha256:…]` arguments.
-[group('image')]
-image-lock key reference="" *platforms: (_image-lock (module_directory() / "releases" / key / "docker-image.lock.json") ("engines." + engine + "-" + key + ".docker") reference platforms)

@@ -53,13 +53,7 @@
         # `legacyPackages.<system>.<area>.<name>.<kind>`, the attribute path catalog Nix artifacts
         # name as their package.
         engineNatives = engineReleases "package.nix";
-        engineImages = engineReleases "docker-image.nix" // {
-          # TODO: give Basalt, Strata and ninfer pin folders. Their stored images' store names embed the
-          # image name, so renaming them needs a new store build on each platform.
-          basalt = ./engines/basalt/docker-image.nix;
-          ninfer = ./engines/ninfer/docker-image.nix;
-          strata = ./engines/strata/docker-image.nix;
-        };
+        engineImages = engineReleases "docker-image.nix";
         appImages = {
           comfyui = ./apps/comfyui/docker-image.nix;
           hermes = ./apps/hermes/docker-image.nix;

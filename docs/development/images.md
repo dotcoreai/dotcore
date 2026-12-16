@@ -2,7 +2,7 @@
 
 Every Docker image the catalog uses is built by Nix. Each one has a folder under `apps/` or `engines/` with a `docker-image.nix` and a `Justfile`. [Engines](../engines.md) and [Apps](../apps.md) say what to know when using it, and the folder's `AGENTS.md` how to update and test the image. The `add-app` skill in `.agents/skills/` says how to add one.
 
-Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. An engine with releases, such as `engines::vllm`, has one module whose recipes take the release key: `just engines::vllm::image-load v0-35-0`. The common ones, written for an `<image>` module:
+Each image is a `just` module, such as `apps::open-webui`; `just --list apps` and `just --list engines` show their names, and `just --list <module>` an image's recipes. An engine has one module whose recipes take the release key, such as `just engines::vllm::image-load v0-35-0`; each release is a folder under the engine's `releases/`. The common ones, written for an `<image>` module:
 
 - `just <image>::image-load` loads the image into Docker.
 - `just <image>::image-info` shows what it is pinned to.
@@ -15,9 +15,9 @@ An upstream image is pinned in `docker-image.lock.json`, per platform, in the im
 
 ## Dockerfile images
 
-A Dockerfile image is built from a pinned source. `image-store` builds it with Docker on this machine, saves it into the Nix store, and records its hash for this platform in `docker-image.stored.json`. Other machines then get that copy from a binary cache instead of building it.
+A Dockerfile image is built from a pinned source. `image-store` builds it with Docker on this machine, saves it into the Nix store, and records its hash for this platform in `docker-image.stored.json`, in the image's folder or, for an engine, in the release's folder. Other machines then get that copy from a binary cache instead of building it.
 
-- After changing a Dockerfile image's inputs, run `image-store` on an x86_64 Linux machine and on an arm64 one (a Mac works), and commit both records. A [remote host](remote-hosts.md) can run it for you.
+- After changing a Dockerfile image's inputs, run `image-store` on an x86_64 Linux machine and on an arm64 one (a Mac works), and commit both records. A [remote host](remote-hosts.md) can run it for you; copy its record into your checkout before the next remote run, whose sync replaces it.
 - Until then, `just check` fails and loads fall back to a local build.
 - Local builds can take long, such as ninfer's CUDA build, and give each machine different bytes.
 

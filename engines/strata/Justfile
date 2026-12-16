@@ -1,16 +1,16 @@
-import '../../nix/docker-images/dockerfile.just'
+import '../../nix/docker-images/dockerfile-releases.just'
 
 # List Strata engine recipes.
 help:
     @just --list
 
-# Load the image, check that the keyless start wrapper refuses bad inputs and writes each model file layout's run configuration, then start Strata's server keyless and offline with its mock engine and wait for /health to report it loaded.
+# Load release <key>'s image, check that the keyless start wrapper refuses bad inputs and writes each model file layout's run configuration, then start Strata's server keyless and offline with its mock engine and wait for /health to report it loaded.
 [group('image')]
-image-test:
+image-test key:
     #!/usr/bin/env sh
     set -eu
     cd ../..
-    image=$(nix run .#{{image_package}} | jq -r .reference)
+    image=$(nix run .#engines.{{engine}}-{{key}}.docker | jq -r .reference)
     name=dotcore-strata-image-test
     trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 

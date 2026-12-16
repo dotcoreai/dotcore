@@ -1,7 +1,7 @@
 {
   "linux/amd64": {
     "recipeHash": "fcb62b36630a7e20671a36e12e4607cb",
-    "hash": "sha256-VNfEcMe8ykTst3+CzfCAkrrGdyE9XZQYCC36SVkol9s=",
+    "hash": "sha256-xfMTRd5GwL9HV6lHuETuxdD4nGWcJI8bXL+Ikdjd+74=",
     "diffIds": [
       "sha256:d81fb2a7c6ee3be05fdefaa7fd223be219c1ab172083ec1b994c3ecda33ac0a8",
       "sha256:92c45340713d072d7cb3ce05d9d4d8994cd7415c902ace774c7938424e5a1964",
@@ -28,7 +28,7 @@
   },
   "linux/arm64": {
     "recipeHash": "93553ad6abaa0c7df95cab835799d44b",
-    "hash": "sha256-B8SkMxz7973ZHEPgNKIyKnEq9rAJ4lg+LmBZbvW2J/o=",
+    "hash": "sha256-cMcugNDppg7kSXtfV5gi4f5FYSKwgBrSyeyoqySHqTQ=",
     "diffIds": [
       "sha256:1e9178dc90058fa454a60803300219ee8c17e515be8718817ed824b96fa1207b",
       "sha256:d19d8372c00a9952c92c866daf9d41dae65cd6b232d12dbe9970962b32caaf47",

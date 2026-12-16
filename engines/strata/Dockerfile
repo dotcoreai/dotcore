@@ -1,25 +1,36 @@
-# Strata 0.2.23 (engine 0.1.69, control and Inkling shape engine 0.1.70), CUDA 13. The engine
-# tarball is the one on the v0.2.22 release, which v0.2.23's signed feed still lists. A stage per
-# platform, ending in `FROM strata-${TARGETARCH}`: BuildKit builds only the stages of the platform
-# it targets. Update both platforms together, with the wrapper check in AGENTS.md.
+# check=skip=InvalidDefaultArgInFrom
+# One Strata release on CUDA 13, its pins passed as build arguments from the release's pin folder. A
+# stage per platform, ending in `FROM strata-${TARGETARCH}`: BuildKit builds only the stages of the
+# platform it targets. Update both platforms together, with the wrapper check in AGENTS.md.
 
-# linux/amd64: upstream's published image (tag 0.2.23-cuda13), pinned by digest.
-FROM ghcr.io/niko1221/strata@sha256:547f07819a53675a7b04f11a9440ad96d75a3218638a83ca0e508ccb293db7d1 AS strata-amd64
+# The release's upstream image (its `-cuda13` tag) by digest, and its linux-aarch64 packages: each
+# package's URL and checksum as the release's signed feed lists them, and the engine versions they
+# install.
+ARG AMD64_IMAGE
+ARG CONTROL_URL
+ARG CONTROL_CHECKSUM
+ARG ENGINE_URL
+ARG ENGINE_CHECKSUM
+ARG ENGINE_VERSION
+ARG INKLING_URL
+ARG INKLING_CHECKSUM
+ARG INKLING_VERSION
 
-# linux/arm64: upstream's release packages, at the hashes its signed linux-aarch64 feed lists, laid
-# out as upstream's image does. The engine needs glibc 2.38 or newer.
+# linux/amd64: upstream's published image.
+FROM ${AMD64_IMAGE} AS strata-amd64
+
+# linux/arm64: upstream's release packages, laid out as upstream's image does. The engine needs
+# glibc 2.38 or newer.
 FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS ubuntu
 
 FROM ubuntu AS fetch-arm64
-ADD --checksum=sha256:c28ee3f1cc769c4e5cbca1a6038af31a653fa087e05e22ab8ed970dcf36af1e1 \
-    https://github.com/Niko1221/Strata/releases/download/v0.2.23/strata-control-0.1.70-linux-aarch64.tar.gz /fetch/control.tar.gz
-ADD --checksum=sha256:07943058ee0cebe1c938a99e7b7e181c108fe93b54ef9f5eb14effaa4b461cab \
-    https://github.com/Niko1221/Strata/releases/download/v0.2.22/strata-engine-0.1.69-linux-aarch64-cuda-cuda13.tar.gz /fetch/engine.tar.gz
-ADD --checksum=sha256:a3382961244194629780515199670e510953bcd73d06576b0844af510ed6d47f \
-    https://github.com/Niko1221/Strata/releases/download/v0.2.23/strata-inkling-0.1.70-linux-aarch64-cuda-cuda13.tar.gz /fetch/inkling.tar.gz
+ARG CONTROL_URL CONTROL_CHECKSUM ENGINE_URL ENGINE_CHECKSUM ENGINE_VERSION INKLING_URL INKLING_CHECKSUM INKLING_VERSION
+ADD --checksum=${CONTROL_CHECKSUM} ${CONTROL_URL} /fetch/control.tar.gz
+ADD --checksum=${ENGINE_CHECKSUM} ${ENGINE_URL} /fetch/engine.tar.gz
+ADD --checksum=${INKLING_CHECKSUM} ${INKLING_URL} /fetch/inkling.tar.gz
 RUN set -e; \
-    engine=/out/components/engine/0.1.69-linux-aarch64-cuda-cuda13; \
-    inkling=/out/components/shapes/inkling2/engine/0.1.70-linux-aarch64-cuda-cuda13; \
+    engine=/out/components/engine/${ENGINE_VERSION}-linux-aarch64-cuda-cuda13; \
+    inkling=/out/components/shapes/inkling2/engine/${INKLING_VERSION}-linux-aarch64-cuda-cuda13; \
     mkdir -p /out/terminal "$engine" "$inkling"; \
     tar -xzf /fetch/control.tar.gz -C /out/terminal --no-same-owner; \
     tar -xzf /fetch/engine.tar.gz -C "$engine" --no-same-owner; \

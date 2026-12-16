@@ -1,3 +1,6 @@
+# One Strata release's image: the shared Dockerfile and keyless start wrapper, built with the pins of
+# the release's pin folder as build arguments.
+release:
 { lib }:
 
 {
@@ -10,10 +13,11 @@
         ./start.py
       ];
     };
+    buildArgs = lib.importJSON (release + "/docker-image.pins.json");
     platforms = [
       "linux/amd64"
       "linux/arm64"
     ];
-    records = ./docker-image.stored.json;
+    records = release + "/docker-image.stored.json";
   };
 }
