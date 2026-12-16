@@ -221,6 +221,13 @@ message ResolvedLocalModelDeploymentSnapshot {
 
   // Engine-neutral memory estimate, claim and sizing status; always set.
   ResolvedSizing sizing = 20;
+
+  // Which catalog declared the model at resolution.
+  ModelCatalogSource catalog_source = 28;
+
+  // Revision of the master catalog build that resolved the deployment; absent when unknown, as in a
+  // development build or an unpackaged catalog.
+  optional string catalog_revision = 29;
 }
 
 // Retains one complete normalized option value set.
@@ -490,4 +497,19 @@ enum SizingLevel {
 
   // Sizing measured on its hardware class.
   SIZING_LEVEL_FITTED = 3;
+}
+
+// Which catalog declared a deployment's model.
+enum ModelCatalogSource {
+  // The source was not recorded.
+  MODEL_CATALOG_SOURCE_UNSPECIFIED = 0;
+
+  // The master catalog.
+  MODEL_CATALOG_SOURCE_MASTER = 1;
+
+  // A site's own catalog additions.
+  MODEL_CATALOG_SOURCE_SITE = 2;
+
+  // A development catalog.
+  MODEL_CATALOG_SOURCE_DEVELOPMENT = 3;
 }
