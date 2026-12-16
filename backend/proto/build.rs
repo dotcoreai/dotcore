@@ -64,6 +64,7 @@ const PROTO_FILES: &[&str] = &[
     "dotcore/node/v1/join.proto",
     "dotcore/node/v1/rescan.proto",
     "dotcore/observation/v1/observation.proto",
+    "dotcore/telemetry/record/v1/record.proto",
     "dotcore/telemetry/v1/workload_resource.proto",
     "dotcore/watch/v1/service.proto",
 ];
@@ -115,7 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .file_descriptor_set_path(&descriptor_path)
         .compile_protos(PROTO_FILES, &[".", &protoc_include])?;
     pbjson_build::Builder::new()
-        .register_descriptors(&fs::read(descriptor_path)?)?
+        .register_descriptors(&fs::read(&descriptor_path)?)?
         .build(&[
             ".dotcore.access.v1",
             ".dotcore.application.private.v1",
@@ -151,6 +152,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             ".dotcore.watch.v1",
             ".google.protobuf",
         ])?;
+    // Record files outlive the build that wrote them, so a reader skips fields it no longer knows.
+    pbjson_build::Builder::new()
+        .register_descriptors(&fs::read(&descriptor_path)?)?
+        .ignore_unknown_fields()
+        .build(&[".dotcore.telemetry.record.v1"])?;
 
     Ok(())
 }
