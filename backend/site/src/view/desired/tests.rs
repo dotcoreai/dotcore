@@ -6,7 +6,8 @@ use dotcore_proto::dotcore::{
     catalog::v1::OciPlatform,
     deployment::v1::ExactPlacement,
     model::v1::{
-        ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition,
+        ModelCatalogSource, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+        ModelDeploymentLifecycleTransition, model_deployment_snapshot,
     },
     scheduling::v1::{IdleRule, SchedulingRule, scheduling_rule},
     site::{
@@ -155,9 +156,13 @@ fn node_reconstructs_published_resume_intent_exactly() {
     let mut site = site();
     let mut resume = deployment("resume", "worker-one", "target-one");
     resume.desired_state = ModelDeploymentDesiredState::Present as i32;
-    resume.snapshot = Some(dotcore_domain::test_support::model::local_model_snapshot(
-        "resume-model",
-    ));
+    let mut snapshot = dotcore_domain::test_support::model::local_model_snapshot("resume-model");
+    let Some(model_deployment_snapshot::Source::Local(local)) = &mut snapshot.source else {
+        unreachable!("the fixture snapshot is local");
+    };
+    local.catalog_source = ModelCatalogSource::Site as i32;
+    local.catalog_revision = Some("0123456789abcdef0123456789abcdef01234567".to_owned());
+    resume.snapshot = Some(snapshot);
     resume.lifecycle_transition = ModelDeploymentLifecycleTransition::Resume as i32;
     resume.lifecycle_generation = 3;
     site.model_deployments.push(resume.clone());
@@ -184,13 +189,24 @@ fn node_reconstructs_published_resume_intent_exactly() {
         .install_publication(&stream_open(), &stream, &view)
         .expect("reconstruct node from published Resume");
 
+    let installed = installer
+        .projected_input()
+        .declaration_snapshot()
+        .expect("reconstructed node snapshot")
+        .deployments;
+    assert_eq!(installed, [resume]);
+    let Some(model_deployment_snapshot::Source::Local(local)) = &installed[0]
+        .snapshot
+        .as_ref()
+        .expect("installed snapshot")
+        .source
+    else {
+        unreachable!("the installed snapshot is local");
+    };
+    assert_eq!(local.catalog_source, ModelCatalogSource::Site as i32);
     assert_eq!(
-        installer
-            .projected_input()
-            .declaration_snapshot()
-            .expect("reconstructed node snapshot")
-            .deployments,
-        [resume]
+        local.catalog_revision.as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567")
     );
     assert_eq!(
         project_requested_node(&site, "worker-one")

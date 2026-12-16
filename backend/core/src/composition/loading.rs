@@ -56,8 +56,11 @@ pub fn load_site(site_root: &Path) -> Result<SiteRepository, SiteRepositoryError
 }
 
 /// Loads the catalog one backend composition serves: the master catalog layered with the site's
-/// own, logging the outcome.
-pub(super) fn load_backend_catalog(configuration: &SitePaths) -> Result<Catalog, CompositionError> {
+/// own and stamped with the revision of the master catalog build when known, logging the outcome.
+pub(super) fn load_backend_catalog(
+    configuration: &SitePaths,
+    revision: Option<String>,
+) -> Result<Catalog, CompositionError> {
     #[cfg(test)]
     {
         let mut counts = super::CATALOG_LOAD_COUNTS
@@ -75,7 +78,8 @@ pub(super) fn load_backend_catalog(configuration: &SitePaths) -> Result<Catalog,
         master_catalog_root,
         Some(&configuration.root.join("catalog")),
         OciArtifactPolicy::Development,
-    );
+    )
+    .map(|catalog| catalog.with_revision(revision));
     match &result {
         Ok(catalog) => info!(
             event_kind = "catalog_loaded",

@@ -525,6 +525,8 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
             ),
         }),
         maximum_context_tokens: 32_768,
+        catalog_source: 0,
+        catalog_revision: None,
             },
         )),
     }
