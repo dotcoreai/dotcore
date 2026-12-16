@@ -437,6 +437,8 @@ impl LocalLaunchResolution<'_> {
             .map_err(ModelLaunchResolutionError::EngineRealization)?;
 
         let maximum_context_tokens = selection.context.maximum_context_tokens();
+        let catalog_source =
+            catalog.model_source(&CatalogModelId(selection.model.model_id.clone())) as i32;
         let mut local = ResolvedLocalModelDeploymentSnapshot {
             model_id: selection.model.model_id,
             model_display_name: selection.model.display_name,
@@ -490,6 +492,8 @@ impl LocalLaunchResolution<'_> {
             request_kinds: selection.configuration.request_kinds,
             thinking: selection.configuration.thinking,
             maximum_context_tokens,
+            catalog_source,
+            catalog_revision: catalog.revision().map(str::to_owned),
         };
         local.desired_launch_plan = Some(
             EngineIntegrationRegistry::production()

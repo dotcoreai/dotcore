@@ -421,6 +421,8 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("selected_target", 19),
             ("memory_mode", 25),
             ("sizing", 20),
+            ("catalog_source", 28),
+            ("catalog_revision", 29),
         ]
     );
     assert_eq!(

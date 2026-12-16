@@ -310,9 +310,21 @@ where
         error_kind = field::Empty,
     );
     let timing = process.timing;
+    let catalog_revision = process
+        .dotcore_sources
+        .packaged
+        .as_ref()
+        .map(|source| source.revision().to_owned());
     let result = async {
-        let (foundation, node_start) =
-            manager_foundation_for(configuration, current, collector, &settings, timing).await?;
+        let (foundation, node_start) = manager_foundation_for(
+            configuration,
+            current,
+            catalog_revision,
+            collector,
+            &settings,
+            timing,
+        )
+        .await?;
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&foundation.inputs.catalog),
@@ -462,6 +474,7 @@ struct ManagerNodeViews {
 async fn manager_foundation_for<C>(
     configuration: &SitePaths,
     current: Option<FileCurrentState>,
+    catalog_revision: Option<String>,
     collector: C,
     settings: &BackendSettings,
     timing: Timing,
@@ -469,7 +482,7 @@ async fn manager_foundation_for<C>(
 where
     C: HardwareSnapshotSource + Send + Sync + 'static,
 {
-    let inputs = complete_inputs(configuration, current)?;
+    let inputs = complete_inputs(configuration, current, catalog_revision)?;
     let bound_node = node_binding::node_configuration_for(&configuration.root, &inputs.site)?;
     let trust_root = configuration
         .root
@@ -889,10 +902,11 @@ struct ManagerRoutingComposition {
 fn complete_inputs(
     configuration: &SitePaths,
     current: Option<FileCurrentState>,
+    catalog_revision: Option<String>,
 ) -> CompositionResult<CompleteCompositionInputs> {
     debug!(event_kind = "backend_inputs_loading", site_root = %configuration.root.display(), "loading backend catalog and site inputs");
     node_binding::require_full_site_manager(&configuration.root)?;
-    let catalog = Arc::new(load_backend_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration, catalog_revision)?);
     let current = match current {
         Some(current) => current,
         None => open_owner_state(configuration)?,
@@ -1057,12 +1071,13 @@ fn capture_observers(
 pub fn catalog_service_for(configuration: &SitePaths) -> CompositionResult<SelectedCatalogService> {
     Ok(CatalogService::new(Arc::new(load_backend_catalog(
         configuration,
+        None,
     )?)))
 }
 
 /// Loads the complete desired site and its catalog without opening current state.
 pub fn desired_site_for(configuration: &SitePaths) -> CompositionResult<SiteRepository> {
-    let catalog = Arc::new(load_backend_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration, None)?);
     desired_site_from_catalog(configuration, catalog)
 }
 

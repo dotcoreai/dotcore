@@ -38,6 +38,8 @@ use http::HeaderValue;
 
 use super::node_binding::node_configuration_for;
 use super::*;
+use dotcore_catalog::CatalogModelId;
+use dotcore_proto::dotcore::model::v1::ModelCatalogSource;
 
 #[tokio::test]
 async fn the_metric_catalog_follows_the_naming_and_export_rules() {
@@ -439,10 +441,30 @@ async fn complete_composition_loads_site_once_and_retains_its_repository() {
     fs::remove_dir_all(root).expect("test fixture cleanup");
 }
 
+#[test]
+fn manager_catalog_carries_the_build_revision_and_the_site_source_of_its_models() {
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+    let (root, configuration) = complete_backend_test_configuration();
+    let model_id = CatalogModelId("fixture-model".to_owned());
+
+    let known = complete_inputs(&configuration.site_paths, None, Some(REVISION.to_owned()))
+        .expect("inputs with a build revision");
+    assert_eq!(known.catalog.revision(), Some(REVISION));
+    assert_eq!(
+        known.catalog.model_source(&model_id),
+        ModelCatalogSource::Site
+    );
+    drop(known);
+    let unknown = complete_inputs(&configuration.site_paths, None, None)
+        .expect("inputs without a build revision");
+    assert_eq!(unknown.catalog.revision(), None);
+    fs::remove_dir_all(root).expect("test fixture cleanup");
+}
+
 #[tokio::test]
 async fn supplied_input_model_owner_composition_does_not_reload_site() {
     let (root, configuration) = complete_backend_test_configuration();
-    let inputs = complete_inputs(&configuration.site_paths, None).expect("complete inputs");
+    let inputs = complete_inputs(&configuration.site_paths, None, None).expect("complete inputs");
     let loads_before = site_load_count(&configuration.site_paths);
 
     let projection = model_projection_for(

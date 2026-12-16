@@ -22,7 +22,8 @@ use dotcore_proto::dotcore::{
         parameter_value::Value as EngineParameterValueKind,
     },
     model::v1::{
-        LocalModelDeploymentConfiguration, ModelDeploymentSnapshot, model_deployment_snapshot,
+        LocalModelDeploymentConfiguration, ModelCatalogSource, ModelDeploymentSnapshot,
+        model_deployment_snapshot,
     },
     observation::v1::AcceleratorMemoryArchitecture,
 };
@@ -2139,6 +2140,76 @@ async fn facade_pins_prepares_and_launches_a_docker_delivered_engine_of_its_own_
             "{flake}"
         );
     }
+}
+
+/// The snapshot records the catalog that declared the model and the master catalog revision.
+#[test]
+fn snapshot_records_the_catalog_source_and_revision() {
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/development-catalog");
+    let validator = crate::model::engine::declaration_validator();
+    let master_root = tempfile::tempdir().expect("master root");
+    let layer_root = tempfile::tempdir().expect("layer root");
+    for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
+        std::fs::create_dir_all(master_root.path().join(directory)).expect("master directory");
+        std::fs::create_dir_all(layer_root.path().join(directory)).expect("layer directory");
+        for entry in std::fs::read_dir(fixture.join(directory)).expect("fixture directory") {
+            let entry = entry.expect("fixture entry");
+            let root = if directory == "models" {
+                &layer_root
+            } else {
+                &master_root
+            };
+            std::fs::copy(
+                entry.path(),
+                root.path().join(directory).join(entry.file_name()),
+            )
+            .expect("fixture file");
+        }
+    }
+    let configuration = selected_configuration(&development_catalog());
+    let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+        dotcore_domain::ExecutionPlatform::linux_amd64(),
+    );
+    let stamp = |catalog: &Catalog| {
+        let snapshot = resolve_local_launch(
+            catalog,
+            &CatalogModelId(FIXTURE_MODEL_ID.to_owned()),
+            FIXTURE_PROFILE_ID,
+            &configuration,
+            &target,
+            &inventory,
+            None,
+        )
+        .and_then(|resolution| resolution.generate_missing_secrets(&crate::RandomSecretGenerator))
+        .and_then(|resolution| resolution.into_snapshot())
+        .expect("resolved launch");
+        (
+            ModelCatalogSource::try_from(snapshot.catalog_source).expect("known source"),
+            snapshot.catalog_revision,
+        )
+    };
+
+    let master = Catalog::load_with_policy(&fixture, OciArtifactPolicy::Development, validator)
+        .expect("master catalog");
+    let site = Catalog::load_sources_with_policy(
+        master_root.path(),
+        layer_root.path(),
+        OciArtifactPolicy::Development,
+        validator,
+    )
+    .expect("site catalog");
+    let development =
+        Catalog::load_development_sources(master_root.path(), layer_root.path(), validator)
+            .expect("development catalog");
+
+    assert_eq!(stamp(&master), (ModelCatalogSource::Master, None));
+    assert_eq!(
+        stamp(&master.with_revision(Some(REVISION.to_owned()))),
+        (ModelCatalogSource::Master, Some(REVISION.to_owned()))
+    );
+    assert_eq!(stamp(&site), (ModelCatalogSource::Site, None));
+    assert_eq!(stamp(&development), (ModelCatalogSource::Development, None));
 }
 
 /// Model and profile of the development fixture catalog: a llama.cpp model whose profile enables

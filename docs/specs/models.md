@@ -375,6 +375,9 @@ never redefine it.
 - The resolved memory mode.
 - The engine release and its version, recorded at creation and never worked out again from the
   catalog.
+- Which catalog declared the model (master, a site's additions or a development catalog) and the
+  revision of the master catalog build that resolved it, when known. The manager records both at
+  resolution; every node reads them from the snapshot.
 - The engine-neutral sizing result: the estimates when sizing is declared, and whether the
   accelerator claim is the whole pool and stays claimed while running. Which engine parameter values
   were derived rather than supplied. The sizing status at creation.
