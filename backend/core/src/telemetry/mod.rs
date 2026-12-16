@@ -1,12 +1,12 @@
-//! Observability's local telemetry dataset: workload resource records that
-//! the inference controller and development workload VRAM measurement emit,
-//! and that the sizing fit reads back to fit catalog sizing constants.
+//! Observability's local telemetry dataset: the record lines the hosting node writes for each
+//! engine start, and the older workload resource records that development workload measurement
+//! still writes and the sizing fit reads back to fit catalog sizing constants.
 //!
-//! Records are appended as one JSON line each to a per-day file under the
-//! telemetry directory, for example `<dir>/workload-resources/2026-09-25.jsonl`.
-//! Recording is best-effort: a failed write is logged and never fails the
-//! launch, measurement, or reconciliation that produced it. Writers only
-//! emit; retention and reading stay inside this module.
+//! Both are appended as one JSON line each to a per-day file under the telemetry directory, for
+//! example `<dir>/records/2026-12-16.jsonl` and `<dir>/workload-resources/2026-09-25.jsonl`.
+//! Recording is best-effort: a failed write is logged and never fails the launch, measurement, or
+//! reconciliation that produced it. Writers only emit; retention and reading stay inside this
+//! module.
 
 use std::{
     fs::{self, OpenOptions},
@@ -18,15 +18,20 @@ use std::{
 use dotcore_domain::real_time;
 use dotcore_proto::timestamp::timestamp_from;
 use dotcore_proto::{
-    dotcore::telemetry::v1::{WorkloadResourceRecord, WorkloadResourceSource},
+    dotcore::telemetry::{
+        record::v1::RecordLine,
+        v1::{WorkloadResourceRecord, WorkloadResourceSource},
+    },
     google::protobuf::Timestamp,
 };
 use time::OffsetDateTime;
 use tracing::{debug, warn};
 
 mod reader;
+mod records;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError, WorkloadResourceRecords};
+pub use records::{RecordLines, RecordedLine, record_day};
 
 /// Environment variable selecting the telemetry directory; composition roots read it, this module never does.
 pub const TELEMETRY_DIR: &str = "DOTCORE_TELEMETRY_DIR";
@@ -36,10 +41,15 @@ const WORKLOAD_RESOURCES_CHILD: &str = "workload-resources";
 const RECORD_FILE_EXTENSION: &str = "jsonl";
 const PRODUCER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Receives telemetry records; implementations never fail or block their caller on storage errors.
+/// Receives telemetry record lines and hands back the ones already written; implementations
+/// never fail their caller on storage errors.
 pub trait TelemetrySink: Send + Sync {
-    /// Records one workload resource observation, best-effort.
-    fn record_workload_resource(&self, record: &WorkloadResourceRecord);
+    /// Appends one record line to the file of UTC day `day`, best-effort.
+    fn record_line(&self, line: &RecordLine, day: &str);
+
+    /// Reads back every launch line written so far; a line or file that can't be read is left
+    /// out.
+    fn recorded_launches(&self) -> Vec<RecordedLine>;
 }
 
 /// Appends records to per-day JSON-lines files under one local telemetry directory.
@@ -73,49 +83,55 @@ impl FileTelemetrySink {
         record: &WorkloadResourceRecord,
     ) -> Result<PathBuf, TelemetryWriteError> {
         let path = self.workload_resource_path(record.recorded_at.as_ref());
-        let mut line = serde_json::to_vec(record).map_err(TelemetryWriteError::Encode)?;
-        line.push(b'\n');
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| TelemetryWriteError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        // One append-mode write per complete line keeps concurrent writers from interleaving.
-        let written = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut file| file.write(&line));
-        match written {
-            Ok(count) if count == line.len() => Ok(path),
-            Ok(count) => Err(TelemetryWriteError::Io {
-                path,
-                source: io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    format!("short append of {count} of {} bytes", line.len()),
-                ),
-            }),
-            Err(source) => Err(TelemetryWriteError::Io { path, source }),
-        }
+        let line = serde_json::to_vec(record).map_err(TelemetryWriteError::Encode)?;
+        append_line(&path, line)?;
+        Ok(path)
     }
 }
 
 impl TelemetrySink for FileTelemetrySink {
-    fn record_workload_resource(&self, record: &WorkloadResourceRecord) {
-        match self.append_workload_resource(record) {
+    fn record_line(&self, line: &RecordLine, day: &str) {
+        match records::append_record_line(&self.directory, line, day) {
             Ok(path) => debug!(
                 event_kind = "telemetry_recorded",
-                record_id = %record.record_id,
+                record_id = %line.record_id,
                 path = %path.display(),
-                "workload resource telemetry recorded"
+                "telemetry record line recorded"
             ),
             Err(error) => warn!(
                 event_kind = "telemetry_record_failed",
-                record_id = %record.record_id,
+                record_id = %line.record_id,
                 error = %error,
-                "workload resource telemetry was not recorded"
+                "telemetry record line was not recorded"
             ),
+        }
+    }
+
+    fn recorded_launches(&self) -> Vec<RecordedLine> {
+        if !self.directory.is_dir() {
+            return Vec::new();
+        }
+        match RecordLines::read_launches(std::slice::from_ref(&self.directory)) {
+            Ok(read) => {
+                for malformed in &read.malformed {
+                    warn!(
+                        event_kind = "telemetry_line_unreadable",
+                        path = %malformed.path.display(),
+                        line = malformed.line,
+                        error = %malformed.message,
+                        "telemetry record line could not be read back"
+                    );
+                }
+                read.lines
+            }
+            Err(error) => {
+                warn!(
+                    event_kind = "telemetry_lines_unreadable",
+                    error = %error,
+                    "telemetry record lines could not be read back"
+                );
+                Vec::new()
+            }
         }
     }
 }
@@ -156,7 +172,8 @@ pub fn new_workload_resource_record(
     }
 }
 
-fn new_record_id() -> String {
+/// Returns a fresh unique record identity.
+pub(crate) fn new_record_id() -> String {
     let mut bytes = [0_u8; 16];
     // A clock-derived id still dedupes correctly when entropy is unavailable.
     if getrandom::fill(&mut bytes).is_err() {
@@ -167,6 +184,37 @@ fn new_record_id() -> String {
         bytes = nanos.to_le_bytes();
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Appends one encoded line to `path` as a single write, creating its folder.
+fn append_line(path: &Path, mut line: Vec<u8>) -> Result<(), TelemetryWriteError> {
+    line.push(b'\n');
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| TelemetryWriteError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    // One append-mode write per complete line keeps concurrent writers from interleaving.
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write(&line));
+    match written {
+        Ok(count) if count == line.len() => Ok(()),
+        Ok(count) => Err(TelemetryWriteError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(
+                io::ErrorKind::WriteZero,
+                format!("short append of {count} of {} bytes", line.len()),
+            ),
+        }),
+        Err(source) => Err(TelemetryWriteError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -262,9 +310,10 @@ mod tests {
                 let sink = Arc::clone(&sink);
                 std::thread::spawn(move || {
                     for index in 0..50 {
-                        sink.record_workload_resource(&populated_record(&format!(
+                        sink.append_workload_resource(&populated_record(&format!(
                             "{writer}-{index}"
-                        )));
+                        )))
+                        .expect("record appends");
                     }
                 })
             })
@@ -291,7 +340,8 @@ mod tests {
             sink.append_workload_resource(&populated_record("blocked")),
             Err(TelemetryWriteError::Io { .. })
         ));
-        sink.record_workload_resource(&populated_record("blocked"));
+        sink.record_line(&RecordLine::default(), "2026-12-16");
+        assert_eq!(sink.recorded_launches(), Vec::new());
     }
 
     #[test]

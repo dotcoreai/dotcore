@@ -1,0 +1,266 @@
+//! Telemetry record lines in the one record format: launch lines, memory lines and request
+//! batches, appended one JSON line each to a file per UTC day under the telemetry directory, for
+//! example `<dir>/records/2026-12-16.jsonl`.
+//!
+//! A line written again, such as a running engine's launch line repeated in each day file, keeps
+//! its record identity, so a reader counts it once.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
+use time::OffsetDateTime;
+
+use super::{
+    MalformedTelemetryLine, RECORD_FILE_EXTENSION, TelemetryReadError, TelemetryWriteError,
+    append_line,
+    reader::{for_each_line, record_files},
+};
+
+/// Folder of the record line day files under the telemetry directory.
+pub(super) const RECORDS_CHILD: &str = "records";
+
+/// One record line as read back, with the newest day file holding it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedLine {
+    pub line: RecordLine,
+
+    /// UTC day, as `YYYY-MM-DD`, of the newest day file the line is in.
+    pub last_day: String,
+}
+
+/// Record lines read from telemetry directories, in day order, each record identity once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecordLines {
+    pub lines: Vec<RecordedLine>,
+    pub malformed: Vec<MalformedTelemetryLine>,
+}
+
+impl RecordLines {
+    /// Reads every record line under the given directories. A line in several files counts once,
+    /// at its first position, and names the newest day it was written in.
+    pub fn read(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
+        Self::read_kept(directories, |_| Ok(true))
+    }
+
+    /// Reads only the launch lines under the given directories, like [`Self::read`]. Other lines
+    /// are skipped without being decoded or kept, so large request batches cost a scan only.
+    pub fn read_launches(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
+        Self::read_kept(directories, |line| {
+            serde_json::from_slice::<LineKind>(line).map(|kind| kind.launch.is_some())
+        })
+    }
+
+    /// Reads the lines `keep` selects from their raw JSON, decoding only those.
+    fn read_kept(
+        directories: &[PathBuf],
+        keep: impl Fn(&[u8]) -> serde_json::Result<bool>,
+    ) -> Result<Self, TelemetryReadError> {
+        let mut files = Vec::new();
+        for directory in directories {
+            if !directory.is_dir() {
+                return Err(TelemetryReadError::MissingDirectory(directory.clone()));
+            }
+            files.extend(record_files(&directory.join(RECORDS_CHILD))?);
+        }
+        // Day order across directories, so a repeated line's newest day is the last one seen.
+        files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+        let mut result = Self::default();
+        let mut positions = BTreeMap::<String, usize>::new();
+        for path in files {
+            let day = day_of_file(&path);
+            let lines = &mut result.lines;
+            let malformed = &mut result.malformed;
+            for_each_line(&path, |number, raw| {
+                if raw.iter().all(u8::is_ascii_whitespace) {
+                    return;
+                }
+                let line = match keep(raw).and_then(|kept| {
+                    kept.then(|| serde_json::from_slice::<RecordLine>(raw))
+                        .transpose()
+                }) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => return,
+                    Err(error) => {
+                        malformed.push(MalformedTelemetryLine {
+                            path: path.clone(),
+                            line: number,
+                            message: error.to_string(),
+                        });
+                        return;
+                    }
+                };
+                match positions.get(&line.record_id) {
+                    Some(position) => lines[*position].last_day.clone_from(&day),
+                    None => {
+                        positions.insert(line.record_id.clone(), lines.len());
+                        lines.push(RecordedLine {
+                            line,
+                            last_day: day.clone(),
+                        });
+                    }
+                }
+            })?;
+        }
+        Ok(result)
+    }
+}
+
+/// The kind of a raw record line, from the field its line kind is written under; every other
+/// field is skipped unread.
+#[derive(serde::Deserialize)]
+struct LineKind {
+    launch: Option<serde::de::IgnoredAny>,
+}
+
+/// Returns the UTC day, as `YYYY-MM-DD`, a line written at `at` belongs to.
+pub fn record_day(at: SystemTime) -> String {
+    OffsetDateTime::from(at).date().to_string()
+}
+
+/// Returns the day file of `day` under the telemetry `directory`.
+pub(super) fn record_path(directory: &Path, day: &str) -> PathBuf {
+    directory
+        .join(RECORDS_CHILD)
+        .join(format!("{day}.{RECORD_FILE_EXTENSION}"))
+}
+
+/// Appends one record line to the day file of `day` and returns the file.
+pub(super) fn append_record_line(
+    directory: &Path,
+    line: &RecordLine,
+    day: &str,
+) -> Result<PathBuf, TelemetryWriteError> {
+    let path = record_path(directory, day);
+    let encoded = serde_json::to_vec(line).map_err(TelemetryWriteError::Encode)?;
+    append_line(&path, encoded)?;
+    Ok(path)
+}
+
+fn day_of_file(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io::Write as _};
+
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        LaunchKey, LaunchLine, MemoryLine, RequestBatch, record_line::Line,
+    };
+
+    use super::*;
+
+    #[test]
+    fn lines_repeated_across_days_and_folders_read_once_with_their_newest_day() {
+        let first = crate::test_support::canonical_tempdir().expect("first directory");
+        let second = crate::test_support::canonical_tempdir().expect("second directory");
+        let launch = line("launch", Line::Launch(LaunchLine::default()));
+        let memory = line("memory", Line::Memory(MemoryLine::default()));
+        append_record_line(first.path(), &launch, "2026-12-15").expect("first day");
+        append_record_line(first.path(), &memory, "2026-12-15").expect("memory");
+        append_record_line(second.path(), &launch, "2026-12-16").expect("repeat");
+
+        let read = RecordLines::read(&[first.path().to_path_buf(), second.path().to_path_buf()])
+            .expect("lines read");
+
+        assert_eq!(
+            read.lines,
+            vec![
+                RecordedLine {
+                    line: launch,
+                    last_day: "2026-12-16".to_owned(),
+                },
+                RecordedLine {
+                    line: memory,
+                    last_day: "2026-12-15".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(read.malformed, Vec::new());
+    }
+
+    #[test]
+    fn a_damaged_line_is_reported_and_the_rest_still_read() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let launch = line("launch", Line::Launch(LaunchLine::default()));
+        let path =
+            append_record_line(directory.path(), &launch, "2026-12-16").expect("line appends");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(b"{damaged\n{\"recordId\":\"cut"))
+            .expect("damage appends");
+
+        let read = RecordLines::read(&[directory.path().to_path_buf()]).expect("lines read");
+
+        assert_eq!(read.lines.len(), 1);
+        assert_eq!(read.lines[0].line, launch);
+        assert_eq!(read.malformed.len(), 1);
+        assert_eq!(read.malformed[0].line, 2);
+    }
+
+    #[test]
+    fn a_launch_read_keeps_only_launch_lines_from_files_holding_other_kinds() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let launch = line("launch", Line::Launch(LaunchLine::default()));
+        let memory = line("memory", Line::Memory(MemoryLine::default()));
+        let requests = line("requests", Line::Requests(RequestBatch::default()));
+        for line in [&memory, &launch, &requests] {
+            append_record_line(directory.path(), line, "2026-12-16").expect("line appends");
+        }
+        let path = record_path(directory.path(), "2026-12-16");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(b"{damaged\n"))
+            .expect("damage appends");
+
+        let read =
+            RecordLines::read_launches(&[directory.path().to_path_buf()]).expect("lines read");
+
+        assert_eq!(
+            read.lines,
+            vec![RecordedLine {
+                line: launch,
+                last_day: "2026-12-16".to_owned(),
+            }]
+        );
+        assert_eq!(
+            read.malformed
+                .iter()
+                .map(|malformed| malformed.line)
+                .collect::<Vec<_>>(),
+            [4]
+        );
+    }
+
+    #[test]
+    fn a_line_belongs_to_the_utc_day_it_was_written() {
+        let late = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_797_465_599);
+
+        assert_eq!(record_day(late), "2026-12-16");
+        assert_eq!(
+            record_day(late + std::time::Duration::from_secs(1)),
+            "2026-12-17"
+        );
+    }
+
+    fn line(record_id: &str, line: Line) -> RecordLine {
+        RecordLine {
+            record_id: record_id.to_owned(),
+            key: Some(LaunchKey {
+                deployment_id: "deployment-1".to_owned(),
+                lifecycle_generation: 2,
+                engine_start: 1,
+            }),
+            line: Some(line),
+        }
+    }
+}

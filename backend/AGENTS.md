@@ -24,7 +24,7 @@ backend/
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
 │   ├── src/{metrics/,metric_stream.rs}   observability transport: management metrics API, recent request watches and node metric bucket streams
 │   ├── src/resource_watch/ management resource watches: owner reads published per manager tick
-│   ├── src/telemetry/      workload resource records
+│   ├── src/telemetry/      telemetry records
 │   ├── src/sizing_fit/     sizing equation fit and check from recorded workload resource use
 │   ├── src/development/    direct development workload launch
 │   └── {src/testing.rs,tests/}   integration test binaries and their test-only entry points (see Tests)

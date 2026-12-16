@@ -44,33 +44,63 @@ impl WorkloadResourceRecords {
         path: &Path,
         seen: &mut BTreeSet<String>,
     ) -> Result<(), TelemetryReadError> {
-        let bytes = fs::read(path).map_err(|source| TelemetryReadError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        // Invalid UTF-8 from a damaged write fails only its own line's decoding.
-        let content = String::from_utf8_lossy(&bytes);
-        let terminated = content.ends_with('\n');
-        let lines = content.lines().collect::<Vec<_>>();
-        for (index, line) in lines.iter().enumerate() {
-            if line.trim().is_empty() || (!terminated && index + 1 == lines.len()) {
-                continue;
-            }
-            match serde_json::from_str::<WorkloadResourceRecord>(line) {
-                Ok(record) => {
-                    if seen.insert(record.record_id.clone()) {
-                        self.records.push(record);
-                    }
+        let records = &mut self.records;
+        read_line_file(
+            path,
+            |record: WorkloadResourceRecord| {
+                if seen.insert(record.record_id.clone()) {
+                    records.push(record);
                 }
-                Err(error) => self.malformed.push(MalformedTelemetryLine {
-                    path: path.to_path_buf(),
-                    line: index + 1,
-                    message: error.to_string(),
-                }),
-            }
-        }
-        Ok(())
+            },
+            &mut self.malformed,
+        )
     }
+}
+
+/// Decodes each complete JSON line of one record file into `T`. An unterminated final line, left
+/// by an interrupted writer, is skipped silently; any other undecodable line is reported.
+pub(super) fn read_line_file<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    mut decoded: impl FnMut(T),
+    malformed: &mut Vec<MalformedTelemetryLine>,
+) -> Result<(), TelemetryReadError> {
+    for_each_line(path, |number, line| {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        // Invalid UTF-8 from a damaged write fails only its own line's decoding.
+        match serde_json::from_slice::<T>(line) {
+            Ok(value) => decoded(value),
+            Err(error) => malformed.push(MalformedTelemetryLine {
+                path: path.to_path_buf(),
+                line: number,
+                message: error.to_string(),
+            }),
+        }
+    })
+}
+
+/// Calls `line` with each complete line of a file and its number from one, holding one line at a
+/// time. A final line without its newline is a write still in progress and is skipped.
+pub(super) fn for_each_line(
+    path: &Path,
+    mut line: impl FnMut(usize, &[u8]),
+) -> Result<(), TelemetryReadError> {
+    let io_error = |source| TelemetryReadError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut reader = io::BufReader::new(fs::File::open(path).map_err(io_error)?);
+    let mut buffer = Vec::new();
+    for number in 1.. {
+        buffer.clear();
+        io::BufRead::read_until(&mut reader, b'\n', &mut buffer).map_err(io_error)?;
+        let Some(complete) = buffer.strip_suffix(b"\n") else {
+            break;
+        };
+        line(number, complete);
+    }
+    Ok(())
 }
 
 /// One telemetry line that could not be decoded.
@@ -95,7 +125,7 @@ pub enum TelemetryReadError {
     },
 }
 
-fn record_files(directory: &Path) -> Result<Vec<PathBuf>, TelemetryReadError> {
+pub(super) fn record_files(directory: &Path) -> Result<Vec<PathBuf>, TelemetryReadError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -41,7 +41,7 @@ use dotcore_proto::dotcore::{
         model_deployment_service_client::ModelDeploymentServiceClient, model_deployment_snapshot,
     },
     site::v1::Site,
-    telemetry::v1::{WorkloadResourceObservationKind, workload_resource_observation::EngineFacts},
+    telemetry::record::v1::{StartupOutcome, record_line::Line, startup::EngineFigures},
 };
 use dotcore_runtime_backends::docker::OWNERSHIP_SCHEMA;
 use dotcore_site::{
@@ -412,6 +412,7 @@ async fn qualify_profile(
     );
     let engine_pin = case.engine_pin.as_ref().context("unevaluated engine pin")?;
     let mut service = backend.model_client();
+    let created_at = dotcore_domain::real_time::wall_now();
     let deployment = create_deployment(&mut service, &case).await?;
     let deployment_id = deployment.model_deployment_id.clone();
     assert_route(configuration, &deployment_id)?;
@@ -438,7 +439,7 @@ async fn qualify_profile(
     assert_generic_docker_realization(&endpoint, &case, configuration)?;
     assert_exact_alias(endpoint.host_port, MODEL_ID).await?;
     let running_gpu = wait_for_gpu_attribution(&mut service, &deployment_id, &endpoint).await?;
-    assert_startup_telemetry(configuration, &deployment_id, &case).await?;
+    assert_startup_telemetry(configuration, &deployment_id, created_at, &case).await?;
 
     if case.multimodal {
         exercise_multimodal_router(backend).await?;
@@ -517,75 +518,80 @@ async fn qualify_profile(
     Ok(())
 }
 
-/// Waits for the deployment's startup telemetry record and checks its inputs and vLLM facts.
+/// Waits for the launch line of the deployment's engine started after `created_at` once it is
+/// ready, and checks its inputs, readings and vLLM figures.
 async fn assert_startup_telemetry(
     configuration: &SitePaths,
     deployment_id: &str,
+    created_at: std::time::SystemTime,
     case: &QualificationCase,
 ) -> anyhow::Result<()> {
     let directory = configuration.root.join("telemetry");
-    let record = tokio::time::timeout(Duration::from_secs(60), async {
+    // Deployment ids repeat across this test's profiles, so only this profile's start counts.
+    let created_at_ms = created_at
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("creation time before the epoch")?
+        .as_millis();
+    let launch = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if directory.is_dir() {
-                let records = dotcore::telemetry::WorkloadResourceRecords::read(
-                    std::slice::from_ref(&directory),
-                )
-                .context("read deployment telemetry")?;
-                // Deployment ids repeat across this test's profiles, so match the profile too.
-                if let Some(record) = records.records.into_iter().rev().find(|record| {
-                    record
-                        .realization
-                        .as_ref()
-                        .is_some_and(|realization| realization.owner_id == deployment_id)
-                        && record
-                            .inputs
+                let records =
+                    dotcore::telemetry::RecordLines::read(std::slice::from_ref(&directory))
+                        .context("read deployment telemetry")?;
+                if let Some(launch) = records.lines.into_iter().find_map(|recorded| {
+                    let key = recorded.line.key?;
+                    let Some(Line::Launch(launch)) = recorded.line.line else {
+                        return None;
+                    };
+                    (key.deployment_id == deployment_id
+                        && launch
+                            .started_at_unix_ms
+                            .is_some_and(|started_at| u128::from(started_at) >= created_at_ms)
+                        && launch
+                            .startup
                             .as_ref()
-                            .is_some_and(|inputs| inputs.profile_id == case.profile_id)
-                        && record.observation.as_ref().is_some_and(|observation| {
-                            observation.kind == WorkloadResourceObservationKind::Startup as i32
-                        })
+                            .is_some_and(|startup| startup.outcome() == StartupOutcome::Ready))
+                    .then_some(launch)
                 }) {
-                    return Ok::<_, anyhow::Error>(record);
+                    return Ok::<_, anyhow::Error>(launch);
                 }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     })
     .await
-    .context("vLLM deployment produced no startup telemetry record")??;
-    let inputs = record.inputs.context("startup record has no inputs")?;
+    .context("vLLM deployment produced no ready launch line")??;
+    let inputs = launch.inputs.context("launch line has no inputs")?;
     anyhow::ensure!(
-        inputs.model_id == MODEL_ID,
-        "startup record inputs differ from the deployment: {inputs:?}"
+        inputs.model_id == MODEL_ID && inputs.engine_release_id == case.engine.engine_release_id,
+        "launch line inputs differ from the deployment: {inputs:?}"
     );
-    let engine_pin = case.engine_pin.as_ref().context("unevaluated engine pin")?;
+    let startup = launch.startup.context("launch line has no startup")?;
+    let attributed_bytes = startup
+        .ready
+        .as_ref()
+        .map(|ready| ready.gpus.iter().map(|gpu| gpu.bytes).sum::<u64>())
+        .unwrap_or_default();
     anyhow::ensure!(
-        inputs.engine_artifact_reference == engine_pin.store_path,
-        "startup record engine {} differs from the pinned store path {}",
-        inputs.engine_artifact_reference,
-        engine_pin.store_path
+        attributed_bytes > 0,
+        "launch line has no attributed memory: {startup:?}"
     );
-    let observation = record
-        .observation
-        .context("startup record has no observation")?;
-    anyhow::ensure!(
-        observation.attributed_memory_bytes > 0,
-        "startup record has no attributed memory"
-    );
-    let Some(EngineFacts::Vllm(facts)) = observation.engine_facts else {
-        anyhow::bail!("startup record has no vLLM facts");
+    let Some(EngineFigures::Vllm(figures)) = startup.engine_figures else {
+        anyhow::bail!("launch line has no vLLM figures");
     };
     anyhow::ensure!(
-        facts
+        figures
             .kv_cache_token_capacity
             .is_some_and(|tokens| tokens > 0)
-            && facts.model_loading_bytes.is_some_and(|bytes| bytes > 0)
-            && facts.kv_cache_reserved_bytes.is_some_and(|bytes| bytes > 0),
-        "startup record vLLM facts are incomplete: {facts:?}"
+            && figures.model_loading_bytes.is_some_and(|bytes| bytes > 0)
+            && figures
+                .kv_cache_reserved_bytes
+                .is_some_and(|bytes| bytes > 0),
+        "launch line vLLM figures are incomplete: {figures:?}"
     );
     eprintln!(
-        "[vllm-nvidia] profile={} phase=telemetry attributed_bytes={} facts={facts:?}",
-        case.profile_id, observation.attributed_memory_bytes
+        "[vllm-nvidia] profile={} phase=telemetry attributed_bytes={attributed_bytes} figures={figures:?}",
+        case.profile_id
     );
     Ok(())
 }
