@@ -82,7 +82,7 @@ Run per engine, in its own change, after its bump merged. Qualify the candidate 
    * More than a quarter of the rows fail: hold. Leave the candidate where it is, promote nothing and report the failing rows.
    * A row reads high: do nothing; that is margin.
 
-6. Never refit in a bump or a promotion. Report the rows that read low and any new memory setting from the bump's audit, and propose the `model-sizing` task that follows. Updating a `contextBehavior` answer to the re-read upstream source is not a sizing change.
+6. Never refit in a bump or a promotion. Report the rows that read low and any new memory setting from the bump's audit, and record each as a planned `model-sizing` task, in the project's plan when there is one, else in a ticket the user approves, before reporting the promotion done. `dotc dev sizing list` never shows a fitted row that reads low, so an unrecorded one is lost. Updating a `contextBehavior` answer to the re-read upstream source is not a sizing change.
 
 7. Retire, when promoting leaves the old default with no role.
 
