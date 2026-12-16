@@ -91,6 +91,11 @@ message ModelShare {
 
   // When the share was revoked; absent while it is active.
   optional google.protobuf.Timestamp revoked_at = 8;
+
+  // When the receiving site first added the share, which its add marks on its request; absent
+  // while the share waits for the friend. Checking a share string never sets it, and revoking
+  // keeps it.
+  optional google.protobuf.Timestamp accepted_at = 9;
 }
 
 // How a model share has been used since the site manager started, counting chat requests only.
