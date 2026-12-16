@@ -62,11 +62,12 @@ pub trait RuntimeBackend: Send + Sync {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    /// Measures the memory one workload's processes use right now, for resource attribution.
+    /// Measures the memory one workload's processes use right now, for resource attribution: the
+    /// process memory the runtime attributes and the host memory it holds, read together.
     ///
     /// The cost grows with the number of processes the workload runs, so callers sample it on
     /// their own interval instead of with every inspection. Runtimes that cannot attribute
-    /// process memory report it as not reported.
+    /// process memory report it as not reported, and those that measure no host memory say so.
     fn observe_process_memory<'a>(
         &'a self,
         _: &'a WorkloadId,
@@ -74,6 +75,7 @@ pub trait RuntimeBackend: Send + Sync {
         Box::pin(std::future::ready(Ok(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: ProcessMemory::NotReported,
+            host: HostMemory::NotMeasured,
             process: None,
         })))
     }
@@ -154,6 +156,10 @@ pub trait RuntimeBackend: Send + Sync {
 pub struct ProcessMemoryObservation {
     pub observed_at: SystemTime,
     pub memory: ProcessMemory,
+
+    /// Host memory the workload holds at the same instant.
+    pub host: HostMemory,
+
     /// The main process measured, when the runtime identifies it, so a caller can tell a
     /// relaunched process from the one it expects.
     pub process: Option<dotcore_domain::host_process::HostProcessIdentity>,
@@ -171,6 +177,24 @@ pub enum ProcessMemory {
 
     /// The runtime does not attribute memory to workload processes.
     NotReported,
+}
+
+/// Host memory a workload holds that the host can't take back, named by how it was measured, or
+/// why it has no figure. Clean file cache never counts; shared memory does.
+#[derive(Debug)]
+pub enum HostMemory {
+    /// The workload's control group charge less its page cache, shared memory kept.
+    ControlGroup { bytes: u64 },
+
+    /// A simulated workload's host estimate, which it takes on its declared machine.
+    Estimate { bytes: u64 },
+
+    /// The runtime measures host memory but could not read a complete figure; a partial figure
+    /// is never reported.
+    Unavailable(ProcessMemoryUnavailable),
+
+    /// The runtime measures no host memory for its workloads.
+    NotMeasured,
 }
 
 /// Why a runtime that attributes process memory has no figure for a workload.
@@ -842,6 +866,7 @@ mod tests {
             .expect("default observation");
 
         assert!(matches!(observation.memory, ProcessMemory::NotReported));
+        assert!(matches!(observation.host, HostMemory::NotMeasured));
     }
 
     #[test]

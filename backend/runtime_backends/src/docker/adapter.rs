@@ -13,9 +13,14 @@ use std::{
 };
 
 use dotcore_domain::ExecutionPlatform;
-use dotcore_domain::{HostResolver, SiteNodeId, SystemHostResolver, clock::Clock};
+use dotcore_domain::{
+    HostResolver, SiteNodeId, SystemHostResolver, clock::Clock, host_process::HostProcessIdentity,
+    real_time,
+};
+use dotcore_node_hardware::cgroup_memory;
 use dotcore_runtime::{
-    LoopbackEndpoint, ObservedWorkload, ObservedWorkloadGroup, RuntimeBackend, RuntimeBackendError,
+    HostMemory, LoopbackEndpoint, ObservedWorkload, ObservedWorkloadGroup, ProcessMemory,
+    ProcessMemoryObservation, ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError,
     RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery, RuntimeLogFuture,
     RuntimeLogHistory, RuntimeLogSourceHistory, RuntimeLogSourceSelection, RuntimeLogSourceStream,
     RuntimeLogStream, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
@@ -24,7 +29,7 @@ use dotcore_runtime::{
     WorkloadUnitName, WorkloadUnitResourceObservation,
 };
 use tokio::time::Instant;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub(super) use super::configuration::{DockerAcceleratorTransport, DockerRuntimeConfig};
 use super::{
@@ -273,6 +278,18 @@ impl RuntimeBackend for DockerRuntimeBackend {
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move { self.adapter().await?.inspect_workload(workload_id).await })
+    }
+
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .observe_process_memory(workload_id)
+                .await
+        })
     }
 
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
@@ -759,6 +776,13 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         Box::pin(self.inspect_known_workload(workload_id))
     }
 
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        Box::pin(self.process_memory(workload_id, cgroup_memory::process_held_bytes))
+    }
+
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
             let known = self.live_known_workload(workload_id).await?;
@@ -995,6 +1019,96 @@ impl<C: DockerClient> DockerAdapter<C> {
         })
     }
 
+    /// Measures a workload container's host memory: its control group's charge less page cache,
+    /// read with `read_group` from the group files of the container's main process. Process memory
+    /// stays with node attribution, which reads the accelerator process rows.
+    async fn process_memory(
+        &self,
+        workload_id: &WorkloadId,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
+        let known = self.live_known_workload(workload_id).await?;
+        let inspection = self
+            .client
+            .inspect_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container inspect failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        let process = known
+            .managed_node_id
+            .filter(|_| inspection.running)
+            .zip(inspection.process_id)
+            .and_then(|(node, process_id)| container_host_process(node, process_id));
+        let host = if inspection.running {
+            self.container_host_memory(&known.container_id, process.as_ref(), read_group)
+                .await
+        } else {
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        };
+        Ok(ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: ProcessMemory::NotReported,
+            host,
+            process,
+        })
+    }
+
+    /// Reads a running container's held memory from its control group files, which cost a few
+    /// file reads, falling back to the Engine's statistics when no host process names the group,
+    /// as under Docker Desktop, or its files can't be read.
+    async fn container_host_memory(
+        &self,
+        container_id: &str,
+        process: Option<&HostProcessIdentity>,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> HostMemory {
+        if let Some(process) = process {
+            let process_id = process.process_id;
+            match tokio::task::spawn_blocking(move || read_group(process_id)).await {
+                Ok(Ok(bytes)) => return HostMemory::ControlGroup { bytes },
+                Ok(Err(error)) => debug!(
+                    event_kind = "docker_container_group_memory_unreadable",
+                    container_id,
+                    process_id,
+                    error = %format!("{error:#}"),
+                    "container control group memory unreadable; asking the Docker Engine"
+                ),
+                Err(error) => debug!(
+                    event_kind = "docker_container_group_memory_unreadable",
+                    container_id,
+                    process_id,
+                    error = %error,
+                    "container control group memory read failed; asking the Docker Engine"
+                ),
+            }
+        }
+        let stats = match self.client.container_stats(container_id).await {
+            Ok(stats) => stats,
+            Err(error) => {
+                return HostMemory::Unavailable(ProcessMemoryUnavailable::Read(
+                    anyhow::Error::new(error).context("read the container's Docker Engine stats"),
+                ));
+            }
+        };
+        // The Engine answers a container that stopped meanwhile with empty statistics.
+        let Some(charged) = stats.memory_usage_bytes else {
+            return HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning);
+        };
+        match cgroup_memory::held_bytes(charged, &stats.memory_stat) {
+            Ok(bytes) => HostMemory::ControlGroup { bytes },
+            Err(error) => HostMemory::Unavailable(ProcessMemoryUnavailable::Read(
+                error.context("derive held memory from the container's Docker Engine stats"),
+            )),
+        }
+    }
+
     async fn inspect_known_workload(
         &self,
         workload_id: &WorkloadId,
@@ -1205,8 +1319,8 @@ mod tests {
 
     use super::super::{
         client::{
-            ClientError, ContainerInspection, DockerContainer, DockerLogOutput, DockerLogRequest,
-            DockerLogStream,
+            ClientError, ContainerInspection, DockerContainer, DockerContainerStats,
+            DockerLogOutput, DockerLogRequest, DockerLogStream,
         },
         ownership::{
             LABEL_CORRELATION, LABEL_EXECUTION_TARGET, LABEL_GENERATION, LABEL_LAUNCH_FINGERPRINT,
@@ -2188,6 +2302,88 @@ mod tests {
         (adapter, workload_id)
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn host_memory_reads_the_container_group_of_its_main_process() {
+        let adapter = known_adapter(TestDockerClient::new(Arc::new(Mutex::new(0))));
+
+        let observation = adapter
+            .process_memory(&known_workload_id(), |process_id| {
+                assert_eq!(process_id, std::process::id());
+                Ok(4_500)
+            })
+            .await
+            .expect("memory");
+
+        assert!(
+            matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+            "{observation:?}"
+        );
+        assert!(matches!(observation.memory, ProcessMemory::NotReported));
+        assert_eq!(observation.process, expected_host_process("node-test"));
+    }
+
+    #[tokio::test]
+    async fn host_memory_falls_back_to_engine_stats_of_either_group_version() {
+        let host = |memory_stat: &[(&str, u64)]| {
+            let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+            client.stats = Some(stats(Some(10_000), memory_stat));
+            known_adapter(client)
+        };
+        let v2 = host(&[("anon", 3_000), ("file", 6_000), ("shmem", 500)]);
+        let v1 = host(&[
+            ("cache", 6_000),
+            ("total_cache", 6_000),
+            ("total_shmem", 500),
+        ]);
+
+        for adapter in [v2, v1] {
+            let observation = adapter
+                .process_memory(&known_workload_id(), unreadable_group)
+                .await
+                .expect("memory");
+            assert!(
+                matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+                "{observation:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_memory_without_a_complete_figure_is_unavailable() {
+        let observe = |stats: Option<DockerContainerStats>, stopped: bool| async move {
+            let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+            client.stats = stats;
+            client.stopped_exit_status = stopped.then_some(0);
+            known_adapter(client)
+                .process_memory(&known_workload_id(), unreadable_group)
+                .await
+                .expect("memory")
+                .host
+        };
+
+        assert!(matches!(
+            observe(None, false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::Read(_))
+        ));
+        assert!(matches!(
+            observe(Some(stats(Some(10_000), &[("anon", 3_000)])), false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::Read(_))
+        ));
+        assert!(matches!(
+            observe(Some(stats(None, &[])), false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+        assert!(matches!(
+            observe(
+                Some(stats(Some(10_000), &[("file", 1), ("shmem", 1)])),
+                true
+            )
+            .await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+    }
+
     #[tokio::test]
     async fn stopped_inspection_exposes_terminal_exit_status() {
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
@@ -2220,6 +2416,45 @@ mod tests {
         };
         assert_eq!(exit_status, Some(17));
         assert_eq!(workload.workload_id, workload_id);
+    }
+
+    fn known_workload_id() -> WorkloadId {
+        WorkloadId("dotcore_site-one_deployment-one_1".to_owned())
+    }
+
+    /// An adapter that knows the test client's owned container as a node's workload.
+    fn known_adapter(client: TestDockerClient) -> DockerAdapter<TestDockerClient> {
+        let adapter = DockerAdapter::new(client, config());
+        let workload_id = known_workload_id();
+        adapter.known.lock().expect("registry").insert(
+            workload_id.0.clone(),
+            KnownWorkload {
+                container_id: "owned".to_owned(),
+                identity: observed(&workload_id),
+                ports: vec![DockerPort {
+                    name: "http".to_owned(),
+                    container_port: 8080,
+                }],
+                launch_fingerprint: "a".repeat(64),
+                managed_node_id: Some(SiteNodeId::for_test("node-test")),
+            },
+        );
+        adapter
+    }
+
+    fn unreadable_group(_: u32) -> anyhow::Result<u64> {
+        Err(anyhow!("control group files are unreadable"))
+    }
+
+    fn stats(usage: Option<u64>, memory_stat: &[(&str, u64)]) -> DockerContainerStats {
+        DockerContainerStats {
+            cpu_time_ns: Some(1),
+            memory_usage_bytes: usage,
+            memory_stat: memory_stat
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), *value))
+                .collect(),
+        }
     }
 
     /// The test process identity the adapter reports for a node. Only Linux resolves it; on macOS
@@ -2274,6 +2509,7 @@ mod tests {
         host_port: Arc<Mutex<u16>>,
         stopped_exit_status: Option<i64>,
         bind_sources: Vec<std::path::PathBuf>,
+        stats: Option<DockerContainerStats>,
     }
 
     impl TestDockerClient {
@@ -2287,6 +2523,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
+                stats: None,
             }
         }
 
@@ -2300,6 +2537,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
+                stats: None,
             }
         }
 
@@ -2313,6 +2551,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
+                stats: None,
             }
         }
 
@@ -2326,6 +2565,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
+                stats: None,
             }
         }
 
@@ -2344,6 +2584,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 bind_sources: Vec::new(),
+                stats: None,
             }
         }
     }
@@ -2420,6 +2661,16 @@ mod tests {
                 host_ports: BTreeMap::from([(8080, *self.host_port.lock().expect("host port"))]),
                 bind_sources: self.bind_sources.clone(),
             }))
+        }
+        fn container_stats(
+            &self,
+            _container_id: &str,
+        ) -> impl Future<Output = Result<DockerContainerStats, ClientError>> + Send {
+            ready(
+                self.stats
+                    .clone()
+                    .ok_or_else(|| ClientError::new("Docker container stats are unavailable")),
+            )
         }
         fn stop_container(
             &self,
