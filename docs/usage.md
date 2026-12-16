@@ -34,11 +34,11 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 
 You can let a friend's Dotcore site use one of your models, and use theirs. Neither of you opens a port or makes an account: the two sites connect through public relays, and the traffic is encrypted.
 
-| You want to               | Console                                                                              | Command                                   |
-| ------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------- |
-| Share a model             | Open the model in **Models**, then **More actions**, then **Share**                  | `dotc share create`                       |
-| See or revoke your shares | **Shares**, under **Models**                                                         | `dotc share list`, `dotc share revoke`    |
-| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc share add`                          |
+| You want to               | Console                                                                              | Command                                            |
+| ------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| Share a model             | Open the model in **Models**, then **More actions**, then **Share**                  | `dotc model share create`                          |
+| See or revoke your shares | **Shares**, under **Models**                                                         | `dotc model share list`, `dotc model share revoke` |
+| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add`                             |
 
 ### Share a model
 
@@ -59,7 +59,7 @@ Open the model to see its **Source**: who shared it, whether you're connected, a
 
 A request that stays silent for a minute is cut. If your friend's model has to wake up first, the first request can fail; send it again once the model is ready.
 
-Run `dotc share --help` for the rest.
+Run `dotc model share --help` for the rest.
 
 ## Add apps
 

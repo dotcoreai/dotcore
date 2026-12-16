@@ -1,4 +1,4 @@
-//! Process-level contracts for `dotc share`, run against the in-process fake manager.
+//! Process-level contracts for `dotc model share`, run against the in-process fake manager.
 //!
 //! They cover that creating a share prints its share string once, as text or inside the
 //! manager's YAML response, while listing never shows it; that adding a friend's model sends the
@@ -242,7 +242,7 @@ fn add_sends_the_share_string_from_its_file_and_waits_until_the_model_is_ready()
     watch.wait_subscribed();
     watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Loading)]);
     watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
-    let output = child.wait_with_output().expect("dotc share add");
+    let output = child.wait_with_output().expect("dotc model share add");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -286,7 +286,7 @@ fn add_stops_with_the_reason_when_the_sharing_site_refuses_the_share_for_good() 
     );
     watch.wait_subscribed();
     watch.push_models(vec![refused_share(&manager)]);
-    let output = child.wait_with_output().expect("dotc share add");
+    let output = child.wait_with_output().expect("dotc model share add");
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
@@ -311,7 +311,7 @@ fn yaml_add_prints_the_ready_deployment_with_the_credentials_masked() {
     );
     watch.wait_subscribed();
     watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
-    let output = child.wait_with_output().expect("dotc share add");
+    let output = child.wait_with_output().expect("dotc model share add");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
@@ -391,11 +391,13 @@ fn at(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-/// Runs `dotc share <arguments>` against the fake manager without a terminal.
+/// Runs `dotc model share <arguments>` against the fake manager without a terminal.
 fn run(manager: &FakeManager, arguments: &[&str]) -> Output {
-    dotc_at("share", &manager.address().to_string(), arguments)
+    dotc_at("model", &manager.address().to_string(), &[])
+        .arg("share")
+        .args(arguments)
         .output()
-        .expect("run dotc share")
+        .expect("run dotc model share")
 }
 
 /// The friend's model the fake manager created, with the observed status.
@@ -426,17 +428,17 @@ fn refused_share(manager: &FakeManager) -> ModelDeployment {
     }
 }
 
-/// Starts `dotc share add <arguments>` without a terminal, with the test timing policy.
+/// Starts `dotc model share add <arguments>` without a terminal, with the test timing policy.
 fn spawn_add(manager: &FakeManager, arguments: &[&str]) -> Child {
-    let mut command: Command = dotc_at("share", &manager.address().to_string(), &[]);
+    let mut command: Command = dotc_at("model", &manager.address().to_string(), &[]);
     command
-        .arg("add")
+        .args(["share", "add"])
         .args(arguments)
         .env(TEST_TIMING_ENVIRONMENT, Timing::test().to_environment())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start dotc share add")
+        .expect("start dotc model share add")
 }
 
 fn text(value: &[u8]) -> String {

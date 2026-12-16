@@ -326,7 +326,7 @@ impl DeploymentGroup {
             Self::Model => "dotc model",
             Self::Application => "dotc application",
             Self::Rule => "dotc scheduler",
-            Self::Share => "dotc share",
+            Self::Share => "dotc model share",
         };
         format!("{group} {verb} {}", shell_word(argument))
     }
@@ -337,7 +337,7 @@ impl DeploymentGroup {
             Self::Model => "dotc model list",
             Self::Application => "dotc application list",
             Self::Rule => "dotc scheduler list",
-            Self::Share => "dotc share list",
+            Self::Share => "dotc model share list",
         }
     }
 }

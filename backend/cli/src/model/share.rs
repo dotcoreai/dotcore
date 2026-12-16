@@ -1,11 +1,13 @@
 //! Manages the model shares of a running site through the site manager's management API: a
-//! share lets a friend's Dotcore site call one of the site's models.
+//! share lets a friend's Dotcore site call one of the site's models. These are the `share`
+//! commands of the model group.
 //!
 //! A share is created for an inference route named by its name, and prints its share string
 //! once; a share is named by its id or by who it's for. The other way round, a share string a
-//! friend sent adds their model to this site and waits until it is ready. On a terminal the commands print tables and
-//! messages, and as plain text without one. Asked for YAML, every command prints the manager's
-//! own response instead (the ready deployment for an added model), with credentials masked.
+//! friend sent adds their model to this site and waits until it is ready. On a terminal the
+//! commands print tables and messages, and as plain text without one. Asked for YAML, every
+//! command prints the manager's own response instead (the ready deployment for an added
+//! model), with credentials masked.
 
 use std::{
     collections::HashMap,
@@ -28,18 +30,16 @@ use dotcore_proto::{
     },
     google::protobuf::Timestamp,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     management::{
         DeploymentGroup, ManagementError, Manager, ManagerArgs, WaitTimeout, call_failed,
         single_line, wait_for,
     },
-    output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
+    output::{LazyTerminal, OutputFormat, confirm, present, require_consent, rfc3339, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
     terminal::{
-        ConfirmPrompt, InputPrompt, Message, PromptError, TerminalCondition,
-        controlling_terminal_condition, open_terminal,
+        InputPrompt, Message, TerminalCondition, controlling_terminal_condition, open_terminal,
     },
 };
 
@@ -88,7 +88,7 @@ impl ShareCommand {
             Some(ShareSubcommand::Create(arguments)) => share_create(arguments, format).await,
             Some(ShareSubcommand::Revoke(arguments)) => share_revoke(arguments, format).await,
             Some(ShareSubcommand::Add(arguments)) => share_add(arguments, format).await,
-            None => anyhow::bail!("share command requires an action"),
+            None => anyhow::bail!("model share command requires an action"),
         }
     }
 }
@@ -400,22 +400,7 @@ fn table(shares: &[ModelShareView], routes: &HashMap<String, String>) -> Message
 
 /// A time as UTC RFC 3339, or `-` when there is none.
 fn time_label(at: Option<&Timestamp>) -> String {
-    at.and_then(|at| {
-        OffsetDateTime::from_unix_timestamp(at.seconds)
-            .ok()?
-            .format(&Rfc3339)
-            .ok()
-    })
-    .unwrap_or_else(|| "-".to_owned())
-}
-
-/// Asks the operator on the terminal to confirm a revocation, cancelling by default.
-fn confirm(question: String) -> anyhow::Result<()> {
-    if open_terminal().confirm(&ConfirmPrompt::new(question, false))? {
-        Ok(())
-    } else {
-        Err(PromptError::Cancelled.into())
-    }
+    at.and_then(rfc3339).unwrap_or_else(|| "-".to_owned())
 }
 
 /// A share is named by its id, or by who it is for.
