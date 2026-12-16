@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_kv_cache_too_small_for_one_request_reports_its_needed_and_available_memory() {
-        // vLLM 0.34.0's wording (`v1/core/kv_cache_planning.py`, `_check_enough_kv_cache_memory`)
+        // vLLM 0.35.0's wording (`v1/core/kv_cache_planning.py`, `_check_enough_kv_cache_memory`)
         // under the extensible KV cache, which a launch without a KV cache size uses.
         let line = "(EngineCore pid=212) ERROR 11-29 10:02:11 [core.py:1080] ValueError: To serve at least one request with the model's max seq len (262144), (32.00 GiB KV cache is needed, which is larger than the available KV cache memory (5.59 GiB). Based on the available memory, the estimated maximum model length is 45792. The extensible KV cache already takes all device memory left after the model, its activations, CUDA graphs and warmup; decrease `max_model_len` or `max_num_seqs`, or the model needs a device with more memory. Decreasing `max_model_len` also reduces what is needed. See https://docs.vllm.ai/en/latest/configuration/conserving_memory/ for more details.";
 
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn no_memory_left_for_the_kv_cache_is_a_refusal_without_figures() {
-        // vLLM 0.34.0's wording (`v1/core/kv_cache_planning.py`, `_check_enough_kv_cache_memory`)
+        // vLLM 0.35.0's wording (`v1/core/kv_cache_planning.py`, `_check_enough_kv_cache_memory`)
         // when the extensible KV cache finds no memory left after warm-up on a busy device.
         let line = "(EngineCore pid=212) ERROR 11-29 10:14:37 [core.py:1080] ValueError: No available memory for the cache blocks. The extensible KV cache already takes all device memory left after the model, its activations, CUDA graphs and warmup; decrease `max_model_len` or `max_num_seqs`, or the model needs a device with more memory. See https://docs.vllm.ai/en/latest/configuration/conserving_memory/ for more details.";
 

@@ -302,8 +302,6 @@ pub(crate) fn resolve_local_launch_on_selected_target<'a>(
     let values = resolve_selected_values(catalog, profile_id, configuration, selection)?;
     Ok(LocalLaunchResolution {
         catalog,
-        model_id,
-        profile_id,
         configuration,
         selected_target: selected_target.clone(),
         engine_identity,
@@ -319,8 +317,6 @@ pub(crate) fn resolve_local_launch_on_selected_target<'a>(
 /// the launch plan from the values. A preview builds the snapshot without them.
 pub struct LocalLaunchResolution<'a> {
     catalog: &'a Catalog,
-    model_id: &'a CatalogModelId,
-    profile_id: &'a str,
     configuration: &'a LocalModelDeploymentConfiguration,
     selected_target: SelectedTargetCapabilities,
     engine_identity: Option<&'a EngineLaunchIdentity>,
@@ -396,8 +392,6 @@ impl LocalLaunchResolution<'_> {
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
         let Self {
             catalog,
-            model_id,
-            profile_id,
             configuration,
             selected_target,
             engine_identity,
@@ -409,12 +403,8 @@ impl LocalLaunchResolution<'_> {
         let parameter_values = resolved.engine_parameter_values;
         let engine_parameter_schema = resolved.engine_parameter_schema;
         let option_values = resolved.option_values;
-        let (_, profile_engine_parameter_defaults) = catalog
-            .local_defaults_for(model_id, profile_id, &selection.engine_release_pick)
-            .ok_or_else(|| ModelLaunchResolutionError::ProfileDefaultsUnavailable {
-                model_id: model_id.0.clone(),
-                profile_id: profile_id.to_owned(),
-            })?;
+        let profile_engine_parameter_defaults =
+            selected_configuration_defaults(catalog, &selection)?;
         let engine_target =
             selection
                 .engine_target
@@ -977,11 +967,17 @@ pub(crate) fn evaluate_values(
     configuration: &LocalModelDeploymentConfiguration,
     selection: &LocalModelSelection,
 ) -> Result<EvaluatedValues, ModelLaunchResolutionError> {
-    let engine_parameter_values = configuration.engine_parameter_values.as_ref().ok_or(
+    let supplied = configuration.engine_parameter_values.as_ref().ok_or(
         ModelLaunchResolutionError::InvalidConfiguration(
             "local deployment configuration has no engine parameter values",
         ),
     )?;
+    // Defaults of parameters only some of the profile's configurations carry join here, once the
+    // target picked the configuration.
+    let engine_parameter_values = &overlay_parameter_defaults(
+        supplied,
+        &selected_configuration_defaults(catalog, selection)?,
+    );
     let schema = selection.engine_release.parameter_schema.clone().ok_or(
         ModelLaunchResolutionError::InvalidConfiguration(
             "selected engine release has no parameter schema",
@@ -1147,6 +1143,26 @@ pub(crate) fn evaluate_values(
 
 /// How well the catalog sizes a selection's binding on its hardware class for the engine release
 /// it runs.
+/// The profile's engine parameter defaults on the selected configuration and engine release,
+/// including those of parameters the profile's other configurations exclude.
+fn selected_configuration_defaults(
+    catalog: &Catalog,
+    selection: &LocalModelSelection,
+) -> Result<ParameterValues, ModelLaunchResolutionError> {
+    let model_id = CatalogModelId(selection.model.model_id.clone());
+    catalog
+        .local_configuration_defaults_for(
+            &model_id,
+            &selection.profile.profile_id,
+            &selection.configuration.configuration_id,
+            &selection.engine_release_pick,
+        )
+        .ok_or_else(|| ModelLaunchResolutionError::ProfileDefaultsUnavailable {
+            model_id: model_id.0,
+            profile_id: selection.profile.profile_id.clone(),
+        })
+}
+
 fn selection_sizing_status(catalog: &Catalog, selection: &LocalModelSelection) -> SizingStatus {
     catalog.sizing_status(
         &selection.model.model_id,
@@ -2661,6 +2677,71 @@ mod tests {
                 ("unified", "nvidia-unified", 200 + 3 * 4096),
             ]
         );
+    }
+
+    #[test]
+    fn a_parameter_one_configuration_excludes_takes_its_default_only_where_carried() {
+        let catalog = excluded_cache_variant_catalog();
+        let configuration = apply_profile_defaults(
+            &catalog,
+            &derived_model_id(),
+            "balanced",
+            &context_and_request_configuration(),
+        )
+        .expect("profile defaults");
+        assert_eq!(
+            configuration.engine_parameter_values,
+            Some(ParameterValues {
+                values: context_and_request_values(),
+            }),
+            "the target-independent defaults leave the excluded parameter out"
+        );
+
+        for (platform, memory_architecture, expected) in [
+            (
+                ExecutionPlatform::linux_amd64(),
+                MemoryArchitecture::Dedicated,
+                ("local", Some(prompt_cache_value(512)), 100 + 3 * 512),
+            ),
+            (
+                ExecutionPlatform::linux_arm64(),
+                MemoryArchitecture::Unified,
+                ("unified", None, 200),
+            ),
+        ] {
+            let label = format!("{platform:?} {memory_architecture:?}");
+            let (target, inventory) =
+                crate::model::engine::test_support::execution_target_capabilities_with_memory(
+                    platform,
+                    memory_architecture,
+                );
+            let resolved = resolve_local_values_on_target(
+                &catalog,
+                &derived_model_id(),
+                "balanced",
+                &configuration,
+                &target,
+                &inventory,
+            )
+            .expect(&label);
+            assert_eq!(
+                (
+                    resolved.selection.configuration.configuration_id.as_str(),
+                    resolved
+                        .engine_parameter_values
+                        .values
+                        .iter()
+                        .find(|value| value.parameter_id == "prompt-cache-memory-mib")
+                        .cloned(),
+                    resolved
+                        .estimate()
+                        .accelerator_bytes
+                        .expect("accelerator estimate"),
+                ),
+                expected,
+                "{label}"
+            );
+        }
     }
 
     #[test]
@@ -4198,6 +4279,63 @@ mod tests {
             declaration_validator(),
         )
         .expect("variant catalog")
+    }
+
+    /// Variant catalog whose engine defaults the prompt cache to 512 MiB: the `local`
+    /// configuration sizes it, while its `unified` copy excludes it and sizes 200 base bytes.
+    fn excluded_cache_variant_catalog() -> Catalog {
+        let root = dotcore_catalog::test_support::temporary_catalog_root();
+        dotcore_catalog::test_support::create_empty_catalog_source(&root);
+        dotcore_catalog::test_support::write_sizing_engine(&root);
+        let engine_path = root.join("engines/fixture.yaml");
+        let engine = fs::read_to_string(&engine_path).expect("sizing engine fixture");
+        fs::write(
+            &engine_path,
+            engine.replace(
+                "        unit: \"MiB\"\n",
+                "        unit: \"MiB\"\n        defaultValue: \"512\"\n",
+            ),
+        )
+        .expect("sizing engine fixture with a cache default");
+        dotcore_catalog::test_support::write_sizing_model_with(
+            &root,
+            r#"    sizing:
+      parameters:
+        baseBytes: 100
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + 3 * ${prompt-cache-memory-mib}"
+"#,
+            dotcore_catalog::test_support::FITTED_BINDING_SIZING,
+            "      values: []\n",
+        );
+        dotcore_catalog::test_support::add_unified_sizing_variant(&root);
+        let model_path = root.join("models/fixture.yaml");
+        let model = fs::read_to_string(&model_path).expect("fixture model");
+        let unified = model
+            .find("  - configurationId: \"unified\"\n")
+            .expect("unified configuration");
+        let (local, unified) = model.split_at(unified);
+        let unified = unified
+            .replacen(
+                "  - configurationId: \"unified\"\n",
+                "  - configurationId: \"unified\"\n    excludedEngineParameterIds: [\"prompt-cache-memory-mib\"]\n",
+                1,
+            )
+            .replacen("baseBytes: 100", "baseBytes: 200", 1)
+            .replacen(
+                "\"${baseBytes} + 3 * ${prompt-cache-memory-mib}\"",
+                "\"${baseBytes}\"",
+                1,
+            );
+        fs::write(&model_path, format!("{local}{unified}")).expect("fixture model");
+        Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            declaration_validator(),
+        )
+        .expect("excluded cache variant catalog")
     }
 
     /// Profile `balanced` defaults to binding `sized` with a prompt cache of 30000 MiB;

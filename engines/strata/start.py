@@ -30,7 +30,7 @@ MAX_MTP = 8
 MIB = 1024 * 1024
 FIRST_SHARD = re.compile(r".+-00001-of-\d{5}\.gguf")
 READY_PACK_OPTIONS = ("pack", "dense_gguf", "lookup_table_gguf", "token_embedding_gguf")
-MAIN_ENGINE_OPTIONS = ("draft_layer", "arch", "mtp", "expert_vram_mib", "expert_host_memory_mib", "unified_memory", *READY_PACK_OPTIONS)
+MAIN_ENGINE_OPTIONS = ("draft_layer", "arch", "mtp", "expert_vram_mib", "expert_host_memory_mib", "kv_resident", "unified_memory", *READY_PACK_OPTIONS)
 INKLING_OPTIONS = ("tokenizer", "kv", "vision", "dflash")
 INKLING_SUFFIXES = (".strata", ".gguf")
 INKLING_TOKENIZER_FILES = ("tokenizer.json", "chat_template.jinja")
@@ -82,7 +82,7 @@ def main() -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Start Strata's server for one model, without an API key.")
     parser.add_argument("--model", type=Path, required=True, help="the model's GGUF file, or with --draft-layer or --inkling the folder holding the model's files")
-    parser.add_argument("--inkling", help="the Inkling model file within --model, a .strata pack or a .gguf; runs Strata's Inkling engine, which takes none of the main engine's draft layer, pack, --arch, --mtp, --unified-memory or expert options")
+    parser.add_argument("--inkling", help="the Inkling model file within --model, a .strata pack or a .gguf; runs Strata's Inkling engine, which takes none of the main engine's draft layer, pack, --arch, --mtp, --unified-memory, --kv-resident or expert options")
     parser.add_argument("--tokenizer", type=Path, help="with --inkling, the folder holding the model's tokenizer.json and chat_template.jinja")
     parser.add_argument("--draft-layer", type=Path, help="the folder holding the model's separate MTP draft layer; runs the model from a pack")
     parser.add_argument("--pack", help="with --draft-layer, the ready-made pack's folder within --model; without it, the GGUF shards in --model are packed")
@@ -97,6 +97,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--parallel", type=int, default=1, help=f"requests served at once, 1 to {MAX_PARALLEL}")
     parser.add_argument("--expert-vram-mib", type=int, help="MiB of GPU memory for the model's experts; the rest stay in host memory")
     parser.add_argument("--expert-host-memory-mib", type=int, help="with --draft-layer, MiB of host memory pinned for the experts the GPU doesn't hold; the rest are read from the model's files, all of them with 0")
+    parser.add_argument("--kv-resident", type=int, help="with --draft-layer, tokens of each request's context kept in GPU memory, the whole context staying in pinned host memory; the engine raises a smaller count to its floor, and 0 keeps all of it in GPU memory")
     parser.add_argument("--kv", choices=INKLING_KV_TYPES, help=f"with --inkling, the KV cache type; {INKLING_KV_TYPES[0]} when unset")
     parser.add_argument("--vision", type=Path, help="with --inkling, the vision file that lets requests include images")
     parser.add_argument("--dflash", type=Path, help="with --inkling, the DFlash 2 drafter file; drafting is off without it")
@@ -108,7 +109,7 @@ def parse_args() -> argparse.Namespace:
             parser.error(f"--model {args.model} is not a folder")
         # Unset options are None, and --unified-memory is False; an option given as 0 still counts.
         if any(getattr(args, option) is not None and getattr(args, option) is not False for option in MAIN_ENGINE_OPTIONS):
-            parser.error("--inkling runs Strata's Inkling engine, which takes no --draft-layer, --pack or its GGUF options, --arch, --mtp, --unified-memory or expert options")
+            parser.error("--inkling runs Strata's Inkling engine, which takes no --draft-layer, --pack or its GGUF options, --arch, --mtp, --unified-memory, --kv-resident or expert options")
         model = Path(args.inkling)
         if model.is_absolute() or ".." in model.parts or model.suffix not in INKLING_SUFFIXES:
             parser.error(f"--inkling {args.inkling} is not a .strata or .gguf file within --model")
@@ -130,6 +131,8 @@ def parse_args() -> argparse.Namespace:
         if (args.unified_memory or args.expert_host_memory_mib is not None
                 or any(getattr(args, option) for option in READY_PACK_OPTIONS)):
             parser.error("--pack, its GGUF options, --unified-memory and --expert-host-memory-mib need --draft-layer")
+        if args.kv_resident is not None:
+            parser.error("--kv-resident needs --draft-layer")
     else:
         if not args.model.is_dir():
             parser.error(f"--model {args.model} is not a folder")
@@ -158,6 +161,11 @@ def parse_args() -> argparse.Namespace:
             parser.error("--expert-host-memory-mib must be at least 0")
         if args.unified_memory:
             parser.error("--expert-host-memory-mib can't be used with --unified-memory, where the GPU's cache already holds the experts in host memory")
+    if args.kv_resident is not None:
+        if args.kv_resident < 0:
+            parser.error("--kv-resident must be at least 0")
+        if args.unified_memory:
+            parser.error("--kv-resident can't be used with --unified-memory, where the GPU already shares host memory")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be 1 to 65535")
     return args
@@ -287,6 +295,8 @@ def pack_engine_args(args: argparse.Namespace, pack: Path) -> list[str]:
     memory, the experts are mapped from their files so the GPU's cache holds them without a second
     copy, using upstream's measured settings for that part. Otherwise a host memory budget keeps the
     hottest experts the GPU doesn't hold pinned in host memory and maps the rest from their files.
+    A KV resident count above 0 keeps each request's whole context in pinned host memory and only
+    that many tokens of it on the GPU.
     """
     cache = "auto" if args.expert_vram_mib is None else str(expert_cache_slots(pack, args.expert_vram_mib))
     engine_args = [
@@ -308,6 +318,8 @@ def pack_engine_args(args: argparse.Namespace, pack: Path) -> list[str]:
     elif args.expert_host_memory_mib is not None:
         # The engine takes GiB; MiB / 1024 is exact, so the budget is the MiB asked for.
         engine_args += ["--resident-budget-gib", repr(args.expert_host_memory_mib / 1024)]
+    if args.kv_resident:
+        engine_args += ["--kv-resident", str(args.kv_resident)]
     return engine_args
 
 

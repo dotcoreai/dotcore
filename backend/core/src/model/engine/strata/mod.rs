@@ -103,8 +103,9 @@ impl EngineDefinition for Strata {
         &self,
         configuration: &ModelEngineConfiguration,
         hardware_classes: &[&HardwareClass],
+        engine: &EngineRelease,
     ) -> Vec<anyhow::Error> {
-        declaration::validate_hardware_support(configuration, hardware_classes)
+        declaration::validate_hardware_support(configuration, hardware_classes, engine)
     }
 
     // Strata reads effort through its own name table, which knows the well-known names and `off`.

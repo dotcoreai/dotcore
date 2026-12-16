@@ -1,12 +1,13 @@
 # The vLLM releases models run. Configurations name this line and run its default unless they pin
 # another release.
 engineLineId: "vllm"
-default: "vllm-v0-34-0"
+default: "vllm-v0-35-0"
 pinned:
-  # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
-  #   -> unpin Inkling-2-Mini, re-qualify it and retire this release.
-  - "vllm-inkling-2-mini"
   # CHECK(https://github.com/vllm-project/vllm/pull/71659): in a stable vLLM release
   #   -> unpin Qwen4 35B A3B, re-qualify it and retire this release.
   - "vllm-qwen4"
-retired: ["vllm-v0-32-0"]
+retired: ["vllm-v0-32-0", "vllm-v0-34-0", "vllm-inkling-2-mini"]
+sameSizing:
+  - release: "vllm-v0-35-0"
+    as: "vllm-v0-34-0"
+    date: "2026-12-15"

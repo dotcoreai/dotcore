@@ -1,14 +1,11 @@
-# Upstream's official vLLM nightly image (the plain `nightly-<commit>` tag), built before a stable
-# vLLM release carries Inkling support (the pull request merged on 2026-11-21), and pinned per
-# architecture in `engines/vllm/releases/inkling-2-mini/`. It is a CUDA 13.2.1 build.
-# CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
-#   -> move Inkling-2-Mini to the stable vLLM engine and delete this release and its pin folder.
-engineReleaseId: "vllm-inkling-2-mini"
+# Official vLLM release image, pinned per architecture in `engines/vllm/releases/v0-35-0/`. It is a
+# CUDA 13.2.1 build, which the R580 driver floor covers.
+engineReleaseId: "vllm-v0-35-0"
 engineKind: "ENGINE_KIND_VLLM"
-version: "0.34.1rc1.dev100+gc2cc003c5"
-releasedOn: "2026-11-25"
+version: "v0.35.0"
+releasedOn: "2026-12-07"
 parameterSchema:
-  # How vLLM uses the total context, at v0.34.0.
+  # How vLLM uses the total context, at v0.35.0.
   contextBehavior:
     shared:
       # Freed blocks stay cached by their prefix hash until evicted, so room above the requests'
@@ -115,12 +112,12 @@ storageBindings:
       - { name: "VLLM_CACHE_ROOT", relativePath: "vllm" }
       - { name: "TRITON_CACHE_DIR", relativePath: "triton" }
       - { name: "FLASHINFER_WORKSPACE_BASE" }
-# The image and its digests are pinned in `engines/vllm/releases/inkling-2-mini/`.
+# The image and its digests are pinned in `engines/vllm/releases/v0-35-0/`.
 artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.vllm-inkling-2-mini.docker"
+      package: "engines.vllm-v0-35-0.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -130,7 +127,7 @@ artifacts:
   - artifactId: "linux-arm64-cuda"
     nix:
       flake: "self"
-      package: "engines.vllm-inkling-2-mini.docker"
+      package: "engines.vllm-v0-35-0.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

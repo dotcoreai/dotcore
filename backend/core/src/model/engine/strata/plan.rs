@@ -4,8 +4,9 @@
 //! start wrapper, run under the image's init: the model's files mounted read-only, the deployment's
 //! model identity as the served name, the context per request and the parallel requests. For the
 //! main engine it adds the draft layer and a ready-made pack's file roles when the model has them,
-//! the configuration's architecture and MTP draft depth, the expert memory budgets, and whether the
-//! pack path runs on unified memory; for the Inkling engine it names the model artifact's single
+//! the configuration's architecture and MTP draft depth, the expert memory budgets, whether the
+//! pack path runs on unified memory, and the tokens of each request's context kept in accelerator
+//! memory when that is set; for the Inkling engine it names the model artifact's single
 //! native model file and the tokenizer instead, with the resolved KV cache precision and, while
 //! their options are on, the vision file and the drafter file. The wrapper takes no other
 //! arguments, so custom arguments are refused. It also checks that a retained plan exactly matches
@@ -57,6 +58,9 @@ pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["fp16", "fp8"];
 /// workload's executable; it reaps the engine process and forwards stop signals to the server.
 const INIT_BINARY: &str = "/usr/bin/tini";
 const START_WRAPPER: &str = "/usr/local/bin/dotcore-strata-start";
+/// Engine parameter keeping each request's context in host memory with only this many tokens in
+/// accelerator memory; 0 leaves it off.
+pub(super) const KV_RESIDENT_PARAMETER_ID: &str = "kv-resident-tokens";
 
 /// Produces the single portable desired plan for an accepted Strata selection.
 pub(crate) fn translate(
@@ -290,6 +294,12 @@ fn main_engine_arguments(
     }
     if pack_path && uses_unified_memory(snapshot)? {
         arguments.push(literal("--unified-memory"));
+    }
+    if let Some(tokens) = unsigned_parameter(snapshot, KV_RESIDENT_PARAMETER_ID)
+        .ok()
+        .filter(|tokens| *tokens > 0)
+    {
+        arguments.extend(literals(["--kv-resident", &tokens.to_string()]));
     }
     Ok(arguments)
 }
@@ -659,6 +669,44 @@ mod tests {
             ]
         );
         validate_snapshot(&local).expect("canonical plan with no expert host memory");
+    }
+
+    #[test]
+    fn the_kv_resident_setting_reaches_the_wrapper_only_above_zero() {
+        for (tokens, expected) in [
+            (None, &[][..]),
+            (Some(0), &[][..]),
+            (Some(20_480), &["--kv-resident", "20480"][..]),
+        ] {
+            let mut local = local_with("qwen3-8-flash-next", &split_gguf_configuration());
+            let mut values = parameter_values([
+                (TOTAL_CONTEXT_PARAMETER_ID, 131_072),
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 131_072),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 1),
+                (EXPERT_VRAM_MIB_PARAMETER_ID, 8_192),
+                (EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, 4_096),
+            ]);
+            if let Some(tokens) = tokens {
+                values
+                    .values
+                    .extend(parameter_values([(KV_RESIDENT_PARAMETER_ID, tokens)]).values);
+            }
+            local.engine_parameter_values = Some(values);
+            refresh_launch_plan(&mut local);
+
+            let argv = argv(local.desired_launch_plan.as_ref().expect("plan"));
+
+            let mut want = vec![
+                "--expert-vram-mib",
+                "8192",
+                "--expert-host-memory-mib",
+                "4096",
+            ];
+            want.extend(expected);
+            want.extend(["--port", "8080"]);
+            assert_eq!(argv[argv.len() - want.len()..], want, "tokens {tokens:?}");
+            validate_snapshot(&local).expect("canonical plan");
+        }
     }
 
     #[test]

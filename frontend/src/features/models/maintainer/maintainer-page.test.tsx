@@ -13,6 +13,7 @@ import {
 } from "@/gen/dotcore/catalog/v1/service_pb";
 import { DEFAULT_DEVELOPER_SETTINGS, writeDeveloperSettings } from "@/lib/console-preferences";
 import { renderWithClients } from "@/test/render-with-clients";
+import { settleReact } from "@/test/settle-react";
 import { setupUser } from "@/test/user";
 
 import { syntheticSupport } from "./catalog-support-test-support";
@@ -630,6 +631,7 @@ describe("Maintainer page", () => {
     const user = setupUser();
     renderMaintainer("/models/maintainer/engines?f=");
     const table = await screen.findByRole("table", { name: "Engine releases" });
+    await settleReact();
 
     await user.hover(within(table).getByText("b1"));
 

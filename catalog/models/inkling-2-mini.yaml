@@ -202,14 +202,11 @@ auxiliaryArtifacts:
 configurations:
   - configurationId: "vllm-nvidia-cuda-nvfp4"
     engineLineId: "vllm"
-    # CHECK(https://github.com/vllm-project/vllm/pull/69028): in a stable vLLM release
-    #   -> unpin and re-qualify on the RTX 5090 and GB10.
-    pinnedEngineReleaseId: "vllm-inkling-2-mini"
     artifactBindings:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
         auxiliaryArtifactIds: ["inkling-chat-template"]
-    # The KV pool follows the pinned engine's block layout; the base, activation, vision and margin constants
+    # The KV pool follows the engine's block layout; the base, activation, vision and margin constants
     # are measured per hardware class.
     sizing:
       bindingParameters:
@@ -226,7 +223,7 @@ configurations:
         kvBytesPerToken: 16384
         # Each running request holds the window of the 5 sliding-window groups (1,024 tokens) and the 6 bf16
         # short-convolution groups (one per layer and loop pass), plus one block for rounding its context:
-        # 103 blocks, the pinned engine's planner at one token per step.
+        # 103 blocks, the engine's planner at one token per step.
         kvRequestWindowBytes: 108003328
         # While a prompt is processed, those groups also reserve blocks for twice the batched tokens: about
         # 1.656 blocks per batched token plus 6 blocks beyond the window. Measured on an RTX 5090, prompts are
@@ -240,7 +237,7 @@ configurations:
         # points on an RTX 5090; the GB10 logs the same capacities.
         kvDsparkBytesPerToken: 4096
         kvDsparkRequestBytes: 46137344
-        # With BF16 KV: vLLM's own planner run on CPU in the pinned image over the checkpoint's layer
+        # With BF16 KV: vLLM's own planner run on CPU in the engine image over the checkpoint's layer
         # layout, as for the FP8 constants. Pages double to 256 KiB, so a block is 2 MiB and the short-convolution
         # block shrinks to 16 tokens; the full-attention caches take 8 x 8 KV heads x 128 x (K + V) x 2 bytes per
         # token.
@@ -413,7 +410,7 @@ configurations:
         parameters:
           - parameterId: "precision"
             displayName: "Precision"
-            # The KV dtypes the pinned engine takes for Inkling: bfloat16 everywhere, fp8 on SM12x GPUs. Its float16 is
+            # The KV dtypes the engine takes for Inkling: bfloat16 everywhere, fp8 on SM12x GPUs. Its float16 is
             # refused while drafting, which is on by default, so it is not offered.
             stringEnum: { values: ["bfloat16", "fp8"] }
         defaultValues:
@@ -422,8 +419,9 @@ configurations:
             - parameterId: "precision"
               string: "fp8"
   - configurationId: "strata-nvidia-cuda"
-    # The Inkling engine places its experts itself and takes no expert budgets.
-    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    # The Inkling engine places its experts and context itself and takes no expert budgets or KV
+    # resident setting.
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"
@@ -598,8 +596,9 @@ configurations:
             - parameterId: "precision"
               string: "fp16"
   - configurationId: "strata-nvidia-gb10"
-    # The Inkling engine places its experts itself and takes no expert budgets.
-    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    # The Inkling engine places its experts and context itself and takes no expert budgets or KV
+    # resident setting.
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "sq-10"

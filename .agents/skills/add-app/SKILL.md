@@ -38,6 +38,7 @@ Each image has a folder under `apps/` (or `engines/` for an engine image) with a
 5. Write the folder's `README.md` and `AGENTS.md`. For a new app or engine, also write its section and table row in `docs/apps.md` or `docs/engines.md`, following "Folder docs" in `apps/AGENTS.md`.
 
 6. Validate.
+   * Free disk per `dev/AGENTS.md` (host disk) before each download or image load; never stop, switch hosts or ask for a full disk.
    * `just image-load` in the folder, then `just image-test` when the image has one.
    * `just backend::test` loads the whole catalog.
    * Deploy the app on a development site that runs apps on Docker (`dev/AGENTS.md`), open its endpoint, and check that it reaches a deployed model.

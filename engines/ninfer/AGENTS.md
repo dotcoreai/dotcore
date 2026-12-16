@@ -2,7 +2,10 @@
 
 ## How it is built
 
-* [`docker-image.nix`](docker-image.nix) builds upstream's own Dockerfile at a pinned commit; no
+* Each release is a pin folder, `releases/<key>/`, named after its catalog release (`ninfer-<key>`)
+  and built as `engines.ninfer-<key>.docker`. Its `docker-image.pins.json` holds the source commit
+  and hash, and its `docker-image.stored.json` the stored image record.
+* [`docker-image.nix`](docker-image.nix) builds upstream's own Dockerfile at a release's commit; no
   Dockerfile is vendored here. It targets `sm_120a`, and the package exists only for
   `x86_64-linux`.
 * The `nvidia-gb202` hardware class lists, by reported GPU name, the cards that build runs on. A
@@ -11,13 +14,19 @@
   public `nvidia/cuda:13.1.2-devel-ubuntu24.04` and `-runtime-ubuntu24.04` images and the source
   from GitHub.
 * A present build of the same recipe is reused. To force a rebuild when no stored image exists,
-  remove its source tag (`dotcore-nix/ninfer:<recipe hash>`); with a stored image, the load copies
-  it instead.
+  remove its source tag (`dotcore-nix/ninfer-<key>:<recipe hash>`); with a stored image, the load
+  copies it instead.
 * The CUDA base images are tag-pinned, so one commit can build different bytes over time; a
   deployment keeps the loader store path it pinned.
 * The image is never pushed; its recipes are not part of root `just build`, `test` or `check`
   (heavy, GPU-specific build).
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
+
+## Release roles
+
+* Each release has a role in the `ninfer` engine line (`catalog/engine-lines/ninfer.yaml`, which
+  owns the roles); the `bump-engines` skill says how a release moves between roles.
+* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
 
 ## Update
 
@@ -28,17 +37,18 @@
    * The adapter sizes the device context pool in bytes from the configuration's pool record
      sizes. Check them against upstream's pool layout (`src/core/context_pool.cpp` and the model's
      state and KV layout) when it changes.
-2. Set `rev` in [`docker-image.nix`](docker-image.nix) to the full 40-character SHA and update
-   `hash` (`nix flake prefetch github:Neroued/ninfer/<sha>`).
-3. `just image-store` on an x86_64 Linux host: it updates the `linux/amd64` entry of
-   `docker-image.stored.json`; commit it.
-4. Set the release id (`ninfer-<short-sha>`) and version in the catalog declaration, and make it the
-   candidate of the `ninfer` engine line (`catalog/engine-lines/`); the `bump-engines` skill
-   promotes it. This engine has no pin folders yet, so a release is not kept beside the default.
+2. Add a release folder keyed by the short SHA (`40dec5f`) with a `docker-image.pins.json`: `rev`
+   is the full 40-character SHA and `hash` comes from `nix flake prefetch
+   github:Neroued/ninfer/<sha>`.
+3. `just image-store <key>` on an x86_64 Linux host: it updates the `linux/amd64` entry of the
+   release's `docker-image.stored.json`; commit it.
+4. Declare the release in `catalog/engines/ninfer-<key>.yaml`, with its id (`ninfer-<short-sha>`),
+   version and package path, and make it the candidate of the `ninfer` engine line
+   (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
 
 ## Validate
 
-1. `just image-test`: prints the absolute `ninfer-serve` path and checks it is executable. It
+1. `just image-test <key>`: prints the absolute `ninfer-serve` path and checks it is executable. It
    cannot launch it (that needs `libcuda.so.1` from a GPU host).
 2. Run `ldd` on `ninfer-serve` inside the image: `libcuda.so.1` is the only library allowed to be
    missing.

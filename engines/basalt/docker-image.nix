@@ -1,16 +1,19 @@
-{ fetchFromGitHub }:
+# One Basalt release's image: upstream publishes only source, and its own Dockerfile builds the image
+# at the commit the release's pin folder names. The only addition is `tini` in the final stage,
+# appended to that Dockerfile while fetching, so the context's store path (and the recipe hash) is
+# the same on every system. See AGENTS.md.
+release:
+{ fetchFromGitHub, lib }:
 
+let
+  pins = lib.importJSON (release + "/docker-image.pins.json");
+in
 {
   dockerfile = {
-    # Upstream publishes only source; its own Dockerfile builds the image. The only addition is
-    # `tini` in the final stage, appended to that Dockerfile while fetching, so the context's store
-    # path (and the recipe hash) is the same on every system. See AGENTS.md.
-    # The pin is the v0.7.2 tag's commit.
     context = fetchFromGitHub {
       owner = "jesdga95";
       repo = "basalt";
-      rev = "c696074aa19b348df8efcdf2ce5da31f3a61293e";
-      hash = "sha256-V/eF0T9pkKL7BjrtECDC272Cfk1IOq8rpXTIbvak8T0=";
+      inherit (pins) rev hash;
       postFetch = ''
         cat >> $out/Dockerfile <<'DOCKERFILE'
 
@@ -26,6 +29,6 @@
       "linux/amd64"
       "linux/arm64"
     ];
-    records = ./docker-image.stored.json;
+    records = release + "/docker-image.stored.json";
   };
 }

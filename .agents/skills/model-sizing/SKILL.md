@@ -18,7 +18,7 @@ A full GPU record, from a smoke test or a live deployment, counts at the total i
 
 Each tier sets the sizing evidence mark of every class and binding it sizes, with its level, the day and the release the configuration ran when the constants were set, by the rules in `catalog/AGENTS.md`.
 
-Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine bump samples constants (see `bump-engines`) and reports what reads low.
+Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine promotion samples constants (see `bump-engines`) and reports what reads low.
 
 Placement and the deploy wizard trust the estimate. Too low, and deployments fail to start; too high, and users get less context than their machine can hold. Aim for the smallest estimate that covers what every start needs. Sizing decisions (terms, which records count, margins, class constants, hardware requirements) are yours: make them from measurements rather than asking the user.
 
@@ -38,6 +38,7 @@ On a class that can be unified (its selector doesn't require dedicated memory: G
    * Live local deployments also record there, or under the site directory's `telemetry/` when unset; those records are valid fit input, and a site reset deletes the site directory's copy.
    * Records carry custom launch arguments, and the fit skips and lists those records unless asked to include them (see `--help`).
 4. Launch with the dev shell's release-profile `dotc`: launches verify downloaded weights against their pinned digests, and a debug build hashes far slower. Measurements through a dev stack need its workspace on `dev-release` (see `dev/AGENTS.md`).
+   * Free disk per `dev/AGENTS.md` (host disk) before each download or image load; never stop, switch hosts or ask for a full disk.
 5. Plan the fewest launches that pin each unknown term, and measure them after one warm request. Launch each value of a memory-changing option explicitly.
    * Derive terms the engine's own layout determines, such as vLLM's KV blocks, and let launches confirm them rather than fit them.
    * Hardware time is the cost: never sweep a dense grid. Two values per variable per tier separate a linear term, plus one launch at the largest offered context to confirm it. Extrapolate the rest and spot-check one point. Stop once the points trace the equation within the margin; add launches only where they don't.

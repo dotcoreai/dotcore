@@ -108,9 +108,13 @@ option effects itself.
 - The configurations one profile names share their engine line and pinned release, request kinds,
   input modalities, thinking declaration, maximum context, execution capabilities, and option
   schemas and defaults; only how the engine realizes an option may differ. The profile's defaults
-  over each configuration's engine defaults must be identical, so a configuration may exclude only
-  parameters that neither carries a default. The profile's default binding exists in every one, and
-  a binding they share names the same artifacts.
+  over each configuration's engine defaults are identical on every parameter they share, so the
+  profile reads the same on every target. One configuration may still exclude a parameter the others
+  carry with a default, when that parameter makes no sense on its hardware, such as keeping context
+  in host memory where the accelerator already shares it; an exclusion never stands in for a default
+  that differs. That parameter's default joins a deployment only once its target picks a
+  configuration that carries it. The profile's default binding exists in every one, and a binding
+  they share names the same artifacts.
 - Each engine release belongs to exactly one engine line. The releases of a line share their engine
   and the type, unit and memory pool of each parameter they share; they may differ in bounds,
   defaults, descriptions, groups, context behavior and added parameters. A retired name has no

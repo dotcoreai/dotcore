@@ -3,9 +3,10 @@
 //! A release must declare well-formed unsigned-integer parameters, Linux artifacts only, and the
 //! deployment's data folder where Basalt keeps its logs and conversation cache. A configuration
 //! must bind model artifacts holding its pack, run on exactly one NVIDIA accelerator, keep exactly
-//! the context and parallel request parameters, the conversation cache the release names and the
-//! expert memory parameters its fixed settings name, leave out expert host memory on unified
-//! memory, and realize each option once: a vision option, which alone makes image input available,
+//! the context and parallel request parameters, the conversation cache the release names, the
+//! expert memory parameters its fixed settings name and the KV resident setting the release
+//! declares, leave out expert memory budgets and the KV resident setting on unified memory, and
+//! realize each option once: a vision option, which alone makes image input available,
 //! an MTP drafting option within the engine's draft window, a DFlash drafting switch, and a KV cache
 //! precision option offering precisions Basalt takes.
 
@@ -38,9 +39,12 @@ use dotcore_proto::dotcore::{
     observation::v1::AcceleratorMemoryArchitecture,
 };
 
-use super::plan::{CONVERSATION_CACHE_PARAMETER_ID, KV_CACHE_PRECISIONS, MAXIMUM_MTP_DRAFT_TOKENS};
+use super::plan::{
+    CONVERSATION_CACHE_PARAMETER_ID, KV_CACHE_PRECISIONS, KV_RESIDENT_PARAMETER_ID,
+    MAXIMUM_MTP_DRAFT_TOKENS,
+};
 use crate::model::engine::{
-    declaration::{classes_outside_vendors, offered_kv_cache_precisions},
+    declaration::{classes_outside_vendors, offered_kv_cache_precisions, release_declares},
     release_host_cache_parameter_id,
 };
 
@@ -104,10 +108,12 @@ pub(crate) fn validate_engine_release(engine: &EngineRelease) -> Vec<anyhow::Err
 
 /// Accepts supported hardware classes that select only NVIDIA accelerators. Selectors match
 /// single-device targets only, so Basalt runs on exactly one NVIDIA accelerator. A configuration
-/// with an expert memory budget runs on dedicated memory only.
+/// with an expert memory budget, or one keeping context in host memory, runs on dedicated memory
+/// only.
 pub(crate) fn validate_hardware_support(
     configuration: &ModelEngineConfiguration,
     hardware_classes: &[&HardwareClass],
+    engine: &EngineRelease,
 ) -> Vec<anyhow::Error> {
     let mut errors = classes_outside_vendors(hardware_classes, &[Accelerator::Nvidia])
         .into_iter()
@@ -142,6 +148,16 @@ pub(crate) fn validate_hardware_support(
                 )
             }));
         }
+    }
+    // Moving context from accelerator memory to host memory gains nothing when they are the same.
+    if release_declares(engine, KV_RESIDENT_PARAMETER_ID) {
+        errors.extend(unified.map(|class| {
+            anyhow::anyhow!(
+                "configuration {:?} hardware class {:?} shares host memory with the accelerator, so keeping context in host memory frees nothing; exclude {KV_RESIDENT_PARAMETER_ID:?}",
+                configuration.configuration_id,
+                class.hardware_class_id
+            )
+        }));
     }
     errors
 }
@@ -239,6 +255,7 @@ fn validate_parameters(
             .as_deref()
             .filter(|id| *id == CONVERSATION_CACHE_PARAMETER_ID),
     );
+    launched.extend(declared.get(KV_RESIDENT_PARAMETER_ID));
     let expert_vram = fixed.expert_vram_mib_parameter_id.as_str();
     let expert_host = fixed.expert_host_memory_mib_parameter_id.as_str();
     // Without an accelerator budget the cache holds every expert, which the pack's slot count
@@ -261,6 +278,7 @@ fn validate_parameters(
             !declared.contains(reference)
                 || is_shared_parameter(reference)
                 || *reference == CONVERSATION_CACHE_PARAMETER_ID
+                || *reference == KV_RESIDENT_PARAMETER_ID
         })
     {
         errors.push(anyhow::anyhow!(
@@ -273,7 +291,8 @@ fn validate_parameters(
         errors.push(anyhow::anyhow!(
             "configuration {:?} must keep exactly the context and parallel request Basalt \
              parameters, the {CONVERSATION_CACHE_PARAMETER_ID} host cache when its context \
-             behavior names it, and the expert memory parameters its fixed settings name",
+             behavior names it, the expert memory parameters its fixed settings name, and \
+             {KV_RESIDENT_PARAMETER_ID} when its release declares it",
             configuration.configuration_id
         ));
     }
@@ -583,7 +602,8 @@ mod tests {
         assert_eq!(
             messages(validate_hardware_support(
                 &configuration(),
-                &[&nvidia, &apple]
+                &[&nvidia, &apple],
+                &release()
             )),
             [
                 "configuration \"basalt-nvidia\" hardware class \"apple\" must select only NVIDIA accelerators for Basalt"
@@ -669,7 +689,7 @@ mod tests {
                 &release
             )),
             [
-                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, and the expert memory parameters its fixed settings name"
+                "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, the expert memory parameters its fixed settings name, and kv-resident-tokens when its release declares it"
             ]
         );
     }
@@ -677,7 +697,7 @@ mod tests {
     #[test]
     fn rejects_expert_memory_references_that_are_missing_shared_or_the_same() {
         let reference_problem = "configuration \"basalt-nvidia\" has an invalid Basalt expert memory parameter reference";
-        let keeps_problem = "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, and the expert memory parameters its fixed settings name";
+        let keeps_problem = "configuration \"basalt-nvidia\" must keep exactly the context and parallel request Basalt parameters, the conversation-cache-mib host cache when its context behavior names it, the expert memory parameters its fixed settings name, and kv-resident-tokens when its release declares it";
         let slot_count_problem = "configuration \"basalt-nvidia\" must name an accelerator expert memory parameter, or instead the pack's expert slot count and no host expert memory parameter";
         for (vram, host, expected) in [
             (
@@ -819,7 +839,8 @@ mod tests {
         assert_eq!(
             messages(validate_hardware_support(
                 &configuration(),
-                &[&nvidia, &unified]
+                &[&nvidia, &unified],
+                &release()
             )),
             [
                 "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, which takes no expert accelerator memory budget; exclude that parameter",
@@ -832,7 +853,46 @@ mod tests {
         fixed.expert_vram_mib_parameter_id.clear();
         fixed.expert_host_memory_mib_parameter_id.clear();
         fixed.expert_slot_count = 10_240;
-        assert!(validate_hardware_support(&without, &[&nvidia, &unified]).is_empty());
+        assert!(validate_hardware_support(&without, &[&nvidia, &unified], &release()).is_empty());
+    }
+
+    #[test]
+    fn only_dedicated_memory_keeps_context_in_host_memory() {
+        let nvidia = vendor_hardware_class("nvidia");
+        let mut unified = vendor_hardware_class("nvidia");
+        unified.hardware_class_id = "nvidia-unified".to_owned();
+        unified
+            .selector
+            .as_mut()
+            .expect("selector")
+            .memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+        let mut every_expert = configuration();
+        let fixed = fixed_settings(&mut every_expert);
+        fixed.expert_vram_mib_parameter_id.clear();
+        fixed.expert_host_memory_mib_parameter_id.clear();
+        fixed.expert_slot_count = 10_240;
+
+        assert!(
+            validate_hardware_support(&every_expert, &[&nvidia], &kv_resident_release()).is_empty()
+        );
+        assert_eq!(
+            messages(validate_hardware_support(
+                &every_expert,
+                &[&nvidia, &unified],
+                &kv_resident_release()
+            )),
+            [
+                "configuration \"basalt-nvidia\" hardware class \"nvidia-unified\" shares host memory with the accelerator, so keeping context in host memory frees nothing; exclude \"kv-resident-tokens\""
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_declaring_kv_resident_launches_it() {
+        assert!(
+            validate_model_configuration(&model(), &configuration(), &kv_resident_release())
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1173,6 +1233,22 @@ mod tests {
             }
             _ => panic!("Basalt payload"),
         }
+    }
+
+    /// The synthetic release with the KV resident setting declared.
+    fn kv_resident_release() -> EngineRelease {
+        let mut release = release();
+        let schema = release.parameter_schema.as_mut().expect("schema");
+        let mut kv_resident = schema.parameters[0].clone();
+        kv_resident.parameter_id = KV_RESIDENT_PARAMETER_ID.to_owned();
+        kv_resident.parameter_type = Some(ParameterType::UnsignedInteger(
+            UnsignedIntegerParameterSchema {
+                unit: "tokens".to_owned(),
+                ..Default::default()
+            },
+        ));
+        schema.parameters.push(kv_resident);
+        release
     }
 
     fn messages(errors: Vec<anyhow::Error>) -> Vec<String> {

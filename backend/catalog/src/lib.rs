@@ -13,7 +13,12 @@
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("Dotcore supports only Linux and macOS targets");
 
-use std::{collections::BTreeMap, error::Error as StdError, fmt, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error as StdError,
+    fmt,
+    path::Path,
+};
 
 use dotcore_proto::dotcore::catalog::v1::{
     Application, EngineLine, EngineRelease, HardwareClass, HardwareClassRecommendations,
@@ -442,11 +447,12 @@ impl Catalog {
             .collect()
     }
 
-    /// Returns the profile-selected artifact binding and its engine parameter defaults on the
-    /// `picked` engine release: the profile's defaults the release declares, then the release's
-    /// engine default of each parameter the profile leaves out. The context values and parameters
-    /// with no default stay out for resolution to derive. Validation keeps these defaults
-    /// identical in every configuration the profile names, so they don't depend on the target.
+    /// Returns the profile-selected artifact binding and the engine parameter defaults that hold on
+    /// every configuration the profile names, on the `picked` engine release: the profile's
+    /// defaults the release declares, then the release's engine default of each parameter the
+    /// profile leaves out. A parameter one configuration excludes stays out, for resolution to add
+    /// on the configurations that carry it. The context values and parameters with no default stay
+    /// out for resolution to derive.
     pub fn local_defaults_for(
         &self,
         model_id: &CatalogModelId,
@@ -455,33 +461,42 @@ impl Catalog {
     ) -> Option<(String, ParameterValues)> {
         let (model, profile) = self.selected_model_profile(model_id, profile_id)?;
         let configuration = self.profile_configuration(model, profile)?;
-        let mut profile_defaults = profile.engine_parameter_defaults.clone()?;
-        let releases = self.configuration_releases(&model.model_id, configuration, picked);
-        let release = *releases.first()?;
-        if picked
-            .named_release
-            .as_ref()
-            .is_some_and(|picked| picked != &release.engine_release_id)
+        let mut defaults = self.configuration_defaults(model, profile, configuration, picked)?;
+        let excluded = profile
+            .configuration_ids
+            .iter()
+            .filter_map(|configuration_id| {
+                self.model_configuration(&model.model_id, configuration_id)
+            })
+            .flat_map(|configuration| &configuration.excluded_engine_parameter_ids)
+            .collect::<BTreeSet<_>>();
+        defaults
+            .values
+            .retain(|value| !excluded.contains(&value.parameter_id));
+        Some((profile.default_model_artifact_binding_id.clone(), defaults))
+    }
+
+    /// Returns the engine parameter defaults of one configuration a profile names, on the `picked`
+    /// engine release: the defaults every configuration shares, with those of the parameters only
+    /// some configurations carry. Validation keeps the shared ones identical in every
+    /// configuration, so they don't depend on the target.
+    pub fn local_configuration_defaults_for(
+        &self,
+        model_id: &CatalogModelId,
+        profile_id: &str,
+        configuration_id: &str,
+        picked: &EngineReleasePick,
+    ) -> Option<ParameterValues> {
+        let (model, profile) = self.selected_model_profile(model_id, profile_id)?;
+        if !profile
+            .configuration_ids
+            .iter()
+            .any(|named| named == configuration_id)
         {
             return None;
         }
-        // Loading computes the engine defaults of the release a configuration resolves to.
-        let engine_defaults = match picked.named_release {
-            Some(_) => validation::release_engine_defaults(release, configuration),
-            None => self
-                .engine_defaults
-                .get(&(
-                    model.model_id.clone(),
-                    configuration.configuration_id.clone(),
-                ))
-                .cloned()
-                .unwrap_or_default(),
-        };
-        profile_defaults = validation::values_applying_to(&profile_defaults, release, &releases);
-        Some((
-            profile.default_model_artifact_binding_id.clone(),
-            overlay_parameter_defaults(&profile_defaults, &engine_defaults),
-        ))
+        let configuration = self.model_configuration(&model.model_id, configuration_id)?;
+        self.configuration_defaults(model, profile, configuration, picked)
     }
 
     /// Returns sparse option defaults declared by one profile.
@@ -881,8 +896,8 @@ impl Catalog {
         Some((model, profile))
     }
 
-    /// The configuration a profile's selection reads its engine release and defaults from: its
-    /// first, since validation keeps them identical in every configuration the profile names.
+    /// The configuration a profile's selection reads its engine release and shared defaults from:
+    /// its first, since validation keeps them identical in every configuration the profile names.
     fn profile_configuration<'a>(
         &self,
         model: &'a Model,
@@ -893,6 +908,44 @@ impl Catalog {
             .configurations
             .iter()
             .find(|configuration| &configuration.configuration_id == configuration_id)
+    }
+
+    /// The profile's engine parameter defaults over one configuration's engine defaults on the
+    /// `picked` engine release; none when the configuration doesn't resolve to it.
+    fn configuration_defaults(
+        &self,
+        model: &Model,
+        profile: &ModelProfile,
+        configuration: &ModelEngineConfiguration,
+        picked: &EngineReleasePick,
+    ) -> Option<ParameterValues> {
+        let profile_defaults = profile.engine_parameter_defaults.as_ref()?;
+        let releases = self.configuration_releases(&model.model_id, configuration, picked);
+        let release = *releases.first()?;
+        if picked
+            .named_release
+            .as_ref()
+            .is_some_and(|picked| picked != &release.engine_release_id)
+        {
+            return None;
+        }
+        // Loading computes the engine defaults of the release a configuration resolves to.
+        let engine_defaults = match picked.named_release {
+            Some(_) => validation::release_engine_defaults(release, configuration),
+            None => self
+                .engine_defaults
+                .get(&(
+                    model.model_id.clone(),
+                    configuration.configuration_id.clone(),
+                ))
+                .cloned()
+                .unwrap_or_default(),
+        };
+        let profile_defaults = validation::values_applying_to(profile_defaults, release, &releases);
+        Some(overlay_parameter_defaults(
+            &profile_defaults,
+            &engine_defaults,
+        ))
     }
 
     /// The engine line a model configuration names, when the catalog holds both.
@@ -1545,9 +1598,9 @@ mod tests {
         EngineDeclarationValidator, OciArtifactPolicy, SizingLevel, SizingStatus,
         test_support::{
             FITTED_BINDING_SIZING, SIZING_ENGINE_CACHE_DEFAULT, UNPARAMETERIZED_BINDING_SIZING,
-            create_empty_catalog_source, sizing_not_linear_in_total_context,
-            temporary_catalog_root, write_sizing_engine, write_sizing_model,
-            write_sizing_model_with,
+            add_unified_sizing_variant, create_empty_catalog_source,
+            sizing_not_linear_in_total_context, temporary_catalog_root, write_sizing_engine,
+            write_sizing_model, write_sizing_model_with,
         },
         validation::CatalogDiagnostic,
     };
@@ -2856,6 +2909,72 @@ mod tests {
                 "derived parameter \"prompt-cache-memory-mib\" is not an unsigned parameter of the configuration's engine release"
             ),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn a_profile_variant_may_exclude_a_parameter_the_others_default() {
+        let root = temporary_catalog_root().join("variant-exclusion");
+        create_empty_catalog_source(&root);
+        write_sizing_engine(&root);
+        let engine = root.join("engines/fixture.yaml");
+        let release = std::fs::read_to_string(&engine).expect("sizing engine fixture");
+        std::fs::write(
+            &engine,
+            release.replace(
+                "        unit: \"MiB\"\n",
+                "        unit: \"MiB\"\n        defaultValue: \"512\"\n",
+            ),
+        )
+        .expect("sizing engine fixture with a cache default");
+        write_sizing_model_with(&root, "", "", "      values: []\n");
+        add_unified_sizing_variant(&root);
+        let model_path = root.join("models/fixture.yaml");
+        let model = std::fs::read_to_string(&model_path).expect("sizing model fixture");
+        std::fs::write(
+            &model_path,
+            model.replacen(
+                "  - configurationId: \"unified\"\n",
+                "  - configurationId: \"unified\"\n    excludedEngineParameterIds: [\"prompt-cache-memory-mib\"]\n",
+                1,
+            ),
+        )
+        .expect("sizing model fixture excluding the cache on unified memory");
+
+        let catalog = Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .expect("a variant may leave out a defaulted parameter");
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let picked = crate::EngineReleasePick::default();
+        let ids = |values: &ParameterValues| {
+            values
+                .values
+                .iter()
+                .map(|value| value.parameter_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let (_, shared) = catalog
+            .local_defaults_for(&model_id, "balanced", &picked)
+            .expect("shared defaults");
+        assert_eq!(ids(&shared), ["parallel-requests"]);
+        for (configuration_id, expected) in [
+            (
+                "local",
+                vec!["parallel-requests", "prompt-cache-memory-mib"],
+            ),
+            ("unified", vec!["parallel-requests"]),
+        ] {
+            let defaults = catalog
+                .local_configuration_defaults_for(&model_id, "balanced", configuration_id, &picked)
+                .expect("configuration defaults");
+            assert_eq!(ids(&defaults), expected, "{configuration_id}");
+        }
+        assert_eq!(
+            catalog.local_configuration_defaults_for(&model_id, "balanced", "other", &picked),
+            None
         );
     }
 

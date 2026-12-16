@@ -1,12 +1,13 @@
 # Strata's CUDA 13 build plus Dotcore's keyless start wrapper, built by
-# `engines/strata/docker-image.nix`, loaded from its stored image or built locally on the hosting
+# `engines/strata/docker-image.nix` from the pins in its release folder,
+# `engines/strata/releases/0-2-31/`, loaded from its stored image or built locally on the hosting
 # node.
-engineReleaseId: "strata-0-2-23"
+engineReleaseId: "strata-0-2-31"
 engineKind: "ENGINE_KIND_STRATA"
-version: "0.2.23"
-releasedOn: "2026-11-27"
+version: "0.2.31"
+releasedOn: "2026-12-13"
 parameterSchema:
-  # How Strata uses the total context, at 0.2.23; observed in Dotcore's wrapper and adapter, since
+  # How Strata uses the total context, at 0.2.31; observed in Dotcore's wrapper and adapter, since
   # the engine's internals aren't public. The wrapper passes only a context per request and a
   # request count, and every request can grow to that much, so the total is always their product.
   contextBehavior:
@@ -20,6 +21,10 @@ parameterSchema:
       displayName: "Expert memory"
       description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
       summary: "Where the model keeps its experts; faster memory runs it faster."
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to hold context moved out of accelerator memory."
+      summary: "Host memory that holds context beside accelerator memory."
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
@@ -79,6 +84,21 @@ parameterSchema:
         minimum: "0"
         unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "kv-resident-tokens"
+      displayName: "KV resident tokens"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Keeps each request's whole context in page-locked host memory and only this many tokens of it in accelerator memory, which frees accelerator memory at long context. It costs host memory for every request's full context and decodes a few percent slower at short context. Strata raises a value below its floor to that floor. By context, the freed memory holds more experts only if you raise expert accelerator memory too; in full GPU the engine's expert cache takes it. 0 turns it off."
+      summary: "Keeps context in host memory, only this many tokens in accelerator memory; 0 turns it off."
+      # As Strata's own setup describes the engine, which isn't public: it keeps this many cells of
+      # each attention layer in accelerator memory and raises a smaller value to its floor; with 0
+      # every cell stays there. Its setup sets no maximum.
+      # TODO: in full GPU the host estimate leaves out this copy of the context, since the parameter
+      # names no memory pool and the equations don't run there.
+      unsignedInteger:
+        minimum: "0"
+        unit: "tokens"
+        defaultValue: "0"
 # The deployment's own folder for the tokenizer extracted from the model, Strata's run configuration
 # and its engine log; the wrapper rebuilds whatever is missing.
 storageBindings:
@@ -92,7 +112,7 @@ artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata.docker"
+      package: "engines.strata-0-2-31.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -104,7 +124,7 @@ artifacts:
   - artifactId: "linux-arm64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata.docker"
+      package: "engines.strata-0-2-31.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

@@ -461,8 +461,9 @@ configurations:
   # only. It accepts only the Q4_K_XL, Q6_K_XL and Q8_0 files. One configuration per hardware class.
   - configurationId: "strata-nvidia-cuda"
     # A single GGUF runs on Strata's engine for that format, which copies every expert the GPU
-    # doesn't hold into host memory and takes no budget for them.
-    excludedEngineParameterIds: ["expert-host-memory-mib"]
+    # doesn't hold into host memory and takes no budget for them. Strata keeps context in host
+    # memory only on its pack path.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "q4-xl"
@@ -547,8 +548,9 @@ configurations:
   # Strata on the GB10, with the arm64 build.
   - configurationId: "strata-nvidia-gb10"
     # A single GGUF runs on Strata's engine for that format, which copies every expert the GPU
-    # doesn't hold into host memory and takes no budget for them.
-    excludedEngineParameterIds: ["expert-host-memory-mib"]
+    # doesn't hold into host memory and takes no budget for them. Strata keeps context in host
+    # memory only on its pack path.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "kv-resident-tokens"]
     engineLineId: "strata"
     artifactBindings:
       - bindingId: "q4-xl"
