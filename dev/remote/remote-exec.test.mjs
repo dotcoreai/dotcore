@@ -314,7 +314,7 @@ test("clean after a pull restores the host's visible commits", needsJj, async (t
 test("the first sync sweeps leftovers of older tool versions and spares the host owner and other workspaces", needsJj, async (t) => {
   const f = await fixture(t);
   const secondary = path.join(path.dirname(f.local), "secondary");
-  jj(f.local, "workspace", "add", secondary);
+  jj(f.local, "workspace", "add", "-r", "@-", secondary);
   assert.equal(await main(["sync", "loop"], f.io({ cwd: secondary })), 0);
   const other = path.basename(await f.workspaceDir(secondary));
   const otherCommits = hostCommits(f, `${other}@ | ${other}@-`);
@@ -510,7 +510,7 @@ test("syncing the same commit again abandons nothing", needsJj, async (t) => {
 test("sync works from a secondary local workspace that has no git directory of its own", needsJj, async (t) => {
   const f = await fixture(t);
   const secondary = path.join(path.dirname(f.local), "secondary");
-  jj(f.local, "workspace", "add", secondary);
+  jj(f.local, "workspace", "add", "-r", "@-", secondary);
   await writeFile(path.join(secondary, "hello.txt"), "from secondary\n");
 
   const io = f.io({ cwd: secondary });
@@ -956,7 +956,7 @@ test("gc lists leftovers by default and removes only idle remote workspaces and 
   await writeFile(path.join(idleDir, "unsaved.txt"), "kept in history\n");
 
   const secondary = path.join(path.dirname(f.local), "secondary");
-  jj(f.local, "workspace", "add", secondary);
+  jj(f.local, "workspace", "add", "-r", "@-", secondary);
   assert.equal(await main(["sync", "loop"], f.io({ cwd: secondary })), 0);
   const lockedName = path.basename(await f.workspaceDir(secondary));
   await mkdir(path.join(f.remote, ".workspaces", ".remote-locks", lockedName), { recursive: true });
@@ -1019,7 +1019,7 @@ test("clean removes this workspace with its runs and branches, keeps its unsaved
   const name = path.basename(workspaceDir);
   await writeFile(path.join(workspaceDir, "unsaved.txt"), "kept in history\n");
   const secondary = path.join(path.dirname(f.local), "secondary");
-  jj(f.local, "workspace", "add", secondary);
+  jj(f.local, "workspace", "add", "-r", "@-", secondary);
   assert.equal(await main(["sync", "loop"], f.io({ cwd: secondary })), 0);
   const otherName = path.basename(await f.workspaceDir(secondary));
 

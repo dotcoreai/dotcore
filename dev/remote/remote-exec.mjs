@@ -53,6 +53,12 @@ const FAILURE_LOCK_WAIT_MS = 5_000;
 // Host-side record of the operations already swept, the pushed commits still visible, and each workspace's
 // sync and edits.
 const SWEEP_STATE = path.join(".workspaces", ".remote-sweep.json");
+// Host-side jj calls never let a git import abandon commits whose branch was deleted: a workspace may still build on
+// them, so only the sweep decides which pushed commits are unneeded.
+const JJ_KEEP_COMMITS = ["--config", "git.abandon-unreachable-commits=false"];
+// Pushed commits whose branch was deleted without the host lock, one empty file named by commit id. The next
+// sweep treats them like the commits of deleted branches it finds in the operation log.
+const ORPHAN_DIR = path.join(".workspaces", ".remote-orphans");
 // How jj describes deleting a pushed branch; the sweep reads pushed commits from these operations.
 const SWEPT_DELETION = "delete bookmark remote-exec/";
 // The joined worker node file inside a workspace, at the default worker folder the workspace environment derives.
@@ -451,7 +457,7 @@ async function gcCommand(args, io) {
 /** Cleans the checkout the tool is run in, for use on the host itself without configuration or ssh. */
 async function gcLocal({ olderThanDays, yes }, io) {
   const jj = (...args) => {
-    const result = spawnSync("jj", args, { cwd: io.cwd, encoding: "utf8" });
+    const result = spawnSync("jj", [...JJ_KEEP_COMMITS, ...args], { cwd: io.cwd, encoding: "utf8" });
     if (result.status !== 0) {
       throw new ToolError(`jj ${args[0]} failed: ${(result.stderr || result.error?.message || "").trim()}`);
     }
@@ -745,9 +751,11 @@ async function runRemote([encoded], io) {
         const waitMs = Math.min(FAILURE_LOCK_WAIT_MS, hookNumber("REMOTE_EXEC_HOST_LOCK_WAIT_MS", HOST_LOCK_WAIT_MS));
         withHostLock(ctx, () => dropBookmark(ctx.dir, payload.bookmark), waitMs);
       } catch {
-        // Without the lock only git forgets the branch; jj's next import drops it and the commit nobody else needs.
+        // Without the lock only git forgets the branch; the next sweep abandons the commit if nobody else needs it.
         try {
           deleteGitRef(ctx.dir, `refs/heads/${payload.bookmark}`);
+          mkdirSync(path.join(ctx.dir, ORPHAN_DIR), { recursive: true });
+          writeFileSync(path.join(ctx.dir, ORPHAN_DIR, payload.sha), "");
         } catch {
           // gc removes a branch left behind here.
         }
@@ -1126,6 +1134,8 @@ function dropBookmark(dir, bookmark, strict = false) {
     repoJj(dir, "git", "import");
     repoJj(dir, "bookmark", "delete", bookmark);
     deleteGitRef(dir, `refs/heads/${bookmark}`);
+    // Imports the deletion now, so a later import without the keep-commits setting finds nothing to abandon.
+    repoJj(dir, "git", "import");
   } catch (error) {
     if (strict) {
       throw error;
@@ -1218,6 +1228,11 @@ function sweepPushed(ctx, state) {
       }
     }
     state.scannedOps = deletions.map(({ op }) => op);
+    const orphanDir = path.join(dir, ORPHAN_DIR);
+    const orphans = existsSync(orphanDir) ? readdirSync(orphanDir).filter((name) => /^[0-9a-f]{40}$/.test(name)) : [];
+    for (const sha of orphans) {
+      pushed.add(sha);
+    }
 
     const candidates = visibleCommits([...pushed]);
     // Visible heads only: naming a hidden pushed commit makes it part of all(), where it would count as a head.
@@ -1227,6 +1242,9 @@ function sweepPushed(ctx, state) {
       repoJj(dir, "abandon", unneeded);
     }
     state.pushed = repoJj(dir, "log", "-r", candidates, "--no-graph", "-T", 'commit_id ++ "\\n"').split("\n").filter(Boolean);
+    for (const sha of orphans) {
+      rmSync(path.join(orphanDir, sha), { force: true });
+    }
   } catch (error) {
     if (!(error instanceof ToolError)) {
       throw error;
@@ -1515,7 +1533,7 @@ function lockAlive(holder) {
 
 function runTool(command, args, cwd) {
   try {
-    return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return execFileSync(command, command === "jj" ? [...JJ_KEEP_COMMITS, ...args] : args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     throw new ToolError(`${command} ${args[0]} failed in ${cwd}: ${(error.stderr || error.message).trim()}`);
   }
