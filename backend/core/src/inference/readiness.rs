@@ -2,7 +2,10 @@
 //!
 //! A probe gives bounded evidence of whether an engine is loading, ready or stopped, which the
 //! owning controller interprets; it never publishes product state. A started engine may also
-//! report the context it holds, which is read once per realization.
+//! report the context it holds, with figures about itself for its launch record, which are read
+//! once per realization.
+
+use dotcore_proto::dotcore::telemetry::record::v1::startup::EngineFigures;
 
 use super::{InferenceCancellation, InferenceFuture};
 
@@ -54,6 +57,10 @@ pub(crate) struct ReportedContext {
 
     /// Largest context one request can use.
     pub(crate) context_tokens_per_request: Option<u64>,
+
+    /// Figures about itself the engine gave in the same answers, kept for its launch record and
+    /// never used to serve.
+    pub(crate) engine_figures: Option<EngineFigures>,
 }
 
 /// Why an engine's report of the context it started with could not be read.

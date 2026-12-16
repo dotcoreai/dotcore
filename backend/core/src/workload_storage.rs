@@ -12,6 +12,9 @@ use dotcore_runtime::{WorkloadStorageAttachment, WorkloadStorageKey, WorkloadSto
 /// The runtime namespace of storage placed with one deployment.
 pub(crate) const DEPLOYMENT_NAMESPACE: &str = "deployment";
 
+/// The runtime namespace of storage placed with one engine artifact.
+const ENGINE_ARTIFACT_NAMESPACE: &str = "engine-artifact";
+
 /// Returns the storage one deployment-placed binding of the given kind attaches for one owner key.
 ///
 /// Launch attaches deployment-placed bindings under this key and teardown removes it, so both
@@ -40,6 +43,30 @@ pub(crate) fn deployment_storage_keys<'a>(
         .into_iter()
         .map(|kind| deployment_storage(kind, key))
         .collect())
+}
+
+/// Whether an engine storage binding is an engine cache: cache storage placed with the engine
+/// artifact, which every deployment of that artifact on a machine shares.
+pub(crate) fn is_engine_cache(binding: &StorageBinding) -> bool {
+    storage_kind(binding).is_ok_and(|kind| kind == WorkloadStorageKind::Cache)
+        && engine_placement(binding)
+            .is_ok_and(|placement| placement == StoragePlacement::EngineArtifact)
+}
+
+/// Returns the storage keys of the engine caches among a workload's attachments, once each.
+pub(crate) fn engine_cache_keys(
+    attachments: &[WorkloadStorageAttachment],
+) -> Vec<WorkloadStorageKey> {
+    attachments
+        .iter()
+        .filter(|attachment| {
+            attachment.kind == WorkloadStorageKind::Cache
+                && attachment.namespace == ENGINE_ARTIFACT_NAMESPACE
+        })
+        .map(WorkloadStorageAttachment::storage_key)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Storage attachments and the environment variables that point a workload into them.
@@ -148,7 +175,7 @@ fn placement_namespace(placement: StoragePlacement) -> Option<&'static str> {
     match placement {
         StoragePlacement::Deployment => Some(DEPLOYMENT_NAMESPACE),
         StoragePlacement::Application => Some("application"),
-        StoragePlacement::EngineArtifact => Some("engine-artifact"),
+        StoragePlacement::EngineArtifact => Some(ENGINE_ARTIFACT_NAMESPACE),
         StoragePlacement::Unspecified => None,
     }
 }
@@ -300,6 +327,49 @@ mod tests {
         assert!(
             matches!(error, StorageBindingError::EnginePlacement { ref binding } if binding == "engine-cache"),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn only_cache_storage_placed_with_the_engine_artifact_is_an_engine_cache() {
+        let deployment_cache = binding(StoragePlacement::Deployment);
+        let engine_cache = binding(StoragePlacement::EngineArtifact);
+        let engine_data = StorageBinding {
+            kind: StorageKind::Data as i32,
+            ..binding(StoragePlacement::EngineArtifact)
+        };
+
+        assert!(is_engine_cache(&engine_cache));
+        assert!(!is_engine_cache(&deployment_cache));
+        assert!(!is_engine_cache(&engine_data));
+
+        let storage = workload_storage(
+            [
+                (
+                    "engine-cache".to_owned(),
+                    &engine_cache,
+                    StoragePlacement::EngineArtifact,
+                ),
+                (
+                    "data".to_owned(),
+                    &deployment_cache,
+                    StoragePlacement::Deployment,
+                ),
+            ],
+            |placement| match placement {
+                StoragePlacement::EngineArtifact => Some("sha256-0123".to_owned()),
+                _ => Some("deployment-one".to_owned()),
+            },
+            |_| false,
+        )
+        .expect("storage");
+        assert_eq!(
+            engine_cache_keys(&storage.attachments),
+            [WorkloadStorageKey {
+                kind: WorkloadStorageKind::Cache,
+                namespace: "engine-artifact".to_owned(),
+                key: "sha256-0123".to_owned(),
+            }]
         );
     }
 

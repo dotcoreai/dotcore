@@ -129,6 +129,7 @@ impl AcceleratorVendorPoller for AppleAcceleratorPoller {
                 // Utilization, temperature and power are readable only through private Apple
                 // interfaces, so none is supported.
                 supported_signals: Vec::new(),
+                cuda_driver_version: String::new(),
             }],
             processes: Vec::new(),
         })
@@ -303,6 +304,7 @@ mod tests {
                         used_memory_bytes: None,
                         working_set_limit_bytes: Some(working_set_limit_bytes),
                         supported_signals: Vec::new(),
+                        cuda_driver_version: String::new(),
                     }],
                 },
             )),
@@ -360,6 +362,7 @@ mod tests {
                 available_memory_bytes: HOST_TOTAL / 2,
                 cached_memory_bytes: None,
                 filesystems: Vec::new(),
+                kernel_version: String::new(),
             })
         }
     }

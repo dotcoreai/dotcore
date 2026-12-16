@@ -7,9 +7,12 @@
 //! started with. It also says whether what the engine started with is overcommitted.
 
 use dotcore_catalog::context_behavior::{ContextValues, FullPool};
-use dotcore_proto::dotcore::model::v1::{
-    ContextOvercommit, ContextOvercommitConsequence, ResolvedLocalModelDeploymentSnapshot,
-    StartedContext,
+use dotcore_proto::dotcore::{
+    model::v1::{
+        ContextOvercommit, ContextOvercommitConsequence, ResolvedLocalModelDeploymentSnapshot,
+        StartedContext,
+    },
+    telemetry::record::v1::startup::EngineFigures,
 };
 use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 use tracing::warn;
@@ -40,6 +43,10 @@ pub(crate) async fn read_started_context(
         }
         Err(StartedContextReadError::Unavailable(error)) => Err(error),
     };
+    let engine_figures = reported
+        .as_ref()
+        .ok()
+        .and_then(|reported| reported.engine_figures);
     let started = reported
         .and_then(|reported| started_context(snapshot, reported))
         .unwrap_or_else(|error| {
@@ -55,7 +62,10 @@ pub(crate) async fn read_started_context(
     if let Some(started) = started {
         check_started_context(snapshot, started)?;
     }
-    Ok(StartedContextRead::Started(started))
+    Ok(StartedContextRead::Started {
+        context: started,
+        engine_figures,
+    })
 }
 
 /// What the engine does when its active requests fill the context it `started` with, when that
@@ -100,8 +110,12 @@ pub(crate) trait StartupOutput: Send + Sync {
 /// What a read of a started engine's context gives, short of a failure.
 #[derive(Debug)]
 pub(crate) enum StartedContextRead {
-    /// What the engine started with; none when it reports nothing or serves without it.
-    Started(Option<StartedContext>),
+    /// What the engine started with, none when it reports nothing or serves without it, and the
+    /// figures about itself it gave in the same answers.
+    Started {
+        context: Option<StartedContext>,
+        engine_figures: Option<EngineFigures>,
+    },
 
     /// A report the engine needs to serve can't be read yet, for this reason, so the deployment
     /// keeps loading and the read runs again.
@@ -139,7 +153,7 @@ fn started_context(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     reported: ReportedContext,
 ) -> anyhow::Result<Option<StartedContext>> {
-    if reported == ReportedContext::default() {
+    if reported.total_context_tokens.is_none() && reported.context_tokens_per_request.is_none() {
         return Ok(None);
     }
     let behavior = snapshot_context_behavior(snapshot)?;
@@ -256,6 +270,7 @@ mod tests {
                 Ok(ReportedContext {
                     total_context_tokens: Some(98_304),
                     context_tokens_per_request: Some(32_768),
+                    engine_figures: None,
                 })
             )
             .await
@@ -293,6 +308,7 @@ mod tests {
             Ok(ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: Some(32_768),
+                engine_figures: None,
             }),
         )
         .await
@@ -368,6 +384,41 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_engine_figures_come_with_the_started_context_even_when_it_cant_be_filled() {
+        let figures = EngineFigures::Strata(
+            dotcore_proto::dotcore::telemetry::record::v1::StrataFigures {
+                reported_maximum_context_tokens: Some(317_504),
+            },
+        );
+        let mut unfillable = snapshot();
+        unfillable.maximum_context_tokens = 0;
+
+        for (snapshot, context) in [
+            (snapshot(), Some(started(65_536, 32_768))),
+            (unfillable, None),
+        ] {
+            let read = read_outcome(
+                &snapshot,
+                Ok(ReportedContext {
+                    engine_figures: Some(figures),
+                    ..total(65_536).expect("report")
+                }),
+            )
+            .await
+            .expect("a started context read");
+
+            let StartedContextRead::Started {
+                context: started,
+                engine_figures,
+            } = read
+            else {
+                panic!("a read that isn't pending");
+            };
+            assert_eq!((started, engine_figures), (context, Some(figures)));
+        }
+    }
+
     /// Reads the started context of `snapshot` from a native engine that reports `reported`, which
     /// isn't pending.
     async fn read(
@@ -375,7 +426,7 @@ mod tests {
         reported: Result<ReportedContext, StartedContextReadError>,
     ) -> Result<Option<StartedContext>, StartedBelowDeployment> {
         match read_outcome(snapshot, reported).await? {
-            StartedContextRead::Started(started) => Ok(started),
+            StartedContextRead::Started { context, .. } => Ok(context),
             StartedContextRead::Pending(reason) => panic!("unexpected pending read: {reason:#}"),
         }
     }
@@ -430,6 +481,7 @@ mod tests {
         Ok(ReportedContext {
             total_context_tokens: Some(tokens),
             context_tokens_per_request: None,
+            engine_figures: None,
         })
     }
 
@@ -437,6 +489,7 @@ mod tests {
         Ok(ReportedContext {
             total_context_tokens: None,
             context_tokens_per_request: Some(tokens),
+            engine_figures: None,
         })
     }
 

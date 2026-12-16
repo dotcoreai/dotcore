@@ -14,10 +14,14 @@ use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
 use dotcore_proto::dotcore::{
     model::v1::StartedContext,
     observation::v1::AcceleratorMemoryArchitecture,
-    telemetry::v1::{
-        AttributedMemoryScope, WorkloadRealizationKey, WorkloadResourceDevice,
-        WorkloadResourceNode, WorkloadResourceObservation, WorkloadResourceObservationKind,
-        WorkloadResourceRecord, WorkloadResourceSource, workload_resource_observation::EngineFacts,
+    telemetry::{
+        record::v1::startup::EngineFigures,
+        v1::{
+            AttributedMemoryScope, VllmStartupFacts, WorkloadRealizationKey,
+            WorkloadResourceDevice, WorkloadResourceNode, WorkloadResourceObservation,
+            WorkloadResourceObservationKind, WorkloadResourceRecord, WorkloadResourceSource,
+            workload_resource_observation::EngineFacts,
+        },
     },
 };
 use sysinfo::System;
@@ -41,6 +45,27 @@ pub fn measurement_record(
         recorded_at,
     )
 }
+
+/// The engine facts a measurement record holds, from the figures its engine printed: the vLLM
+/// figures the record format has fields for, under the extraction version that first read them,
+/// since later versions only added figures it can't hold. Other engines' figures have no place in
+/// it.
+pub(super) fn record_engine_facts(figures: EngineFigures) -> Option<EngineFacts> {
+    match figures {
+        EngineFigures::Vllm(figures) => Some(EngineFacts::Vllm(VllmStartupFacts {
+            extractor_version: FIRST_VLLM_EXTRACTOR_VERSION,
+            kv_cache_token_capacity: figures.kv_cache_token_capacity,
+            kv_cache_reserved_bytes: figures.kv_cache_reserved_bytes,
+            model_loading_bytes: figures.model_loading_bytes,
+            cuda_graph_bytes: figures.cuda_graph_bytes,
+            startup_cuda_free_bytes: figures.startup_cuda_free_bytes,
+        })),
+        _ => None,
+    }
+}
+
+/// The vLLM extraction version that read the figures measurement records hold.
+const FIRST_VLLM_EXTRACTOR_VERSION: u32 = 1;
 
 fn host_measurement_record(
     host_name: String,
@@ -119,6 +144,39 @@ mod tests {
     use dotcore_runtime::WorkloadId;
 
     use super::*;
+
+    #[test]
+    fn measurement_records_keep_only_the_vllm_figures_their_format_holds() {
+        let vllm =
+            EngineFigures::Vllm(dotcore_proto::dotcore::telemetry::record::v1::VllmFigures {
+                extractor_version: 2,
+                kv_cache_token_capacity: Some(172_480),
+                model_loading_bytes: Some(22_913_486_684),
+                compile_cache_hit: Some(false),
+                compile_ms: Some(33_330),
+                ..Default::default()
+            });
+        let llama_cpp = EngineFigures::LlamaCpp(
+            dotcore_proto::dotcore::telemetry::record::v1::LlamaCppFigures {
+                extractor_version: 1,
+                layers_on_gpu: Some(49),
+                layer_count: Some(49),
+            },
+        );
+
+        assert_eq!(
+            (record_engine_facts(vllm), record_engine_facts(llama_cpp)),
+            (
+                Some(EngineFacts::Vllm(VllmStartupFacts {
+                    extractor_version: 1,
+                    kv_cache_token_capacity: Some(172_480),
+                    model_loading_bytes: Some(22_913_486_684),
+                    ..VllmStartupFacts::default()
+                })),
+                None,
+            )
+        );
+    }
 
     #[test]
     fn unified_measurement_records_host_memory_the_started_context_and_engine_facts() {

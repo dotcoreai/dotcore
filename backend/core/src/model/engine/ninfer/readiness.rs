@@ -106,6 +106,7 @@ pub(super) async fn started_context(
     Ok(ReportedContext {
         total_context_tokens: Some(total_context_tokens),
         context_tokens_per_request: max_context_tokens(&metrics),
+        engine_figures: None,
     })
 }
 
@@ -443,6 +444,7 @@ mod tests {
             ReportedContext {
                 total_context_tokens: Some(36_352),
                 context_tokens_per_request: None,
+                engine_figures: None,
             }
         );
     }
@@ -458,6 +460,7 @@ mod tests {
             ReportedContext {
                 total_context_tokens: Some(36_352),
                 context_tokens_per_request: Some(8_192),
+                engine_figures: None,
             }
         );
     }

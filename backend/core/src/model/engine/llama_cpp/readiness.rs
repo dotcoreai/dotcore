@@ -81,6 +81,7 @@ pub(super) async fn started_context(
                 .map_err(StartedContextReadError::Unavailable)?,
         ),
         context_tokens_per_request: None,
+        engine_figures: None,
     })
 }
 
@@ -549,6 +550,7 @@ mod tests {
             ReportedContext {
                 total_context_tokens: Some(90_112),
                 context_tokens_per_request: None,
+                engine_figures: None,
             }
         );
     }

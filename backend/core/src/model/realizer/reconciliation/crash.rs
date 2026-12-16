@@ -241,9 +241,9 @@ impl ModelRealizerInner {
         &self,
         desired: &ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        launch: &dotcore_runtime::WorkloadLaunch,
         workload: dotcore_runtime::ObservedWorkload,
         retained: Option<&ModelDeploymentState>,
-        protected: &ProtectedLogValues,
         operation: &LifecycleOperationToken,
     ) -> Result<TransitionedWorkload, ModelLifecycleError> {
         warn!(
@@ -264,10 +264,12 @@ impl ModelRealizerInner {
             desired,
             target,
             operation,
-            protected,
+            &protected_startup_values(desired, &launch.spec.environment),
             &target.execution_target_id,
+            launch,
             workload,
             None,
+            false,
             retained,
         )
         .await
@@ -288,6 +290,7 @@ impl ModelRealizerInner {
         launch: &dotcore_runtime::WorkloadLaunch,
         workload: &dotcore_runtime::ObservedWorkload,
         exit_status: Option<i64>,
+        out_of_memory_killed: bool,
         failure: CrashFailure,
         engine_reported: bool,
         operation: &LifecycleOperationToken,
@@ -299,6 +302,7 @@ impl ModelRealizerInner {
             desired,
             crate::model::realizer::launch_records::LaunchEnd::Exited {
                 exit_status,
+                out_of_memory_killed,
                 refusal: output.refusal.clone(),
             },
         );

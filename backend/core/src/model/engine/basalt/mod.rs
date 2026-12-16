@@ -29,6 +29,7 @@ use dotcore_proto::dotcore::{
         v1::{EngineKind, ResolvedEngineModelState},
     },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::startup::EngineFigures,
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -186,6 +187,21 @@ impl EngineDefinition for Basalt {
                 }
             };
             readiness::started_context(endpoint, &snapshot.model_id, pool).await
+        })
+    }
+
+    /// In full GPU the expert cache the engine picked is read after ready, since its started
+    /// context doesn't wait for it; by context the started context read already gives it.
+    fn reported_figures(
+        &self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
+        matches!(plan::expert_cache(snapshot), Ok(None)).then(|| {
+            Box::pin(readiness::started_figures(
+                endpoint,
+                snapshot.model_id.clone(),
+            )) as InferenceFuture<'static, _>
         })
     }
 

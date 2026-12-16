@@ -213,17 +213,7 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
     }
 
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
-        // Test support keeps a ledger shared by every target, which tests seed and inspect.
-        let exists = match &self.config.test_support {
-            Some(support) => support.storage_exists(storage),
-            None => self
-                .state
-                .lock()
-                .expect("simulated runtime state")
-                .storage
-                .contains(storage),
-        };
-        Box::pin(std::future::ready(Ok(exists)))
+        Box::pin(std::future::ready(Ok(self.holds_storage(storage))))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
@@ -530,6 +520,20 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
 }
 
 impl InMemoryRuntimeBackend {
+    /// Whether storage exists under one owner key.
+    fn holds_storage(&self, storage: &WorkloadStorageKey) -> bool {
+        // Test support keeps a ledger shared by every target, which tests seed and inspect.
+        match &self.config.test_support {
+            Some(support) => support.storage_exists(storage),
+            None => self
+                .state
+                .lock()
+                .expect("simulated runtime state")
+                .storage
+                .contains(storage),
+        }
+    }
+
     /// Synthetic figures of every requested unit, from its process on the declared machine. A
     /// unit without a running process, or of another launch generation, has none; without a
     /// machine, the runtime reports none.
@@ -1102,6 +1106,10 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
             state.absence_confirmation = Some(workload.identity);
         }
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(self.holds_storage(storage))))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {

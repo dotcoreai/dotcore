@@ -1197,6 +1197,7 @@ impl FixedHardware {
                         fstype: "ext4".to_owned(),
                         size_bytes: 100 * 1024 * 1024 * 1024,
                     }],
+                    kernel_version: String::new(),
                 })),
             }),
             accelerators: Vec::new(),

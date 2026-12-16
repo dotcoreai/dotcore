@@ -102,6 +102,12 @@ pub trait RuntimeBackend: Send + Sync {
 
     fn remove_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()>;
 
+    /// Reports whether storage already exists under one owner key. A backend that refuses storage
+    /// at launch holds none.
+    fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     /// Removes every storage folder under one owner key and confirms it is absent; absent storage
     /// is already removed. A backend that refuses storage at launch has nothing to remove.
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()>;
@@ -732,6 +738,9 @@ pub enum WorkloadObservation {
     Stopped {
         workload: ObservedWorkload,
         exit_status: Option<i64>,
+
+        /// Whether an out-of-memory killer ended its last run; false when the runtime can't tell.
+        out_of_memory_killed: bool,
     },
 
     /// A known workload is observed but cannot currently serve.
@@ -753,6 +762,7 @@ impl WorkloadObservation {
         Self::Stopped {
             workload,
             exit_status: None,
+            out_of_memory_killed: false,
         }
     }
 }

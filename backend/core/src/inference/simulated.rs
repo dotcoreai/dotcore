@@ -258,6 +258,7 @@ impl NativeInferenceProvider for SimulatedNativeProvider {
                     unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID)
                 })
                 .map(|tokens| total_context_tokens.map_or(tokens, |total| tokens.min(total))),
+            engine_figures: None,
         })
     }
 }

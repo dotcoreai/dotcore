@@ -536,6 +536,7 @@ impl MachineDescription {
             available_memory_bytes: self.host_memory.total_bytes.saturating_sub(host_used),
             cached_memory_bytes: None,
             filesystems: Vec::new(),
+            kernel_version: String::new(),
         };
         Ok(HardwareSnapshot {
             observed_at: Some(timestamp_from(observed_at)),
@@ -731,6 +732,7 @@ impl GpuDescription {
             used_memory_bytes: used,
             working_set_limit_bytes: self.working_set_limit_bytes,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         }
     }
 }
@@ -892,6 +894,7 @@ mod tests {
                 available_memory_bytes: 60 * GIB,
                 cached_memory_bytes: None,
                 filesystems: Vec::new(),
+                kernel_version: String::new(),
             }
         );
         assert_eq!(
@@ -909,6 +912,7 @@ mod tests {
                     used_memory_bytes: Some(497 * MIB),
                     working_set_limit_bytes: None,
                     supported_signals: Vec::new(),
+                    cuda_driver_version: String::new(),
                 }]
             )]
         );
@@ -938,6 +942,7 @@ mod tests {
                     used_memory_bytes: None,
                     working_set_limit_bytes: None,
                     supported_signals: Vec::new(),
+                    cuda_driver_version: String::new(),
                 }]
             )]
         );
@@ -966,6 +971,7 @@ mod tests {
                     used_memory_bytes: None,
                     working_set_limit_bytes: Some(48 * GIB),
                     supported_signals: Vec::new(),
+                    cuda_driver_version: String::new(),
                 }]
             )]
         );
@@ -994,6 +1000,7 @@ mod tests {
                     available_memory_bytes: 60 * GIB,
                     cached_memory_bytes: None,
                     filesystems: Vec::new(),
+                    kernel_version: String::new(),
                 }
             );
             assert_eq!(
@@ -1432,6 +1439,7 @@ gpus:
                 result: Some(host_observation::Result::Facts(HostFacts {
                     host_name: "alice-workstation.example.ts.net".to_owned(),
                     operating_system_or_kernel: "NixOS 26.05 /home/alice".to_owned(),
+                    kernel_version: "6.12.0 /home/alice".to_owned(),
                     cpu_count: 24,
                     total_memory_bytes: 64 * GIB,
                     available_memory_bytes: 60 * GIB,
@@ -1456,6 +1464,7 @@ gpus:
                         used_memory_bytes: Some(497 * MIB),
                         working_set_limit_bytes: None,
                         supported_signals: Vec::new(),
+                        cuda_driver_version: String::new(),
                     }],
                 ),
                 AcceleratorObservation {
