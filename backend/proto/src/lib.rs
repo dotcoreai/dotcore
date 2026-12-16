@@ -272,6 +272,16 @@ pub mod dotcore {
     }
 
     pub mod telemetry {
+        pub mod record {
+            pub mod v1 {
+                tonic::include_proto!("dotcore.telemetry.record.v1");
+                include!(concat!(
+                    env!("OUT_DIR"),
+                    "/dotcore.telemetry.record.v1.serde.rs"
+                ));
+            }
+        }
+
         pub mod v1 {
             tonic::include_proto!("dotcore.telemetry.v1");
             include!(concat!(env!("OUT_DIR"), "/dotcore.telemetry.v1.serde.rs"));
