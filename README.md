@@ -11,6 +11,7 @@ Dotcore runs AI on hardware you own. It loads models, fits them to your machines
 - **Fit the model to your hardware.** See how much memory a model needs and the largest context that fits each machine.
 - **One endpoint in front of everything.** Call every model through one OpenAI-compatible API. If a deployment is down, requests move to another one.
 - **Many machines, working as one.** Start on one machine, then add more.
+- **Share models with friends.** Let a friend's Dotcore use one of your models, and use theirs. No account or open port needed. [How it works](docs/models.md#share-models-with-friends).
 - **Apps next to your models.** Run apps on the same machines, for example Open WebUI for chat or ComfyUI for images.
 
 > [!IMPORTANT]
