@@ -674,10 +674,13 @@ async fn record_failed_start(
 
 /// Whether the directory already holds the launch line of `key`.
 fn launch_recorded(sink: &FileTelemetrySink, key: &LaunchKey) -> bool {
-    sink.recorded_launches_and_memory().iter().any(|recorded| {
-        recorded.line.key.as_ref() == Some(key)
-            && matches!(recorded.line.line, Some(Line::Launch(_)))
-    })
+    sink.recorded_launches_and_memory()
+        .lines
+        .iter()
+        .any(|recorded| {
+            recorded.line.key.as_ref() == Some(key)
+                && matches!(recorded.line.line, Some(Line::Launch(_)))
+        })
 }
 
 /// Why a record has nowhere to go.

@@ -603,7 +603,13 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
             None,
         ),
         on_unified(
-            record("increase", "d1", Kind::Startup, 16_384, accelerator(16_384)),
+            record(
+                "increase",
+                "d1",
+                Kind::Measurement,
+                16_384,
+                accelerator(16_384),
+            ),
             Some(accelerator(16_384) + HOST_BASE - 400),
             Some(accelerator(16_384) + HOST_BASE + 700),
         ),
@@ -611,6 +617,12 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
             record("unread", "d2", Kind::Startup, 32_768, accelerator(32_768)),
             None,
             None,
+        ),
+        // A deployment's increase also holds what other workloads started, so it never counts.
+        on_unified(
+            record("deployment", "d3", Kind::Startup, 8_192, accelerator(8_192)),
+            Some(accelerator(8_192) + HOST_BASE - 300),
+            Some(accelerator(8_192) + HOST_BASE + 900),
         ),
     ];
 
@@ -631,6 +643,7 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         [
             ("total", "total-memory-use", Some(HOST_BASE), -400, 400),
             ("increase", "host-used-increase", Some(HOST_BASE), 700, -700),
+            ("deployment", "total-memory-use", Some(HOST_BASE), -300, 300),
         ]
     );
     assert_eq!(report.unread_total_memory_use, ["unread"]);
@@ -649,7 +662,8 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         [
             Some(accelerator(8_192) + HOST_BASE - 400),
             Some(accelerator(16_384) + HOST_BASE + 700),
-            None
+            None,
+            Some(accelerator(8_192) + HOST_BASE - 300),
         ]
     );
 }

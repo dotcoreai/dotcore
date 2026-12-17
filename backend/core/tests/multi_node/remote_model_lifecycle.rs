@@ -2819,6 +2819,8 @@ fn total_load(batches: &[(LaunchKey, RequestBatch)]) -> RequestLoad {
             cancelled: total.cancelled + load.cancelled,
             memory_refused: total.memory_refused + load.memory_refused,
             other_errors: total.other_errors + load.other_errors,
+            rejected: total.rejected + load.rejected,
+            timed_out_waiting: total.timed_out_waiting + load.timed_out_waiting,
             most_at_once: total.most_at_once.max(load.most_at_once),
             largest_context_tokens: total
                 .largest_context_tokens

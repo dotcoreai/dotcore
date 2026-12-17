@@ -970,16 +970,16 @@ fn request_launch(
 }
 
 /// How an attempt that ended with `outcome` is recorded: a failure the engine named a refusal
-/// for lack of memory is a memory refusal, and any other unsuccessful attempt the caller didn't
-/// cancel is an engine error.
+/// for lack of memory is a memory refusal, any other failure is an engine error, and a request
+/// refused as the caller's mistake or held past the wake limit is neither.
 fn recorded_outcome(outcome: RequestOutcome, memory_refused: bool) -> RecordedOutcome {
     match outcome {
         RequestOutcome::Success => RecordedOutcome::Success,
         RequestOutcome::Cancelled => RecordedOutcome::Cancelled,
         RequestOutcome::Failed if memory_refused => RecordedOutcome::MemoryRefusal,
-        RequestOutcome::Failed | RequestOutcome::Rejected | RequestOutcome::TimedOutWaiting => {
-            RecordedOutcome::EngineError
-        }
+        RequestOutcome::Failed => RecordedOutcome::EngineError,
+        RequestOutcome::Rejected => RecordedOutcome::Rejected,
+        RequestOutcome::TimedOutWaiting => RecordedOutcome::TimedOutWaiting,
     }
 }
 
@@ -1626,8 +1626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dropped_meter_releases_its_running_count_once_as_a_cancel_and_a_failure_is_an_engine_error()
-     {
+    async fn a_dropped_meter_is_a_cancel_and_only_a_failure_is_an_engine_error() {
         let telemetry = Telemetered::start();
         drop(telemetry.attempt(InferenceRequestKind::Chat, "deployment"));
         let mut failed = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
@@ -1641,6 +1640,12 @@ mod tests {
         let mut cancelled = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
         cancelled.memory_refused();
         cancelled.finish(RequestOutcome::Cancelled);
+        // The caller's mistake and a wake held too long are kept apart from engine errors.
+        let mut rejected = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        rejected.end_attempt(RequestOutcome::Rejected, Some("validation"));
+        rejected.finish(RequestOutcome::Rejected);
+        let timed_out = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        timed_out.finish(RequestOutcome::TimedOutWaiting);
 
         let sample = |outcome: RecordedOutcome| RequestSample {
             images: 1,
@@ -1653,10 +1658,12 @@ mod tests {
             vec![batch(
                 1,
                 RequestLoad {
-                    started: 4,
+                    started: 6,
                     cancelled: 2,
                     memory_refused: 1,
                     other_errors: 1,
+                    rejected: 1,
+                    timed_out_waiting: 1,
                     most_at_once: 1,
                     ..RequestLoad::default()
                 },
@@ -1665,6 +1672,8 @@ mod tests {
                     sample(RecordedOutcome::EngineError),
                     sample(RecordedOutcome::MemoryRefusal),
                     sample(RecordedOutcome::Cancelled),
+                    sample(RecordedOutcome::Rejected),
+                    sample(RecordedOutcome::TimedOutWaiting),
                 ],
             )]
         );
@@ -1902,8 +1911,8 @@ mod tests {
             self.0.lock().expect("lines").push(line.clone());
         }
 
-        fn recorded_launches_and_memory(&self) -> Vec<crate::telemetry::RecordedLine> {
-            Vec::new()
+        fn recorded_launches_and_memory(&self) -> crate::telemetry::ReadBackLines {
+            crate::telemetry::ReadBackLines::default()
         }
     }
 }

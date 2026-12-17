@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    AttributedScope, DevelopmentObservation, LaunchInputs, LaunchKey, LaunchLine,
+    AttributedScope, DevelopmentObservation, LaunchInputs, LaunchKey, LaunchLine, LaunchSource,
     MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading, RecordLine, StartupOutcome,
     VllmFigures, record_line::Line, startup::EngineFigures,
 };
@@ -279,6 +279,8 @@ impl<'a> LaunchReading<'a> {
 
     /// All the memory the launch took from a unified host pool: the largest of its readings, since
     /// each one can miss memory the others see. None on dedicated memory or without a reading.
+    /// The host's used memory increase counts only for a development measurement, which runs
+    /// alone; on a deployment it also holds whatever else started since.
     pub(super) fn total_memory_use(&self) -> Option<TotalMemoryUseReading> {
         if !self.unified() {
             return None;
@@ -289,9 +291,15 @@ impl<'a> LaunchReading<'a> {
             .memory_method
             .as_ref()
             .is_some_and(|method| method.gpu_scope() == AttributedScope::ProcessTree);
+        let ran_alone = self
+            .launch
+            .eligibility
+            .as_ref()
+            .is_some_and(|eligibility| eligibility.source() == LaunchSource::Development);
         [
-            reading
-                .host_used_increase_bytes
+            ran_alone
+                .then_some(reading.host_used_increase_bytes)
+                .flatten()
                 .map(|bytes| ("host-used-increase", bytes)),
             reading.total_bytes.map(|bytes| ("total-memory-use", bytes)),
             whole_tree
@@ -357,6 +365,10 @@ fn ready_reading(
         StartupOutcome::Stopped => {
             Err("launch was stopped before it was ready, so it has no reading at ready".to_owned())
         }
+        StartupOutcome::Unknown => Err(
+            "launch was replaced before its startup end was seen, so it has no reading at ready"
+                .to_owned(),
+        ),
         StartupOutcome::Unspecified => {
             Err("launch line doesn't say how its startup ended".to_owned())
         }

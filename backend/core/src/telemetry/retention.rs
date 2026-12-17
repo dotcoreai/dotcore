@@ -4,8 +4,9 @@
 //! in the records folder, are ever removed; anything else there, and every other folder of the
 //! telemetry directory, is left alone. The newest day files, and the file of the current day, are
 //! never removed, so a running engine's repeated launch line survives any size cap. Before a file
-//! goes, the highest engine start number of each launch it holds is kept, so later starts keep
-//! numbering after it, and an unreadable record of those numbers stops the removal.
+//! goes, the highest engine start number of each launch it holds is kept with the numbers launches
+//! keep as they are given out, so later starts keep numbering after it, and an unreadable record
+//! of those numbers stops the removal.
 //!
 //! The site's telemetry folder is also where `dotc dev` measurements land when no other folder is
 //! chosen, and people keep that evidence. A day file holding a development launch line, or a
@@ -36,8 +37,13 @@ const MAX_RECORD_BYTES: u64 = 200 * 1024 * 1024;
 /// and the moment a running engine repeats its launch line in the new day's file.
 const NEWEST_KEPT: usize = 2;
 
-/// File of the telemetry directory holding the highest engine start number of removed launches.
+/// File of the telemetry directory holding the highest engine start number given out in each
+/// deployment's lifecycle generation.
 const START_FLOORS_FILE: &str = "start-floors.json";
+
+/// Held while the start numbers file is read and replaced, so a launch keying and a pruning pass
+/// never drop each other's number.
+static START_FLOORS_WRITE: Mutex<()> = Mutex::new(());
 
 /// Limits one pruner keeps day files within.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -264,8 +270,7 @@ impl PruneReport {
     }
 }
 
-/// Highest engine start number of each launch whose lines were removed, by deployment and
-/// lifecycle generation.
+/// Highest engine start number given out or removed in each deployment's lifecycle generation.
 pub(super) fn read_start_floors(directory: &Path) -> BTreeMap<(String, u64), u64> {
     checked_start_floors(directory).unwrap_or_else(|error| {
         warn!(
@@ -512,6 +517,25 @@ fn unix_seconds(at: SystemTime) -> i64 {
     }
 }
 
+/// Keeps `start` as given out in the deployment generation `key`, unless a higher number is
+/// already kept, replacing the start numbers file in one step.
+pub(super) fn raise_start_floor(
+    directory: &Path,
+    key: (String, u64),
+    start: u64,
+) -> io::Result<()> {
+    let _write = START_FLOORS_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut floors = checked_start_floors(directory)?;
+    let floor = floors.entry(key).or_insert(0);
+    if *floor >= start {
+        return Ok(());
+    }
+    *floor = start;
+    write_start_floors(directory, floors)
+}
+
 /// Merges the highest start number of each launch in `doomed` into the start numbers file,
 /// replacing it in one step.
 fn keep_start_floors(directory: &Path, doomed: &[&DayFile]) -> io::Result<()> {
@@ -519,6 +543,9 @@ fn keep_start_floors(directory: &Path, doomed: &[&DayFile]) -> io::Result<()> {
         doomed.iter().map(|file| file.path.clone()).collect(),
     )
     .map_err(io::Error::other)?;
+    let _write = START_FLOORS_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut floors = checked_start_floors(directory)?;
     for recorded in &read.lines {
         let (Some(key), Some(Line::Launch(_))) = (&recorded.line.key, &recorded.line.line) else {
@@ -529,6 +556,11 @@ fn keep_start_floors(directory: &Path, doomed: &[&DayFile]) -> io::Result<()> {
             .or_insert(0);
         *floor = (*floor).max(key.engine_start);
     }
+    write_start_floors(directory, floors)
+}
+
+/// Replaces the start numbers file with `floors` in one step.
+fn write_start_floors(directory: &Path, floors: BTreeMap<(String, u64), u64>) -> io::Result<()> {
     let encoded = serde_json::to_vec(
         &floors
             .into_iter()
@@ -544,6 +576,7 @@ fn keep_start_floors(directory: &Path, doomed: &[&DayFile]) -> io::Result<()> {
     .map_err(io::Error::other)?;
     let target = directory.join(START_FLOORS_FILE);
     let staging = directory.join(format!("{START_FLOORS_FILE}.tmp"));
+    fs::create_dir_all(directory)?;
     fs::write(&staging, encoded)?;
     fs::rename(&staging, &target)
 }

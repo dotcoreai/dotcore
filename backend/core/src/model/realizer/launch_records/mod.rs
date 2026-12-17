@@ -13,13 +13,15 @@
 //! After a backend restart, a running engine the node finds again is matched to its launch line on
 //! disk by its workload instance identity, so it keeps its start number and ready time. One with
 //! no matching line, as when the backend stopped during startup or the line was lost, is a launch
-//! whose start is unknown, numbered after the generation's last one on disk. A ready launch on disk
-//! whose engine is gone gets its stop line once the node's workloads are discovered.
+//! whose start and free memory before it are unknown, numbered after the generation's highest
+//! number given out. A ready launch on disk whose engine is gone gets its stop line once the
+//! node's workloads are discovered.
 //!
 //! The node reports each launch's key and ready time in its deployment status. The task publishes
 //! them as it learns them, which can be after the engine is ready, and tells the registered
-//! observers so the status is reported without waiting for another change. Nothing is published
-//! for a launch that ended or was replaced.
+//! observers so the status is reported without waiting for another change. A start number is kept
+//! on disk before it is published, so it is never given out again. Nothing is published for a
+//! launch that ended or was replaced.
 //!
 //! Recording never touches the reconciliation path: hooks only signal the launch's task, and
 //! every reading and write happens there, so a slow runtime, hardware read or disk delays only
@@ -91,7 +93,7 @@ use crate::{
         started_context::StartupOutput, startup_facts::read_startup_facts,
         startup_refusal::StartupRefusal,
     },
-    telemetry::{RecordedLine, TelemetrySink, new_record_id, record_day},
+    telemetry::{ReadBackLines, RecordedLine, TelemetrySink, new_record_id, record_day},
 };
 
 mod memory_lines;
@@ -99,6 +101,10 @@ mod memory_lines;
 /// Bound on one memory reading's hardware or runtime read, a real I/O call; a reading that takes
 /// longer reads as unavailable.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Bound on the read of the node's memory just before an engine starts, a real I/O call; past it
+/// the start goes on and the memory free before it stays unknown.
+const START_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound on reading the engine's own startup figures from its output before the launch line is
 /// written without them.
@@ -171,17 +177,30 @@ impl LaunchRecords {
         }
     }
 
-    /// Marks the moment just before an engine starts, with the node's memory then.
-    pub(super) fn start_mark(&self, collection: HardwareCollection) -> EngineStartMark {
+    /// Marks the moment just before an engine starts, with the node's latest hardware collection
+    /// and its memory read then. The read is bounded, so a slow one only leaves the memory free
+    /// before the start unknown.
+    pub(super) async fn start_mark(&self, collection: HardwareCollection) -> EngineStartMark {
+        let memory = Arc::clone(&self.context.recording.memory);
+        // The collection can predate a change such as the previous engine's exit, so the memory
+        // free before the start is read now.
+        let before_start = real_time::bound(
+            START_READ_TIMEOUT,
+            tokio::task::spawn_blocking(move || memory.sample_memory()),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
         EngineStartMark {
             at: self.context.recording.clock.wall_now(),
             collection,
+            before_start,
             engine_cache: None,
         }
     }
 
     /// Begins a launch for an engine this node just started, ending the deployment's previous
-    /// one as stopped by Dotcore if it was still tracked.
+    /// one if it was still tracked.
     pub(super) fn started(
         &self,
         mark: EngineStartMark,
@@ -189,14 +208,7 @@ impl LaunchRecords {
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
     ) {
-        self.begin(
-            Origin::Started { at: mark.at },
-            &mark.collection,
-            mark.engine_cache,
-            desired,
-            target,
-            workload,
-        );
+        self.begin(Some(&mark), &mark.collection, desired, target, workload);
     }
 
     /// Follows a starting or running engine seen in a reconciliation pass. One the node didn't
@@ -223,14 +235,7 @@ impl LaunchRecords {
                 return;
             }
         }
-        self.begin(
-            Origin::Rediscovered,
-            collection,
-            None,
-            desired,
-            target,
-            workload,
-        );
+        self.begin(None, collection, desired, target, workload);
     }
 
     /// Tells the deployment's launch its engine is ready, with the context it started with; only
@@ -335,11 +340,14 @@ impl LaunchRecords {
         });
     }
 
+    /// Begins tracking a launch: of an engine this node started at `mark`, or of one found
+    /// running without it. A launch of the deployment still tracked is replaced: by a new
+    /// lifecycle generation, which Dotcore stopped it for, or within its generation by an engine
+    /// found in its place, whose own end went unseen.
     fn begin(
         &self,
-        origin: Origin,
+        mark: Option<&EngineStartMark>,
         collection: &HardwareCollection,
-        engine_cache: Option<EngineCacheState>,
         desired: &ModelDeploymentDeclaration,
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
@@ -367,14 +375,17 @@ impl LaunchRecords {
                 desired.model_deployment_id.clone(),
                 desired.lifecycle_generation,
             ),
-            origin,
+            origin: mark.map_or(Origin::Rediscovered, |mark| Origin::Started { at: mark.at }),
             execution_target_id: target.execution_target_id.clone(),
             workload_id: workload.workload_id.clone(),
+            // An engine found running was read with its memory already taken: nothing is known
+            // of the memory free before it started.
             facts: launch_facts(
                 &self.context.recording,
                 &launch,
                 collection,
-                engine_cache,
+                mark.and_then(|mark| mark.before_start.as_ref()),
+                mark.and_then(|mark| mark.engine_cache),
                 target,
                 source,
             ),
@@ -389,7 +400,12 @@ impl LaunchRecords {
             },
         );
         if let Some(replaced) = replaced {
-            replaced.end(LaunchEnd::Stopped, self.context.recording.clock.wall_now());
+            let end = if replaced.generation == desired.lifecycle_generation {
+                LaunchEnd::Unknown
+            } else {
+                LaunchEnd::Stopped
+            };
+            replaced.end(end, self.context.recording.clock.wall_now());
             self.context.notify_changed();
         }
         let (keyed, next) = oneshot::channel();
@@ -452,6 +468,15 @@ impl LaunchRecords {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Whether the deployment's current launch is still starting: tracked, not yet ready and not
+    /// ended.
+    pub(super) fn starting(&self, deployment_id: &str) -> bool {
+        self.lock().get(deployment_id).is_some_and(|tracked| {
+            let signals = tracked.shared.signals();
+            signals.ready.is_none() && signals.end.is_none()
+        })
+    }
+
     /// The identity of the deployment's current launch for `generation`, once its task has keyed
     /// it; `None` before, and after the launch ended or was replaced.
     pub(super) fn identity(&self, deployment_id: &str, generation: u64) -> Option<LaunchIdentity> {
@@ -486,11 +511,15 @@ impl Drop for LaunchRecords {
     }
 }
 
-/// The moment just before an engine started, with the node's latest hardware collection then and
-/// whether the engine's cache existed.
+/// The moment just before an engine started, with the node's latest hardware collection then, its
+/// memory read then and whether the engine's cache existed.
 pub(super) struct EngineStartMark {
     at: SystemTime,
     collection: HardwareCollection,
+
+    /// The node's memory read just before the start; `None` when the read failed or ran late.
+    before_start: Option<MemorySample>,
+
     engine_cache: Option<EngineCacheState>,
 }
 
@@ -518,6 +547,10 @@ pub(super) enum LaunchEnd {
         out_of_memory_killed: bool,
         refusal: Option<StartupRefusal>,
     },
+
+    /// Another engine of the deployment took its place before its end was seen, so how it ended
+    /// is unknown.
+    Unknown,
 }
 
 /// A launch's key and ready time as the node holds them.
@@ -676,7 +709,6 @@ struct LaunchFacts {
     source: AttributionSource,
     gpus: Vec<ReadingGpu>,
     host_scope: HostScope,
-    host_used_before_start: Option<u64>,
 }
 
 /// Shared by every launch's task: the recording, the runtime port and the start numbers.
@@ -715,15 +747,15 @@ impl RecordingContext {
             .get_or_init(|| async {
                 let sink = Arc::clone(&self.recording.sink);
                 // Reading back every day file is blocking file I/O, kept off the executor. The
-                // start numbers of pruned launches are read after the files: pruning records
-                // them before it removes a file, so none is missed.
-                let (lines, floors) = tokio::task::spawn_blocking(move || {
-                    let lines = sink.recorded_launches_and_memory();
-                    (lines, sink.pruned_start_floors())
+                // start numbers are read after the files: pruning keeps a file's numbers before
+                // it removes the file, so none is missed.
+                let (read, floors) = tokio::task::spawn_blocking(move || {
+                    let read = sink.recorded_launches_and_memory();
+                    (read, sink.start_floors())
                 })
                 .await
                 .unwrap_or_default();
-                DiskLaunches::index(lines, floors)
+                DiskLaunches::index(read, floors)
             })
             .await
     }
@@ -755,6 +787,18 @@ impl RecordingContext {
             + 1;
         starts.insert(key.clone(), next);
         next
+    }
+
+    /// Keeps a start number just given out apart from the day files, before any reader learns
+    /// it: its launch line may be written much later, or never if the backend stops first, and
+    /// a number given out again would join another launch's request batches to it.
+    async fn keep_start(&self, key: &(String, u64), start: u64) {
+        let sink = Arc::clone(&self.recording.sink);
+        let (deployment_id, generation) = key.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            sink.keep_start_floor(&deployment_id, generation, start);
+        })
+        .await;
     }
 
     /// Notes a start number found on disk, so later starts number after it.
@@ -796,18 +840,19 @@ struct DiskLaunches {
     launches: BTreeMap<(String, u64), Vec<RecordedLine>>,
     open: OpenLaunches,
 
-    /// Highest start number of launches whose lines were pruned from disk.
-    pruned_starts: BTreeMap<(String, u64), u64>,
+    /// Highest start number given out or pruned in each generation, kept apart from the day
+    /// files.
+    start_floors: BTreeMap<(String, u64), u64>,
 }
 
 impl DiskLaunches {
-    fn index(lines: Vec<RecordedLine>, pruned_starts: BTreeMap<(String, u64), u64>) -> Self {
+    fn index(read: ReadBackLines, start_floors: BTreeMap<(String, u64), u64>) -> Self {
         let mut index = Self {
-            open: OpenLaunches::index(&lines),
-            pruned_starts,
+            open: OpenLaunches::index(&read.lines, read.newest_unread_day.as_deref()),
+            start_floors,
             ..Self::default()
         };
-        for recorded in lines {
+        for recorded in read.lines {
             let (Some(key), Some(Line::Launch(_))) = (&recorded.line.key, &recorded.line.line)
             else {
                 continue;
@@ -821,7 +866,7 @@ impl DiskLaunches {
         index
     }
 
-    /// The highest start number of the generation, on disk or already pruned from it.
+    /// The highest start number of the generation, on disk or kept apart from the day files.
     fn highest_start(&self, key: &(String, u64)) -> u64 {
         self.launches
             .get(key)
@@ -831,7 +876,7 @@ impl DiskLaunches {
             .map(|key| key.engine_start)
             .max()
             .unwrap_or(0)
-            .max(self.pruned_starts.get(key).copied().unwrap_or(0))
+            .max(self.start_floors.get(key).copied().unwrap_or(0))
     }
 
     /// The newest launch line of the generation that recorded this workload instance.
@@ -1235,6 +1280,7 @@ async fn key_launch(
         };
     }
     let start = context.next_start(&plan.key, disk);
+    context.keep_start(&plan.key, start).await;
     RecordedLaunch {
         record: RecordLine {
             record_id: new_record_id(),
@@ -1328,7 +1374,9 @@ fn reading_of(
             process,
             host,
             host_scope: facts.host_scope,
-            host_used_before_start: facts.host_used_before_start,
+            // Others' memory moves the host's used memory too, so only a workload measured
+            // alone reads its increase.
+            host_used_before_start: None,
         }),
         host_method: host_memory_method(facts.host_scope, host),
     }
@@ -1343,6 +1391,7 @@ fn ended_startup(
 ) -> Startup {
     let (outcome, failure) = match end {
         LaunchEnd::Stopped => (StartupOutcome::Stopped, None),
+        LaunchEnd::Unknown => (StartupOutcome::Unknown, None),
         LaunchEnd::Exited {
             exit_status,
             out_of_memory_killed,
@@ -1452,11 +1501,13 @@ fn launch_line(
 }
 
 /// Builds the facts of a launch line known when the launch begins, from the resolved launch, the
-/// node's latest hardware collection before the engine started and the execution target.
+/// node's latest hardware collection, its memory read just before the engine started when it was,
+/// and the execution target.
 fn launch_facts(
     recording: &LaunchRecording,
     launch: &ResolvedModelLaunch,
     collection: &HardwareCollection,
+    before_start: Option<&MemorySample>,
     engine_cache: Option<EngineCacheState>,
     target: &ExecutionTarget,
     source: AttributionSource,
@@ -1467,7 +1518,6 @@ fn launch_facts(
         .as_ref()
         .and_then(|node| collection.entry(node))
         .and_then(|entry| entry.snapshot.as_ref());
-    let host = hardware.and_then(host_facts);
     let devices = ResolvedAccelerators::resolve(&target.accelerator_device_ids, hardware).ids;
     let platform = target.platform.as_ref();
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
@@ -1479,7 +1529,7 @@ fn launch_facts(
     {
         inputs.engine_cache = engine_cache.into();
     }
-    inputs.free_before_start = Some(free_before_start(hardware, &devices));
+    inputs.free_before_start = before_start.map(|sample| free_in_sample(sample, &devices));
     LaunchFacts {
         eligibility: Eligibility {
             source: LaunchSource::Deployment.into(),
@@ -1509,10 +1559,6 @@ fn launch_facts(
             })
             .collect(),
         host_scope: HostScope::for_operating_system(operating_system),
-        host_used_before_start: host.map(|host| {
-            host.total_memory_bytes
-                .saturating_sub(host.available_memory_bytes)
-        }),
     }
 }
 
@@ -1615,6 +1661,31 @@ pub(crate) fn free_before_start(
         host_bytes: hardware
             .and_then(host_facts)
             .map(|host| host.available_memory_bytes),
+    }
+}
+
+/// The memory free before an engine starts on `devices`, from the node's memory read just
+/// before: each dedicated GPU's free memory, listed only when every GPU has its own, and the
+/// host's available memory, each absent when the read couldn't tell.
+fn free_in_sample(sample: &MemorySample, devices: &[String]) -> PoolBytes {
+    let gpu_bytes = devices
+        .iter()
+        .map(|device_id| {
+            let device = sample
+                .accelerators
+                .iter()
+                .find(|device| device.device_id == *device_id)?;
+            Some(
+                device
+                    .memory_total_bytes?
+                    .saturating_sub(device.memory_used_bytes?),
+            )
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    PoolBytes {
+        gpu_bytes,
+        host_bytes: sample.host.as_ref().map(|host| host.available_bytes),
     }
 }
 

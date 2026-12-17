@@ -258,9 +258,10 @@ Operator-triggered cleanup of one machine's disk.
   launch line, or a later memory line of one, is never removed and doesn't count toward the size.
   A file too damaged to tell is kept too.
 - The current day's file and the two newest files are never removed, even when they alone exceed
-  the size, so a running engine's repeated line always stays. A removed launch's highest engine
-  start number is kept, so a later start never reuses a launch key; if that record can't be read,
-  nothing is removed. A failed removal is retried later and never stops recording.
+  the size, so a running engine's repeated line always stays. Each engine start number is kept as
+  it is given out, and a removed launch's highest one too, so a later start never reuses a launch
+  key, even when its line was never written or its day file can't be read; if that record can't
+  be read, nothing is removed. A failed removal is retried later and never stops recording.
 - A request batch covers about a minute of one engine start's requests. Its load summary counts
   every request by outcome, with the most running at once and the tokens. Each request's sizes,
   timing on the router's clock and outcome are a sample: within an hourly budget per deployment
