@@ -1136,6 +1136,10 @@ pub(crate) mod test_support {
 
         StreamThenAwaitCancellation(Vec<Event>),
 
+        /// Streams the events the test sends, as it sends them, and ends when the test drops its
+        /// sender; one attempt only.
+        Driven(DrivenStream),
+
         AwaitCancellation,
 
         /// The binding refuses the admitted request as invalid, as its encoder or its engine
@@ -1145,6 +1149,10 @@ pub(crate) mod test_support {
         /// The engine does not serve the request's kind and refuses it before any work.
         UnsupportedRequestKind,
     }
+
+    /// The stream a [`Script::Driven`] attempt answers with.
+    pub(crate) type DrivenStream =
+        Arc<Mutex<Option<mpsc::Receiver<Result<ChatStreamEvent, InferenceError>>>>>;
 
     /// Engine invoker that records each attempt and plays one scripted outcome.
     pub(crate) struct ScriptedInvoker {
@@ -1224,7 +1232,8 @@ pub(crate) mod test_support {
                 | Script::EngineRefusal(..)
                 | Script::Stream(_)
                 | Script::StreamThenFail(_)
-                | Script::StreamThenAwaitCancellation(_) => {
+                | Script::StreamThenAwaitCancellation(_)
+                | Script::Driven(_) => {
                     panic!("script answers only the request kind it was written for")
                 }
             }
@@ -1269,6 +1278,13 @@ pub(crate) mod test_support {
                             "engine stream broke"
                         ))),
                     ))),
+                    Script::Driven(stream) => Ok(ChatResponse::Stream(
+                        stream
+                            .lock()
+                            .expect("driven stream")
+                            .take()
+                            .expect("a driven stream serves one attempt"),
+                    )),
                     Script::StreamThenAwaitCancellation(events) => {
                         let (sender, receiver) = mpsc::channel(events.len() + 1);
                         for event in events {

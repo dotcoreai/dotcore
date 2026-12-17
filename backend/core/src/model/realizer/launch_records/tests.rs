@@ -1340,6 +1340,8 @@ impl Node {
                     memory_line_interval: HOUR,
                     record_retention: Duration::from_secs(30 * 24 * 60 * 60),
                     record_prune_interval: HOUR,
+                    request_batch_interval: Duration::from_secs(60),
+                    sample_budget_window: HOUR,
                 },
                 clock: Arc::new(self.clock.clone()),
             },
