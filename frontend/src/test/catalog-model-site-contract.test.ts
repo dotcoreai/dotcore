@@ -365,6 +365,8 @@ describe("separate catalog and model read contracts", () => {
       "node_resolved_launch_identities",
       "started_context",
       "started_context_advisory",
+      "engine_start",
+      "engine_ready_at",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),

@@ -7,6 +7,7 @@ import "dotcore/deployment/v1/artifact.proto";
 import "dotcore/deployment/v1/placement.proto";
 import "dotcore/model/v1/deployment.proto";
 import "dotcore/model/v1/state.proto";
+import "google/protobuf/timestamp.proto";
 
 // Complete inference-controller-owned intent for one node view.
 message ModelDesiredViewSection {
@@ -95,6 +96,20 @@ message ModelDeploymentStatus {
 
   // Context the engine started with, reported or filled; only with a Ready binding that read one.
   dotcore.model.v1.StartedContext started_context = 18;
+
+  // Engine start number of the launch whose engine this status describes: counted from one by the
+  // hosting node within the lifecycle generation, so a crash restart takes the next number. With
+  // the deployment and lifecycle generation it names the launch in telemetry records. The node
+  // sets it once it has assigned the number, which can be after the engine is ready; absent
+  // before, once the engine stopped, crashed or was replaced, when the node records no telemetry
+  // and for upstream deployments.
+  optional uint64 engine_start = 20;
+
+  // When the engine became ready, on the hosting node's clock, which can differ from the
+  // manager's; batches of requests are offset from it. Set only with `engine_start`, once the node
+  // knows it; absent while the engine is starting and for an engine found running again whose
+  // start was never recorded.
+  google.protobuf.Timestamp engine_ready_at = 21;
 }
 
 // Node-retained proof that withdrawn intent has no remaining realization. Its identity is
