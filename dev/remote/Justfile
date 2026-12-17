@@ -33,7 +33,7 @@ logs host *args:
 tail host *args:
   @cd ../.. && exec node dev/remote/remote-exec.mjs tail "$@"
 
-# Wait for a run on `host` and exit with its status.
+# Wait for a run on `host` and return its status; --timeout SECONDS bounds the wait without stopping the run.
 wait host *args:
   @cd ../.. && exec node dev/remote/remote-exec.mjs wait "$@"
 

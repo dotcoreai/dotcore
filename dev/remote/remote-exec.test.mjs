@@ -859,7 +859,8 @@ test("logs, tail and wait read a finished run's recorded output and status", nee
   const tail = f.io();
   assert.equal(await main(["tail", "loop"], tail), 7);
   assert.equal(tail.out, logs.out);
-  assert.equal(await main(["wait", "loop", id], f.io()), 7);
+  assert.equal(await main(["wait", "loop", id, "--timeout", "1"], f.io()), 7);
+  assert.equal(await main(["wait", "loop", "--timeout", "0"], f.io()), TOOL_FAILURE_EXIT);
 
   const unknown = f.io();
   assert.equal(await main(["logs", "loop", "nosuchrun"], unknown), TOOL_FAILURE_EXIT);
@@ -881,6 +882,10 @@ test("a detached run keeps its lock until it ends and can be waited on", needsJj
   await main(["status", "loop"], status);
   assert.match(status.out, new RegExp(` ${id} {2}running `));
 
+  const timed = f.io();
+  assert.equal(await main(["wait", "loop", id, "--timeout", "1"], timed), TOOL_FAILURE_EXIT);
+  assert.match(timed.err, new RegExp(`timed out.*${id}.*still running`));
+  assert.equal((await f.readLock()).runId, id);
   const waiting = main(["wait", "loop"], f.io());
   const following = f.io();
   const tail = main(["tail", "loop", id], following);

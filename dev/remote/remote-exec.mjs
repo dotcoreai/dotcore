@@ -77,7 +77,7 @@ const USAGE = `usage:
   remote exec <host> <shell command...>
   remote logs <host> [run id] [--tail <lines>]
   remote tail <host> [run id]      follow a run's output until it ends
-  remote wait <host> [run id]      wait for a run, exit with its status
+  remote wait <host> [run id] [--timeout seconds]  wait for exit; timeout leaves the run active
   remote kill <host> [run id]
   remote pull <host>               fetch the remote workspace commit and show its diff
   remote gc [<host>] [--older-than <days>] [--yes]    without a host, cleans the checkout you are in
@@ -433,8 +433,10 @@ async function logsCommand(args, io) {
 
 /** Commands that act on one recorded run, the latest one unless an id is given. */
 async function runIdCommand(op, args, io) {
-  const [spec, id = null] = positional(args, {}, 1, 2);
-  return (await deliver(spec, { op, id }, io)).code;
+  const { options, words } = parseOptions(args, op === "wait" ? { "--timeout": "value" } : {});
+  const [spec, id = null] = positional(words, {}, 1, 2);
+  const timeout = options["--timeout"] === undefined ? null : wholeNumber(options["--timeout"], "--timeout", 1);
+  return (await deliver(spec, { op, id, timeout }, io)).code;
 }
 
 async function gcCommand(args, io) {
@@ -1041,11 +1043,12 @@ async function opPull(ctx) {
 async function followRun(ctx, show) {
   const id = resolveRun(ctx);
   const runDir = path.join(ctx.runsDir, id);
+  const deadline = ctx.payload.timeout ? performance.now() + ctx.payload.timeout * 1000 : Infinity;
   let offset = 0;
   for (;;) {
     const code = readExit(runDir);
     const finished = code !== null;
-    const data = readFileSync(path.join(runDir, "log")).subarray(offset);
+    const data = show ? readFileSync(path.join(runDir, "log")).subarray(offset) : Buffer.alloc(0);
     offset += data.length;
     if (show && data.length > 0) {
       ctx.io.stdout(data);
@@ -1065,7 +1068,11 @@ async function followRun(ctx, show) {
     if (ctx.aborted) {
       return TOOL_FAILURE_EXIT;
     }
-    await sleep(ctx.pollMs);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw new ToolError(`timed out after ${ctx.payload.timeout}s waiting for run ${id}; still running, check status or logs`);
+    }
+    await sleep(Math.min(ctx.pollMs, remaining));
   }
 }
 
