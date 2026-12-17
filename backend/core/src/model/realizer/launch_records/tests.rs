@@ -1,0 +1,1691 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dotcore_domain::{
+    SiteNodeId,
+    clock::VirtualClock,
+    hardware_observation::{
+        AcceleratorProcessObservation, AcceleratorSample, AcceleratorVendorProcessObservation,
+        AcceleratorVendorProcessResult, HardwareSample, HostMemorySample, NodeHardwareObservation,
+    },
+};
+use dotcore_proto::dotcore::{
+    catalog::v1::{OciPlatform, StorageBinding, StorageKind, StoragePlacement},
+    model::v1::{
+        ModelDeploymentDesiredState,
+        model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
+    },
+    observation::v1::{
+        AcceleratorFactsSet, AcceleratorObservation, AcceleratorVendor, HostObservation,
+        ObservationUnavailable,
+    },
+    telemetry::record::v1::{
+        LaunchInputs, MemoryMode, OptionValues, ParameterValue, Stop, StopReason, VllmFigures,
+        parameter_value,
+    },
+};
+use dotcore_runtime::{ProcessMemoryUnavailable, RuntimeBackendId, WorkloadCorrelation};
+use dotcore_site::node::hardware_inventory::{
+    HardwareInventoryEntry, HardwareInventoryPublisher, HardwareInventorySource,
+};
+
+use super::*;
+use crate::model::realizer::accelerator_memory::{
+    RuntimeMemoryReading,
+    tests::{identity, process, target, timestamp},
+};
+
+const MIB: u64 = 1024 * 1024;
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// 2026-12-16 23:59:00 UTC.
+const T0_SECONDS: u64 = 1_797_465_540;
+
+#[tokio::test]
+async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    node.set_engine((41, 700), 3_000, 200);
+    node.advance(Duration::from_millis(250));
+    node.reading(2).await;
+    node.set_engine((41, 700), 2_000, 150);
+    node.advance(Duration::from_millis(100));
+    records.ready("deployment", Some(context(32_768, 8_192)), no_figures);
+    let lines = node.lines(1).await;
+
+    let (record_id, day) = (lines[0].0.record_id.clone(), lines[0].1.clone());
+    assert_eq!(day, "2026-12-16");
+    assert_eq!(
+        lines[0].0,
+        RecordLine {
+            record_id,
+            key: Some(key(1)),
+            line: Some(Line::Launch(LaunchLine {
+                started_at_unix_ms: Some(T0_SECONDS * 1_000),
+                eligibility: Some(Eligibility {
+                    source: LaunchSource::Deployment.into(),
+                    // The test snapshot names no catalog source, which is never the master.
+                    catalog_origin: CatalogOrigin::Unspecified.into(),
+                    simulated: false,
+                }),
+                build: Some(Build {
+                    node_revision: String::new(),
+                    development_build: true,
+                    catalog_revision: String::new(),
+                }),
+                inputs: Some(inputs()),
+                machine: Some(machine()),
+                memory_method: Some(MemoryMethod {
+                    host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+                    gpu_scope: AttributedScope::Accelerator.into(),
+                }),
+                startup: Some(Startup {
+                    outcome: StartupOutcome::Ready.into(),
+                    duration_ms: 350,
+                    start_peak: Some(MemoryPeak {
+                        highest: Some(MemoryReading {
+                            gpus: vec![GpuReading {
+                                bytes: 3_000 * MIB,
+                                others_bytes: Some(500 * MIB),
+                                device_used_bytes: Some(4_000 * MIB),
+                            }],
+                            host_bytes: Some(200 * MIB),
+                            total_bytes: Some(3_200 * MIB),
+                            host_used_increase_bytes: None,
+                            // Host used is 24,000 MiB at every reading.
+                            others_host_bytes: Some(23_900 * MIB),
+                        }),
+                        highest_total_offset_ms: 250,
+                        reading_count: 3,
+                        interval_ms: 250,
+                    }),
+                    ready: Some(reading(2_000, 150)),
+                    started_context: Some(StartedContext {
+                        total_context_tokens: Some(32_768),
+                        context_tokens_per_request: Some(8_192),
+                    }),
+                    failure: None,
+                    engine_figures: None,
+                }),
+                development: None,
+                workload_instance_id: "workload-a#41-700".to_owned(),
+            })),
+        }
+    );
+    assert_eq!(
+        records.identity("deployment"),
+        Some(LaunchIdentity {
+            key: key(1),
+            ready_at: Some(t0() + Duration::from_millis(350)),
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    // Both signals wait for the task, as when a reading or the disk load is slow.
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.advance(Duration::from_millis(300));
+    records.ready("deployment", Some(context(32_768, 8_192)), no_figures);
+    records.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(137),
+            refusal: None,
+            out_of_memory_killed: false,
+        },
+    );
+    let lines = node.lines(1).await;
+
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    assert_eq!(
+        launch.startup,
+        Some(Startup {
+            outcome: StartupOutcome::Ready.into(),
+            duration_ms: 300,
+            // The engine ended before any reading, so neither is known.
+            start_peak: None,
+            ready: None,
+            started_context: Some(StartedContext {
+                total_context_tokens: Some(32_768),
+                context_tokens_per_request: Some(8_192),
+            }),
+            failure: None,
+            engine_figures: None,
+        })
+    );
+}
+
+#[tokio::test]
+async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    let (figures, read_figures) = tokio::sync::oneshot::channel();
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    node.set_engine((41, 700), 2_000, 150);
+    records.ready("deployment", None, move || {
+        Box::pin(async move { read_figures.await.ok() })
+    });
+    // The ready reading is taken at ready, before the figures arrive.
+    node.reading(2).await;
+    node.set_engine((41, 700), 5_000, 150);
+    node.advance(Duration::from_secs(1));
+    node.reading(3).await;
+    node.advance(Duration::from_secs(1));
+    node.reading(4).await;
+    records.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(137),
+            refusal: None,
+            out_of_memory_killed: false,
+        },
+    );
+    let written_before_figures = node.written().len();
+    let _ = figures.send(EngineFigures::Vllm(VllmFigures {
+        extractor_version: 1,
+        kv_cache_token_capacity: Some(172_480),
+        ..VllmFigures::default()
+    }));
+    let lines = node.lines(1).await;
+
+    assert_eq!(written_before_figures, 0);
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    let startup = launch.startup.clone().expect("startup");
+    assert_eq!(
+        (
+            startup.outcome(),
+            startup.ready,
+            startup.start_peak.map(|peak| peak.reading_count),
+            startup.engine_figures,
+        ),
+        (
+            StartupOutcome::Ready,
+            Some(reading(2_000, 150)),
+            Some(2),
+            Some(EngineFigures::Vllm(VllmFigures {
+                extractor_version: 1,
+                kv_cache_token_capacity: Some(172_480),
+                ..VllmFigures::default()
+            })),
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_figures_read_that_never_answers_leaves_the_ready_line_without_figures() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ready("deployment", Some(context(32_768, 8_192)), || {
+        Box::pin(std::future::pending())
+    });
+    node.reading(2).await;
+    assert_eq!(node.written().len(), 0, "the line waits for the figures");
+    node.advance(FIGURES_TIMEOUT);
+    let lines = node.lines(1).await;
+
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    let startup = launch.startup.clone().expect("startup");
+    assert_eq!(
+        (startup.outcome(), startup.ready, startup.engine_figures),
+        (StartupOutcome::Ready, Some(reading(1_000, 100)), None)
+    );
+}
+
+#[tokio::test]
+async fn a_blocked_sink_never_holds_up_the_hooks_reconciliation_calls() {
+    let sink = Arc::new(BlockedSink::default());
+    let node = Node::new(Some(Arc::clone(&sink) as Arc<dyn TelemetrySink>));
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    // The disk load and every write block until released; each hook still returns at once.
+    let calls = tokio::task::spawn_blocking(move || {
+        records.started(
+            node.mark(&records),
+            &desired(),
+            &docker_target(),
+            &engine(41, 700),
+        );
+        records.ready("deployment", None, no_figures);
+        records.ended("deployment", LaunchEnd::Stopped);
+        records.started(
+            node.mark(&records),
+            &desired(),
+            &docker_target(),
+            &engine(42, 900),
+        );
+        records.ended("deployment", LaunchEnd::Stopped);
+        records.discovered([(
+            "deployment",
+            true,
+            &WorkloadObservation::stopped(engine(40, 500)),
+        )]);
+        records.ended("other", LaunchEnd::Stopped);
+        (node, records)
+    });
+    let (node, _records) = real_time::bound(Duration::from_secs(10), calls)
+        .await
+        .expect("hooks return while the sink is blocked")
+        .expect("hooks run");
+    sink.release();
+    let lines = node.launches(2).await;
+    let mut starts = lines
+        .iter()
+        .map(|(line, _)| {
+            let Some(Line::Launch(launch)) = &line.line else {
+                panic!("launch line expected");
+            };
+            (
+                line.key.clone().expect("key").engine_start,
+                launch.startup.as_ref().expect("startup").outcome(),
+            )
+        })
+        .collect::<Vec<_>>();
+    // The two launches write from their own tasks, in either order.
+    starts.sort();
+
+    assert_eq!(
+        starts,
+        [(1, StartupOutcome::Ready), (2, StartupOutcome::Stopped)]
+    );
+}
+
+#[tokio::test]
+async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ready("deployment", Some(context(32_768, 8_192)), vllm_figures);
+    node.lines(1).await;
+    records.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(137),
+            refusal: None,
+            out_of_memory_killed: false,
+        },
+    );
+    node.advance(Duration::from_secs(5));
+    node.set_engine((42, 900), 1_000, 100);
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(42, 900),
+    );
+    node.reading(3).await;
+    records.ready("deployment", Some(context(16_384, 4_096)), no_figures);
+    let lines = node.launches(2).await;
+
+    let launches = lines
+        .iter()
+        .map(|(line, _)| {
+            let Some(Line::Launch(launch)) = &line.line else {
+                panic!("launch line expected: {line:?}");
+            };
+            let startup = launch.startup.clone().expect("startup");
+            (
+                line.key.clone().expect("key"),
+                launch.started_at_unix_ms,
+                launch.workload_instance_id.clone(),
+                startup.started_context,
+                startup.engine_figures,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        launches,
+        vec![
+            (
+                key(1),
+                Some(T0_SECONDS * 1_000),
+                "workload-a#41-700".to_owned(),
+                Some(StartedContext {
+                    total_context_tokens: Some(32_768),
+                    context_tokens_per_request: Some(8_192),
+                }),
+                Some(EngineFigures::Vllm(VllmFigures {
+                    extractor_version: 1,
+                    kv_cache_token_capacity: Some(172_480),
+                    ..VllmFigures::default()
+                })),
+            ),
+            (
+                key(2),
+                Some((T0_SECONDS + 5) * 1_000),
+                "workload-a#42-900".to_owned(),
+                Some(StartedContext {
+                    total_context_tokens: Some(16_384),
+                    context_tokens_per_request: Some(4_096),
+                }),
+                None,
+            ),
+        ]
+    );
+    assert_ne!(lines[0].0.record_id, lines[1].0.record_id);
+}
+
+#[tokio::test]
+async fn a_failed_start_keeps_its_typed_reason_and_figures() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    node.advance(Duration::from_millis(400));
+    node.reading(2).await;
+    records.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(1),
+            refusal: Some(StartupRefusal::InsufficientFreeMemory {
+                needed_bytes: 30_000 * MIB,
+                free_bytes: 28_000 * MIB,
+                line: "free memory on device is less than desired".to_owned(),
+            }),
+            out_of_memory_killed: false,
+        },
+    );
+    let lines = node.lines(1).await;
+
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    assert_eq!(
+        launch.startup,
+        Some(Startup {
+            outcome: StartupOutcome::Failed.into(),
+            duration_ms: 400,
+            start_peak: Some(MemoryPeak {
+                highest: Some(reading(1_000, 100)),
+                highest_total_offset_ms: 0,
+                reading_count: 2,
+                interval_ms: 250,
+            }),
+            ready: None,
+            started_context: None,
+            failure: Some(StartupFailure {
+                reason: StartupFailureReason::InsufficientFreeMemory.into(),
+                needed_bytes: Some(30_000 * MIB),
+                available_bytes: Some(28_000 * MIB),
+                context_tokens: None,
+                exit_code: Some(1),
+            }),
+            engine_figures: None,
+        })
+    );
+    assert_eq!(records.identity("deployment"), None, "the launch ended");
+    node.finished(&records, 1).await;
+    assert_eq!(
+        node.written().len(),
+        1,
+        "a start never ready has no memory line"
+    );
+}
+
+#[tokio::test]
+async fn an_out_of_memory_kill_is_the_failed_starts_reason_over_what_the_engine_printed() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(137),
+            out_of_memory_killed: true,
+            refusal: Some(StartupRefusal::InsufficientFreeMemory {
+                needed_bytes: 30_000 * MIB,
+                free_bytes: 28_000 * MIB,
+                line: "free memory on device is less than desired".to_owned(),
+            }),
+        },
+    );
+    let lines = node.lines(1).await;
+
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    let startup = launch.startup.as_ref().expect("startup");
+    assert_eq!(startup.outcome(), StartupOutcome::Failed);
+    assert_eq!(
+        startup.failure,
+        Some(StartupFailure {
+            reason: StartupFailureReason::OutOfMemoryKill.into(),
+            needed_bytes: None,
+            available_bytes: None,
+            context_tokens: None,
+            exit_code: Some(137),
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one_keeps_none() {
+    let cached = desired_with_engine_cache();
+    let cases = [
+        (
+            &cached,
+            Some(EngineCacheState::Cold),
+            EngineCacheState::Cold,
+        ),
+        (
+            &cached,
+            Some(EngineCacheState::Existing),
+            EngineCacheState::Existing,
+        ),
+        (&cached, None, EngineCacheState::Unspecified),
+        (
+            &desired(),
+            Some(EngineCacheState::Cold),
+            EngineCacheState::None,
+        ),
+    ];
+    for (desired, seen, expected) in cases {
+        let node = Node::new(None);
+        let records = node.records();
+        node.set_engine((41, 700), 1_000, 100);
+
+        records.started(
+            node.mark(&records).with_engine_cache(seen),
+            desired,
+            &docker_target(),
+            &engine(41, 700),
+        );
+        node.reading(1).await;
+        records.ended("deployment", LaunchEnd::Stopped);
+        let lines = node.lines(1).await;
+
+        let Some(Line::Launch(launch)) = &lines[0].0.line else {
+            panic!("launch line expected");
+        };
+        let inputs = launch.inputs.as_ref().expect("inputs");
+        assert_eq!(inputs.engine_cache(), expected, "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unavailable_reading_is_recorded_as_empty_never_as_zero() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_unavailable();
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ready("deployment", None, no_figures);
+    let lines = node.lines(1).await;
+
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected");
+    };
+    let startup = launch.startup.clone().expect("startup");
+    assert_eq!(startup.ready, Some(MemoryReading::default()));
+    assert_eq!(startup.start_peak.map(|peak| peak.reading_count), Some(2));
+    assert_eq!(
+        launch.memory_method,
+        Some(MemoryMethod {
+            host: HostMemoryMethod::Unspecified.into(),
+            gpu_scope: AttributedScope::Accelerator.into(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_running_launch_repeats_its_line_with_the_same_identity_in_each_day_file() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ready("deployment", None, no_figures);
+    node.lines(1).await;
+    node.advance(Duration::from_secs(61));
+    let lines = node.lines(2).await;
+
+    assert_eq!(lines[0].1, "2026-12-16");
+    assert_eq!(lines[1], (lines[0].0.clone(), "2026-12-17".to_owned()));
+}
+
+#[tokio::test]
+async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_partial_hour() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.advance(Duration::from_secs(120));
+    node.set_engine((41, 700), 1_000, 100);
+
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    records.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.lines(1).await;
+    // The GPU and the host peak at different readings, and another workload grows meanwhile.
+    node.set_shared((41, 700), 3_000, 100, 800, 24_000);
+    node.advance(Duration::from_secs(1));
+    node.reading(3).await;
+    node.set_shared((41, 700), 1_000, 2_500, 500, 26_000);
+    node.advance(Duration::from_secs(1));
+    node.reading(4).await;
+    node.set_host_unavailable((41, 700), 1_200);
+    node.advance(Duration::from_secs(1));
+    node.reading(5).await;
+    node.set_engine((41, 700), 1_500, 300);
+    node.advance(HOUR - Duration::from_secs(3));
+    node.reading(6).await;
+    let hour = node.lines(2).await;
+    node.advance(Duration::from_secs(30 * 60));
+    node.reading(7).await;
+    node.advance(Duration::from_secs(10 * 60));
+    node.reading(8).await;
+    records.ended("deployment", LaunchEnd::Stopped);
+    let lines = node.lines(3).await;
+
+    assert_eq!(hour[1], lines[1], "the hour is written when it closes");
+    assert_eq!(
+        memory_lines(&lines),
+        [
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 0,
+                    peak: Some(MemoryPeak {
+                        highest: Some(MemoryReading {
+                            gpus: vec![GpuReading {
+                                bytes: 3_000 * MIB,
+                                others_bytes: Some(800 * MIB),
+                                device_used_bytes: Some(4_000 * MIB),
+                            }],
+                            host_bytes: Some(2_500 * MIB),
+                            // The highest sum at one instant, below 3,000 + 2,500 MiB.
+                            total_bytes: Some(3_500 * MIB),
+                            host_used_increase_bytes: None,
+                            others_host_bytes: Some(23_900 * MIB),
+                        }),
+                        highest_total_offset_ms: 2_000,
+                        reading_count: 4,
+                        interval_ms: 1_000,
+                    }),
+                    stop: None,
+                },
+            ),
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 1,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(1_500, 300)),
+                        highest_total_offset_ms: 0,
+                        reading_count: 3,
+                        interval_ms: 1_000,
+                    }),
+                    stop: Some(Stop {
+                        reason: StopReason::Stopped.into(),
+                        since_ready_ms: Some(6_000_000),
+                        exit_code: None,
+                    }),
+                },
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
+    let cases = [
+        (true, StopReason::OutOfMemoryKill, Some(137)),
+        (false, StopReason::EngineExit, Some(1)),
+    ];
+    for (out_of_memory_killed, reason, exit_status) in cases {
+        let node = Node::new(None);
+        let records = node.records();
+        node.advance(Duration::from_secs(120));
+        node.set_engine((41, 700), 1_000, 100);
+
+        records.started(
+            node.mark(&records),
+            &desired(),
+            &docker_target(),
+            &engine(41, 700),
+        );
+        node.reading(1).await;
+        records.ready("deployment", None, no_figures);
+        node.reading(2).await;
+        node.lines(1).await;
+        node.advance(Duration::from_secs(5));
+        node.reading(3).await;
+        records.ended(
+            "deployment",
+            LaunchEnd::Exited {
+                exit_status: exit_status.map(i64::from),
+                out_of_memory_killed,
+                refusal: None,
+            },
+        );
+        let lines = node.lines(2).await;
+
+        assert_eq!(
+            memory_lines(&lines),
+            [(
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 0,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(1_000, 100)),
+                        highest_total_offset_ms: 0,
+                        reading_count: 2,
+                        interval_ms: 1_000,
+                    }),
+                    stop: Some(Stop {
+                        reason: reason.into(),
+                        since_ready_ms: Some(5_000),
+                        exit_code: exit_status,
+                    }),
+                },
+            )],
+            "{reason:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_only_the_open_hour() {
+    let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+    let node = Node::new(Some(file_sink(directory.path())));
+    let before = node.records();
+    node.advance(Duration::from_secs(120));
+    node.set_engine((41, 700), 1_000, 100);
+    before.started(
+        node.mark(&before),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    before.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.advance(HOUR);
+    node.reading(3).await;
+    node.lines(2).await;
+    // The open hour's highest reading is lost with the backend, which stops no engine.
+    node.set_engine((41, 700), 9_000, 100);
+    node.advance(Duration::from_secs(60));
+    node.reading(4).await;
+    drop(before);
+
+    let after = node.records();
+    node.advance(Duration::from_secs(29 * 60));
+    node.set_engine((41, 700), 2_000, 100);
+    let running = WorkloadObservation::Running(engine(41, 700));
+    after.discovered([("deployment", true, &running)]);
+    node.closings(&after, 1).await;
+    after.observed(
+        &node.collection(),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    let continued = node.identity(&after).await;
+    node.reading(5).await;
+    node.advance(Duration::from_secs(30 * 60));
+    node.reading(6).await;
+    after.ended("deployment", LaunchEnd::Stopped);
+    let lines = node.lines(4).await;
+
+    assert_eq!(continued.ready_at, Some(t0() + Duration::from_secs(120)));
+    assert_eq!(
+        memory_lines(&lines),
+        [
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 0,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(1_000, 100)),
+                        highest_total_offset_ms: 0,
+                        reading_count: 1,
+                        interval_ms: 1_000,
+                    }),
+                    stop: None,
+                },
+            ),
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 1,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(2_000, 100)),
+                        highest_total_offset_ms: 30 * 60 * 1_000,
+                        reading_count: 1,
+                        interval_ms: 1_000,
+                    }),
+                    stop: None,
+                },
+            ),
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 2,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(2_000, 100)),
+                        highest_total_offset_ms: 0,
+                        reading_count: 1,
+                        interval_ms: 1_000,
+                    }),
+                    stop: Some(Stop {
+                        reason: StopReason::Stopped.into(),
+                        since_ready_ms: Some(2 * 60 * 60 * 1_000),
+                        exit_code: None,
+                    }),
+                },
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_across_restarts() {
+    let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+    let node = Node::new(Some(file_sink(directory.path())));
+    let before = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    before.started(
+        node.mark(&before),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    before.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    // The first hour closes on the next day, whose file repeats the launch line.
+    node.advance(HOUR);
+    node.reading(3).await;
+    let written = node.lines(2).await;
+    drop(before);
+    let stopped = WorkloadObservation::Stopped {
+        workload: engine(41, 700),
+        exit_status: Some(137),
+        out_of_memory_killed: true,
+    };
+
+    let after = node.records();
+    node.advance(Duration::from_secs(10 * 60));
+    after.discovered([("deployment", true, &stopped)]);
+    node.closings(&after, 1).await;
+    // The restart the pass then makes reports the same end, which is already recorded.
+    after.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(137),
+            out_of_memory_killed: true,
+            refusal: None,
+        },
+    );
+    let lines = node.lines(3).await;
+    let again = node.records();
+    again.discovered([("deployment", true, &stopped)]);
+    node.closings(&again, 1).await;
+
+    assert_eq!(written[0].1, "2026-12-17");
+    assert_eq!(
+        memory_lines(&node.written()),
+        [
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 0,
+                    peak: Some(MemoryPeak {
+                        highest: Some(reading(1_000, 100)),
+                        highest_total_offset_ms: 0,
+                        reading_count: 1,
+                        interval_ms: 1_000,
+                    }),
+                    stop: None,
+                },
+            ),
+            (
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 1,
+                    // Nothing was read since the last line, and when it ended is unknown.
+                    peak: None,
+                    stop: Some(Stop {
+                        reason: StopReason::BackendDown.into(),
+                        since_ready_ms: None,
+                        exit_code: Some(137),
+                    }),
+                },
+            ),
+        ]
+    );
+    assert_eq!(node.written(), lines);
+}
+
+#[tokio::test]
+async fn an_engine_seen_running_after_a_restart_is_closed_when_dotcore_stops_it() {
+    for declared in [true, false] {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let node = Node::new(Some(file_sink(directory.path())));
+        let before = node.records();
+        node.advance(Duration::from_secs(120));
+        node.set_engine((41, 700), 1_000, 100);
+        before.started(
+            node.mark(&before),
+            &desired(),
+            &docker_target(),
+            &engine(41, 700),
+        );
+        node.reading(1).await;
+        before.ready("deployment", None, no_figures);
+        node.lines(1).await;
+        drop(before);
+
+        let after = node.records();
+        node.advance(Duration::from_secs(5 * 60));
+        let running = WorkloadObservation::Running(engine(41, 700));
+        // A declared deployment's engine runs on until a hook ends it; an orphan's is stopped in
+        // the same pass.
+        after.discovered([("deployment", declared, &running)]);
+        node.closings(&after, 1).await;
+        if declared {
+            assert_eq!(node.written().len(), 1, "a running engine stays open");
+            after.ended("deployment", LaunchEnd::Stopped);
+        }
+        let lines = node.lines(2).await;
+
+        assert_eq!(
+            memory_lines(&lines),
+            [(
+                "2026-12-17".to_owned(),
+                MemoryLine {
+                    hour_since_ready: 0,
+                    peak: None,
+                    stop: Some(Stop {
+                        reason: StopReason::Stopped.into(),
+                        since_ready_ms: Some(5 * 60 * 1_000),
+                        exit_code: None,
+                    }),
+                },
+            )],
+            "declared: {declared}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_ready_time() {
+    let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+    let sink: Arc<dyn TelemetrySink> = Arc::new(crate::telemetry::FileTelemetrySink::new(
+        directory.path().to_path_buf(),
+    ));
+    let node = Node::new(Some(Arc::clone(&sink)));
+    let before = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    before.started(
+        node.mark(&before),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    node.advance(Duration::from_millis(300));
+    before.ready("deployment", None, no_figures);
+    node.lines(1).await;
+    drop(before);
+    // A damaged line from the interrupted backend is skipped.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(directory.path().join("records/2026-12-16.jsonl"))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"{damaged\n"))
+        .expect("damage appends");
+
+    let after = node.records();
+    node.advance(Duration::from_secs(10));
+    after.observed(
+        &node.collection(),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    let continued = node.identity(&after).await;
+    // The engine crashed while the backend was down: its restart numbers after it.
+    after.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: None,
+            refusal: None,
+            out_of_memory_killed: false,
+        },
+    );
+    after.started(
+        node.mark(&after),
+        &desired(),
+        &docker_target(),
+        &engine(42, 900),
+    );
+    let restarted = node.identity(&after).await;
+    // An engine the backend never saw start, with no line on disk, is numbered after them.
+    let other = node.records();
+    other.observed(
+        &node.collection(),
+        &desired(),
+        &docker_target(),
+        &engine(43, 100),
+    );
+    let unknown = node.identity(&other).await;
+
+    assert_eq!(
+        continued,
+        LaunchIdentity {
+            key: key(1),
+            ready_at: Some(t0() + Duration::from_millis(300)),
+        }
+    );
+    assert_eq!(
+        restarted,
+        LaunchIdentity {
+            key: key(2),
+            ready_at: None,
+        }
+    );
+    assert_eq!(
+        unknown,
+        LaunchIdentity {
+            key: key(2),
+            ready_at: None,
+        },
+        "the restart's line isn't written before it is ready"
+    );
+    assert_eq!(
+        node.launches(1).await.len(),
+        1,
+        "the continued line isn't rewritten"
+    );
+}
+
+#[test]
+fn a_rediscovered_engine_is_matched_only_by_its_own_instance() {
+    let line = |start: u64, instance: &str| RecordedLine {
+        line: RecordLine {
+            record_id: format!("record-{start}"),
+            key: Some(key(start)),
+            line: Some(Line::Launch(LaunchLine {
+                workload_instance_id: instance.to_owned(),
+                ..LaunchLine::default()
+            })),
+        },
+        last_day: "2026-12-16".to_owned(),
+    };
+    let disk = DiskLaunches::index(vec![
+        line(1, "workload-a#41-700"),
+        line(2, "workload-a#42-900"),
+    ]);
+    let generation = ("deployment".to_owned(), 3);
+
+    assert_eq!(disk.highest_start(&generation), 2);
+    assert_eq!(
+        disk.find(&generation, "workload-a#41-700")
+            .map(|found| found.line.record_id.as_str()),
+        Some("record-1")
+    );
+    assert_eq!(disk.find(&generation, "workload-a#43-100"), None);
+    assert_eq!(disk.highest_start(&("deployment".to_owned(), 4)), 0);
+}
+
+/// A node's clock, memory and runtime, and the records its launches write.
+struct Node {
+    clock: VirtualClock,
+    sink: Arc<dyn TelemetrySink>,
+    lines: Option<Arc<MemorySink>>,
+    memory: Arc<FakeMemory>,
+    port: Arc<FakePort>,
+    inventory: HardwareInventoryPublisher,
+    source: Arc<dyn HardwareInventorySource>,
+}
+
+impl Node {
+    /// A node recording to `sink`, or to memory without one.
+    fn new(sink: Option<Arc<dyn TelemetrySink>>) -> Self {
+        let lines = sink.is_none().then(|| Arc::new(MemorySink::default()));
+        let sink = sink.unwrap_or_else(|| {
+            Arc::clone(lines.as_ref().expect("memory sink")) as Arc<dyn TelemetrySink>
+        });
+        let (inventory, source) = HardwareInventoryPublisher::new();
+        inventory.publish(&SiteNodeId::for_test("node-a"), collected());
+        Self {
+            clock: VirtualClock::starting_at(t0()),
+            sink,
+            lines,
+            memory: Arc::new(FakeMemory::default()),
+            port: Arc::new(FakePort::default()),
+            inventory,
+            source: Arc::new(source),
+        }
+    }
+
+    /// Launch records of a backend process on this node.
+    fn records(&self) -> LaunchRecords {
+        LaunchRecords::new(
+            LaunchRecording {
+                sink: Arc::clone(&self.sink),
+                memory: Arc::clone(&self.memory) as Arc<dyn HardwareSnapshotSource + Send + Sync>,
+                node_revision: None,
+                timing: TelemetryTiming {
+                    startup_reading_interval: Duration::from_millis(250),
+                    ready_reading_interval: Duration::from_secs(1),
+                    memory_line_interval: HOUR,
+                },
+                clock: Arc::new(self.clock.clone()),
+            },
+            Some(Arc::clone(&self.port) as Arc<dyn ProcessMemoryPort>),
+        )
+    }
+
+    fn collection(&self) -> HardwareCollection {
+        let _ = &self.inventory;
+        self.source.collection()
+    }
+
+    fn mark(&self, records: &LaunchRecords) -> EngineStartMark {
+        records.start_mark(self.collection())
+    }
+
+    fn advance(&self, by: Duration) {
+        self.clock.advance(by);
+    }
+
+    /// The engine process `(id, start token)` holds `gpu` MiB on its GPU and `host` MiB of
+    /// host memory.
+    fn set_engine(&self, engine: (u32, u64), gpu: u64, host: u64) {
+        *self.memory.sample.lock().expect("sample") = sample(engine, Some(gpu * MIB));
+        *self.port.host.lock().expect("host") = Some(host * MIB);
+    }
+
+    /// As [`Self::set_engine`], with another workload holding `others` MiB on the GPU and
+    /// `host_used` MiB of the host's memory used in all.
+    fn set_shared(&self, engine: (u32, u64), gpu: u64, host: u64, others: u64, host_used: u64) {
+        *self.memory.sample.lock().expect("sample") =
+            sample_with(engine, Some(gpu * MIB), others, host_used);
+        *self.port.host.lock().expect("host") = Some(host * MIB);
+    }
+
+    /// The engine holds `gpu` MiB on its GPU and its host memory can't be read.
+    fn set_host_unavailable(&self, engine: (u32, u64), gpu: u64) {
+        *self.memory.sample.lock().expect("sample") = sample(engine, Some(gpu * MIB));
+        *self.port.host.lock().expect("host") = None;
+    }
+
+    /// Neither the GPU rows nor the host memory can be read.
+    fn set_unavailable(&self) {
+        let mut unavailable = sample((41, 700), None);
+        unavailable.accelerator_processes =
+            AcceleratorProcessObservation::Unavailable(ObservationUnavailable {
+                code: "PROCESS_OBSERVATION_UNAVAILABLE".to_owned(),
+                message: "unavailable".to_owned(),
+            });
+        *self.memory.sample.lock().expect("sample") = unavailable;
+        *self.port.host.lock().expect("host") = None;
+    }
+
+    /// Waits until `count` readings were taken.
+    async fn reading(&self, count: usize) {
+        wait("readings", || {
+            self.memory.reads.load(Ordering::SeqCst) >= count
+        })
+        .await;
+    }
+
+    /// Waits for `count` lines and returns them with their day.
+    async fn lines(&self, count: usize) -> Vec<(RecordLine, String)> {
+        wait("record lines", || self.written().len() >= count).await;
+        self.written()
+    }
+
+    /// Waits for `count` launch lines and returns them with their day.
+    async fn launches(&self, count: usize) -> Vec<(RecordLine, String)> {
+        let launches = || {
+            self.written()
+                .into_iter()
+                .filter(|(line, _)| matches!(line.line, Some(Line::Launch(_))))
+                .collect::<Vec<_>>()
+        };
+        wait("launch lines", || launches().len() >= count).await;
+        launches()
+    }
+
+    fn written(&self) -> Vec<(RecordLine, String)> {
+        match &self.lines {
+            Some(lines) => lines.lines.lock().expect("lines").clone(),
+            None => self
+                .sink
+                .recorded_launches_and_memory()
+                .into_iter()
+                .map(|recorded| (recorded.line, recorded.last_day))
+                .collect(),
+        }
+    }
+
+    /// Waits until `count` launch tasks of `records` ended.
+    async fn finished(&self, records: &LaunchRecords, count: usize) {
+        wait("ended launch tasks", || {
+            records.context.finished.load(Ordering::SeqCst) >= count
+        })
+        .await;
+    }
+
+    /// Waits until `records` handled `count` closings of open launches on disk.
+    async fn closings(&self, records: &LaunchRecords, count: usize) {
+        wait("handled closings", || {
+            records.context.closings_done.load(Ordering::SeqCst) >= count
+        })
+        .await;
+    }
+
+    async fn identity(&self, records: &LaunchRecords) -> LaunchIdentity {
+        wait("launch identity", || {
+            records.identity("deployment").is_some()
+        })
+        .await;
+        records.identity("deployment").expect("identity")
+    }
+}
+
+async fn wait(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what} never came");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Record lines kept in memory with their day.
+#[derive(Default)]
+struct MemorySink {
+    lines: Mutex<Vec<(RecordLine, String)>>,
+}
+
+impl TelemetrySink for MemorySink {
+    fn record_line(&self, line: &RecordLine, day: &str) {
+        self.lines
+            .lock()
+            .expect("lines")
+            .push((line.clone(), day.to_owned()));
+    }
+
+    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine> {
+        Vec::new()
+    }
+}
+
+/// A sink whose reads and writes block until released, as a stalled disk does.
+#[derive(Default)]
+struct BlockedSink {
+    released: Mutex<bool>,
+    changed: std::sync::Condvar,
+    lines: MemorySink,
+}
+
+impl BlockedSink {
+    fn release(&self) {
+        *self.released.lock().expect("gate") = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        let released = self.released.lock().expect("gate");
+        let _released = self
+            .changed
+            .wait_while(released, |released| !*released)
+            .expect("gate");
+    }
+}
+
+impl TelemetrySink for BlockedSink {
+    fn record_line(&self, line: &RecordLine, day: &str) {
+        self.wait();
+        self.lines.record_line(line, day);
+    }
+
+    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine> {
+        self.wait();
+        self.lines
+            .lines
+            .lock()
+            .expect("lines")
+            .iter()
+            .map(|(line, day)| RecordedLine {
+                line: line.clone(),
+                last_day: day.clone(),
+            })
+            .collect()
+    }
+}
+
+/// The node's memory, counting each light read.
+struct FakeMemory {
+    sample: Mutex<MemorySample>,
+    reads: AtomicUsize,
+}
+
+impl Default for FakeMemory {
+    fn default() -> Self {
+        Self {
+            sample: Mutex::new(sample((41, 700), None)),
+            reads: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl HardwareSnapshotSource for FakeMemory {
+    fn collect_snapshot(&self) -> HardwareSnapshot {
+        HardwareSnapshot::default()
+    }
+
+    fn sample(&self) -> HardwareSample {
+        HardwareSample::default()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        let sample = self.sample.lock().expect("sample").clone();
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        sample
+    }
+}
+
+/// The runtime's host memory answer: a control group figure, or unavailable without one.
+#[derive(Default)]
+struct FakePort {
+    host: Mutex<Option<u64>>,
+}
+
+impl ProcessMemoryPort for FakePort {
+    fn observe<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a WorkloadId,
+        _: Option<&'a HostProcessIdentity>,
+    ) -> Pin<Box<dyn Future<Output = RuntimeMemoryReading> + Send + 'a>> {
+        Box::pin(std::future::ready(RuntimeMemoryReading::NotReported))
+    }
+
+    fn read<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a WorkloadId,
+    ) -> Pin<Box<dyn Future<Output = Option<ProcessMemoryObservation>> + Send + 'a>> {
+        let host = match *self.host.lock().expect("host") {
+            Some(bytes) => HostMemory::ControlGroup { bytes },
+            None => HostMemory::Unavailable(ProcessMemoryUnavailable::Read(anyhow::anyhow!(
+                "unreadable"
+            ))),
+        };
+        Box::pin(std::future::ready(Some(ProcessMemoryObservation {
+            observed_at: UNIX_EPOCH,
+            memory: ProcessMemory::NotReported,
+            host,
+            process: None,
+        })))
+    }
+}
+
+/// A memory sample with the engine process's row at `bytes`, another workload's at 500 MiB,
+/// 4,000 MiB used on the device and 24,000 of 64,000 MiB used on the host.
+fn sample(engine: (u32, u64), bytes: Option<u64>) -> MemorySample {
+    sample_with(engine, bytes, 500, 24_000)
+}
+
+/// A memory sample with the engine process's row at `bytes`, another workload's at `others` MiB,
+/// 4,000 MiB used on the device and `host_used` of 64,000 MiB used on the host.
+fn sample_with(
+    (process_id, start_token): (u32, u64),
+    bytes: Option<u64>,
+    others: u64,
+    host_used: u64,
+) -> MemorySample {
+    MemorySample {
+        host: Some(HostMemorySample {
+            total_bytes: 64_000 * MIB,
+            available_bytes: (64_000 - host_used) * MIB,
+            cached_bytes: None,
+        }),
+        accelerators: vec![AcceleratorSample {
+            memory_total_bytes: Some(32_000 * MIB),
+            memory_used_bytes: Some(4_000 * MIB),
+            ..AcceleratorSample::new("GPU-a".to_owned())
+        }],
+        accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+            AcceleratorVendorProcessObservation {
+                vendor: AcceleratorVendor::Nvidia,
+                result: AcceleratorVendorProcessResult::Observed(
+                    bytes
+                        .map(|bytes| process("GPU-a", process_id, start_token, Some(bytes)))
+                        .into_iter()
+                        .chain([process("GPU-a", 99, 1, Some(others * MIB))])
+                        .collect(),
+                ),
+            },
+        ]),
+    }
+}
+
+/// The memory lines among `lines`, each with its day, checked to name the test launch.
+fn memory_lines(lines: &[(RecordLine, String)]) -> Vec<(String, MemoryLine)> {
+    lines
+        .iter()
+        .filter_map(|(line, day)| match &line.line {
+            Some(Line::Memory(memory)) => {
+                assert_eq!(line.key, Some(key(1)), "memory line of the launch");
+                Some((day.clone(), memory.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn file_sink(directory: &std::path::Path) -> Arc<dyn TelemetrySink> {
+    Arc::new(crate::telemetry::FileTelemetrySink::new(
+        directory.to_path_buf(),
+    ))
+}
+
+fn reading(gpu: u64, host: u64) -> MemoryReading {
+    MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: gpu * MIB,
+            others_bytes: Some(500 * MIB),
+            device_used_bytes: Some(4_000 * MIB),
+        }],
+        host_bytes: Some(host * MIB),
+        total_bytes: Some((gpu + host) * MIB),
+        host_used_increase_bytes: None,
+        others_host_bytes: Some((24_000 - host) * MIB),
+    }
+}
+
+/// The node's collection before the engine starts: 2,000 of 32,000 MiB used on its GPU.
+fn collected() -> HardwareInventoryEntry {
+    HardwareInventoryEntry::succeeded(
+        NodeHardwareObservation {
+            snapshot: HardwareSnapshot {
+                observed_at: Some(timestamp(10)),
+                host: Some(HostObservation {
+                    result: Some(host_observation::Result::Facts(HostFacts {
+                        operating_system_or_kernel: "Linux 24.04 Ubuntu".to_owned(),
+                        kernel_version: "6.12.0-55-generic".to_owned(),
+                        total_memory_bytes: 64_000 * MIB,
+                        available_memory_bytes: 41_000 * MIB,
+                        ..HostFacts::default()
+                    })),
+                }),
+                accelerators: vec![AcceleratorObservation {
+                    vendor: AcceleratorVendor::Nvidia.into(),
+                    result: Some(accelerator_observation::Result::Facts(
+                        AcceleratorFactsSet {
+                            facts: vec![AcceleratorFacts {
+                                vendor: AcceleratorVendor::Nvidia.into(),
+                                model: "NVIDIA GeForce RTX 5090".to_owned(),
+                                memory_architecture: AcceleratorMemoryArchitecture::Dedicated
+                                    .into(),
+                                total_memory_bytes: Some(32_000 * MIB),
+                                driver_or_runtime_version: "580.95".to_owned(),
+                                cuda_driver_version: "13.0".to_owned(),
+                                device_id: "GPU-a".to_owned(),
+                                vendor_index: Some(0),
+                                used_memory_bytes: Some(2_000 * MIB),
+                                working_set_limit_bytes: None,
+                                supported_signals: Vec::new(),
+                            }],
+                        },
+                    )),
+                }],
+            },
+            accelerator_processes: AcceleratorProcessObservation::Observed(Vec::new()),
+        },
+        timestamp(11),
+    )
+}
+
+fn inputs() -> LaunchInputs {
+    let unsigned = |parameter_id: &str, value: u64| ParameterValue {
+        parameter_id: parameter_id.to_owned(),
+        value: Some(parameter_value::Value::UnsignedInteger(value)),
+    };
+    LaunchInputs {
+        model_id: "fixture-model".to_owned(),
+        configuration_id: "fixture-configuration".to_owned(),
+        hardware_class_id: "nvidia".to_owned(),
+        model_artifact_id: "fixture-artifact".to_owned(),
+        auxiliary_artifact_ids: Vec::new(),
+        engine_release_id: "fixture-engine".to_owned(),
+        engine_artifact_id: "fixture-linux".to_owned(),
+        engine_parameter_values: vec![
+            unsigned("prompt-cache-memory-mib", 0),
+            unsigned("total-context", 32_768),
+            unsigned("parallel-requests", 4),
+            unsigned("context-per-request", 32_768),
+        ],
+        option_values: Vec::<OptionValues>::new(),
+        memory_mode: MemoryMode::ByContext.into(),
+        maximum_context_tokens: Some(32_768),
+        estimate: None,
+        whole_pool_claim: None,
+        free_before_start: Some(PoolBytes {
+            gpu_bytes: vec![30_000 * MIB],
+            host_bytes: Some(41_000 * MIB),
+        }),
+        engine_cache: dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState::None.into(),
+        launch_argument_tokens: [
+            "<engine>",
+            "--model",
+            "<artifact:model>",
+            "--alias",
+            "fixture-model",
+            "--host",
+            "<host:http>",
+            "--port",
+            "<port:http>",
+            "--ctx-size",
+            "32768",
+            "--n-gpu-layers",
+            "0",
+            "--cache-ram",
+            "0",
+            "-np",
+            "4",
+            "--kv-unified",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        custom_argument_tokens: Vec::new(),
+    }
+}
+
+fn machine() -> Machine {
+    Machine {
+        node_id: SiteNodeId::for_test("node-a").to_string(),
+        os: "linux".to_owned(),
+        architecture: "amd64".to_owned(),
+        os_version: "Linux 24.04 Ubuntu".to_owned(),
+        kernel_version: "6.12.0-55-generic".to_owned(),
+        host_memory_bytes: Some(64_000 * MIB),
+        gpus: vec![Gpu {
+            device_id: "GPU-a".to_owned(),
+            model: "NVIDIA GeForce RTX 5090".to_owned(),
+            memory_architecture: MemoryArchitecture::Dedicated.into(),
+            memory_bytes: Some(32_000 * MIB),
+            driver_version: "580.95".to_owned(),
+            cuda_driver_version: "13.0".to_owned(),
+            working_set_limit_bytes: None,
+        }],
+    }
+}
+
+fn desired() -> ModelDeploymentDeclaration {
+    ModelDeploymentDeclaration {
+        lifecycle_generation: 3,
+        ..crate::model::test_support::test_desired_deployment(
+            "fixture-model",
+            ModelDeploymentDesiredState::Present,
+        )
+    }
+}
+
+/// The test deployment, on an engine that keeps a cache shared by its artifact's deployments.
+fn desired_with_engine_cache() -> ModelDeploymentDeclaration {
+    let mut desired = desired();
+    let Some(ModelDeploymentSnapshotSource::Local(local)) = desired
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        panic!("local snapshot expected");
+    };
+    local
+        .engine_artifact
+        .as_mut()
+        .expect("engine artifact")
+        .storage_bindings
+        .push(StorageBinding {
+            binding_name: "engine-cache".to_owned(),
+            mount_path: "/var/cache/dotcore-engine".to_owned(),
+            kind: StorageKind::Cache.into(),
+            placements: vec![StoragePlacement::EngineArtifact.into()],
+            ..StorageBinding::default()
+        });
+    desired
+}
+
+fn docker_target() -> ExecutionTarget {
+    ExecutionTarget {
+        platform: Some(OciPlatform {
+            operating_system: "linux".to_owned(),
+            architecture: "amd64".to_owned(),
+            variant: None,
+        }),
+        ..target()
+    }
+}
+
+fn engine(process_id: u32, process_start_token: u64) -> ObservedWorkload {
+    ObservedWorkload {
+        workload_id: WorkloadId("workload-a".to_owned()),
+        correlation: WorkloadCorrelation {
+            owner_id: "deployment".to_owned(),
+            reconcile_generation: 3,
+        },
+        backend_id: RuntimeBackendId("docker".to_owned()),
+        loopback_endpoints: Vec::new(),
+        services: Vec::new(),
+        host_process: Some(identity("node-a", process_id, process_start_token)),
+    }
+}
+
+fn key(engine_start: u64) -> LaunchKey {
+    LaunchKey {
+        deployment_id: "deployment".to_owned(),
+        lifecycle_generation: 3,
+        engine_start,
+    }
+}
+
+fn context(total: u64, per_request: u64) -> DeploymentStartedContext {
+    DeploymentStartedContext {
+        total_context_tokens: Some(total),
+        context_tokens_per_request: Some(per_request),
+        overcommit: None,
+    }
+}
+
+fn no_figures() -> EngineFiguresFuture {
+    Box::pin(std::future::ready(None))
+}
+
+fn vllm_figures() -> EngineFiguresFuture {
+    Box::pin(std::future::ready(Some(EngineFigures::Vllm(VllmFigures {
+        extractor_version: 1,
+        kv_cache_token_capacity: Some(172_480),
+        ..VllmFigures::default()
+    }))))
+}
+
+fn t0() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(T0_SECONDS)
+}

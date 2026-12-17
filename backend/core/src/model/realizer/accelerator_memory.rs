@@ -148,6 +148,18 @@ impl AcceleratorAttribution {
         }
     }
 
+    /// Tells the launches recorded on disk which workloads a reconciliation pass discovered, each
+    /// with its deployment and whether that deployment is declared, so the ones whose engine
+    /// ended while the backend was down get their stop line.
+    pub(super) fn engines_discovered<'a>(
+        &self,
+        workloads: impl IntoIterator<Item = (&'a str, bool, &'a WorkloadObservation)>,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.discovered(workloads);
+        }
+    }
+
     /// Tells the deployment's launch its engine is ready with the context it started with;
     /// `figures` reads the engine's startup figures and is built only for the first signal.
     pub(super) fn engine_ready(

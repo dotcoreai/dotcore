@@ -1404,6 +1404,15 @@ impl ModelRealizerInner {
                 .chain(orphans.values())
                 .map(|target| &target.observation),
         );
+        if let Some(attribution) = &self.accelerator_attribution {
+            let declared = observations
+                .iter()
+                .map(|(deployment_id, target)| (deployment_id.as_str(), true, &target.observation));
+            let orphaned = orphans
+                .iter()
+                .map(|(owner_id, target)| (owner_id.as_str(), false, &target.observation));
+            attribution.engines_discovered(declared.chain(orphaned));
+        }
         self.crashes.retain(
             &site
                 .model_deployments
