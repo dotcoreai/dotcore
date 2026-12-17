@@ -19,8 +19,8 @@ use dotcore_proto::dotcore::{
         ObservationUnavailable,
     },
     telemetry::record::v1::{
-        LaunchInputs, MemoryMode, OptionValues, ParameterValue, Stop, StopReason, VllmFigures,
-        parameter_value,
+        GpuReading, LaunchInputs, MemoryMode, MemoryPeak, OptionValues, ParameterValue, Stop,
+        StopReason, VllmFigures, parameter_value,
     },
 };
 use dotcore_runtime::{ProcessMemoryUnavailable, RuntimeBackendId, WorkloadCorrelation};

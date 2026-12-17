@@ -8,6 +8,7 @@
 //! custody so it acts only on the exact workload the developer launched.
 
 mod handle;
+mod readings;
 mod telemetry;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ use dotcore_artifact::{
 };
 use dotcore_catalog::{Catalog, CatalogModelId};
 use dotcore_domain::{
+    ResolvedAccelerators,
     clock::SystemClock,
     deployment::launch_pin::{LaunchPinResolver as _, RetainedArtifact, pin_source},
     hardware_observation::HardwareSnapshotSource,
@@ -49,7 +51,7 @@ use dotcore_proto::dotcore::{
         ExecutionTarget as SiteExecutionTarget, ModelRuntimeBinding,
         execution_target::RuntimeBinding, model_runtime_binding,
     },
-    telemetry::record::v1::{LaunchInputs, startup::EngineFigures},
+    telemetry::record::v1::{LaunchInputs, PoolBytes, startup::EngineFigures},
 };
 use dotcore_runtime::{
     ExecutionTarget, RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeFuture,
@@ -79,6 +81,7 @@ use crate::model::{
 use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
+pub use readings::MeasurementReadings;
 pub use telemetry::{Measurement, launch_key, measurement_line};
 
 const LAUNCH_FACTS_FORMAT_VERSION: u32 = 2;
@@ -93,6 +96,10 @@ pub struct DirectWorkloadFacade {
     runtime: Arc<dyn DevelopmentRuntime>,
     namespace: DevelopmentRuntimeNamespace,
     secret_generator: Arc<dyn SecretGenerator>,
+
+    /// This machine's hardware, read before a launch starts its engine and while a measurement
+    /// reads its memory.
+    hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
 
     /// Timing of this process, read once when the facade connects.
     timing: Timing,
@@ -184,6 +191,9 @@ impl DirectWorkloadFacade {
             runtime,
             namespace,
             secret_generator: Arc::new(crate::RandomSecretGenerator),
+            hardware: Arc::new(SystemHardwareSnapshotCollector::with_platform_accelerators(
+                Arc::new(SystemClock),
+            )),
             timing,
             #[cfg(test)]
             test_target_capabilities: None,
@@ -203,6 +213,7 @@ impl DirectWorkloadFacade {
             runtime,
             namespace,
             secret_generator: crate::test_support::test_secret_generator(),
+            hardware: Arc::new(tests::FixedHardware::default()),
             timing: Timing::test(),
             test_target_capabilities: Some((
                 dotcore_domain::ExecutionPlatform::linux_amd64(),
@@ -336,12 +347,10 @@ impl DirectWorkloadFacade {
             .execution_platform()
             .await
             .map_err(DirectWorkloadLaunchError::resolution)?;
-        let snapshot = tokio::task::spawn_blocking(|| {
-            SystemHardwareSnapshotCollector::with_platform_accelerators(Arc::new(SystemClock))
-                .collect_snapshot()
-        })
-        .await
-        .map_err(DirectWorkloadLaunchError::resolution)?;
+        let hardware = Arc::clone(&self.hardware);
+        let snapshot = tokio::task::spawn_blocking(move || hardware.collect_snapshot())
+            .await
+            .map_err(DirectWorkloadLaunchError::resolution)?;
         Ok(direct_target_capabilities(
             target,
             self.runtime_adapter(),
@@ -354,6 +363,22 @@ impl DirectWorkloadFacade {
             self.timing.node_control.capability_max_age,
             real_time::wall_now(),
         ))
+    }
+
+    /// The memory free on this machine before the engine starts on `devices`, read as a
+    /// deployment's launch line reads it; a part the hardware read can't give stays absent.
+    async fn free_before_start(&self, devices: &[String]) -> PoolBytes {
+        let hardware = Arc::clone(&self.hardware);
+        let snapshot = tokio::task::spawn_blocking(move || hardware.collect_snapshot())
+            .await
+            .ok();
+        let devices = ResolvedAccelerators::resolve(devices, snapshot.as_ref()).ids;
+        crate::model::realizer::free_before_start(snapshot.as_ref(), &devices)
+    }
+
+    /// This machine's hardware, which a measurement of a launched workload reads.
+    pub fn hardware(&self) -> Arc<dyn HardwareSnapshotSource + Send + Sync> {
+        Arc::clone(&self.hardware)
     }
 
     /// Pins a Nix engine artifact the snapshot leaves to its hosting node to the store path of this
@@ -486,7 +511,11 @@ impl DirectWorkloadFacade {
                     .collect::<Vec<_>>(),
             )
         };
-        let launch_inputs = resolved.launch_inputs();
+        let mut launch_inputs = resolved.launch_inputs();
+        launch_inputs.free_before_start = Some(
+            self.free_before_start(&request.execution_target.accelerator_device_ids)
+                .await,
+        );
         let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         // Scope custody is always acquired before handle custody so lifecycle operations cannot deadlock.
         let _scope = ScopeLock::acquire(&self.namespace.runtime_scope).await?;
