@@ -206,6 +206,8 @@ fn status_reports_ready_only_from_a_live_target_serving_the_declared_generation(
             accelerator_memory: Some(not_applicable_memory()),
             started_context: Some(started_context()),
             workload_process: ModelWorkloadProcess::Unspecified as i32,
+            engine_start: None,
+            engine_ready_at: None,
         }]
     );
     assert_eq!(

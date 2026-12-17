@@ -59,7 +59,10 @@ sequenceDiagram
   ready time.
 - The hosting node owns the launch key (the deployment, its lifecycle generation and the engine start
   number) and the ready time, and reports both in deployment status. The router keys and times its
-  request batches from them. After a backend restart, the node re-derives both from its records.
+  request batches from them, offset from the ready time on the node's clock, which can differ from
+  the manager's by seconds. After a backend restart, the node re-derives both from its records.
+- Status never shows a number or ready time before the node knows it, or after the engine stopped,
+  crashed or was replaced: unknown stays absent, never zero.
 - Readings start at engine start, so the highest memory before ready is kept. GPU and host memory
   are read together, so a total is one instant's sum.
 - The launch line is written when startup ends: ready, failed or stopped. A failed start keeps its

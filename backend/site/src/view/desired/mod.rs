@@ -386,8 +386,9 @@ pub trait NodeModelStatusOwner: Send + Sync {
     /// Deletes acknowledged evidence whose teardown the installed view no longer carries.
     fn retire_withdrawn_cleanup_evidence(&self);
 
-    /// Registers `observer`, called after each change of what the node serves, so the change is
-    /// reported without waiting for the next view publication.
+    /// Registers `observer`, called after each change of what the node serves or of the launch it
+    /// reports for an engine, so the change is reported without waiting for the next view
+    /// publication.
     fn register_change_observer(&self, observer: Arc<dyn Fn() + Send + Sync>);
 }
 

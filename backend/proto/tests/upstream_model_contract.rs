@@ -220,6 +220,8 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 11,
                 ".dotcore.model.v1.StartedContextAdvisory",
             ),
+            ("engine_start", 12, "TYPE_UINT64"),
+            ("engine_ready_at", 13, ".google.protobuf.Timestamp"),
         ]
     );
     assert_service_methods(
@@ -335,6 +337,7 @@ fn field_layout<'a>(
                     .unwrap_or_else(|| match field.r#type() {
                         FieldType::String => "TYPE_STRING",
                         FieldType::Bool => "TYPE_BOOL",
+                        FieldType::Uint64 => "TYPE_UINT64",
                         field_type => panic!("unexpected scalar field type {field_type:?}"),
                     }),
             )

@@ -2152,6 +2152,8 @@ applicationDeployments: []
             accelerator_memory: None,
             started_context: None,
             workload_process: ModelWorkloadProcess::Unspecified as i32,
+            engine_start: None,
+            engine_ready_at: None,
         }
     }
 
