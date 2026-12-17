@@ -52,12 +52,13 @@ mod tests {
         ChatResponse, InferenceAttempt, InferenceError, inference_cancellation, test_support,
     };
 
-    /// oMLX 0.8.4's answer to a prompt above the context per request (`server.py`,
+    /// oMLX 0.8.5's answer to a prompt above the context per request (`server.py`,
     /// `_ContextLengthExceededError`).
     const OVERSIZED_PROMPT: &str = r#"{"error":{"message":"Prompt is too long: 40010 tokens > 32768 maximum context length","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}"#;
 
-    /// oMLX 0.8.4's memory guard turning a prompt away before generation: an HTTP 400 with no code.
-    const MEMORY_GUARD_REFUSAL: &str = r#"{"error":{"message":"oMLX prefill memory guard rejected this prompt: Prefill would require ~9.1 GB peak but the prefill limit is 8.6 GB","type":"invalid_request_error","param":null,"code":null}}"#;
+    /// oMLX 0.8.5's memory guard turning a prompt away before generation: an HTTP 400 whose code is
+    /// its own, not the context length one.
+    const MEMORY_GUARD_REFUSAL: &str = r#"{"error":{"message":"oMLX prefill memory guard rejected this prompt: Prefill would require ~7.62 GB peak (current 6.44 GB + KV+SDPA 1.19 GB) but the prefill limit is 7.12 GB (dynamic ceiling 8.00 GB - hot cache 512.00 MB - safety margin 384.00 MB).","type":"invalid_request_error","param":null,"code":"prefill_memory_exceeded","omlx_code":"prefill_memory_exceeded","estimated_bytes":8184763018,"limit_bytes":7650410496},"type":"error"}"#;
 
     #[test]
     fn only_a_context_length_refusal_is_an_invalid_request() {

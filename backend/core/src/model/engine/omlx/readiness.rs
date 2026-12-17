@@ -177,12 +177,12 @@ mod tests {
 
     use super::*;
 
-    /// oMLX 0.8.4's `/health` once its pinned model has loaded, and while it loads.
+    /// oMLX 0.8.5's `/health` once its pinned model has loaded, and while it loads.
     const HEALTHY: &str = r#"{"status": "healthy", "default_model": "qwen3-5-4b", "engine_pool": {"model_count": 1, "loaded_count": 1, "final_ceiling": 8589934592, "current_model_memory": 2684354560}, "mcp": null}"#;
     const LOADING: &str =
         r#"{"status": "loading", "default_model": "qwen3-5-4b", "engine_pool": null, "mcp": null}"#;
 
-    /// oMLX 0.8.4's `/v1/models` serving the model with a 32,768-token cap.
+    /// oMLX 0.8.5's `/v1/models` serving the model with a 32,768-token cap.
     const MODELS: &str = r#"{"object": "list", "data": [{"id": "qwen3-5-4b", "object": "model", "created": 1764115200, "owned_by": "omlx", "model_type": "llm", "max_model_len": 32768}]}"#;
 
     #[tokio::test]
