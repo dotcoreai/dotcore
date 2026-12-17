@@ -35,17 +35,25 @@ const MAX_INTERVAL: Duration = Duration::from_millis(50);
 /// Cancellation token shared with one bounded VRAM observation.
 /// Clones address the same state so another thread can stop active sampling.
 #[derive(Clone, Debug, Default)]
-pub struct VramCancellation(Arc<AtomicBool>);
+pub struct VramCancellation {
+    cancelled: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
 
 impl VramCancellation {
     /// Requests cancellation of the active observation window.
     /// Active sampling returns an error after observing the request.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Ends the window after a sample, retaining the readings for final identity checks.
+    pub fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
     }
 
     fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -341,6 +349,9 @@ fn sample_process_from(
         };
         observer(&sample)?;
         samples.push(sample);
+        if cancellation.finished.load(Ordering::Acquire) {
+            break;
+        }
         clock.sleep(
             window
                 .interval
@@ -865,6 +876,41 @@ mod tests {
         assert_eq!(observation.samples[0].total_memory_use_bytes, None);
         assert_eq!(observation.host_used_max_bytes, None);
         assert_eq!(observation.total_memory_use_max_bytes, None);
+    }
+
+    #[test]
+    fn finishing_keeps_the_measured_peak_and_actual_window() {
+        let source = FakeNvidia::unified(vec![
+            vec![usage(41, Some(1_000))],
+            vec![usage(41, Some(1_000))],
+            vec![usage(41, Some(3_000))],
+        ]);
+        let control = VramCancellation::default();
+        let observation = sample_process_from(
+            &source,
+            &workload_table(),
+            &FakeHost::new(&[20_000, 25_000], 500),
+            41,
+            None,
+            WorkloadHostMemory::Container,
+            SamplingWindow {
+                duration: Duration::from_secs(60),
+                interval: Duration::from_millis(20),
+            },
+            &FakeSamplingClock::default(),
+            &control,
+            &mut |sample| {
+                if sample.elapsed_millis >= 20 {
+                    control.finish();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(observation.samples.len(), 2);
+        assert_eq!(observation.observed_max_bytes, 3_000);
+        assert_eq!(observation.duration_millis, 20);
     }
 
     #[test]
