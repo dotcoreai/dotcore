@@ -24,10 +24,7 @@ use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use anyhow::anyhow;
 use dotcore_catalog::{Catalog, service::CatalogService};
 use dotcore_domain::{
-    SitePaths,
-    clock::Clock,
-    hardware_observation::HardwareSnapshotSource,
-    timing::{SchedulingTiming, Timing},
+    SitePaths, clock::Clock, hardware_observation::HardwareSnapshotSource, timing::Timing,
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -331,11 +328,14 @@ where
             foundation.inputs.site_repository.state_pointer(),
         );
         let (serving_targets_publisher, serving_targets) = ServingTargetsPublisher::new();
+        // The manager's router writes request batches into the telemetry folder its own node
+        // writes launch and memory lines to.
         let routing = routing_for(
             &foundation.inputs.site_repository,
             serving_targets,
             Arc::clone(&foundation.clock),
-            timing.scheduling,
+            &timing,
+            process.telemetry_sink.clone(),
         )?;
         let manager_host = bound_node_host(&foundation.bound_node)?;
         let publication_host = publication_host_for(
@@ -793,6 +793,7 @@ fn manager_services_for(
         recorder: foundation.metric_store.recorder(),
         requests: foundation.recent_requests.recorder(),
         clock: Arc::clone(&foundation.clock),
+        request_records: routing.request_records,
     })
     .with_friend_refresh(Arc::new(owners.model_controller.clone()));
     let model_controller = &owners.model_controller;
@@ -897,6 +898,9 @@ struct ManagerRoutingComposition {
 
     /// The model scheduler's end of the wake channel whose other end the router signals.
     wakes: WakeInbox,
+
+    /// Request batches the router writes; none when telemetry records aren't kept.
+    request_records: Option<crate::telemetry::RequestRecords>,
 }
 
 fn complete_inputs(
@@ -989,15 +993,17 @@ fn manager_node_targets(
         .collect()
 }
 
-/// Composes the route manager, the request activity and the wake channel the inference router
-/// is later built over, around the serving targets the model owner publishes.
+/// Composes the route manager, the request activity, the wake channel and the request batches
+/// the inference router is later built over, around the serving targets the model owner
+/// publishes. Request batches go to `request_sink` when telemetry records are kept.
 fn routing_for(
     site_repository: &SiteRepository,
     serving_targets: ServingTargetsSource,
     clock: Arc<dyn Clock>,
-    timing: SchedulingTiming,
+    timing: &Timing,
+    request_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
 ) -> CompositionResult<ManagerRoutingComposition> {
-    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
+    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing.scheduling);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
         RouteAvailabilityTargetsSource::new(serving_targets.clone())
@@ -1010,6 +1016,9 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
+    let request_records = request_sink.map(|sink| {
+        crate::telemetry::RequestRecords::start(sink, Arc::clone(&clock), timing.telemetry)
+    });
     let activity = ActivityTracker::new(clock);
     activity.follow_serving_targets(&serving_targets);
     let route_service = RouteService::new(route_manager.clone());
@@ -1020,6 +1029,7 @@ fn routing_for(
         activity,
         wake_signals,
         wakes,
+        request_records,
     })
 }
 

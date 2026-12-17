@@ -255,6 +255,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
     // Generation gets its whole timeout from admission, whatever the hold took.
     watchers.restart_timeout();
     meter.admitted();
+    let images = crate::router::selection::image_count(&request);
     let mut attempted_deployments = BTreeSet::new();
     // The request counts in flight on the deployment of its current attempt until the response
     // ends; it lives until the function returns, after the response is written.
@@ -275,7 +276,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
             fallback_group_index,
             attempt_index,
         );
-        meter.start_attempt(lease.target());
+        meter.start_attempt(lease.target(), images);
         let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
         // Replacing the previous attempt's claim ends the request on that deployment.
         _activity = Some(activity);

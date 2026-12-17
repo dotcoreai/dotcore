@@ -167,6 +167,8 @@ impl Timing {
                 memory_line_interval: Duration::from_secs(60 * 60),
                 record_retention: Duration::from_secs(30 * 24 * 60 * 60),
                 record_prune_interval: Duration::from_secs(60 * 60),
+                request_batch_interval: Duration::from_secs(60),
+                sample_budget_window: Duration::from_secs(60 * 60),
             },
         }
     }
@@ -303,6 +305,8 @@ impl Timing {
             || telemetry.ready_reading_interval > telemetry.memory_line_interval
             || telemetry.record_retention < Duration::from_secs(24 * 60 * 60)
             || telemetry.record_prune_interval.is_zero()
+            || telemetry.request_batch_interval.is_zero()
+            || telemetry.sample_budget_window < telemetry.request_batch_interval
         {
             return Err(TimingError::TelemetryReadings);
         }
@@ -444,6 +448,8 @@ impl Timing {
                 memory_line_interval: Duration::from_secs(1),
                 record_retention: production.telemetry.record_retention,
                 record_prune_interval: Duration::from_millis(200),
+                request_batch_interval: Duration::from_millis(200),
+                sample_budget_window: Duration::from_secs(2),
             },
         }
     }
@@ -548,7 +554,8 @@ pub enum TimingError {
     #[error(
         "telemetry memory readings must be taken at a nonzero interval, no slower while an engine \
          starts than once it is ready, and at least once per memory line; record retention must \
-         be at least a day and pruned at a nonzero interval"
+         be at least a day and pruned at a nonzero interval; request batches need a nonzero \
+         interval no longer than the sample budget window"
     )]
     TelemetryReadings,
 }
@@ -918,6 +925,12 @@ pub struct TelemetryTiming {
 
     /// Interval between passes that remove record day files over the retention limits.
     pub record_prune_interval: Duration,
+
+    /// Stretch of requests one request batch covers before the router writes it.
+    pub request_batch_interval: Duration,
+
+    /// Stretch of time over which a deployment's request samples count against its sample budget.
+    pub sample_budget_window: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1331,9 +1344,19 @@ mod tests {
         short_retention.telemetry.record_retention = Duration::from_secs(60 * 60);
         let mut no_pruning = Timing::test();
         no_pruning.telemetry.record_prune_interval = Duration::ZERO;
+        let mut no_batches = Timing::test();
+        no_batches.telemetry.request_batch_interval = Duration::ZERO;
+        let mut batch_beyond_budget = Timing::test();
+        batch_beyond_budget.telemetry.request_batch_interval =
+            batch_beyond_budget.telemetry.sample_budget_window + Duration::from_millis(1);
 
         assert_eq!(short_retention.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(no_pruning.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(no_batches.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(
+            batch_beyond_budget.check(),
+            Err(TimingError::TelemetryReadings)
+        );
         assert_eq!(zero.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(slower_start.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(

@@ -1,6 +1,7 @@
 //! Observability's local telemetry dataset: the record lines the hosting node writes for each
-//! engine start, and those development workload measurement writes, which the sizing fit reads
-//! back to fit catalog sizing constants.
+//! engine start, the request batches the site manager's router writes for the starts it serves,
+//! and those development workload measurement writes, which the sizing fit reads back to fit
+//! catalog sizing constants.
 //!
 //! Each line is appended as one JSON line to a per-day file under the telemetry directory, for
 //! example `<dir>/records/2026-12-16.jsonl`. Recording is best-effort: a failed write is logged and
@@ -23,10 +24,12 @@ use tracing::{debug, warn};
 
 mod reader;
 mod records;
+mod requests;
 mod retention;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError};
 pub use records::{RecordLines, RecordedLine, record_day};
+pub(crate) use requests::{RequestLaunch, RequestRecords};
 pub use retention::{PruneReport, RecordPruner, RetentionPolicy};
 
 /// Environment variable selecting the telemetry directory; composition roots read it, this module never does.
