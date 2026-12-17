@@ -27,6 +27,7 @@ use dotcore_proto::dotcore::{
     },
     site::{store::v1::NodeModelCleanupEvidence, v1::ExecutionTarget},
 };
+use dotcore_proto::timestamp::timestamp_from;
 use dotcore_site::{
     node::hardware_inventory::HardwareCollection,
     repository::{ModelSiteSnapshot, SiteRepositoryError},
@@ -142,6 +143,23 @@ impl NodeModelStatus {
         })
     }
 
+    /// Reports the launch of the deployment's current engine, as far as its node has keyed it:
+    /// the engine start number, and the ready time on this node's clock once known.
+    fn report_launch(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+        status: &mut PrivateModelDeploymentStatus,
+    ) {
+        let Some(launch) = self.accelerator_memory.launch_identity(
+            &declaration.model_deployment_id,
+            declaration.lifecycle_generation,
+        ) else {
+            return;
+        };
+        status.engine_start = Some(launch.key.engine_start);
+        status.engine_ready_at = launch.ready_at.map(timestamp_from);
+    }
+
     /// Attributes the deployment's accelerator memory from one of the node's own collections,
     /// against its record only when that record observes the assigned generation.
     fn accelerator_memory_status(
@@ -218,6 +236,7 @@ impl NodeModelStatusOwner for NodeModelStatus {
                     &installed.snapshot.execution_targets,
                     collection,
                 ));
+                self.report_launch(declaration, &mut status);
                 status.resolved_launch_identities = unprojected_pins(
                     declaration,
                     retained_pins
@@ -265,6 +284,8 @@ impl NodeModelStatusOwner for NodeModelStatus {
     }
 
     fn register_change_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
+        self.accelerator_memory
+            .register_launch_observer(Arc::clone(&observer));
         self.serving_targets.register_change_observer(observer);
     }
 }
@@ -392,6 +413,8 @@ pub(crate) fn deployment_status(
         accelerator_memory: None,
         steps: None,
         started_context: None,
+        engine_start: None,
+        engine_ready_at: None,
     };
     let Some((state, lifecycle)) = observation else {
         return status;

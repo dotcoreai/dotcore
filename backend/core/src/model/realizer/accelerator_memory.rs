@@ -40,7 +40,8 @@ use dotcore_site::node::{
 use tracing::debug;
 
 use super::launch_records::{
-    EngineFiguresFuture, EngineStartMark, LaunchEnd, LaunchRecording, LaunchRecords,
+    ChangeObserver, EngineFiguresFuture, EngineStartMark, LaunchEnd, LaunchIdentity,
+    LaunchRecording, LaunchRecords,
 };
 use crate::{
     dispatch::model::RuntimeTargetMap,
@@ -106,6 +107,24 @@ impl AcceleratorAttribution {
     /// The node's current hardware collection, for a reader that attributes outside a status.
     pub(crate) fn collection(&self) -> HardwareCollection {
         self.view.collection()
+    }
+
+    /// The identity of the deployment's current launch for `generation`, as reported in its
+    /// status; `None` when launches aren't recorded, before the launch's number is assigned and
+    /// once its engine ended.
+    pub(super) fn launch_identity(
+        &self,
+        deployment_id: &str,
+        generation: u64,
+    ) -> Option<LaunchIdentity> {
+        self.launches.as_ref()?.identity(deployment_id, generation)
+    }
+
+    /// Registers `observer`, called after each change of a launch's identity.
+    pub(super) fn register_launch_observer(&self, observer: ChangeObserver) {
+        if let Some(launches) = &self.launches {
+            launches.register_change_observer(observer);
+        }
     }
 
     /// Marks the moment just before the realizer starts an engine, when launches are recorded.

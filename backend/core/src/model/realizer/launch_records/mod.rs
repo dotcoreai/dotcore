@@ -16,6 +16,11 @@
 //! whose start is unknown, numbered after the generation's last one on disk. A ready launch on disk
 //! whose engine is gone gets its stop line once the node's workloads are discovered.
 //!
+//! The node reports each launch's key and ready time in its deployment status. The task publishes
+//! them as it learns them, which can be after the engine is ready, and tells the registered
+//! observers so the status is reported without waiting for another change. Nothing is published
+//! for a launch that ended or was replaced.
+//!
 //! Recording never touches the reconciliation path: hooks only signal the launch's task, and
 //! every reading and write happens there, so a slow runtime, hardware read or disk delays only
 //! the next reading.
@@ -103,6 +108,9 @@ const FIGURES_TIMEOUT: Duration = Duration::from_secs(30);
 /// must never hold up reconciliation, and a later pass discovers the workloads again.
 const CLOSING_QUEUE: usize = 64;
 
+/// Called when a launch's published identity changes.
+pub(super) type ChangeObserver = Arc<dyn Fn() + Send + Sync>;
+
 /// Engine startup figures read once when an engine becomes ready.
 pub(super) type EngineFiguresFuture = Pin<Box<dyn Future<Output = Option<EngineFigures>> + Send>>;
 
@@ -146,6 +154,7 @@ impl LaunchRecords {
                 starts: Mutex::new(BTreeMap::new()),
                 disk: OnceCell::new(),
                 keying: Mutex::new(None),
+                observers: Mutex::new(Vec::new()),
                 may_hold_open: AtomicBool::new(true),
                 #[cfg(test)]
                 finished: std::sync::atomic::AtomicUsize::new(0),
@@ -254,7 +263,10 @@ impl LaunchRecords {
         let at = self.context.recording.clock.wall_now();
         let tracked = self.lock().remove(deployment_id);
         match tracked {
-            Some(tracked) => tracked.end(end, at),
+            Some(tracked) => {
+                tracked.end(end, at);
+                self.context.notify_changed();
+            }
             None => self.close(Closing::Ended {
                 deployment_id: deployment_id.to_owned(),
                 end,
@@ -374,6 +386,7 @@ impl LaunchRecords {
         );
         if let Some(replaced) = replaced {
             replaced.end(LaunchEnd::Stopped, self.context.recording.clock.wall_now());
+            self.context.notify_changed();
         }
         let (keyed, next) = oneshot::channel();
         let previous = self
@@ -435,12 +448,23 @@ impl LaunchRecords {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The deployment's current launch identity, once its task has keyed it.
-    #[cfg(test)]
-    pub(super) fn identity(&self, deployment_id: &str) -> Option<LaunchIdentity> {
+    /// The identity of the deployment's current launch for `generation`, once its task has keyed
+    /// it; `None` before, and after the launch ended or was replaced.
+    pub(super) fn identity(&self, deployment_id: &str, generation: u64) -> Option<LaunchIdentity> {
         self.lock()
             .get(deployment_id)
+            .filter(|tracked| tracked.generation == generation)
             .and_then(|tracked| tracked.shared.signals().identity.clone())
+    }
+
+    /// Registers `observer`, called after each change of a launch's published identity, which
+    /// readers then read again. Observers only signal; they never block.
+    pub(super) fn register_change_observer(&self, observer: ChangeObserver) {
+        self.context
+            .observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(observer);
     }
 }
 
@@ -666,6 +690,9 @@ struct RecordingContext {
     /// it, so start numbers follow the order engines started in, whichever task runs first.
     keying: Mutex<Option<oneshot::Receiver<()>>>,
 
+    /// Told when a launch's published identity changes.
+    observers: Mutex<Vec<ChangeObserver>>,
+
     /// False once every launch left open on disk is closed or continued, so hooks stop queueing
     /// closings.
     may_hold_open: AtomicBool,
@@ -695,6 +722,18 @@ impl RecordingContext {
                 DiskLaunches::index(lines, floors)
             })
             .await
+    }
+
+    /// Tells the observers a launch's published identity changed.
+    fn notify_changed(&self) {
+        let observers = self
+            .observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for observer in observers {
+            observer();
+        }
     }
 
     /// Takes the next engine start number of a deployment's generation, after every one keyed
@@ -870,6 +909,7 @@ async fn record_launch_until_ended(
     };
     let _ = turn.keyed.send(());
     shared.signals().identity = Some(launch.identity());
+    context.notify_changed();
     let timing = context.recording.timing;
     let clock = Arc::clone(&context.recording.clock);
     let mut next_reading = clock.now();
@@ -897,7 +937,9 @@ async fn record_launch_until_ended(
             (signals.end.clone(), ready)
         };
         if let Some((ready_at, started_context, figures)) = ready {
-            launch.ready_at = launch.started_at.map(|_| ready_at);
+            launch.ready_at = launch
+                .started_at
+                .map(|started_at| recorded_ready_at(started_at, ready_at));
             launch.hours = launch
                 .ready_at
                 .map(|ready_at| MemoryHours::new(ready_at, timing, None));
@@ -918,6 +960,7 @@ async fn record_launch_until_ended(
                 }
             };
             shared.signals().identity = Some(launch.identity());
+            context.notify_changed();
             let ready = PendingReady {
                 startup: Startup {
                     outcome: StartupOutcome::Ready.into(),
@@ -1585,6 +1628,12 @@ fn accelerator_facts(snapshot: &HardwareSnapshot) -> impl Iterator<Item = &Accel
             _ => None,
         })
         .flatten()
+}
+
+/// The ready time as the launch line records it, whole milliseconds after the recorded start, so
+/// a launch found again after a backend restart reads the very same time from its line.
+fn recorded_ready_at(started_at: SystemTime, ready_at: SystemTime) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(unix_ms(started_at) + offset(Some(started_at), ready_at))
 }
 
 /// Milliseconds from `from` to `to`; zero when `from` is unknown or later.

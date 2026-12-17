@@ -2510,6 +2510,8 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("node_resolved_launch_identities", 9),
             ("started_context", 10),
             ("started_context_advisory", 11),
+            ("engine_start", 12),
+            ("engine_ready_at", 13),
         ]
     );
     assert_eq!(

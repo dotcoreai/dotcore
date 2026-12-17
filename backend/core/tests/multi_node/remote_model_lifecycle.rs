@@ -1063,7 +1063,7 @@ async fn a_worker_pins_its_local_development_engine_once_across_its_lifecycle() 
 
 #[tokio::test]
 async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_received() {
-    let Some(harness) = support::TwoProcessObservationHarness::start_with_controls(
+    let Some(mut harness) = support::TwoProcessObservationHarness::start_with_controls(
         ProcessTestControls {
             site_catalog: &[("models/fixture-model.yaml", support::SIZED_FIXTURE_MODEL)],
             ..ProcessTestControls::default()
@@ -1188,6 +1188,7 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
     .await
     .expect("worker telemetry deadline");
     let ready = launches[0]
+        .1
         .startup
         .as_ref()
         .and_then(|startup| startup.ready.as_ref())
@@ -1198,12 +1199,41 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
     );
     assert_eq!(
         launches[0]
+            .1
             .machine
             .as_ref()
             .map(|machine| machine.node_id.as_str()),
         Some(support::WORKER_NODE_ID)
     );
     assert!(ready_launches(harness.manager().site_root(), &deployment_id).is_empty());
+
+    // The manager sees the very launch the worker recorded: its start number and its ready time,
+    // on the worker's clock.
+    let first = wait_for_engine_launch(&mut models, &deployment_id, 1).await;
+    assert_eq!(first, recorded_engine_launch(&launches[0]));
+    assert_eq!(first.0, 1);
+
+    // A worker restart takes the simulated engine with it: the new engine is the next launch, and
+    // the manager never shows the old engine's values beside it.
+    harness.worker_mut().restart();
+    support::wait_for_worker_connection(manager_address).await;
+    let second = wait_for_engine_launch(&mut models, &deployment_id, 2).await;
+    let restarted = tokio::time::timeout(TELEMETRY_DEADLINE, async {
+        loop {
+            let launches = ready_launches(harness.worker().site_root(), &deployment_id);
+            if launches.len() == 2 {
+                return launches;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await
+    .expect("restarted worker telemetry deadline");
+    assert_eq!(second, recorded_engine_launch(&restarted[1]));
+    assert!(
+        second.1 > first.1,
+        "the new engine is ready after the old one: {first:?} then {second:?}"
+    );
 }
 
 #[tokio::test]
@@ -2236,6 +2266,44 @@ async fn listed_deployment(
         .expect("listed deployment")
 }
 
+/// Waits until the manager lists the deployment with engine start number `start`, and returns it
+/// with the ready time in milliseconds since the Unix epoch; the ready time is always listed with
+/// its start number.
+async fn wait_for_engine_launch(
+    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    deployment_id: &str,
+    start: u64,
+) -> (u64, u64) {
+    let mut last = None;
+    tokio::time::timeout(MILESTONE_DEADLINE, async {
+        loop {
+            let deployment = listed_deployment(models, deployment_id).await;
+            last = Some((deployment.engine_start, deployment.engine_ready_at));
+            if let (Some(engine_start), Some(ready_at)) =
+                (deployment.engine_start, deployment.engine_ready_at)
+                && engine_start == start
+            {
+                let millis = u64::try_from(ready_at.seconds).expect("positive seconds") * 1_000
+                    + u64::try_from(ready_at.nanos).expect("positive nanos") / 1_000_000;
+                return (engine_start, millis);
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("engine start {start} deadline, last listed {last:?}"))
+}
+
+/// The engine start number and ready time (milliseconds since the Unix epoch) a recorded ready
+/// launch line stands for.
+fn recorded_engine_launch((engine_start, launch): &(u64, LaunchLine)) -> (u64, u64) {
+    let startup = launch.startup.as_ref().expect("ready startup");
+    (
+        *engine_start,
+        launch.started_at_unix_ms.expect("recorded start") + startup.duration_ms,
+    )
+}
+
 /// Waits until the manager serves accelerator memory history of `deployment_id`, then returns its
 /// only series.
 async fn deployment_memory_history(
@@ -2289,14 +2357,15 @@ async fn deployment_memory_history(
     .expect("deployment memory history deadline")
 }
 
-/// Reads the launch lines of one deployment's ready engines a backend wrote under its site root;
-/// a backend that wrote none has no telemetry directory.
-fn ready_launches(site_root: &std::path::Path, deployment_id: &str) -> Vec<LaunchLine> {
+/// Reads the launch lines of one deployment's ready engines a backend wrote under its site root,
+/// each with its engine start number, in start order; a backend that wrote none has no telemetry
+/// directory.
+fn ready_launches(site_root: &std::path::Path, deployment_id: &str) -> Vec<(u64, LaunchLine)> {
     let directory = site_root.join("telemetry");
     if !directory.is_dir() {
         return Vec::new();
     }
-    dotcore::telemetry::RecordLines::read(&[directory])
+    let mut launches = dotcore::telemetry::RecordLines::read(&[directory])
         .expect("telemetry records")
         .lines
         .into_iter()
@@ -2310,9 +2379,11 @@ fn ready_launches(site_root: &std::path::Path, deployment_id: &str) -> Vec<Launc
                     .startup
                     .as_ref()
                     .is_some_and(|startup| startup.outcome() == StartupOutcome::Ready))
-            .then_some(launch)
+            .then_some((key.engine_start, launch))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    launches.sort_by_key(|(engine_start, _)| *engine_start);
+    launches
 }
 
 async fn wait_for_manager_status(

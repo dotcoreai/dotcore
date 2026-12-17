@@ -123,6 +123,7 @@ impl DeploymentProjection {
             report,
         );
         project_started_context(&mut deployment, desired, report);
+        project_engine_launch(&mut deployment, report);
         Ok(deployment)
     }
 
@@ -259,6 +260,7 @@ fn project_snapshot(
                 report,
             );
             project_started_context(&mut deployment, desired, report);
+            project_engine_launch(&mut deployment, report);
             Ok::<_, ModelLifecycleError>(ProjectedDeployment {
                 deployment,
                 memory: node.map(|_| memory_evidence(desired, record, report)),
@@ -380,6 +382,16 @@ fn node_hosted_projection(
         Some(_) => node_status_unavailable(),
         None => not_applicable(),
     }
+}
+
+/// Projects the engine start number and ready time the hosting node's current `report` carries,
+/// as the node reports them: the ready time stays on the node's clock.
+fn project_engine_launch(
+    deployment: &mut ModelDeployment,
+    report: Option<&NodeModelDeploymentStatus>,
+) {
+    deployment.engine_start = report.and_then(|report| report.engine_start);
+    deployment.engine_ready_at = report.and_then(|report| report.engine_ready_at);
 }
 
 /// Projects the context the hosting node's current `report` says its engine started with,
@@ -509,6 +521,8 @@ pub(super) fn desired_deployment(
         node_resolved_launch_identities: desired.node_resolved_launch_identities.clone(),
         started_context: None,
         started_context_advisory: None,
+        engine_start: None,
+        engine_ready_at: None,
     })
 }
 
@@ -1002,6 +1016,54 @@ mod tests {
             ]
         );
         assert_eq!(projected(&test_node_status_source()), [(None, None); 4]);
+    }
+
+    #[test]
+    fn the_list_read_projects_the_engine_launch_the_node_reports_and_nothing_it_does_not() {
+        use dotcore_proto::google::protobuf::Timestamp;
+
+        let ids = ["numbered", "starting", "unreported"];
+        let snapshot = node_snapshot(
+            ids.iter()
+                .map(|id| node_deployment(id, 1, ModelDeploymentDesiredState::Present))
+                .collect(),
+        );
+        let records = ids
+            .iter()
+            .map(|id| node_record(id, ModelDeploymentStatus::Ready, Some(1)))
+            .collect::<Vec<_>>();
+        let ready_at = Timestamp {
+            seconds: 1_700_000_000,
+            nanos: 250_000_000,
+        };
+        let report = |id: &str, engine_start, engine_ready_at| PrivateModelDeploymentStatus {
+            model_deployment_id: id.to_owned(),
+            lifecycle_generation: 1,
+            engine_start,
+            engine_ready_at,
+            ..Default::default()
+        };
+        let coordinator = node_coordinator_reporting(Some(vec![
+            report("numbered", Some(3), Some(ready_at)),
+            report("starting", Some(1), None),
+            report("unreported", None, None),
+        ]));
+
+        let projected = super::project_snapshot(&snapshot, records, &coordinator)
+            .expect("list projection")
+            .into_iter()
+            .map(|projected| {
+                (
+                    projected.deployment.engine_start,
+                    projected.deployment.engine_ready_at,
+                )
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            projected,
+            [(Some(3), Some(ready_at)), (Some(1), None), (None, None),]
+        );
     }
 
     #[test]

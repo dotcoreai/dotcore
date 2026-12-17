@@ -122,7 +122,7 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
         }
     );
     assert_eq!(
-        records.identity("deployment"),
+        records.identity("deployment", 3),
         Some(LaunchIdentity {
             key: key(1),
             ready_at: Some(t0() + Duration::from_millis(350)),
@@ -173,6 +173,73 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
             failure: None,
             engine_figures: None,
         })
+    );
+}
+
+#[tokio::test]
+async fn a_start_number_assigned_after_ready_is_published_and_announced() {
+    let sink = Arc::new(BlockedSink::default());
+    let node = Node::new(Some(Arc::clone(&sink) as Arc<dyn TelemetrySink>));
+    let records = node.records();
+    let announced = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&announced);
+    records.register_change_observer(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    node.set_engine((41, 700), 1_000, 100);
+
+    // The disk load that assigns the number is stalled while the engine becomes ready.
+    records.started(
+        node.mark(&records),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.advance(Duration::from_millis(300));
+    records.ready("deployment", None, no_figures);
+    assert_eq!(
+        (
+            records.identity("deployment", 3),
+            announced.load(Ordering::SeqCst)
+        ),
+        (None, 0),
+        "nothing is published before the number is assigned"
+    );
+
+    sink.release();
+    wait("the ready time", || {
+        records
+            .identity("deployment", 3)
+            .is_some_and(|identity| identity.ready_at.is_some())
+    })
+    .await;
+
+    assert_eq!(
+        records.identity("deployment", 3),
+        Some(LaunchIdentity {
+            key: key(1),
+            ready_at: Some(t0() + Duration::from_millis(300)),
+        })
+    );
+    assert_eq!(
+        records.identity("deployment", 4),
+        None,
+        "another lifecycle generation has no launch"
+    );
+    // One announcement for the number and one for the ready time.
+    wait("both announcements", || {
+        announced.load(Ordering::SeqCst) == 2
+    })
+    .await;
+
+    records.ended("deployment", LaunchEnd::Stopped);
+    assert_eq!(
+        (
+            records.identity("deployment", 3),
+            announced.load(Ordering::SeqCst)
+        ),
+        (None, 3),
+        "a stop clears the identity and announces it"
     );
 }
 
@@ -347,6 +414,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     node.reading(1).await;
     records.ready("deployment", Some(context(32_768, 8_192)), vllm_figures);
     node.lines(1).await;
+    let first = records.identity("deployment", 3);
     records.ended(
         "deployment",
         LaunchEnd::Exited {
@@ -355,6 +423,8 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
             out_of_memory_killed: false,
         },
     );
+    // Nothing of the crashed engine stays published.
+    let after_crash = records.identity("deployment", 3);
     node.advance(Duration::from_secs(5));
     node.set_engine((42, 900), 1_000, 100);
     records.started(
@@ -364,8 +434,24 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
         &engine(42, 900),
     );
     node.reading(3).await;
+    node.advance(Duration::from_millis(400));
     records.ready("deployment", Some(context(16_384, 4_096)), no_figures);
     let lines = node.launches(2).await;
+    let second = records.identity("deployment", 3);
+    assert_eq!(
+        (first, after_crash, second),
+        (
+            Some(LaunchIdentity {
+                key: key(1),
+                ready_at: Some(t0()),
+            }),
+            None,
+            Some(LaunchIdentity {
+                key: key(2),
+                ready_at: Some(t0() + Duration::from_millis(5_400)),
+            }),
+        )
+    );
 
     let launches = lines
         .iter()
@@ -470,7 +556,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
             engine_figures: None,
         })
     );
-    assert_eq!(records.identity("deployment"), None, "the launch ended");
+    assert_eq!(records.identity("deployment", 3), None, "the launch ended");
     node.finished(&records, 1).await;
     assert_eq!(
         node.written().len(),
@@ -1006,9 +1092,11 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
         &engine(41, 700),
     );
     node.reading(1).await;
-    node.advance(Duration::from_millis(300));
+    // Not a whole millisecond: the launch line keeps whole ones, and both sides read the same.
+    node.advance(Duration::from_micros(300_700));
     before.ready("deployment", None, no_figures);
     node.lines(1).await;
+    let before_restart = before.identity("deployment", 3);
     drop(before);
     // A damaged line from the interrupted backend is skipped.
     std::fs::OpenOptions::new()
@@ -1058,6 +1146,11 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
             key: key(1),
             ready_at: Some(t0() + Duration::from_millis(300)),
         }
+    );
+    assert_eq!(
+        before_restart,
+        Some(continued),
+        "the same number and ready time before and after the restart"
     );
     assert_eq!(
         restarted,
@@ -1356,10 +1449,10 @@ impl Node {
 
     async fn identity(&self, records: &LaunchRecords) -> LaunchIdentity {
         wait("launch identity", || {
-            records.identity("deployment").is_some()
+            records.identity("deployment", 3).is_some()
         })
         .await;
-        records.identity("deployment").expect("identity")
+        records.identity("deployment", 3).expect("identity")
     }
 }
 

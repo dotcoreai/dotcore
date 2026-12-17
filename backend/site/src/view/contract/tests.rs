@@ -435,6 +435,26 @@ fn binding_token_and_realization_generation_follow_binding_readiness() {
 }
 
 #[test]
+fn an_engine_start_counts_from_one_and_a_ready_time_comes_with_its_start() {
+    let ready_at = dotcore_proto::google::protobuf::Timestamp {
+        seconds: 1_700_000_000,
+        nanos: 250_000_000,
+    };
+    let with = |start: Option<u64>, ready: Option<&dotcore_proto::google::protobuf::Timestamp>| {
+        validate_preparation_status(|status| {
+            status.engine_start = start;
+            status.engine_ready_at = ready.cloned();
+        })
+    };
+
+    with(None, None).expect("no launch reported");
+    with(Some(1), None).expect("a start number whose ready time is unknown");
+    with(Some(2), Some(&ready_at)).expect("a start number with its ready time");
+    with(Some(0), None).expect_err("start numbers count from one");
+    with(None, Some(&ready_at)).expect_err("a ready time without its start number");
+}
+
+#[test]
 fn byte_progress_validates_only_while_downloading_or_verifying() {
     let with_progress = |lifecycle: ModelLifecycleObservation, completed, total| {
         validate_preparation_status(|status| {
@@ -1335,6 +1355,8 @@ fn status_report() -> NodeControllerStatus {
                         accelerator_memory: Some(node_memory("worker-one")),
                         started_context: None,
                         workload_process: ModelWorkloadProcess::Unspecified as i32,
+                        engine_start: None,
+                        engine_ready_at: None,
                     }],
                     cleanup_evidence: vec![ModelCleanupEvidence {
                         model_deployment_id: "model-gone".to_owned(),
