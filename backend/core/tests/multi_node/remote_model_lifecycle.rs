@@ -9,8 +9,10 @@
 //! logs from the worker, its retained preparation steps included, while Ready and Paused, and
 //! reports them unavailable while the worker is disconnected and not found once torn down, when
 //! the worker has also removed its preparation logs. Another scenario simulates accelerator memory on
-//! the worker to prove the worker attributes it, the manager lists it, and the engine's launch line
-//! is recorded on the worker only. A further scenario holds worker inference mid-attempt to prove
+//! the worker to prove the worker attributes it, the manager lists it, and the worker records the
+//! engine's launch and memory lines while the manager records the batches of the requests it
+//! routes there, keyed to that launch, across restarts of either process; the sizing fit and check
+//! read the worker's lines whole. A further scenario holds worker inference mid-attempt to prove
 //! that the manager falls back only when the worker provably did no work, for example when the
 //! worker is gone before the request reaches it, and never once output may have been produced.
 //!
@@ -49,7 +51,10 @@ use dotcore_proto::dotcore::{
         model_deployment_service_client::ModelDeploymentServiceClient, model_deployment_snapshot,
     },
     site::{store::v1::NodeCurrentState, v1::NodeObservationState},
-    telemetry::record::v1::{LaunchLine, StartupOutcome, record_line::Line},
+    telemetry::record::v1::{
+        LaunchKey, LaunchLine, MemoryLine, RecordLine, RequestBatch, RequestLoad, RequestOutcome,
+        RequestSample, StartupOutcome, Stop, StopReason, TimingSource, record_line::Line,
+    },
 };
 use dotcore_proto::google::protobuf::Duration as ProtoDuration;
 use prost::Message;
@@ -1062,13 +1067,16 @@ async fn a_worker_pins_its_local_development_engine_once_across_its_lifecycle() 
 }
 
 #[tokio::test]
-async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_received() {
+async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests_across_restarts() {
     let Some(mut harness) = support::TwoProcessObservationHarness::start_with_controls(
         ProcessTestControls {
             site_catalog: &[("models/fixture-model.yaml", support::SIZED_FIXTURE_MODEL)],
             ..ProcessTestControls::default()
         },
-        ProcessTestControls::default(),
+        ProcessTestControls {
+            held_inference_stream_events: Some(HELD_STREAM_EVENTS),
+            ..ProcessTestControls::default()
+        },
     ) else {
         return;
     };
@@ -1096,7 +1104,7 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
-        support::hidden_model_exposure(),
+        direct_exposure(ROUTE_NAME),
     )
     .await;
 
@@ -1213,14 +1221,167 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
     assert_eq!(first, recorded_engine_launch(&launches[0]));
     assert_eq!(first.0, 1);
 
-    // A worker restart takes the simulated engine with it: the new engine is the next launch, and
-    // the manager never shows the old engine's values beside it.
+    // The worker writes a memory line for each hour since ready, which the test timing makes one
+    // second long.
+    let worker_root = harness.worker().site_root().to_owned();
+    let manager_root = harness.manager().site_root().to_owned();
+    let key = launch_key(&worker_root, &deployment_id, 1);
+    let hours_before_manager_restart = hourly_lines(
+        &wait_for_lines(&worker_root, &deployment_id, "first memory hour", |lines| {
+            !hourly_lines(lines, &key).is_empty()
+        })
+        .await,
+        &key,
+    )
+    .len();
+
+    // Three streamed requests run at once through the manager: the worker engine holds each
+    // after its first token. The client of the third leaves, which cancels it, and the other two
+    // then finish.
+    let manager_inference = harness
+        .manager()
+        .addresses()
+        .inference
+        .expect("inference listener");
+    wait_for_listed_models(manager_inference, &[ROUTE_NAME]).await;
+    let mut two_turns = send_limited_chat(
+        manager_inference,
+        &[("system", "You are terse."), ("user", "hello")],
+        7,
+        true,
+    )
+    .await;
+    read_until(&mut two_turns, b"Simulated").await;
+    let mut one_turn = send_limited_chat(manager_inference, &[("user", "hello")], 11, true).await;
+    read_until(&mut one_turn, b"Simulated").await;
+    let mut cancelled = send_limited_chat(manager_inference, &[("user", "hello")], 5, true).await;
+    read_until(&mut cancelled, b"Simulated").await;
+    drop(cancelled);
+    wait_for_records(&worker_root, 1, |record| {
+        record["fields"]["event_kind"] == "peer_inference_attempt"
+            && record["fields"]["outcome"] == "manager_disconnected"
+    })
+    .await;
+    harness
+        .worker_mut()
+        .command(ProcessCommand::ReleaseHeldInference)
+        .await
+        .expect("release the held worker inference");
+    for stream in [&mut two_turns, &mut one_turn] {
+        let mut received = Vec::new();
+        tokio::time::timeout(MILESTONE_DEADLINE, stream.read_to_end(&mut received))
+            .await
+            .expect("released stream deadline")
+            .expect("released stream");
+        assert!(
+            received.windows(6).any(|window| window == b"[DONE]"),
+            "{}",
+            String::from_utf8_lossy(&received)
+        );
+    }
+
+    // The manager writes their batches about once per batch interval, keyed to the worker's
+    // launch. Exact counts and tokens follow the simulated engine: one token per message plus one
+    // per four bytes, every message but the last cached, and the answer filling the limit.
+    let first_life = wait_for_lines(
+        &manager_root,
+        &deployment_id,
+        "first request batches",
+        |lines| {
+            let load = total_load(&request_batches(lines));
+            load.succeeded + load.cancelled == 3
+        },
+    )
+    .await;
+    let batches = request_batches(&first_life);
+    assert!(batches.iter().all(|(batch_key, _)| *batch_key == key));
+    assert_eq!(
+        total_load(&batches),
+        RequestLoad {
+            started: 3,
+            succeeded: 2,
+            cancelled: 1,
+            most_at_once: 3,
+            largest_context_tokens: 15,
+            prompt_tokens: 11,
+            completion_tokens: 18,
+            ..RequestLoad::default()
+        }
+    );
+    assert_eq!(
+        sample_counts(&batches),
+        [
+            counted_sample(None, None, None, 3, RequestOutcome::Cancelled),
+            counted_sample(Some(3), Some(0), Some(11), 3, RequestOutcome::Success),
+            counted_sample(Some(8), Some(5), Some(7), 3, RequestOutcome::Success),
+        ]
+    );
+    assert_request_timings(&batches, true);
+
+    // A clean manager restart: the engine keeps running on the worker, which keeps its start
+    // number and ready time and goes on writing its hours. The new manager holds its batches
+    // for an hour, so only its clean shutdown writes them.
+    harness.manager_mut().shutdown();
+    let first_life = request_batches(&deployment_records(&manager_root, &deployment_id));
+    harness.manager_mut().restart_with(ProcessTestControls {
+        site_catalog: &[("models/fixture-model.yaml", support::SIZED_FIXTURE_MODEL)],
+        timing: {
+            let mut timing = Timing::test();
+            let production = Timing::production().telemetry;
+            timing.telemetry.request_batch_interval = production.sample_budget_window;
+            timing.telemetry.sample_budget_window = production.sample_budget_window;
+            timing
+        },
+        ..ProcessTestControls::default()
+    });
+    let manager_address = harness
+        .manager()
+        .addresses()
+        .management
+        .expect("management listener");
+    let manager_inference = harness
+        .manager()
+        .addresses()
+        .inference
+        .expect("inference listener");
+    support::wait_for_worker_connection(manager_address).await;
+    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
+        .await
+        .expect("restarted manager model API connection");
+    assert_eq!(
+        wait_for_engine_launch(&mut models, &deployment_id, 1).await,
+        first
+    );
+    wait_for_listed_models(manager_inference, &[ROUTE_NAME]).await;
+    assert_eq!(
+        limited_chat(manager_inference, &[("user", "hello")], 4).await,
+        (200, 4)
+    );
+    let continued = wait_for_lines(
+        &worker_root,
+        &deployment_id,
+        "memory hour after the manager restart",
+        |lines| hourly_lines(lines, &key).len() > hours_before_manager_restart,
+    )
+    .await;
+    assert_eq!(ready_launches(&worker_root, &deployment_id).len(), 1);
+    assert_eq!(stop_lines(&continued, &key), []);
+    assert_eq!(
+        request_batches(&deployment_records(&manager_root, &deployment_id)),
+        first_life,
+        "the restarted manager holds its batch until it closes"
+    );
+
+    // A worker restart takes the simulated engine with it: the restarted worker writes the old
+    // launch one stop line, as ended while its backend was down, and the new engine is the next
+    // launch; the manager never shows the old engine's values beside it.
+    let published = published_targets(&manager_root, &deployment_id);
     harness.worker_mut().restart();
     support::wait_for_worker_connection(manager_address).await;
     let second = wait_for_engine_launch(&mut models, &deployment_id, 2).await;
     let restarted = tokio::time::timeout(TELEMETRY_DEADLINE, async {
         loop {
-            let launches = ready_launches(harness.worker().site_root(), &deployment_id);
+            let launches = ready_launches(&worker_root, &deployment_id);
             if launches.len() == 2 {
                 return launches;
             }
@@ -1234,6 +1395,114 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
         second.1 > first.1,
         "the new engine is ready after the old one: {first:?} then {second:?}"
     );
+    let second_key = launch_key(&worker_root, &deployment_id, 2);
+    assert_eq!(
+        second_key,
+        LaunchKey {
+            engine_start: 2,
+            ..key.clone()
+        }
+    );
+    let stopped = wait_for_lines(
+        &worker_root,
+        &deployment_id,
+        "backend-down stop line",
+        |lines| !stop_lines(lines, &key).is_empty(),
+    )
+    .await;
+    let hours = hourly_lines(&stopped, &key);
+    assert_eq!(
+        hours
+            .iter()
+            .map(|line| line.hour_since_ready)
+            .collect::<Vec<_>>(),
+        (0..u32::try_from(hours.len()).expect("hour count")).collect::<Vec<_>>(),
+        "one line per hour, none missing"
+    );
+    for hour in &hours {
+        let peak = hour.peak.as_ref().expect("hour peak");
+        assert_eq!(peak.highest.as_ref(), Some(ready));
+        assert_eq!(peak.interval_ms, 40);
+        assert!(peak.reading_count > 0);
+    }
+    assert_eq!(
+        stop_lines(&stopped, &key),
+        [MemoryLine {
+            hour_since_ready: u32::try_from(hours.len()).expect("hour count"),
+            peak: None,
+            stop: Some(Stop {
+                reason: StopReason::BackendDown as i32,
+                since_ready_ms: None,
+                exit_code: None,
+            }),
+        }]
+    );
+
+    // The new launch serves the next request, whose batch is keyed to it.
+    wait_for_records(&manager_root, published + 1, |record| {
+        record["fields"]["event_kind"] == "model_node_serving_target_published"
+            && record["fields"]["deployment_id"] == deployment_id.as_str()
+    })
+    .await;
+    harness
+        .worker_mut()
+        .command(ProcessCommand::ReleaseHeldInference)
+        .await
+        .expect("release the restarted worker's held inference");
+    assert_eq!(
+        limited_chat(manager_inference, &[("user", "hello")], 6).await,
+        (200, 6)
+    );
+
+    // The manager's clean shutdown writes the batches it held open: one per launch.
+    harness.manager_mut().shutdown();
+    let batches = request_batches(&deployment_records(&manager_root, &deployment_id));
+    let held = &batches[first_life.len()..];
+    assert_eq!(batches[..first_life.len()], first_life);
+    assert_eq!(
+        held.iter()
+            .map(|(batch_key, batch)| (batch_key.clone(), batch.load.expect("load")))
+            .collect::<Vec<_>>(),
+        [
+            (
+                key.clone(),
+                RequestLoad {
+                    started: 1,
+                    succeeded: 1,
+                    most_at_once: 1,
+                    largest_context_tokens: 7,
+                    prompt_tokens: 3,
+                    completion_tokens: 4,
+                    ..RequestLoad::default()
+                }
+            ),
+            (
+                second_key,
+                RequestLoad {
+                    started: 1,
+                    succeeded: 1,
+                    most_at_once: 1,
+                    largest_context_tokens: 9,
+                    prompt_tokens: 3,
+                    completion_tokens: 6,
+                    ..RequestLoad::default()
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        sample_counts(held),
+        [
+            counted_sample(Some(3), Some(0), Some(4), 1, RequestOutcome::Success),
+            counted_sample(Some(3), Some(0), Some(6), 1, RequestOutcome::Success),
+        ]
+    );
+    assert_request_timings(held, false);
+
+    // The sizing tools read the worker's records whole: every line parses, every memory line has
+    // its launch, and both launches check against the fixed estimate they ran with.
+    harness.worker_mut().stop();
+    assert_worker_records_fit(&worker_root, &manager_root);
 }
 
 #[tokio::test]
@@ -2384,6 +2653,357 @@ fn ready_launches(site_root: &std::path::Path, deployment_id: &str) -> Vec<(u64,
         .collect::<Vec<_>>();
     launches.sort_by_key(|(engine_start, _)| *engine_start);
     launches
+}
+
+/// Sends one chat completion of `messages`, as (role, text), through `route`'s worker-hosted
+/// deployment with a completion limit, and returns the open connection unread.
+async fn send_limited_chat(
+    address: std::net::SocketAddr,
+    messages: &[(&str, &str)],
+    max_tokens: u32,
+    stream: bool,
+) -> tokio::net::TcpStream {
+    let messages = messages
+        .iter()
+        .map(|(role, content)| serde_json::json!({"role": role, "content": content}))
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({
+        "model": ROUTE_NAME,
+        "stream": stream,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    });
+    send_request(
+        address,
+        "POST",
+        "/v1/chat/completions",
+        &serde_json::to_vec(&body).expect("chat body"),
+    )
+    .await
+}
+
+/// Sends one unstreamed chat completion like [`send_limited_chat`] and returns its status and the
+/// completion tokens its usage reports.
+async fn limited_chat(
+    address: std::net::SocketAddr,
+    messages: &[(&str, &str)],
+    max_tokens: u32,
+) -> (u16, u64) {
+    let mut stream = send_limited_chat(address, messages, max_tokens, false).await;
+    let mut response = Vec::new();
+    tokio::time::timeout(MILESTONE_DEADLINE, stream.read_to_end(&mut response))
+        .await
+        .expect("chat response deadline")
+        .expect("chat response");
+    let end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("chat response headers");
+    let status = String::from_utf8_lossy(&response[..end])
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .expect("chat response status");
+    let body: serde_json::Value =
+        serde_json::from_slice(&response[end + 4..]).expect("chat JSON body");
+    let completion = body["usage"]["completion_tokens"]
+        .as_u64()
+        .unwrap_or_else(|| {
+            panic!("chat usage: {body}");
+        });
+    (status, completion)
+}
+
+/// Reads every record line of one deployment a backend wrote under its site root, in file order;
+/// every line must parse.
+fn deployment_records(site_root: &std::path::Path, deployment_id: &str) -> Vec<RecordLine> {
+    let directory = site_root.join("telemetry");
+    if !directory.is_dir() {
+        return Vec::new();
+    }
+    let read = dotcore::telemetry::RecordLines::read(&[directory]).expect("telemetry records");
+    assert_eq!(read.malformed, [], "every telemetry line parses");
+    read.lines
+        .into_iter()
+        .map(|recorded| recorded.line)
+        .filter(|line| {
+            line.key
+                .as_ref()
+                .is_some_and(|key| key.deployment_id == deployment_id)
+        })
+        .collect()
+}
+
+/// Waits until the record lines of one deployment a backend wrote under its site root satisfy
+/// `ready`, and returns them.
+async fn wait_for_lines(
+    site_root: &std::path::Path,
+    deployment_id: &str,
+    description: &str,
+    ready: impl Fn(&[RecordLine]) -> bool,
+) -> Vec<RecordLine> {
+    let mut last = Vec::new();
+    tokio::time::timeout(TELEMETRY_DEADLINE, async {
+        loop {
+            last = deployment_records(site_root, deployment_id);
+            if ready(&last) {
+                return;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{description} deadline, last lines {last:?}"));
+    last
+}
+
+/// The key of the launch line a backend recorded for engine start `engine_start`.
+fn launch_key(site_root: &std::path::Path, deployment_id: &str, engine_start: u64) -> LaunchKey {
+    deployment_records(site_root, deployment_id)
+        .into_iter()
+        .find_map(|line| {
+            matches!(line.line, Some(Line::Launch(_)))
+                .then_some(line.key)
+                .flatten()
+                .filter(|key| key.engine_start == engine_start)
+        })
+        .expect("recorded launch key")
+}
+
+/// The hourly memory lines of one launch, in order.
+fn hourly_lines(lines: &[RecordLine], key: &LaunchKey) -> Vec<MemoryLine> {
+    memory_lines(lines, key)
+        .into_iter()
+        .filter(|line| line.stop.is_none())
+        .collect()
+}
+
+/// The stop lines of one launch.
+fn stop_lines(lines: &[RecordLine], key: &LaunchKey) -> Vec<MemoryLine> {
+    memory_lines(lines, key)
+        .into_iter()
+        .filter(|line| line.stop.is_some())
+        .collect()
+}
+
+fn memory_lines(lines: &[RecordLine], key: &LaunchKey) -> Vec<MemoryLine> {
+    lines
+        .iter()
+        .filter(|line| line.key.as_ref() == Some(key))
+        .filter_map(|line| match &line.line {
+            Some(Line::Memory(memory)) => Some(memory.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The request batches among `lines`, each with its launch key, in file order.
+fn request_batches(lines: &[RecordLine]) -> Vec<(LaunchKey, RequestBatch)> {
+    lines
+        .iter()
+        .filter_map(|line| match (&line.key, &line.line) {
+            (Some(key), Some(Line::Requests(batch))) => Some((key.clone(), batch.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The load of several batches together: counts and tokens add up, the largest values are kept.
+fn total_load(batches: &[(LaunchKey, RequestBatch)]) -> RequestLoad {
+    batches
+        .iter()
+        .filter_map(|(_, batch)| batch.load.as_ref())
+        .fold(RequestLoad::default(), |total, load| RequestLoad {
+            started: total.started + load.started,
+            succeeded: total.succeeded + load.succeeded,
+            cancelled: total.cancelled + load.cancelled,
+            memory_refused: total.memory_refused + load.memory_refused,
+            other_errors: total.other_errors + load.other_errors,
+            most_at_once: total.most_at_once.max(load.most_at_once),
+            largest_context_tokens: total
+                .largest_context_tokens
+                .max(load.largest_context_tokens),
+            prompt_tokens: total.prompt_tokens + load.prompt_tokens,
+            completion_tokens: total.completion_tokens + load.completion_tokens,
+            drafts: None,
+        })
+}
+
+/// The samples of several batches without their timings, ordered by their tokens.
+fn sample_counts(batches: &[(LaunchKey, RequestBatch)]) -> Vec<RequestSample> {
+    let mut samples = batches
+        .iter()
+        .flat_map(|(_, batch)| batch.samples.iter())
+        .map(|sample| RequestSample {
+            offset_ms: 0,
+            prefill_ms: None,
+            decode_ms: None,
+            ..*sample
+        })
+        .collect::<Vec<_>>();
+    samples.sort_by_key(|sample| (sample.prompt_tokens, sample.completion_tokens));
+    samples
+}
+
+/// A text-only sample with these counts and no timings.
+fn counted_sample(
+    prompt_tokens: Option<u32>,
+    cached_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    most_at_once: u32,
+    outcome: RequestOutcome,
+) -> RequestSample {
+    RequestSample {
+        offset_ms: 0,
+        prompt_tokens,
+        cached_tokens,
+        completion_tokens,
+        images: 0,
+        prefill_ms: None,
+        decode_ms: None,
+        most_at_once,
+        outcome: outcome as i32,
+    }
+}
+
+/// Checks what the batches' timings must satisfy, since the router clock makes their values vary:
+/// router timings of a peer-served launch, every sample kept and every request started after
+/// ready. A streamed request has its prefill timed once it saw a token and its decode once it
+/// finished; an unstreamed one shows the router no token, so it has neither.
+fn assert_request_timings(batches: &[(LaunchKey, RequestBatch)], streamed: bool) {
+    for (_, batch) in batches {
+        assert_eq!(batch.timing_source(), TimingSource::Router);
+        assert!(batch.via_peer);
+        assert_eq!(batch.dropped_samples, 0);
+        for sample in &batch.samples {
+            assert!(
+                batch.start_since_ready_ms + i64::from(sample.offset_ms) >= 0,
+                "a request starts after ready: {batch:?}"
+            );
+            assert_eq!(sample.prefill_ms.is_some(), streamed, "{sample:?}");
+            assert_eq!(
+                sample.decode_ms.is_some(),
+                streamed && sample.outcome() == RequestOutcome::Success,
+                "{sample:?}"
+            );
+        }
+    }
+}
+
+/// How many times the manager logged publishing the deployment's node serving target.
+fn published_targets(manager_root: &std::path::Path, deployment_id: &str) -> usize {
+    support::retained_json_records(manager_root)
+        .iter()
+        .filter(|record| {
+            record["fields"]["event_kind"] == "model_node_serving_target_published"
+                && record["fields"]["deployment_id"] == deployment_id
+        })
+        .count()
+}
+
+/// Checks the worker's records the way the sizing tools read them: every line parses, every
+/// memory line has its launch, and the fixed estimate of the sized fixture model both checks
+/// against and fits every reading of both launches. Each launch line and hourly memory line is
+/// one reading; the stop line of the launch that ended while its backend was down has none.
+fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::path::Path) {
+    let read =
+        dotcore::telemetry::RecordLines::read_launches_and_memory(&[worker_root.join("telemetry")])
+            .expect("worker telemetry records");
+    assert_eq!(read.malformed, []);
+    let lines = read
+        .lines
+        .into_iter()
+        .map(|recorded| recorded.line)
+        .collect::<Vec<_>>();
+    assert_eq!(dotcore::sizing_fit::memory_lines_without_launch(&lines), 0);
+    let readings = lines
+        .iter()
+        .filter_map(|line| match &line.line {
+            Some(Line::Launch(_)) => Some("startup"),
+            Some(Line::Memory(memory)) if memory.stop.is_none() => Some("peak"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let unreadable = lines
+        .iter()
+        .filter(|line| matches!(&line.line, Some(Line::Memory(memory)) if memory.stop.is_some()))
+        .map(|line| {
+            (
+                line.record_id.clone(),
+                "stop line has no reading of its last hour".to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(unreadable.len(), 1);
+
+    let catalog = dotcore::composition::load_catalog(
+        &support::simulated_master_catalog(),
+        Some(&manager_root.join("catalog")),
+        dotcore_catalog::OciArtifactPolicy::Development,
+    )
+    .expect("fixture catalog");
+    let check_request = dotcore::sizing_fit::FitRequest {
+        model_id: "fixture-model".to_owned(),
+        configuration_id: "fixture-configuration".to_owned(),
+        hardware_class_id: "fixture-nvidia".to_owned(),
+        binding_id: "fixture-artifact".to_owned(),
+        equation: dotcore::sizing_fit::FitEquation::Estimate("acceleratorMemory".to_owned()),
+        parameters: Vec::new(),
+        observed: dotcore::sizing_fit::ObservedQuantity::AttributedBytes,
+        series: dotcore::sizing_fit::SeriesSelection::from_values(&[]).expect("declared series"),
+        include_custom_argument_records: false,
+    };
+    let skipped = |skipped: &[dotcore::sizing_fit::SkippedRecord]| {
+        skipped
+            .iter()
+            .map(|record| (record.record_id.clone(), record.reason.clone()))
+            .collect::<Vec<_>>()
+    };
+    let bytes = support::SIZED_FIXTURE_MODEL_ACCELERATOR_BYTES;
+
+    let check = dotcore::sizing_fit::check(&catalog, &check_request, &lines).expect("sizing check");
+    assert_eq!(check.failure(), None);
+    assert_eq!(
+        check
+            .points
+            .iter()
+            .map(|point| (point.kind, point.observed, point.equation, point.residual))
+            .collect::<Vec<_>>(),
+        readings
+            .iter()
+            .map(|kind| (*kind, bytes, bytes, 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(skipped(&check.skipped), unreadable);
+    assert_eq!(check.series.unmatched_record_count, 0);
+
+    // The estimate's only constant is a configuration parameter, so the fit names it.
+    let fit = dotcore::sizing_fit::fit(
+        &catalog,
+        &dotcore::sizing_fit::FitRequest {
+            parameters: vec!["modelBytes".to_owned()],
+            ..check_request
+        },
+        &lines,
+    )
+    .expect("sizing fit");
+    assert_eq!(
+        fit.joint.parameters,
+        std::collections::BTreeMap::from([("modelBytes".to_owned(), bytes)])
+    );
+    assert_eq!(
+        fit.joint
+            .points
+            .iter()
+            .map(|point| (point.kind, point.observed, point.predicted, point.residual))
+            .collect::<Vec<_>>(),
+        readings
+            .iter()
+            .map(|kind| (*kind, bytes, bytes, 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fit.proposal.margin, Some(0));
+    assert_eq!(skipped(&fit.skipped), unreadable);
 }
 
 async fn wait_for_manager_status(

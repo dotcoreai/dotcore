@@ -1674,6 +1674,13 @@ impl ExternalBackendProcess {
         }
     }
 
+    /// Restarts this process like [`Self::restart`], running it and its later restarts under
+    /// `controls`.
+    pub fn restart_with(&mut self, controls: ProcessTestControls) {
+        self.controls = controls;
+        self.restart();
+    }
+
     /// Restarts this process against the same isolated site and captures new addresses.
     pub fn restart(&mut self) {
         self.stop();
@@ -1880,9 +1887,16 @@ pub async fn run_external_backend_process() {
     let manual_clock = settings.manual_clock();
     let (options, overrides) = settings.backend(manual_clock.clone());
     let simulated_runtime = overrides.simulated_runtime.clone();
+    let simulated_inference = overrides.simulated_inference.clone();
+    // SIGTERM shuts the backend down gracefully, as it does a server started from the command
+    // line, so a clean stop writes what the backend holds open.
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("register the SIGTERM handler");
     let backend = dotcore::composition::Backend::prepare_with_overrides(
         configuration,
-        std::future::pending(),
+        async move {
+            terminate.recv().await;
+        },
         options,
         overrides,
     )
@@ -1913,7 +1927,7 @@ pub async fn run_external_backend_process() {
             .expect("only a site manager runs on a manual clock");
         node_liveness::ManagerClock::new(liveness, settings.timing().node_control, clock)
     });
-    settings.serve_commands(simulated_runtime, manager_clock);
+    settings.serve_commands(simulated_runtime, simulated_inference, manager_clock);
     backend.serve().await.expect("serve external backend");
 }
 

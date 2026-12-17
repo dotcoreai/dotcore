@@ -457,8 +457,12 @@ fn a_failed_advance_reports_the_last_observed_ages() {
 #[test]
 fn commands_without_their_controls_are_refused() {
     assert_eq!(
-        process_protocol::execute(ProcessCommand::ReleaseReadinessGate, None, None),
+        process_protocol::execute(ProcessCommand::ReleaseReadinessGate, None, None, None),
         Err("model transition gates are not enabled".to_owned())
+    );
+    assert_eq!(
+        process_protocol::execute(ProcessCommand::ReleaseHeldInference, None, None, None),
+        Err("simulated inference is not held".to_owned())
     );
     assert_eq!(
         process_protocol::execute(
@@ -466,6 +470,7 @@ fn commands_without_their_controls_are_refused() {
                 by: Duration::from_secs(5),
                 expiring: Vec::new(),
             },
+            None,
             None,
             None,
         ),
