@@ -10,6 +10,10 @@ Code: `backend/cli/`.
 - Initialize and validate a site locally before it starts, then run the server process.
 - Add machines to a running site, join a machine from that machine, and remove one, then clean up
   the removed machine from that machine.
+- Manage the site on the site manager node's machine without signing in, as the user who owns the
+  site folder ([access](access.md#managing-from-the-site-managers-machine)).
+- Create the site's administrator during setup ([access](access.md#setting-up-the-administrator)).
+- Create, list and revoke API keys for inference ([access](access.md#calling-a-model)).
 - Manage model and application deployments, the scheduling rules that pause and wake models, and
   model shares with friends' sites, through the management API, from scripts, checking a model
   deployment's fit, or an application deployment's choices, before creating it.
@@ -17,13 +21,15 @@ Code: `backend/cli/`.
   dialogs.
 - Follow a model or application deployment until it runs or fails, showing its start steps, so a
   person or a script knows the outcome of a deploy.
-- Start coding agents that use the site's routes, and run one-off development workloads.
+- Start coding agents that use the site's routes, each with a credential limited to inference
+  ([access](access.md#credentials)), and run one-off development workloads.
 - Let coding agents discover its commands and conventions from the installed binary.
 - Complete its commands, options and fixed values in the shell from the installed binary, and the
   IDs of deployments and catalog entries from the running site manager, offering none when it
   doesn't answer quickly.
 - Run exclusive administration on a stopped site: node removal when the site manager can't
-  start, site reset, site deletion and destructive recovery.
+  start, setting a new administrator password, site reset, site deletion and destructive
+  recovery.
 - Reclaim a machine's disk from images and shared storage nothing uses
   ([storage](storage.md#machine-cleanup)).
 - List the catalog's models, current ones unless asked for all, saying how many
@@ -37,9 +43,9 @@ Code: `backend/cli/`.
 
 ```mermaid
 flowchart LR
-  CLI["dotc"] -->|"running site"| API["Management API"] -->|"validate, accept"| OWN["Owning components"]
+  CLI["dotc"] -->|"running site, local credential"| API["Management API"] -->|"validate, accept"| OWN["Owning components"]
   CLI -->|"offline initialization, validation"| IN["Site inputs"]
-  CLI -->|"node removal, reset, destructive recovery"| STOP["Stopped-site administration"]
+  CLI -->|"node removal, password, reset, destructive recovery"| STOP["Stopped-site administration"]
   CLI -->|"process lifecycle"| SRV["Server process"]
   CLI -->|"join from the machine"| JH["Site manager join handshake"]
   CLI -->|"starts"| AG["Coding agents"] -->|"site's routes"| INF["Inference API"]
@@ -94,8 +100,12 @@ flowchart LR
 - Owns no product state. The server accepts or rejects every change.
 - Computes no sizing or fit: starting values, derived values, context bounds and placement previews
   come from the owning components ([models](models.md), [machines](machines.md)).
-- Runs the stopped-site administration that [sites](sites.md#invariants) defines. None of it is a
-  console capability.
+- Runs the stopped-site administration that [sites](sites.md#invariants) defines, and the password
+  reset that [access](access.md#setting-up-the-administrator) defines. None of it is a console
+  capability.
+- Manages a running site only from the site manager node's machine
+  ([access](access.md#managing-from-the-site-managers-machine)). Managing from another machine is
+  [future direction](access.md#future-direction).
 
 ## Open decisions
 
