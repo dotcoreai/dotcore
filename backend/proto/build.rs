@@ -65,7 +65,6 @@ const PROTO_FILES: &[&str] = &[
     "dotcore/node/v1/rescan.proto",
     "dotcore/observation/v1/observation.proto",
     "dotcore/telemetry/record/v1/record.proto",
-    "dotcore/telemetry/v1/workload_resource.proto",
     "dotcore/watch/v1/service.proto",
 ];
 
@@ -148,7 +147,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             ".dotcore.site.private.v1",
             ".dotcore.site.v1",
             ".dotcore.site.store.v1",
-            ".dotcore.telemetry.v1",
             ".dotcore.watch.v1",
             ".google.protobuf",
         ])?;

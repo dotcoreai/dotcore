@@ -70,7 +70,8 @@ message LaunchLine {
 // Memory over one hour since ready, or the last partial hour when the engine stops.
 message MemoryLine {
   // Hour since ready the line covers, counted from zero. On the stop line of an engine that ended
-  // while the backend was down, the first hour no earlier line of the launch covers.
+  // while the backend was down, the first hour no earlier line of the launch covers. Zero on a
+  // development launch's later measurement, since a development launch has no ready time.
   uint32 hour_since_ready = 1;
 
   // Highest readings over the hour; absent on a stop line when no reading was taken in its hour.
