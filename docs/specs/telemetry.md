@@ -65,7 +65,11 @@ sequenceDiagram
 - The launch line is written when startup ends: ready, failed or stopped. A failed start keeps its
   typed reason and figures, never log text.
 - Memory lines cover each hour since ready, and the stop line the last partial hour with why the
-  engine stopped. A backend restart loses at most the open hour.
+  engine stopped. A backend shutdown isn't a stop. An engine that keeps running across a backend
+  restart keeps its hours and loses only the open hour's readings, and those of the hours while the
+  backend was down.
+- An engine that ended while the backend was down gets one stop line when the backend comes back,
+  saying so, with no end time.
 - Lines after the launch line name their launch by key. While the engine runs, its launch line is
   repeated in each day's file with the same record identity, so removing old files never orphans a
   running engine's lines.

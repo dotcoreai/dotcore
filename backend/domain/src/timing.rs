@@ -164,6 +164,7 @@ impl Timing {
             telemetry: TelemetryTiming {
                 startup_reading_interval: Duration::from_millis(250),
                 ready_reading_interval: Duration::from_secs(1),
+                memory_line_interval: Duration::from_secs(60 * 60),
             },
         }
     }
@@ -297,6 +298,7 @@ impl Timing {
         let telemetry = &self.telemetry;
         if telemetry.startup_reading_interval.is_zero()
             || telemetry.startup_reading_interval > telemetry.ready_reading_interval
+            || telemetry.ready_reading_interval > telemetry.memory_line_interval
         {
             return Err(TimingError::TelemetryReadings);
         }
@@ -435,6 +437,7 @@ impl Timing {
             telemetry: TelemetryTiming {
                 startup_reading_interval: Duration::from_millis(10),
                 ready_reading_interval: Duration::from_millis(40),
+                memory_line_interval: Duration::from_secs(1),
             },
         }
     }
@@ -538,7 +541,7 @@ pub enum TimingError {
 
     #[error(
         "telemetry memory readings must be taken at a nonzero interval, no slower while an engine \
-         starts than once it is ready"
+         starts than once it is ready, and at least once per memory line"
     )]
     TelemetryReadings,
 }
@@ -899,6 +902,9 @@ pub struct TelemetryTiming {
 
     /// Interval between memory readings of an engine once it is ready.
     pub ready_reading_interval: Duration,
+
+    /// Stretch of time one memory line covers, counted from the moment the engine became ready.
+    pub memory_line_interval: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1297,15 +1303,23 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_readings_need_an_interval_no_slower_while_starting_than_once_ready() {
+    fn telemetry_readings_need_an_interval_no_slower_while_starting_than_once_ready_nor_than_a_line()
+     {
         let mut zero = Timing::test();
         zero.telemetry.startup_reading_interval = Duration::ZERO;
         let mut slower_start = Timing::test();
         slower_start.telemetry.startup_reading_interval =
             slower_start.telemetry.ready_reading_interval + Duration::from_millis(1);
+        let mut longer_than_a_line = Timing::test();
+        longer_than_a_line.telemetry.ready_reading_interval =
+            longer_than_a_line.telemetry.memory_line_interval + Duration::from_millis(1);
 
         assert_eq!(zero.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(slower_start.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(
+            longer_than_a_line.check(),
+            Err(TimingError::TelemetryReadings)
+        );
     }
 
     #[test]

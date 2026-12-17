@@ -46,11 +46,12 @@ impl RecordLines {
         Self::read_kept(directories, |_| Ok(true))
     }
 
-    /// Reads only the launch lines under the given directories, like [`Self::read`]. Other lines
-    /// are skipped without being decoded or kept, so large request batches cost a scan only.
-    pub fn read_launches(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
+    /// Reads only the launch and memory lines under the given directories, like [`Self::read`].
+    /// Request batches are skipped without being decoded or kept, so they cost a scan only.
+    pub fn read_launches_and_memory(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
         Self::read_kept(directories, |line| {
-            serde_json::from_slice::<LineKind>(line).map(|kind| kind.launch.is_some())
+            serde_json::from_slice::<LineKind>(line)
+                .map(|kind| kind.launch.is_some() || kind.memory.is_some())
         })
     }
 
@@ -114,6 +115,7 @@ impl RecordLines {
 #[derive(serde::Deserialize)]
 struct LineKind {
     launch: Option<serde::de::IgnoredAny>,
+    memory: Option<serde::de::IgnoredAny>,
 }
 
 /// Returns the UTC day, as `YYYY-MM-DD`, a line written at `at` belongs to.
@@ -207,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_read_keeps_only_launch_lines_from_files_holding_other_kinds() {
+    fn a_launch_and_memory_read_skips_request_batches() {
         let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
         let launch = line("launch", Line::Launch(LaunchLine::default()));
         let memory = line("memory", Line::Memory(MemoryLine::default()));
@@ -222,15 +224,21 @@ mod tests {
             .and_then(|mut file| file.write_all(b"{damaged\n"))
             .expect("damage appends");
 
-        let read =
-            RecordLines::read_launches(&[directory.path().to_path_buf()]).expect("lines read");
+        let read = RecordLines::read_launches_and_memory(&[directory.path().to_path_buf()])
+            .expect("lines read");
 
         assert_eq!(
             read.lines,
-            vec![RecordedLine {
-                line: launch,
-                last_day: "2026-12-16".to_owned(),
-            }]
+            vec![
+                RecordedLine {
+                    line: memory,
+                    last_day: "2026-12-16".to_owned(),
+                },
+                RecordedLine {
+                    line: launch,
+                    last_day: "2026-12-16".to_owned(),
+                },
+            ]
         );
         assert_eq!(
             read.malformed

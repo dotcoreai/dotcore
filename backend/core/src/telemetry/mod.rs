@@ -47,9 +47,9 @@ pub trait TelemetrySink: Send + Sync {
     /// Appends one record line to the file of UTC day `day`, best-effort.
     fn record_line(&self, line: &RecordLine, day: &str);
 
-    /// Reads back every launch line written so far; a line or file that can't be read is left
-    /// out.
-    fn recorded_launches(&self) -> Vec<RecordedLine>;
+    /// Reads back every launch and memory line written so far; a line or file that can't be read
+    /// is left out.
+    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine>;
 }
 
 /// Appends records to per-day JSON-lines files under one local telemetry directory.
@@ -107,11 +107,11 @@ impl TelemetrySink for FileTelemetrySink {
         }
     }
 
-    fn recorded_launches(&self) -> Vec<RecordedLine> {
+    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine> {
         if !self.directory.is_dir() {
             return Vec::new();
         }
-        match RecordLines::read_launches(std::slice::from_ref(&self.directory)) {
+        match RecordLines::read_launches_and_memory(std::slice::from_ref(&self.directory)) {
             Ok(read) => {
                 for malformed in &read.malformed {
                     warn!(
@@ -341,7 +341,7 @@ mod tests {
             Err(TelemetryWriteError::Io { .. })
         ));
         sink.record_line(&RecordLine::default(), "2026-12-16");
-        assert_eq!(sink.recorded_launches(), Vec::new());
+        assert_eq!(sink.recorded_launches_and_memory(), Vec::new());
     }
 
     #[test]

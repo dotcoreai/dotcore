@@ -1,0 +1,394 @@
+//! Memory lines of a launch: one per hour since its engine became ready, and a stop line for the
+//! last partial hour that says why the engine stopped.
+//!
+//! Hours count from the ready time, so a launch continued after a backend restart keeps its hour
+//! numbers and loses only the open hour's earlier readings. Ready launches the records on disk
+//! leave without a stop line are closed once the node's workloads show how they ended: an engine
+//! that ended while the backend was down gets one stop line saying so, with no end time, and a
+//! closed launch is never closed again, whatever restarts follow.
+
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+
+use dotcore_domain::timing::TelemetryTiming;
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    LaunchKey, MemoryLine, RecordLine, Stop, StopReason, record_line::Line,
+};
+
+use super::{LaunchEnd, PeakReadings, Reading, WorkloadInstance, offset, ready_at};
+use crate::telemetry::{RecordedLine, new_record_id};
+
+/// The hours of one ready launch: the open hour's highest readings, and the hours an earlier
+/// backend already wrote lines for.
+pub(super) struct MemoryHours {
+    ready_at: SystemTime,
+    timing: TelemetryTiming,
+
+    /// Highest hour a line of the launch is already on disk for.
+    written_through: Option<u32>,
+
+    open: Option<OpenHour>,
+}
+
+impl MemoryHours {
+    pub(super) fn new(
+        ready_at: SystemTime,
+        timing: TelemetryTiming,
+        written_through: Option<u32>,
+    ) -> Self {
+        Self {
+            ready_at,
+            timing,
+            written_through,
+            open: None,
+        }
+    }
+
+    /// Adds a reading taken at `at` to its hour, returning the line of the hour it closes.
+    pub(super) fn add(&mut self, reading: &Reading, at: SystemTime) -> Option<MemoryLine> {
+        let closed = self.close_before(at);
+        let hour = self.hour_of(at);
+        let start = self.hour_start(hour);
+        self.open
+            .get_or_insert_with(|| OpenHour {
+                hour,
+                peak: PeakReadings::default(),
+            })
+            .peak
+            .add(reading, offset(Some(start), at));
+        closed
+    }
+
+    /// The stop line of an engine that stopped at `at`, after the line of an hour the stop
+    /// closes. A stop line holds only its own hour's readings, and no peak when none was taken.
+    pub(super) fn stop(&mut self, stop: Stop, at: SystemTime) -> (Option<MemoryLine>, MemoryLine) {
+        let closed = self.close_before(at);
+        let hour = self.hour_of(at);
+        let peak = self
+            .open
+            .take()
+            .filter(|open| open.hour == hour)
+            .and_then(|open| open.peak.peak(self.timing.ready_reading_interval));
+        let line = MemoryLine {
+            hour_since_ready: hour,
+            peak,
+            stop: Some(stop),
+        };
+        (closed, line)
+    }
+
+    /// Closes the open hour when `at` falls in a later one; its line is returned unless an
+    /// earlier backend already wrote that hour.
+    fn close_before(&mut self, at: SystemTime) -> Option<MemoryLine> {
+        if self.open.as_ref()?.hour >= self.hour_of(at) {
+            return None;
+        }
+        let open = self.open.take()?;
+        (Some(open.hour) > self.written_through).then(|| MemoryLine {
+            hour_since_ready: open.hour,
+            peak: open.peak.peak(self.timing.ready_reading_interval),
+            stop: None,
+        })
+    }
+
+    fn hour_of(&self, at: SystemTime) -> u32 {
+        let elapsed = at.duration_since(self.ready_at).unwrap_or_default();
+        u32::try_from(elapsed.as_nanos() / self.timing.memory_line_interval.as_nanos().max(1))
+            .unwrap_or(u32::MAX)
+    }
+
+    fn hour_start(&self, hour: u32) -> SystemTime {
+        self.ready_at + self.timing.memory_line_interval * hour
+    }
+}
+
+/// The hour being read and its highest readings so far.
+struct OpenHour {
+    hour: u32,
+    peak: PeakReadings,
+}
+
+/// Why a launch's engine stopped, as its end says, with the time from ready until the stop was
+/// seen.
+pub(super) fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
+    let since_ready_ms = Some(u64::try_from(since_ready.as_millis()).unwrap_or(u64::MAX));
+    match end {
+        LaunchEnd::Stopped => Stop {
+            reason: StopReason::Stopped.into(),
+            since_ready_ms,
+            exit_code: None,
+        },
+        LaunchEnd::Exited {
+            exit_status,
+            out_of_memory_killed,
+            ..
+        } => Stop {
+            reason: if *out_of_memory_killed {
+                StopReason::OutOfMemoryKill
+            } else {
+                StopReason::EngineExit
+            }
+            .into(),
+            since_ready_ms,
+            exit_code: exit_status.and_then(|status| i32::try_from(status).ok()),
+        },
+    }
+}
+
+/// Ready launches the records on disk leave without a stop line, by launch key. A launch leaves
+/// this set once, either to the task that continues it or with the stop line written here, so its
+/// stop line is written exactly once.
+#[derive(Default)]
+pub(super) struct OpenLaunches {
+    launches: Mutex<BTreeMap<(String, u64, u64), OpenLaunch>>,
+}
+
+impl OpenLaunches {
+    /// Finds the open launches among the launch and memory lines on disk. A launch line repeated
+    /// in several day files is one launch, and only a ready one with a known ready time is open.
+    pub(super) fn index(lines: &[RecordedLine]) -> Self {
+        let mut launches = BTreeMap::new();
+        let mut hours = BTreeMap::<(String, u64, u64), Option<u32>>::new();
+        let mut stopped = Vec::new();
+        for recorded in lines {
+            let Some(key) = &recorded.line.key else {
+                continue;
+            };
+            let id = launch_id(key);
+            match &recorded.line.line {
+                Some(Line::Launch(line)) => {
+                    if let Some(ready_at) = ready_at(line) {
+                        launches.insert(
+                            id,
+                            OpenLaunch {
+                                key: key.clone(),
+                                ready_at,
+                                instance: line.workload_instance_id.clone(),
+                                written_through: None,
+                                seen_running: false,
+                            },
+                        );
+                    }
+                }
+                Some(Line::Memory(memory)) if memory.stop.is_some() => stopped.push(id),
+                Some(Line::Memory(memory)) => {
+                    let highest = hours.entry(id).or_default();
+                    *highest = (*highest).max(Some(memory.hour_since_ready));
+                }
+                _ => {}
+            }
+        }
+        for id in stopped {
+            launches.remove(&id);
+        }
+        for (id, highest) in hours {
+            if let Some(launch) = launches.get_mut(&id) {
+                launch.written_through = highest;
+            }
+        }
+        Self {
+            launches: Mutex::new(launches),
+        }
+    }
+
+    /// Hands the open launch of `key` to the task that continues it, if it is still open.
+    pub(super) fn take(&self, key: &LaunchKey) -> Option<OpenLaunch> {
+        self.lock().remove(&launch_id(key))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    /// Closes the open launches `closing` decides, returning their stop lines.
+    pub(super) fn close(&self, closing: &Closing, timing: TelemetryTiming) -> Vec<RecordLine> {
+        let mut launches = self.lock();
+        let mut closed = Vec::new();
+        launches.retain(|_, launch| match launch.decide(closing) {
+            Decision::Keep => true,
+            Decision::Close(stop, at) => {
+                closed.push(launch.stop_line(stop, at, timing));
+                false
+            }
+        });
+        closed
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, u64, u64), OpenLaunch>> {
+        self.launches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// A ready launch with no stop line on disk.
+pub(super) struct OpenLaunch {
+    key: LaunchKey,
+    ready_at: SystemTime,
+
+    /// Workload instance its launch line recorded.
+    instance: String,
+
+    /// Highest hour a memory line of the launch is on disk for.
+    written_through: Option<u32>,
+
+    /// Whether this backend saw its engine running, so a later end is one it saw happen.
+    seen_running: bool,
+}
+
+impl OpenLaunch {
+    /// The hours of the launch a continuing task records from.
+    pub(super) fn hours(&self, timing: TelemetryTiming) -> MemoryHours {
+        MemoryHours::new(self.ready_at, timing, self.written_through)
+    }
+
+    /// Whether `closing` ends this launch, and how. A launch whose engine this backend never saw
+    /// running and that no workload shows still running or unknown ended while the backend was
+    /// down; an orphaned engine is stopped by Dotcore in the same pass; a hook's end counts only
+    /// for an engine this backend saw running.
+    fn decide(&mut self, closing: &Closing) -> Decision {
+        match closing {
+            Closing::Discovered { workloads, at } => {
+                let mut exit_code = None;
+                for workload in workloads.iter().filter(|workload| {
+                    workload.deployment_id == self.key.deployment_id
+                        && recorded_matches(&self.instance, &workload.instance)
+                }) {
+                    match (&workload.state, workload.declared) {
+                        (DiscoveredState::Running, true) => {
+                            self.seen_running = true;
+                            return Decision::Keep;
+                        }
+                        (DiscoveredState::Running, false) => {
+                            let since_ready = at.duration_since(self.ready_at).unwrap_or_default();
+                            return Decision::Close(stop_of(&LaunchEnd::Stopped, since_ready), *at);
+                        }
+                        (DiscoveredState::Unknown, _) => return Decision::Keep,
+                        (DiscoveredState::Stopped { exit_status }, _) => {
+                            exit_code = exit_code.or(*exit_status);
+                        }
+                        (DiscoveredState::Absent, _) => {}
+                    }
+                }
+                if self.seen_running {
+                    return Decision::Keep;
+                }
+                Decision::Close(
+                    Stop {
+                        reason: StopReason::BackendDown.into(),
+                        since_ready_ms: None,
+                        exit_code: exit_code.and_then(|status| i32::try_from(status).ok()),
+                    },
+                    *at,
+                )
+            }
+            Closing::Ended {
+                deployment_id,
+                end,
+                at,
+            } if *deployment_id == self.key.deployment_id && self.seen_running => {
+                let since_ready = at.duration_since(self.ready_at).unwrap_or_default();
+                Decision::Close(stop_of(end, since_ready), *at)
+            }
+            Closing::Ended { .. } => Decision::Keep,
+        }
+    }
+
+    /// The stop line closing this launch: in the hour of the stop when it was seen, else in the
+    /// first hour no line on disk covers, since the engine still ran when that line was written.
+    fn stop_line(&self, stop: Stop, at: SystemTime, timing: TelemetryTiming) -> RecordLine {
+        let line = if stop.since_ready_ms.is_some() {
+            self.hours(timing).stop(stop, at).1
+        } else {
+            MemoryLine {
+                hour_since_ready: self
+                    .written_through
+                    .map_or(0, |hour| hour.saturating_add(1)),
+                peak: None,
+                stop: Some(stop),
+            }
+        };
+        RecordLine {
+            record_id: new_record_id(),
+            key: Some(self.key.clone()),
+            line: Some(Line::Memory(line)),
+        }
+    }
+}
+
+/// What tells the open launches on disk how their engines ended.
+#[derive(Clone, Debug)]
+pub(super) enum Closing {
+    /// The workloads a reconciliation pass discovered on the node, at `at`.
+    Discovered {
+        workloads: Vec<DiscoveredWorkload>,
+        at: SystemTime,
+    },
+
+    /// A deployment's engine ended at `at` while no launch of this backend tracked it.
+    Ended {
+        deployment_id: String,
+        end: LaunchEnd,
+        at: SystemTime,
+    },
+}
+
+/// One workload a reconciliation pass discovered.
+#[derive(Clone, Debug)]
+pub(super) struct DiscoveredWorkload {
+    pub(super) deployment_id: String,
+
+    /// Whether its deployment is declared, rather than an orphan the pass removes.
+    pub(super) declared: bool,
+
+    pub(super) instance: WorkloadInstance,
+    pub(super) state: DiscoveredState,
+}
+
+/// What a pass saw of a workload's engine.
+#[derive(Clone, Debug)]
+pub(super) enum DiscoveredState {
+    /// Starting, running or stopping.
+    Running,
+
+    /// Seen, but whether its engine runs is unknown.
+    Unknown,
+
+    Stopped {
+        exit_status: Option<i64>,
+    },
+
+    Absent,
+}
+
+/// What a closing decides for one open launch: keep it open, or close it with a stop seen at a
+/// time.
+enum Decision {
+    Keep,
+    Close(Stop, SystemTime),
+}
+
+/// Whether a workload instance a launch line recorded may be `observed`: the same workload, and
+/// the same process when both name one.
+fn recorded_matches(recorded: &str, observed: &WorkloadInstance) -> bool {
+    match recorded.rsplit_once('#') {
+        Some((workload_id, process)) => {
+            workload_id == observed.workload_id
+                && observed.process.as_ref().is_none_or(|observed| {
+                    process == format!("{}-{}", observed.process_id, observed.process_start_token)
+                })
+        }
+        None => recorded == observed.workload_id,
+    }
+}
+
+fn launch_id(key: &LaunchKey) -> (String, u64, u64) {
+    (
+        key.deployment_id.clone(),
+        key.lifecycle_generation,
+        key.engine_start,
+    )
+}
