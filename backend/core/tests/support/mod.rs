@@ -2833,8 +2833,8 @@ impl RunningBackend {
         .await
     }
 
-    /// Starts a real-runtime backend like `start_at` that also records workload resource
-    /// telemetry to a directory.
+    /// Starts a real-runtime backend like `start_at` that also records telemetry record lines to
+    /// a directory.
     pub async fn start_at_recording_telemetry(
         site_paths: dotcore_domain::SitePaths,
         bind_address: std::net::IpAddr,

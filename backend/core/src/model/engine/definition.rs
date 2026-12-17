@@ -107,6 +107,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
+    /// Whether the engine, left to size its own memory in full GPU, grows its context into free
+    /// memory after it is ready, so its memory at ready is not what its context needs.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
+        false
+    }
+
     /// Whether the engine picks each request's context limit itself when it sizes its own memory.
     /// A full GPU deployment that sets none on an engine that can't starts at the release default.
     fn sizes_context_per_request(&self) -> bool {

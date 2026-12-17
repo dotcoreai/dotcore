@@ -1,0 +1,313 @@
+//! Joins telemetry record lines into the memory readings a sizing fit and check evaluate.
+//!
+//! Each reading is paired with the launch line of its engine start, which says what ran and on
+//! which machine: a launch's reading at ready, a development measurement's peak under load, or a
+//! memory line's highest readings. A line that can't give a usable reading, such as a failed start
+//! or a stop line taken with no reading, still yields one with the reason, so a fit names it. A
+//! memory line whose launch line isn't among the lines can't be matched to any selection.
+
+use std::collections::BTreeMap;
+
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    AttributedScope, DevelopmentObservation, LaunchInputs, LaunchKey, LaunchLine,
+    MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading, RecordLine, StartupOutcome,
+    VllmFigures, record_line::Line, startup::EngineFigures,
+};
+
+/// Joins the lines into readings, in line order. Lines of a launch key held by more than one
+/// launch line can't be told apart, so their readings carry that reason; memory lines with no
+/// launch line among the lines yield none.
+pub(super) fn launch_readings(lines: &[RecordLine]) -> Vec<LaunchReading<'_>> {
+    let launches = launch_lines(lines);
+    let mut readings = Vec::new();
+    for line in lines {
+        let Some(key) = line.key.as_ref() else {
+            continue;
+        };
+        let Some(launch_lines) = launches.get(&key_of(key)) else {
+            continue;
+        };
+        let launch = launch_lines[0].1;
+        let shared = (launch_lines.len() > 1).then(|| {
+            format!(
+                "{} launch lines share the launch key of deployment {:?}, generation {}, engine start {}, so their readings can't be told apart",
+                launch_lines.len(),
+                key.deployment_id,
+                key.lifecycle_generation,
+                key.engine_start
+            )
+        });
+        let development = launch.development.as_ref();
+        let (kind, on_launch_line, reading) = match &line.line {
+            Some(Line::Launch(own)) => match development {
+                Some(run) => (
+                    ReadingKind::Measurement,
+                    true,
+                    development_reading(run.observation(), run.peak.as_ref()),
+                ),
+                None => match own.startup.as_ref() {
+                    // A launch line that says nothing of its startup holds no reading.
+                    None => continue,
+                    Some(startup) => (
+                        ReadingKind::Startup,
+                        true,
+                        ready_reading(startup.outcome(), startup.ready.as_ref()),
+                    ),
+                },
+            },
+            Some(Line::Memory(memory)) => (
+                if development.is_some() {
+                    ReadingKind::Measurement
+                } else {
+                    ReadingKind::Peak
+                },
+                false,
+                memory
+                    .peak
+                    .as_ref()
+                    .and_then(|peak| peak.highest.as_ref())
+                    .ok_or_else(|| "stop line has no reading of its last hour".to_owned()),
+            ),
+            Some(Line::Requests(_)) | None => continue,
+        };
+        readings.push(LaunchReading {
+            record_id: &line.record_id,
+            key,
+            launch,
+            kind,
+            on_launch_line,
+            reading: match shared {
+                Some(reason) => Err(reason),
+                None => reading,
+            },
+        });
+    }
+    readings
+}
+
+/// Counts the memory lines whose launch line isn't among the lines, which no selection can match.
+pub fn memory_lines_without_launch(lines: &[RecordLine]) -> usize {
+    let launches = launch_lines(lines);
+    lines
+        .iter()
+        .filter(|line| matches!(line.line, Some(Line::Memory(_))))
+        .filter(|line| {
+            line.key
+                .as_ref()
+                .is_none_or(|key| !launches.contains_key(&key_of(key)))
+        })
+        .count()
+}
+
+/// One memory reading of an engine start, joined with the launch line that says what ran.
+pub(super) struct LaunchReading<'a> {
+    /// Identity of the line holding the reading.
+    pub(super) record_id: &'a str,
+    pub(super) key: &'a LaunchKey,
+    pub(super) launch: &'a LaunchLine,
+    pub(super) kind: ReadingKind,
+
+    /// Whether the reading is the launch line's own, which a fit may take as its point.
+    pub(super) on_launch_line: bool,
+
+    /// The reading, or why its line holds none a fit can use.
+    pub(super) reading: Result<&'a MemoryReading, String>,
+}
+
+/// What a reading observed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReadingKind {
+    /// A deployment's engine start once it was ready.
+    Startup,
+
+    /// The highest readings of an hour since a deployment's engine was ready.
+    Peak,
+
+    /// A development measurement: the highest readings under the load it sent.
+    Measurement,
+}
+
+impl ReadingKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Peak => "peak",
+            Self::Measurement => "measurement",
+        }
+    }
+}
+
+impl<'a> LaunchReading<'a> {
+    pub(super) fn inputs(&self) -> Option<&'a LaunchInputs> {
+        self.launch.inputs.as_ref()
+    }
+
+    /// The deployment generation the reading belongs to, which contributes one fit point.
+    pub(super) fn realization(&self) -> (String, u64) {
+        (
+            self.key.deployment_id.clone(),
+            self.key.lifecycle_generation,
+        )
+    }
+
+    pub(super) fn node_id(&self) -> String {
+        self.launch
+            .machine
+            .as_ref()
+            .map(|machine| machine.node_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Model of the launch's first GPU.
+    pub(super) fn accelerator(&self) -> String {
+        self.launch
+            .machine
+            .as_ref()
+            .and_then(|machine| machine.gpus.first())
+            .map(|gpu| gpu.model.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the launch ran on a GPU that shares the host's memory.
+    pub(super) fn unified(&self) -> bool {
+        self.launch.machine.as_ref().is_some_and(|machine| {
+            machine
+                .gpus
+                .iter()
+                .any(|gpu| gpu.memory_architecture() == MemoryArchitecture::Unified)
+        })
+    }
+
+    /// Whether the launch left its memory to the engine; a launch without a mode was sized by
+    /// context.
+    pub(super) fn is_full_gpu(&self) -> bool {
+        self.inputs()
+            .is_some_and(|inputs| inputs.memory_mode() == MemoryMode::FullGpu)
+    }
+
+    /// The total context the launch's engine reported it started with.
+    pub(super) fn started_total_context(&self) -> Option<u64> {
+        self.launch
+            .startup
+            .as_ref()?
+            .started_context
+            .as_ref()?
+            .total_context_tokens
+    }
+
+    /// The vLLM figures the engine reported while starting. Only the launch line's own reading
+    /// carries them: they describe the start, not a later hour.
+    pub(super) fn vllm_figures(&self) -> Option<&'a VllmFigures> {
+        if !self.on_launch_line {
+            return None;
+        }
+        match self.launch.startup.as_ref()?.engine_figures.as_ref()? {
+            EngineFigures::Vllm(figures) => Some(figures),
+            _ => None,
+        }
+    }
+
+    /// GPU memory attributed to the launch over all its GPUs; none when the reading has no GPU
+    /// part, since an unread GPU is not an empty one.
+    pub(super) fn attributed_bytes(&self) -> Option<u64> {
+        let reading = self.reading.as_ref().ok()?;
+        (!reading.gpus.is_empty()).then(|| reading.gpus.iter().map(|gpu| gpu.bytes).sum())
+    }
+
+    /// All the memory the launch took from a unified host pool: the largest of its readings, since
+    /// each one can miss memory the others see. None on dedicated memory or without a reading.
+    pub(super) fn total_memory_use(&self) -> Option<TotalMemoryUseReading> {
+        if !self.unified() {
+            return None;
+        }
+        let reading = self.reading.as_ref().ok()?;
+        let whole_tree = self
+            .launch
+            .memory_method
+            .as_ref()
+            .is_some_and(|method| method.gpu_scope() == AttributedScope::ProcessTree);
+        [
+            reading
+                .host_used_increase_bytes
+                .map(|bytes| ("host-used-increase", bytes)),
+            reading.total_bytes.map(|bytes| ("total-memory-use", bytes)),
+            whole_tree
+                .then(|| self.attributed_bytes())
+                .flatten()
+                .map(|bytes| ("attributed-bytes", bytes)),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(_, bytes)| *bytes)
+        .map(|(name, bytes)| TotalMemoryUseReading { name, bytes })
+    }
+}
+
+/// One reading's total memory use and the value it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TotalMemoryUseReading {
+    pub(super) name: &'static str,
+    pub(super) bytes: u64,
+}
+
+/// Launch key as an ordered map key.
+type KeyOf = (String, u64, u64);
+
+fn key_of(key: &LaunchKey) -> KeyOf {
+    (
+        key.deployment_id.clone(),
+        key.lifecycle_generation,
+        key.engine_start,
+    )
+}
+
+/// The launch lines of each launch key with their record identities, each identity once.
+fn launch_lines(lines: &[RecordLine]) -> BTreeMap<KeyOf, Vec<(&str, &LaunchLine)>> {
+    let mut launches = BTreeMap::<KeyOf, Vec<(&str, &LaunchLine)>>::new();
+    for line in lines {
+        let (Some(key), Some(Line::Launch(launch))) = (line.key.as_ref(), &line.line) else {
+            continue;
+        };
+        let held = launches.entry(key_of(key)).or_default();
+        if !held
+            .iter()
+            .any(|(record_id, _)| *record_id == line.record_id)
+        {
+            held.push((&line.record_id, launch));
+        }
+    }
+    launches
+}
+
+/// The reading at ready of a deployment's engine start, or why there is none.
+fn ready_reading(
+    outcome: StartupOutcome,
+    ready: Option<&MemoryReading>,
+) -> Result<&MemoryReading, String> {
+    match outcome {
+        StartupOutcome::Ready => {
+            ready.ok_or_else(|| "launch became ready with no reading at ready".to_owned())
+        }
+        StartupOutcome::Failed => {
+            Err("launch failed to start, so it has no reading at ready".to_owned())
+        }
+        StartupOutcome::Stopped => {
+            Err("launch was stopped before it was ready, so it has no reading at ready".to_owned())
+        }
+        StartupOutcome::Unspecified => {
+            Err("launch line doesn't say how its startup ended".to_owned())
+        }
+    }
+}
+
+/// The peak of a development measurement, or why there is none a fit can use.
+fn development_reading(
+    observation: DevelopmentObservation,
+    peak: Option<&MemoryPeak>,
+) -> Result<&MemoryReading, String> {
+    if observation != DevelopmentObservation::PeakUnderLoad {
+        return Err("development measurement doesn't say what it observed".to_owned());
+    }
+    peak.and_then(|peak| peak.highest.as_ref())
+        .ok_or_else(|| "development measurement has no reading".to_owned())
+}

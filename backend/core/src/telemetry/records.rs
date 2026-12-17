@@ -250,6 +250,20 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_directory_fails_and_an_empty_one_reads_nothing() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+
+        assert_eq!(
+            RecordLines::read(&[directory.path().to_path_buf()]).expect("empty directory reads"),
+            RecordLines::default()
+        );
+        assert!(matches!(
+            RecordLines::read(&[directory.path().join("absent")]),
+            Err(TelemetryReadError::MissingDirectory(_))
+        ));
+    }
+
+    #[test]
     fn a_line_belongs_to_the_utc_day_it_was_written() {
         let late = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_797_465_599);
 

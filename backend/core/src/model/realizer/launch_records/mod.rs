@@ -49,15 +49,12 @@ use dotcore_proto::dotcore::{
         accelerator_observation, host_observation,
     },
     site::v1::ExecutionTarget,
-    telemetry::{
-        record::v1::{
-            AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu, GpuReading,
-            HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
-            MemoryLine, MemoryMethod, MemoryPeak, MemoryReading, PoolBytes, RecordLine,
-            StartedContext, Startup, StartupFailure, StartupFailureReason, StartupOutcome,
-            record_line::Line, startup::EngineFigures,
-        },
-        v1::AttributedMemoryScope,
+    telemetry::record::v1::{
+        AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu, GpuReading,
+        HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
+        MemoryLine, MemoryMethod, MemoryPeak, MemoryReading, PoolBytes, RecordLine, StartedContext,
+        Startup, StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
+        startup::EngineFigures,
     },
 };
 use dotcore_runtime::{
@@ -1479,10 +1476,7 @@ fn launch_facts(
         .collect::<Vec<_>>();
     let platform = target.platform.as_ref();
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
-    let gpu_scope = match attributed_memory_scope(target) {
-        AttributedMemoryScope::ProcessTree => AttributedScope::ProcessTree,
-        _ => AttributedScope::Accelerator,
-    };
+    let gpu_scope = attributed_memory_scope(target);
     // Each dedicated GPU's free memory, listed only when every GPU has its own, and the host's
     // available memory.
     let gpu_free = facts

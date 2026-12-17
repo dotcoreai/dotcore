@@ -19,9 +19,9 @@ use dotcore::{
         DevelopmentAcceleratorTransport, DevelopmentInspectionState, DevelopmentLaunchParameters,
         DevelopmentLaunchProgress, DevelopmentRuntimeChoice, DevelopmentStartedContext,
         DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
-        DirectWorkloadLaunchRequest, measurement_record,
+        DirectWorkloadLaunchRequest, Measurement, launch_key, measurement_line,
     },
-    telemetry::FileTelemetrySink,
+    telemetry::{FileTelemetrySink, TelemetrySink, record_day},
 };
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{SiteNodeId, real_time};
@@ -35,7 +35,7 @@ use dotcore_proto::dotcore::{
         DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
         deployment_memory_mode,
     },
-    telemetry::v1::WorkloadResourceRecord,
+    telemetry::record::v1::record_line::Line,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -64,7 +64,7 @@ enum DevSubcommand {
     /// Manage one transient development workload.
     Workload(WorkloadCommand),
 
-    /// Work with recorded workload resource telemetry.
+    /// Fit and check sizing constants against recorded telemetry.
     Telemetry(crate::telemetry::TelemetryCommand),
 
     /// Read the catalog's sizing work.
@@ -519,9 +519,9 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
     if observation.process_id != identity.process_id {
         bail!("VRAM observation process identity differs from workload custody");
     }
-    let (engine_facts, engine_facts_status) =
+    let (engine_figures, engine_facts_status) =
         match facade.read_engine_startup_facts(&handle_path).await {
-            Ok(Some(facts)) => (Some(facts), json!("extracted")),
+            Ok(Some(figures)) => (Some(figures), json!("extracted")),
             Ok(None) => (None, json!("unsupported")),
             Err(error) => (
                 None,
@@ -534,14 +534,16 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         .await
         .ok()
         .and_then(|read| read.started);
-    let record = measurement_record(
+    let telemetry = record_measurement(
+        paths.telemetry_dir(),
         &identity,
-        &observation,
-        started_context,
-        engine_facts,
-        real_time::wall_now(),
+        Measurement {
+            observation: &observation,
+            started_context,
+            engine_figures,
+        },
+        engine_facts_status,
     );
-    let telemetry = record_measurement(paths.telemetry_dir(), &record, engine_facts_status);
     print_success(
         "vram",
         vram_payload(&handle_path, identity, observation, telemetry),
@@ -549,20 +551,28 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
     Ok(())
 }
 
-/// Appends the measurement record and reports where it landed, or why it was not recorded.
+/// Appends the measurement's record line and reports where it landed, or why it was not
+/// recorded. The launch's first measurement is its launch line; a later one is a memory line.
 fn record_measurement(
     directory: Result<Option<PathBuf>>,
-    record: &WorkloadResourceRecord,
+    identity: &DevelopmentWorkloadProcessIdentity,
+    measurement: Measurement<'_>,
     engine_facts: Value,
 ) -> Value {
     let reason = match directory {
         Ok(Some(directory)) => {
-            match FileTelemetrySink::new(directory).append_workload_resource(record) {
+            let sink = FileTelemetrySink::new(directory);
+            let key = Some(launch_key(identity));
+            let launch_recorded = sink.recorded_launches_and_memory().iter().any(|recorded| {
+                recorded.line.key == key && matches!(recorded.line.line, Some(Line::Launch(_)))
+            });
+            let line = measurement_line(identity, measurement, launch_recorded);
+            match sink.append(&line, &record_day(real_time::wall_now())) {
                 Ok(path) => {
                     return json!({
                         "status": "recorded",
                         "path": path,
-                        "record_id": record.record_id,
+                        "record_id": line.record_id,
                         "engine_facts": engine_facts,
                     });
                 }
@@ -1056,7 +1066,7 @@ mod tests {
             DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
             StartedContext, deployment_memory_mode,
         },
-        telemetry::v1::WorkloadResourceRecord,
+        telemetry::record::v1::record_line::Line,
     };
     use dotcore_runtime::WorkloadId;
 
@@ -1067,6 +1077,11 @@ mod tests {
         vram_payload, write_log_content_to,
     };
     use crate::{RootPathArgs, deploy::Setting};
+    use dotcore::{
+        development::{Measurement, launch_key},
+        telemetry::{RecordLines, record_day},
+    };
+    use dotcore_domain::real_time;
 
     #[test]
     fn unified_gpu_memory_payload_reports_shared_host_memory() {
@@ -1551,43 +1566,59 @@ mod tests {
     }
 
     #[test]
-    fn vram_telemetry_reports_recorded_path_or_the_reason_it_was_not_recorded() {
+    fn vram_telemetry_records_a_launch_line_then_memory_lines_or_the_reason_it_was_not() {
         let directory = crate::test_support::canonical_tempdir().expect("telemetry directory");
-        let record = WorkloadResourceRecord {
-            record_id: "record-1".to_owned(),
-            recorded_at: Some(dotcore_proto::google::protobuf::Timestamp {
-                seconds: 1_790_298_000,
-                nanos: 0,
-            }),
-            ..WorkloadResourceRecord::default()
+        let identity = measured_identity();
+        let observation = measured_observation();
+        let measurement = || Measurement {
+            observation: &observation,
+            started_context: None,
+            engine_figures: None,
+        };
+        let record = |measurement| {
+            record_measurement(
+                Ok(Some(directory.path().to_path_buf())),
+                &identity,
+                measurement,
+                serde_json::json!("extracted"),
+            )
         };
 
-        let recorded = record_measurement(
-            Ok(Some(directory.path().to_path_buf())),
-            &record,
-            serde_json::json!("extracted"),
+        let first = record(measurement());
+        let second = record(measurement());
+        let unconfigured = record_measurement(
+            Ok(None),
+            &identity,
+            measurement(),
+            serde_json::json!("unsupported"),
         );
-        let unconfigured = record_measurement(Ok(None), &record, serde_json::json!("unsupported"));
 
         let path = directory
             .path()
-            .join("workload-resources")
-            .join("2026-09-25.jsonl");
-        assert_eq!(
-            recorded,
-            serde_json::json!({
-                "status": "recorded",
-                "path": path,
-                "record_id": "record-1",
-                "engine_facts": "extracted"
+            .join("records")
+            .join(format!("{}.jsonl", record_day(real_time::wall_now())));
+        assert_eq!(first["status"], "recorded");
+        assert_eq!(first["path"], serde_json::json!(path));
+        assert_eq!(first["engine_facts"], "extracted");
+        let read = RecordLines::read(&[directory.path().to_path_buf()]).expect("lines read");
+        let lines = read
+            .lines
+            .iter()
+            .map(|recorded| {
+                (
+                    recorded.line.record_id.as_str(),
+                    recorded.line.key.clone(),
+                    matches!(recorded.line.line, Some(Line::Launch(_))),
+                )
             })
-        );
+            .collect::<Vec<_>>();
+        let key = Some(launch_key(&identity));
         assert_eq!(
-            std::fs::read_to_string(&path)
-                .expect("record file")
-                .lines()
-                .count(),
-            1
+            lines,
+            [
+                (first["record_id"].as_str().expect("id"), key.clone(), true),
+                (second["record_id"].as_str().expect("id"), key, false),
+            ]
         );
         assert_eq!(
             unconfigured,
@@ -1826,6 +1857,49 @@ mod tests {
         ModelOptionParameterValue {
             parameter_id: id.to_owned(),
             value: Some(model_option_parameter_value::Value::Boolean(value)),
+        }
+    }
+
+    fn measured_identity() -> DevelopmentWorkloadProcessIdentity {
+        DevelopmentWorkloadProcessIdentity {
+            runtime_scope: "development-scope".to_owned(),
+            runtime_backend_id: "runtime/docker".to_owned(),
+            owner_id: "runner-owner".to_owned(),
+            generation: 7,
+            launch_fingerprint: "a".repeat(64),
+            workload_id: WorkloadId("dotcore_workload".to_owned()),
+            runtime_process_id: "sha256:container".to_owned(),
+            process_id: 4242,
+            launch_inputs: Default::default(),
+            host_used_before_launch_bytes: None,
+        }
+    }
+
+    fn measured_observation() -> VramObservation {
+        VramObservation {
+            process_id: 4242,
+            process_start_token: 700,
+            started_unix_millis: 1_750_000_000_000,
+            duration_millis: 1_000,
+            interval_millis: 25,
+            gpu: VramGpuIdentity {
+                index: 0,
+                uuid: "GPU-fixture".to_owned(),
+                name: "Fixture GPU".to_owned(),
+                driver_version: "595.71.05".to_owned(),
+                cuda_driver_version: 13_020,
+                memory: VramGpuMemory::Dedicated {
+                    total_bytes: 34_179_219_456,
+                },
+            },
+            isolated: false,
+            samples: Vec::new(),
+            observed_max_bytes: 3_500,
+            unattributed_max_bytes: 1_200,
+            host_used_max_bytes: None,
+            total_memory_use_max_bytes: None,
+            processes: Vec::new(),
+            other_processes: Vec::new(),
         }
     }
 }

@@ -2,20 +2,11 @@ use dotcore_catalog::test_support::{
     SIZING_ENGINE_CACHE_DEFAULT, create_empty_catalog_source, temporary_catalog_root,
     write_sizing_engine, write_sizing_model, write_sizing_model_with,
 };
-use dotcore_proto::{
-    dotcore::{
-        catalog::v1::{
-            ModelOptionParameterValue, ModelOptionValues, ParameterValue,
-            model_option_parameter_value,
-        },
-        model::v1::{ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode, StartedContext},
-        observation::v1::AcceleratorMemoryArchitecture,
-        telemetry::v1::{
-            WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceInputs,
-            WorkloadResourceNode, WorkloadResourceObservation,
-        },
-    },
-    google::protobuf::Timestamp,
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    DevelopmentObservation, DevelopmentRun, Eligibility, Gpu, GpuReading, LaunchInputs, LaunchKey,
+    LaunchLine, LaunchSource, Machine, MemoryArchitecture, MemoryLine, MemoryMode, MemoryPeak,
+    MemoryReading, OptionValues, StartedContext, Startup, StartupOutcome, VllmFigures,
+    record_line::Line, startup::EngineFigures,
 };
 
 use super::*;
@@ -53,7 +44,7 @@ fn recovers_known_constants_from_synthetic_records() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -151,7 +142,7 @@ fn fits_each_kv_cache_precision_group_with_its_own_intercept() {
     records.push(kv_record(
         "f16-8192-peak",
         "f16-8192",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         "f16",
         8_192,
         BASE + PER_TOKEN * 8_192 + 500,
@@ -454,7 +445,7 @@ fn unsolvable_fits_name_their_cause_and_a_solvable_parameter_set() {
             record(
                 &format!("r{context}"),
                 &format!("r{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -521,7 +512,7 @@ fn check_reports_residuals_against_the_equation_and_headroom_against_the_estimat
         kv_record(
             "f16-8192",
             "f16-8192",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             "f16",
             8_192,
             BASE + PER_TOKEN * 8_192 + 300,
@@ -529,7 +520,7 @@ fn check_reports_residuals_against_the_equation_and_headroom_against_the_estimat
         kv_record(
             "q8_0-16384",
             "q8_0-16384",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             "q8_0",
             16_384,
             BASE + PER_TOKEN_Q8 * 16_384 + 1_500,
@@ -607,35 +598,17 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
     let accelerator = |context| BASE + PER_TOKEN * context;
     let records = [
         on_unified(
-            record(
-                "total",
-                "d0",
-                WorkloadResourceObservationKind::Startup,
-                8_192,
-                accelerator(8_192),
-            ),
+            record("total", "d0", Kind::Startup, 8_192, accelerator(8_192)),
             Some(accelerator(8_192) + HOST_BASE - 400),
             None,
         ),
         on_unified(
-            record(
-                "increase",
-                "d1",
-                WorkloadResourceObservationKind::Startup,
-                16_384,
-                accelerator(16_384),
-            ),
+            record("increase", "d1", Kind::Startup, 16_384, accelerator(16_384)),
             Some(accelerator(16_384) + HOST_BASE - 400),
             Some(accelerator(16_384) + HOST_BASE + 700),
         ),
         on_unified(
-            record(
-                "unread",
-                "d2",
-                WorkloadResourceObservationKind::Startup,
-                32_768,
-                accelerator(32_768),
-            ),
+            record("unread", "d2", Kind::Startup, 32_768, accelerator(32_768)),
             None,
             None,
         ),
@@ -669,9 +642,9 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         .parse::<ObservedQuantity>()
         .expect("quantity");
     assert_eq!(
-        records
+        readings::launch_readings(&records)
             .iter()
-            .map(|record| total_memory_use.value(record))
+            .map(|reading| total_memory_use.value(reading))
             .collect::<Vec<_>>(),
         [
             Some(accelerator(8_192) + HOST_BASE - 400),
@@ -688,21 +661,18 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
 fn recorded_gb10_records_are_judged_by_their_larger_host_reading() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit-unified");
-    let read = crate::telemetry::WorkloadResourceRecords::read(&[fixture])
-        .expect("unified fixture records");
+    let read = crate::telemetry::RecordLines::read(&[fixture]).expect("unified fixture records");
     assert_eq!(read.malformed.len(), 0);
     // The fixture catalog stands in for the record's own configuration; the readings stay as
     // recorded.
     let records = read
-        .records
+        .lines
         .into_iter()
-        .map(|mut record| {
-            let inputs = record.inputs.as_mut().expect("inputs");
+        .map(|recorded| {
+            let mut record = recorded.line;
+            let inputs = inputs_mut(&mut record);
             let total = inputs
                 .engine_parameter_values
-                .as_ref()
-                .expect("values")
-                .values
                 .iter()
                 .find(|value| value.parameter_id == "total-context")
                 .cloned()
@@ -751,7 +721,7 @@ fn a_lowered_host_constant_fails_the_unified_check() {
         record(
             "total",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
@@ -789,7 +759,7 @@ fn a_check_that_judges_no_record_fails() {
         record(
             "unread",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
@@ -815,9 +785,14 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
         crate::model::engine::declaration_validator(),
     )
     .expect("sizing fit fixture catalog");
-    let records = crate::telemetry::WorkloadResourceRecords::read(&[fixture.join("telemetry")])
+    let read = crate::telemetry::RecordLines::read(&[fixture.join("telemetry")])
         .expect("sizing fit fixture records");
-    assert_eq!((records.records.len(), records.malformed.len()), (42, 0));
+    assert_eq!((read.lines.len(), read.malformed.len()), (42, 0));
+    let records = read
+        .lines
+        .into_iter()
+        .map(|recorded| recorded.line)
+        .collect::<Vec<_>>();
 
     // The q4-k-m sweep repeats one context of each precision at 2 parallel requests, which weights
     // that context twice in the q8_0 slope.
@@ -845,18 +820,17 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
             ..estimate_request()
         };
 
-        let report = fit(&catalog, &request, &records.records).expect("fit");
+        let report = fit(&catalog, &request, &records).expect("fit");
         // The sweep predates total memory use readings, so its unified records can't be judged as they
         // are; read with a total memory use equal to their accelerator memory, as the fixture's catalog
         // declares no host estimate, they check as the accelerator estimate alone.
-        let unread = check(&catalog, &request, &records.records).expect("check unread");
+        let unread = check(&catalog, &request, &records).expect("check unread");
         let with_draw = records
-            .records
             .iter()
             .cloned()
             .map(|mut record| {
-                let observation = record.observation.as_mut().expect("observation");
-                observation.total_memory_use_bytes = Some(observation.attributed_memory_bytes);
+                let reading = reading_mut(&mut record);
+                reading.total_bytes = Some(reading.gpus.iter().map(|gpu| gpu.bytes).sum());
                 record
             })
             .collect::<Vec<_>>();
@@ -887,7 +861,6 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
         );
         // The same sweep launched in full GPU, each engine reporting the total it started with.
         let full_gpu_records = records
-            .records
             .iter()
             .cloned()
             .map(started_at_its_total)
@@ -949,14 +922,14 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
         record(
             "by-context",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
         by_context(record(
             "by-context-mode",
             "d1",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             16_384,
             BASE + PER_TOKEN * 16_384,
         )),
@@ -967,7 +940,7 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
             record(
                 &format!("full-gpu-{started}"),
                 &format!("f{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 1_024,
                 BASE + PER_TOKEN * started,
             ),
@@ -975,13 +948,7 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
         ));
     }
     records.push(full_gpu(
-        record(
-            "full-gpu-unreported",
-            "f2",
-            WorkloadResourceObservationKind::Startup,
-            1_024,
-            1,
-        ),
+        record("full-gpu-unreported", "f2", Kind::Startup, 1_024, 1),
         None,
     ));
     let request = FitRequest {
@@ -1022,25 +989,10 @@ fn check_reads_a_full_gpu_record_at_its_started_total_and_names_one_without() {
     let catalog = catalog(LINEAR_EQUATION, None);
     let records = [
         full_gpu(
-            record(
-                "started",
-                "f0",
-                WorkloadResourceObservationKind::Startup,
-                1_024,
-                1 + 32_768,
-            ),
+            record("started", "f0", Kind::Startup, 1_024, 1 + 32_768),
             Some(32_768),
         ),
-        full_gpu(
-            record(
-                "unreported",
-                "f1",
-                WorkloadResourceObservationKind::Startup,
-                1_024,
-                1,
-            ),
-            None,
-        ),
+        full_gpu(record("unreported", "f1", Kind::Startup, 1_024, 1), None),
     ];
 
     let report = check(&catalog, &estimate_request(), &records).expect("check");
@@ -1074,8 +1026,8 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
     use crate::model::engine::test_support::strata::{CATALOG_ENGINE, load_catalog};
 
     let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
-    let inkling = |mut record: WorkloadResourceRecord| {
-        let inputs = record.inputs.as_mut().expect("inputs");
+    let inkling = |mut record: RecordLine| {
+        let inputs = inputs_mut(&mut record);
         inputs.model_id = "fixture-strata-model".to_owned();
         inputs.configuration_id = "strata-inkling".to_owned();
         inputs.model_artifact_id = "fixture-inkling-pack".to_owned();
@@ -1088,14 +1040,14 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
         inkling(record(
             "by-context-8192",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         )),
         inkling(record(
             "by-context-16384",
             "d1",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             16_384,
             BASE + PER_TOKEN * 16_384,
         )),
@@ -1103,7 +1055,7 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
             record(
                 "full-gpu",
                 "f0",
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 1_024,
                 BASE + PER_TOKEN * 32_768,
             ),
@@ -1137,8 +1089,291 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
             })
             .to_vec()
     );
-    // The same by-context record of an engine path that holds its memory is admitted.
-    assert_eq!(admit(&records[0], false), Ok(()));
+}
+
+#[test]
+fn a_full_gpu_basalt_launch_is_left_out_since_its_pool_grows_after_ready() {
+    use crate::model::engine::test_support::basalt::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
+
+    let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
+    let basalt = |mut record: RecordLine| {
+        let inputs = inputs_mut(&mut record);
+        inputs.model_id = "fixture-basalt-model".to_owned();
+        inputs.configuration_id = "basalt-nvidia".to_owned();
+        inputs.model_artifact_id = "fixture-basalt-pack".to_owned();
+        inputs.engine_release_id = "fixture-basalt".to_owned();
+        inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+        record
+    };
+    let records = [8_192, 16_384]
+        .into_iter()
+        .map(|context| {
+            basalt(by_context(record(
+                &format!("by-context-{context}"),
+                &format!("d{context}"),
+                Kind::Startup,
+                context,
+                BASE + PER_TOKEN * context,
+            )))
+        })
+        .chain([basalt(full_gpu(
+            record("full-gpu", "f0", Kind::Startup, 1_024, BASE),
+            Some(32_768),
+        ))])
+        .collect::<Vec<_>>();
+    let request = FitRequest {
+        model_id: "fixture-basalt-model".to_owned(),
+        configuration_id: "basalt-nvidia".to_owned(),
+        binding_id: "fixture-basalt-pack".to_owned(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let report = fit(&catalog, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            report.joint.parameters,
+            fitted_record_ids(&report.joint.points),
+            report.skipped,
+        ),
+        (
+            BTreeMap::from([
+                ("base".to_owned(), BASE),
+                ("perToken".to_owned(), PER_TOKEN)
+            ]),
+            vec!["by-context-16384", "by-context-8192"],
+            vec![SkippedRecord {
+                record_id: "full-gpu".to_owned(),
+                reason: "full GPU record of an engine whose context pool grows into free memory after it is ready, so its memory at ready is not what its context needs".to_owned(),
+            }],
+        )
+    );
+}
+
+#[test]
+fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_point() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let mut restart = record(
+        "restart",
+        "d0",
+        Kind::Startup,
+        8_192,
+        BASE + PER_TOKEN * 8_192 + 300,
+    );
+    restart.key.as_mut().expect("key").engine_start = 2;
+    let mut requests = record("requests", "d0", Kind::Peak, 8_192, 0);
+    requests.line = Some(Line::Requests(Default::default()));
+    let records = vec![
+        record(
+            "peak",
+            "d0",
+            Kind::Peak,
+            8_192,
+            BASE + PER_TOKEN * 8_192 + 500,
+        ),
+        record(
+            "startup",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        restart,
+        requests,
+        record(
+            "measurement",
+            "m0",
+            Kind::Measurement,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        ),
+        record(
+            "later-measurement",
+            "m0",
+            Kind::Peak,
+            16_384,
+            BASE + PER_TOKEN * 16_384 + 200,
+        ),
+        record("no-launch", "x0", Kind::Peak, 8_192, 1),
+    ];
+
+    let report = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    assert_eq!(
+        report
+            .joint
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.fitted,
+                point.residual
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("peak", "peak", false, 500),
+            ("startup", "startup", true, 0),
+            ("restart", "startup", false, 300),
+            ("measurement", "measurement", true, 0),
+            ("later-measurement", "measurement", false, 200),
+        ]
+    );
+    assert_eq!(report.skipped, []);
+    assert_eq!(
+        (
+            report.warm_growth.maximum_growth_bytes,
+            report.warm_growth.realizations.len()
+        ),
+        (500, 2)
+    );
+    assert_eq!(memory_lines_without_launch(&records), 1);
+}
+
+#[test]
+fn lines_without_a_usable_reading_are_named_with_the_reason() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let ready = |record_id: &str, owner_id: &str, context: u64| {
+        record(
+            record_id,
+            owner_id,
+            Kind::Startup,
+            context,
+            BASE + PER_TOKEN * context,
+        )
+    };
+    let ended = |record_id: &str, outcome: StartupOutcome| {
+        let mut record = ready(record_id, record_id, 8_192);
+        let startup = launch_mut(&mut record).startup.as_mut().expect("startup");
+        startup.outcome = outcome.into();
+        startup.ready = None;
+        record
+    };
+    let mut stop_without_peak = record("stop", "d0", Kind::Peak, 8_192, 0);
+    let Some(Line::Memory(memory)) = stop_without_peak.line.as_mut() else {
+        panic!("memory line");
+    };
+    memory.peak = None;
+    let mut unread_gpu = ready("unread-gpu", "u0", 8_192);
+    reading_mut(&mut unread_gpu).gpus.clear();
+    // Two launch lines of one engine start, the second written by a racing writer.
+    let first = ready("twin-a", "t0", 16_384);
+    let mut second = ready("twin-b", "t0", 16_384);
+    reading_mut(&mut second).gpus[0].bytes += 1;
+    let twin_peak = record("twin-peak", "t0", Kind::Peak, 16_384, 1);
+    // Others' use and an unknown engine start change nothing a fit reads.
+    let mut busy = ready("busy", "b0", 32_768);
+    reading_mut(&mut busy).gpus[0].others_bytes = Some(9_000_000);
+    reading_mut(&mut busy).others_host_bytes = Some(9_000_000);
+    launch_mut(&mut busy).started_at_unix_ms = None;
+    let records = vec![
+        ready("startup", "d0", 8_192),
+        stop_without_peak,
+        ended("failed", StartupOutcome::Failed),
+        ended("stopped", StartupOutcome::Stopped),
+        ended("no-ready-reading", StartupOutcome::Ready),
+        unread_gpu,
+        first,
+        second,
+        twin_peak,
+        busy,
+    ];
+
+    let report = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    let twins = "2 launch lines share the launch key of deployment \"t0\", generation 1, engine start 1, so their readings can't be told apart";
+    assert_eq!(
+        (
+            fitted_record_ids(&report.joint.points),
+            report
+                .skipped
+                .iter()
+                .map(|skipped| (skipped.record_id.as_str(), skipped.reason.as_str()))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            vec!["busy", "startup"],
+            vec![
+                ("stop", "stop line has no reading of its last hour"),
+                (
+                    "failed",
+                    "launch failed to start, so it has no reading at ready"
+                ),
+                (
+                    "stopped",
+                    "launch was stopped before it was ready, so it has no reading at ready"
+                ),
+                (
+                    "no-ready-reading",
+                    "launch became ready with no reading at ready"
+                ),
+                ("unread-gpu", "record has no attributed-bytes"),
+                ("twin-a", twins),
+                ("twin-b", twins),
+                ("twin-peak", twins),
+            ],
+        )
+    );
+    assert_eq!(
+        report
+            .joint
+            .points
+            .iter()
+            .map(|point| point.residual)
+            .collect::<Vec<_>>(),
+        [0, 0]
+    );
+}
+
+#[test]
+fn a_unified_launch_without_a_total_reading_is_unread_never_zero() {
+    let records = [
+        on_unified(
+            record(
+                "no-total",
+                "d0",
+                Kind::Startup,
+                8_192,
+                BASE + PER_TOKEN * 8_192,
+            ),
+            None,
+            None,
+        ),
+        // A dedicated launch's total sums its GPU and host memory, not a unified pool's use.
+        record(
+            "dedicated",
+            "d1",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+    ];
+    let mut dedicated_total = records[1].clone();
+    reading_mut(&mut dedicated_total).total_bytes = Some(1);
+
+    let report = check(&unified_catalog(HOST_BASE), &estimate_request(), &records).expect("check");
+    let total_memory_use = "total-memory-use"
+        .parse::<ObservedQuantity>()
+        .expect("quantity");
+
+    assert_eq!(report.unread_total_memory_use, ["no-total"]);
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.record_id.as_str(), point.reading.as_str()))
+            .collect::<Vec<_>>(),
+        [("dedicated", "attributed-bytes")]
+    );
+    assert_eq!(
+        readings::launch_readings(&[records[0].clone(), dedicated_total])
+            .iter()
+            .map(|reading| total_memory_use.value(reading))
+            .collect::<Vec<_>>(),
+        [None, None]
+    );
 }
 
 #[test]
@@ -1150,17 +1385,14 @@ fn records_with_custom_arguments_are_skipped_and_listed_unless_included() {
             record(
                 &format!("r{context}"),
                 &format!("d{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    records[2]
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .custom_argument_tokens = ["--cache-type-k", "q8_0"].map(str::to_owned).to_vec();
+    inputs_mut(&mut records[2]).custom_argument_tokens =
+        ["--cache-type-k", "q8_0"].map(str::to_owned).to_vec();
 
     let skipped = fit(&catalog, &estimate_request(), &records).expect("fit");
 
@@ -1198,7 +1430,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -1207,14 +1439,22 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
     records.push(record(
         "peak",
         "d0",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         8_192,
         BASE + PER_TOKEN * 8_192 + 500,
     ));
+    // A launch the backend found running again, with no reading at ready, only its later peak.
+    let mut found_running = record("found-running", "d9", Kind::Startup, 8_192, 0);
+    launch_mut(&mut found_running)
+        .startup
+        .as_mut()
+        .expect("startup")
+        .ready = None;
+    records.push(found_running);
     records.push(record(
         "restarted",
         "d9",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         8_192,
         BASE + PER_TOKEN * 8_192 + 900,
     ));
@@ -1249,43 +1489,17 @@ fn ignores_other_bindings_engine_releases_and_unavailable_points() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    let mut other_binding = record(
-        "other-binding",
-        "x1",
-        WorkloadResourceObservationKind::Startup,
-        4_096,
-        1,
-    );
-    other_binding
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .model_artifact_id = "second-weights".to_owned();
-    let mut other_engine = record(
-        "other-engine",
-        "x2",
-        WorkloadResourceObservationKind::Startup,
-        4_096,
-        1,
-    );
-    other_engine
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .engine_release_id = "other-engine".to_owned();
-    let unavailable = record(
-        "unavailable",
-        "x3",
-        WorkloadResourceObservationKind::Startup,
-        512,
-        1,
-    );
+    let mut other_binding = record("other-binding", "x1", Kind::Startup, 4_096, 1);
+    inputs_mut(&mut other_binding).model_artifact_id = "second-weights".to_owned();
+    let mut other_engine = record("other-engine", "x2", Kind::Startup, 4_096, 1);
+    inputs_mut(&mut other_engine).engine_release_id = "other-engine".to_owned();
+    let unavailable = record("unavailable", "x3", Kind::Startup, 512, 1);
     records.extend([other_binding, other_engine, unavailable]);
 
     let report = fit(&catalog, &estimate_request(), &records).expect("fit");
@@ -1319,11 +1533,11 @@ fn admits_records_of_a_release_its_line_says_holds_memory_the_same_way() {
         let mut record = record(
             record_id,
             record_id,
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             context,
             BASE + PER_TOKEN * context,
         );
-        record.inputs.as_mut().expect("inputs").engine_release_id = release_id.to_owned();
+        inputs_mut(&mut record).engine_release_id = release_id.to_owned();
         record
     })
     .collect::<Vec<_>>();
@@ -1407,11 +1621,11 @@ fn fits_each_hardware_class_of_one_configuration_separately() {
             let mut record = record(
                 &format!("{class}-{context}"),
                 &format!("{class}-{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 base + per_token * context,
             );
-            record.inputs.as_mut().expect("inputs").hardware_class_id = class.to_owned();
+            inputs_mut(&mut record).hardware_class_id = class.to_owned();
             records.push(record);
         }
     }
@@ -1465,24 +1679,14 @@ fn excludes_records_without_a_hardware_class() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    let mut unclassified = record(
-        "unclassified",
-        "u0",
-        WorkloadResourceObservationKind::Startup,
-        32_768,
-        1,
-    );
-    unclassified
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .hardware_class_id = String::new();
+    let mut unclassified = record("unclassified", "u0", Kind::Startup, 32_768, 1);
+    inputs_mut(&mut unclassified).hardware_class_id = String::new();
     records.push(unclassified);
 
     let report = fit(&catalog, &estimate_request(), &records).expect("fit");
@@ -1540,18 +1744,17 @@ fn inline_equation_fits_engine_parameters_against_vllm_facts() {
         let mut record = record(
             &format!("r{index}"),
             &format!("d{index}"),
-            WorkloadResourceObservationKind::Measurement,
+            Kind::Measurement,
             kv_bytes,
             1,
         );
-        record
-            .observation
-            .as_mut()
-            .expect("observation")
-            .engine_facts = Some(EngineFacts::Vllm(VllmStartupFacts {
-            kv_cache_token_capacity: Some(tokens),
-            ..VllmStartupFacts::default()
-        }));
+        with_vllm_figures(
+            &mut record,
+            VllmFigures {
+                kv_cache_token_capacity: Some(tokens),
+                ..VllmFigures::default()
+            },
+        );
         record
     })
     .collect::<Vec<_>>();
@@ -1584,28 +1787,21 @@ fn fact_equations_still_report_growth_from_peaks_without_facts() {
             let mut record = record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 8_192,
                 bytes,
             );
-            record
-                .observation
-                .as_mut()
-                .expect("observation")
-                .engine_facts = Some(EngineFacts::Vllm(VllmStartupFacts {
-                kv_cache_token_capacity: Some(tokens),
-                ..VllmStartupFacts::default()
-            }));
+            with_vllm_figures(
+                &mut record,
+                VllmFigures {
+                    kv_cache_token_capacity: Some(tokens),
+                    ..VllmFigures::default()
+                },
+            );
             record
         })
         .collect::<Vec<_>>();
-    records.push(record(
-        "peak",
-        "d0",
-        WorkloadResourceObservationKind::Peak,
-        8_192,
-        2_000_000_700,
-    ));
+    records.push(record("peak", "d0", Kind::Peak, 8_192, 2_000_000_700));
     let request = FitRequest {
         equation: FitEquation::Inline(
             "${kvBase} + ${kvPerToken} * ${vllm.kv-token-capacity}".to_owned(),
@@ -1647,8 +1843,8 @@ fn rejects_parameters_absent_from_the_equation() {
             &catalog,
             &estimate_request(),
             &[
-                record("r0", "d0", WorkloadResourceObservationKind::Startup, 1, 5),
-                record("r1", "d1", WorkloadResourceObservationKind::Startup, 2, 5),
+                record("r0", "d0", Kind::Startup, 1, 5),
+                record("r1", "d1", Kind::Startup, 2, 5),
             ]
         )
         .expect("estimate fits only the parameters its equation uses")
@@ -1683,13 +1879,7 @@ fn rejects_nonlinear_underdetermined_and_negative_fits() {
     );
 
     let linear = catalog("${base} + ${perToken} * ${total-context}", None);
-    let one_point = [record(
-        "r0",
-        "d0",
-        WorkloadResourceObservationKind::Startup,
-        8_192,
-        5,
-    )];
+    let one_point = [record("r0", "d0", Kind::Startup, 8_192, 5)];
     assert!(matches!(
         fit(&linear, &estimate_request(), &one_point),
         Err(FitError::Unsolvable {
@@ -1702,20 +1892,8 @@ fn rejects_nonlinear_underdetermined_and_negative_fits() {
     ));
 
     let decreasing = [
-        record(
-            "r0",
-            "d0",
-            WorkloadResourceObservationKind::Startup,
-            8_192,
-            10_000_000,
-        ),
-        record(
-            "r1",
-            "d1",
-            WorkloadResourceObservationKind::Startup,
-            16_384,
-            5_000_000,
-        ),
+        record("r0", "d0", Kind::Startup, 8_192, 10_000_000),
+        record("r1", "d1", Kind::Startup, 16_384, 5_000_000),
     ];
     assert!(matches!(
         fit(&linear, &estimate_request(), &decreasing),
@@ -2090,135 +2268,232 @@ fn estimate_request() -> FitRequest {
     }
 }
 
+/// What a test record line observed: a deployment's engine start at ready, an hour's peak of an
+/// engine start recorded before it, or a development measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Startup,
+    Peak,
+    Measurement,
+}
+
+/// A record line of the realization `owner_id` at one total context and one attributed reading:
+/// a launch line for a startup or measurement, a memory line for a peak.
 fn record(
     record_id: &str,
     owner_id: &str,
-    kind: WorkloadResourceObservationKind,
+    kind: Kind,
     context_size: u64,
     attributed_bytes: u64,
-) -> WorkloadResourceRecord {
-    WorkloadResourceRecord {
+) -> RecordLine {
+    let reading = MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: attributed_bytes,
+            ..GpuReading::default()
+        }],
+        ..MemoryReading::default()
+    };
+    let line = match kind {
+        Kind::Peak => Line::Memory(MemoryLine {
+            peak: Some(MemoryPeak {
+                highest: Some(reading),
+                ..MemoryPeak::default()
+            }),
+            ..MemoryLine::default()
+        }),
+        Kind::Startup => Line::Launch(LaunchLine {
+            startup: Some(Startup {
+                outcome: StartupOutcome::Ready.into(),
+                ready: Some(reading),
+                ..Startup::default()
+            }),
+            ..launch_template(LaunchSource::Deployment, context_size)
+        }),
+        Kind::Measurement => Line::Launch(LaunchLine {
+            development: Some(DevelopmentRun {
+                observation: DevelopmentObservation::PeakUnderLoad.into(),
+                peak: Some(MemoryPeak {
+                    highest: Some(reading),
+                    ..MemoryPeak::default()
+                }),
+                load: None,
+            }),
+            ..launch_template(LaunchSource::Development, context_size)
+        }),
+    };
+    RecordLine {
         record_id: record_id.to_owned(),
-        recorded_at: Some(Timestamp {
-            seconds: 1_790_298_000,
-            nanos: 0,
+        key: Some(LaunchKey {
+            deployment_id: owner_id.to_owned(),
+            lifecycle_generation: 1,
+            engine_start: 1,
         }),
-        realization: Some(WorkloadRealizationKey {
-            owner_id: owner_id.to_owned(),
-            generation: 1,
+        line: Some(line),
+    }
+}
+
+/// The fixture launch's line at the given total context, without its readings.
+fn launch_template(source: LaunchSource, context_size: u64) -> LaunchLine {
+    LaunchLine {
+        eligibility: Some(Eligibility {
+            source: source.into(),
+            ..Eligibility::default()
         }),
-        inputs: Some(WorkloadResourceInputs {
+        inputs: Some(LaunchInputs {
             model_id: "fixture-model".to_owned(),
             configuration_id: "local".to_owned(),
             hardware_class_id: "nvidia".to_owned(),
-            profile_id: "balanced".to_owned(),
             model_artifact_id: "sized-weights".to_owned(),
             engine_release_id: "fixture-engine".to_owned(),
             engine_artifact_id: "linux-amd64".to_owned(),
-            engine_parameter_values: Some(ParameterValues {
-                values: vec![ParameterValue {
-                    parameter_id: "total-context".to_owned(),
-                    value: Some(parameter_value::Value::UnsignedInteger(context_size)),
-                }],
-            }),
-            ..WorkloadResourceInputs::default()
+            engine_parameter_values: vec![unsigned(TOTAL_CONTEXT_PARAMETER_ID, context_size)],
+            ..LaunchInputs::default()
         }),
-        node: Some(WorkloadResourceNode {
+        machine: Some(Machine {
             node_id: "gpu1".to_owned(),
-            devices: vec![WorkloadResourceDevice {
+            gpus: vec![Gpu {
                 model: "NVIDIA GeForce RTX 5090".to_owned(),
-                ..WorkloadResourceDevice::default()
+                memory_architecture: MemoryArchitecture::Dedicated.into(),
+                ..Gpu::default()
             }],
-            ..WorkloadResourceNode::default()
+            ..Machine::default()
         }),
-        observation: Some(WorkloadResourceObservation {
-            kind: kind.into(),
-            attributed_memory_bytes: attributed_bytes,
-            ..WorkloadResourceObservation::default()
-        }),
-        ..WorkloadResourceRecord::default()
+        ..LaunchLine::default()
     }
 }
-/// A fixture record whose inputs a recorded record takes.
-fn record_template() -> WorkloadResourceRecord {
-    record(
-        "template",
-        "d0",
-        WorkloadResourceObservationKind::Measurement,
-        0,
-        0,
-    )
+
+/// A recorded unsigned integer engine value.
+fn unsigned(parameter_id: &str, value: u64) -> record::ParameterValue {
+    record::ParameterValue {
+        parameter_id: parameter_id.to_owned(),
+        value: Some(record::parameter_value::Value::UnsignedInteger(value)),
+    }
 }
 
-/// The template's inputs at the given total context value.
-fn record_inputs_of(
-    template: WorkloadResourceRecord,
-    total: ParameterValue,
-) -> WorkloadResourceInputs {
-    let mut inputs = template.inputs.expect("inputs");
-    inputs.engine_parameter_values = Some(ParameterValues {
-        values: vec![total],
+/// One recorded option value.
+fn option(
+    option_id: &str,
+    parameter_id: &str,
+    value: record::parameter_value::Value,
+) -> OptionValues {
+    OptionValues {
+        option_id: option_id.to_owned(),
+        values: vec![record::ParameterValue {
+            parameter_id: parameter_id.to_owned(),
+            value: Some(value),
+        }],
+    }
+}
+
+/// The line's launch, which a test changes.
+fn launch_mut(record: &mut RecordLine) -> &mut LaunchLine {
+    match record.line.as_mut() {
+        Some(Line::Launch(launch)) => launch,
+        other => panic!("expected a launch line, got {other:?}"),
+    }
+}
+
+/// The launch's inputs, which a test changes.
+fn inputs_mut(record: &mut RecordLine) -> &mut LaunchInputs {
+    launch_mut(record).inputs.get_or_insert_default()
+}
+
+/// The line's reading, which a test changes.
+fn reading_mut(record: &mut RecordLine) -> &mut MemoryReading {
+    let reading = match record.line.as_mut() {
+        Some(Line::Launch(launch)) => match launch.development.as_mut() {
+            Some(run) => run.peak.as_mut().and_then(|peak| peak.highest.as_mut()),
+            None => launch
+                .startup
+                .as_mut()
+                .and_then(|startup| startup.ready.as_mut()),
+        },
+        Some(Line::Memory(memory)) => memory.peak.as_mut().and_then(|peak| peak.highest.as_mut()),
+        _ => None,
+    };
+    reading.expect("line with a reading")
+}
+
+/// The launch with the vLLM figures its engine reported while starting.
+fn with_vllm_figures(record: &mut RecordLine, figures: VllmFigures) {
+    launch_mut(record)
+        .startup
+        .get_or_insert_default()
+        .engine_figures = Some(EngineFigures::Vllm(figures));
+}
+
+/// The line's launch in another realization's generation.
+fn in_generation(mut record: RecordLine, owner_id: &str, generation: u64) -> RecordLine {
+    record.key = Some(LaunchKey {
+        deployment_id: owner_id.to_owned(),
+        lifecycle_generation: generation,
+        engine_start: 1,
     });
+    record
+}
+
+/// A fixture launch line whose inputs a recorded line takes.
+fn record_template() -> RecordLine {
+    record("template", "d0", Kind::Measurement, 0, 0)
+}
+
+/// The template's inputs with the given total context value.
+fn record_inputs_of(mut template: RecordLine, total: record::ParameterValue) -> LaunchInputs {
+    let mut inputs = inputs_mut(&mut template).clone();
+    inputs.engine_parameter_values = vec![total];
     inputs
 }
 
-/// The record as a launch on a unified device with the given total memory use readings.
+/// The launch on a unified device with the given total memory use readings.
 fn on_unified(
-    mut record: WorkloadResourceRecord,
+    mut record: RecordLine,
     total_memory_use: Option<u64>,
     host_used_increase: Option<u64>,
-) -> WorkloadResourceRecord {
-    for device in &mut record.node.as_mut().expect("node").devices {
-        device.memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+) -> RecordLine {
+    for gpu in &mut launch_mut(&mut record).machine.get_or_insert_default().gpus {
+        gpu.memory_architecture = MemoryArchitecture::Unified.into();
     }
-    let observation = record.observation.as_mut().expect("observation");
-    observation.total_memory_use_bytes = total_memory_use;
-    observation.host_used_increase_bytes = host_used_increase;
+    let reading = reading_mut(&mut record);
+    reading.total_bytes = total_memory_use;
+    reading.host_used_increase_bytes = host_used_increase;
     record
 }
 
-/// The record as a by-context launch that names its mode.
-fn by_context(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
-    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
-        mode: Some(Mode::ByContext(ByContextMemoryMode {})),
-    });
+/// The launch as a by-context launch that names its mode.
+fn by_context(mut record: RecordLine) -> RecordLine {
+    inputs_mut(&mut record).memory_mode = MemoryMode::ByContext.into();
     record
 }
 
-/// The record as a full GPU launch whose engine started with `started_total` tokens of total
+/// The launch as a full GPU launch whose engine started with `started_total` tokens of total
 /// context, or reported none.
-fn full_gpu(
-    mut record: WorkloadResourceRecord,
-    started_total: Option<u64>,
-) -> WorkloadResourceRecord {
-    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
-        mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
-    });
-    record
-        .observation
-        .as_mut()
-        .expect("observation")
+fn full_gpu(mut record: RecordLine, started_total: Option<u64>) -> RecordLine {
+    inputs_mut(&mut record).memory_mode = MemoryMode::FullGpu.into();
+    launch_mut(&mut record)
+        .startup
+        .get_or_insert_default()
         .started_context = Some(StartedContext {
         total_context_tokens: started_total,
         context_tokens_per_request: started_total,
-        overcommit: None,
     });
     record
 }
 
-/// The record as a full GPU launch whose engine started with the total context it resolved, which
+/// The launch as a full GPU launch whose engine started with the total context it resolved, which
 /// its launch values no longer carry.
-fn started_at_its_total(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
-    let total = total_context(&record);
-    if let Some(values) = record
-        .inputs
-        .as_mut()
-        .and_then(|inputs| inputs.engine_parameter_values.as_mut())
-    {
-        values
-            .values
-            .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
-    }
+fn started_at_its_total(mut record: RecordLine) -> RecordLine {
+    let inputs = inputs_mut(&mut record);
+    let total = inputs
+        .engine_parameter_values
+        .iter()
+        .find(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
+        .and_then(|value| match value.value {
+            Some(record::parameter_value::Value::UnsignedInteger(total)) => Some(total),
+            _ => None,
+        });
+    inputs
+        .engine_parameter_values
+        .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
     full_gpu(record, total)
 }
 
@@ -2467,7 +2742,7 @@ fn kv_cache_catalog(binding_parameters: &str) -> Catalog {
 
 /// Startup records at three contexts per precision, the q8_0 ones `Q8_OFFSET` above the shared
 /// base.
-fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
+fn mixed_precision_records() -> Vec<RecordLine> {
     let mut records = Vec::new();
     for (precision, per_token, offset) in [("f16", PER_TOKEN, 0), ("q8_0", PER_TOKEN_Q8, Q8_OFFSET)]
     {
@@ -2476,7 +2751,7 @@ fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
             records.push(kv_record(
                 &record_id,
                 &record_id,
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 precision,
                 context,
                 BASE + offset + per_token * context,
@@ -2490,22 +2765,24 @@ fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
 fn kv_record(
     record_id: &str,
     owner_id: &str,
-    kind: WorkloadResourceObservationKind,
+    kind: Kind,
     precision: &str,
     context_size: u64,
     attributed_bytes: u64,
-) -> WorkloadResourceRecord {
+) -> RecordLine {
     let mut record = record(record_id, owner_id, kind, context_size, attributed_bytes);
-    record.inputs.as_mut().expect("inputs").option_values = vec![ModelOptionValues {
-        option_id: "kv-cache".to_owned(),
-        values: vec![ModelOptionParameterValue {
-            parameter_id: "precision".to_owned(),
-            value: Some(model_option_parameter_value::Value::String(
-                precision.to_owned(),
-            )),
-        }],
-    }];
+    if kind != Kind::Peak {
+        inputs_mut(&mut record).option_values = vec![precision_option(precision)];
+    }
     record
+}
+
+fn precision_option(precision: &str) -> OptionValues {
+    option(
+        "kv-cache",
+        "precision",
+        record::parameter_value::Value::Choice(precision.to_owned()),
+    )
 }
 
 fn precision_choice(precision: &str) -> BTreeMap<String, String> {
@@ -2514,11 +2791,7 @@ fn precision_choice(precision: &str) -> BTreeMap<String, String> {
 
 /// Startup record of its own realization at the given precision, or without the option value,
 /// observing the KV cache fixture's exact estimate; a record without a value ran at f16.
-fn kv_cache_record(
-    record_id: &str,
-    precision: Option<&str>,
-    context_size: u64,
-) -> WorkloadResourceRecord {
+fn kv_cache_record(record_id: &str, precision: Option<&str>, context_size: u64) -> RecordLine {
     let per_token = if precision == Some("q8_0") {
         PER_TOKEN_Q8
     } else {
@@ -2527,20 +2800,12 @@ fn kv_cache_record(
     let mut record = record(
         record_id,
         record_id,
-        WorkloadResourceObservationKind::Startup,
+        Kind::Startup,
         context_size,
         BASE + per_token * context_size,
     );
     if let Some(precision) = precision {
-        record.inputs.as_mut().expect("inputs").option_values = vec![ModelOptionValues {
-            option_id: "kv-cache".to_owned(),
-            values: vec![ModelOptionParameterValue {
-                parameter_id: "precision".to_owned(),
-                value: Some(model_option_parameter_value::Value::String(
-                    precision.to_owned(),
-                )),
-            }],
-        }];
+        inputs_mut(&mut record).option_values = vec![precision_option(precision)];
     }
     record
 }
@@ -2613,7 +2878,9 @@ fn linear_sizing() -> String {
     )
 }
 
-fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<WorkloadResourceRecord> {
+/// One development launch per context and vision setting, each with a later measurement of the
+/// same launch `VISION_GROWTH` above its first.
+fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<RecordLine> {
     let settings = settings.into_iter().collect::<Vec<_>>();
     let mut records = Vec::new();
     for context_size in [8_192_u64, 16_384] {
@@ -2622,18 +2889,18 @@ fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<Worklo
             let generation = context_size * 2 + u64::from(*vision);
             records.push(vision_record(
                 &format!("fit-{context_size}-{vision}"),
+                Kind::Measurement,
                 context_size,
                 *vision,
                 observed,
-                1_790_298_000,
                 generation,
             ));
             records.push(vision_record(
                 &format!("peak-{context_size}-{vision}"),
+                Kind::Peak,
                 context_size,
                 *vision,
                 observed + VISION_GROWTH,
-                1_790_298_010,
                 generation,
             ));
         }
@@ -2643,34 +2910,28 @@ fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<Worklo
 
 fn vision_record(
     record_id: &str,
+    kind: Kind,
     context_size: u64,
     vision: bool,
     attributed_bytes: u64,
-    seconds: i64,
     generation: u64,
-) -> WorkloadResourceRecord {
-    let mut record = record(
-        record_id,
-        record_id,
-        WorkloadResourceObservationKind::Measurement,
-        context_size,
-        attributed_bytes,
-    );
-    record.recorded_at = Some(Timestamp { seconds, nanos: 0 });
-    record.realization = Some(WorkloadRealizationKey {
-        owner_id: "series".to_owned(),
+) -> RecordLine {
+    let mut record = in_generation(
+        record(record_id, record_id, kind, context_size, attributed_bytes),
+        "series",
         generation,
-    });
-    let inputs = record.inputs.as_mut().expect("inputs");
+    );
+    if kind == Kind::Peak {
+        return record;
+    }
+    let inputs = inputs_mut(&mut record);
     if vision {
         inputs.auxiliary_artifact_ids = vec![VISION_PROJECTOR.to_owned()];
     }
-    inputs.option_values = vec![ModelOptionValues {
-        option_id: "vision".to_owned(),
-        values: vec![ModelOptionParameterValue {
-            parameter_id: "enabled".to_owned(),
-            value: Some(model_option_parameter_value::Value::Boolean(vision)),
-        }],
-    }];
+    inputs.option_values = vec![option(
+        "vision",
+        "enabled",
+        record::parameter_value::Value::Boolean(vision),
+    )];
     record
 }

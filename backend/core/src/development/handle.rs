@@ -18,12 +18,12 @@ use std::{
 };
 
 use dotcore_proto::dotcore::{
-    model::v1::ResolvedLocalModelDeploymentSnapshot, telemetry::v1::WorkloadResourceInputs,
+    model::v1::ResolvedLocalModelDeploymentSnapshot, telemetry::record::v1::LaunchInputs,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-const HANDLE_FORMAT_VERSION: u32 = 5;
+const HANDLE_FORMAT_VERSION: u32 = 6;
 const MAX_HANDLE_BYTES: u64 = 1024 * 1024;
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -52,7 +52,7 @@ pub struct DevelopmentOwnershipHandle {
     /// Resolved launch inputs recorded with the workload's telemetry.
     /// Defaulted on read so an older handle reaches the version check instead of a parse error.
     #[serde(default)]
-    pub launch_inputs: WorkloadResourceInputs,
+    pub launch_inputs: LaunchInputs,
     /// The resolved launch kept without its secrets and launch plan, which later reads of the
     /// running engine (its started context) need.
     #[serde(default)]
@@ -70,7 +70,7 @@ impl DevelopmentOwnershipHandle {
         owner_id: String,
         generation: u64,
         launch_fingerprint: String,
-        launch_inputs: WorkloadResourceInputs,
+        launch_inputs: LaunchInputs,
         launch_snapshot: Option<ResolvedLocalModelDeploymentSnapshot>,
     ) -> Self {
         Self {
@@ -911,9 +911,9 @@ mod tests {
             "runner-owner".to_owned(),
             7,
             "a".repeat(64),
-            WorkloadResourceInputs {
+            LaunchInputs {
                 model_id: "model".to_owned(),
-                ..WorkloadResourceInputs::default()
+                ..LaunchInputs::default()
             },
             None,
         );

@@ -67,6 +67,12 @@ impl EngineContext {
         })
     }
 
+    /// Whether the engine of raw kind `kind` grows its context into free memory after it is ready
+    /// when it sizes its own memory in full GPU.
+    pub(crate) fn full_gpu_grows_after_ready(kind: i32) -> bool {
+        definition::definition(kind).is_some_and(|engine| engine.grows_after_ready_in_full_gpu())
+    }
+
     /// Whether the engine picks each request's context limit itself in full GPU.
     pub(crate) fn sizes_context_per_request(&self) -> bool {
         definition::definition(self.kind).is_none_or(|engine| engine.sizes_context_per_request())

@@ -1,12 +1,15 @@
-//! Fits a catalog sizing equation's constants from workload resource records, and checks stored
-//! constants against them, for development sizing work.
+//! Fits a catalog sizing equation's constants from telemetry records, and checks stored constants
+//! against them, for development sizing work.
 //!
-//! Only records of the requested model configuration, hardware class and artifact binding count,
-//! on the engine release the configuration runs or one its engine line says holds memory the same
-//! way for it; a record of another release is named with the reason. A record that names no
-//! hardware class never counts, since its sizing is unknown. Each realization contributes one fit point (its startup record, else its
-//! first measurement); later peaks count only toward the margin and the observational warm-up
-//! growth. A fit solves the estimate's measured equation, never its allowance: jointly over every
+//! The records are launch and memory lines: each memory reading counts with the launch line of its
+//! engine start, which says what ran. Only readings of the requested model configuration, hardware
+//! class and artifact binding count, on the engine release the configuration runs or one its engine
+//! line says holds memory the same way for it; a reading of another release is named with the
+//! reason. A launch that names no hardware class never counts, since its sizing is unknown. Each
+//! deployment generation contributes one fit point: its first engine start's reading at ready, or a
+//! development launch's measurement. Later engine starts, memory lines and later measurements count
+//! only toward the margin and the observational warm-up growth. An absent reading never counts as
+//! zero: its line is named with the reason. A fit solves the estimate's measured equation, never its allowance: jointly over every
 //! point, and per group of points sharing the option choices the equation branches on. It then
 //! proposes the constants a binding stores. An unsolvable fit names its cause and a parameter set
 //! the same points would solve.
@@ -17,11 +20,12 @@
 //! launched before its configuration declared an option is evaluated at the configuration's
 //! default for that option, and the report names it.
 //!
-//! Which records a fit admits follows each record's memory mode and its engine path, never whether
+//! Which records a fit admits follows each launch's memory mode and its engine path, never whether
 //! the configuration is already sized. A record of an engine path that takes more memory after it
-//! is ready is left out, since its memory at ready is not what its context needs. Otherwise a
-//! by-context record counts at the total context it resolved, and a full GPU record at the total
-//! context its engine started with. A record left out is named in the report with the reason.
+//! is ready is left out, since its memory at ready is not what its context needs; in full GPU that
+//! includes an engine whose context pool grows into free memory. Otherwise a by-context record
+//! counts at the total context it resolved, and a full GPU record at the total context its engine
+//! started with. A record left out is named in the report with the reason.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,27 +38,26 @@ use dotcore_catalog::{
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        ModelEngineConfiguration, ModelOptionValues, ParameterValue, ParameterValues,
-        parameter_value,
+        ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues, ParameterValue,
+        ParameterValues, model_option_parameter_value, parameter_value,
     },
-    model::v1::deployment_memory_mode::Mode,
-    telemetry::v1::{
-        AttributedMemoryScope, VllmStartupFacts, WorkloadResourceObservationKind,
-        WorkloadResourceRecord, workload_resource_observation::EngineFacts,
-    },
+    telemetry::record::v1::{self as record, RecordLine, VllmFigures},
 };
 use serde::Serialize;
 
+use self::readings::{LaunchReading, ReadingKind, launch_readings};
 use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
 mod check;
 mod groups;
 mod proposal;
+mod readings;
 mod solve;
 
 pub use check::{CheckGroupReport, CheckPointReport, CheckReport, check};
 pub use groups::{ContextRange, GroupReport, LocalSlope};
 pub use proposal::{Proposal, ProposedConstant};
+pub use readings::memory_lines_without_launch;
 pub use solve::UnsolvableCause;
 
 /// Selection, equation, and observed quantity of one sizing fit.
@@ -133,56 +136,24 @@ impl ObservedQuantity {
         }
     }
 
-    fn value(&self, record: &WorkloadResourceRecord) -> Option<u64> {
-        let observation = record.observation.as_ref()?;
+    /// The reading's value of this quantity; none when the reading doesn't hold it.
+    fn value(&self, reading: &LaunchReading<'_>) -> Option<u64> {
+        reading.reading.as_ref().ok()?;
         match self {
-            Self::AttributedBytes => Some(observation.attributed_memory_bytes),
-            Self::TotalMemoryUse => total_memory_use(record).map(|reading| reading.bytes),
-            Self::VllmFact(fact) => match &observation.engine_facts {
-                Some(EngineFacts::Vllm(facts)) => fact.value(facts),
-                None => None,
-            },
-            Self::EngineParameter(parameter) => record
-                .inputs
-                .as_ref()?
+            Self::AttributedBytes => reading.attributed_bytes(),
+            Self::TotalMemoryUse => reading.total_memory_use().map(|total| total.bytes),
+            Self::VllmFact(fact) => fact.value(reading.vllm_figures()?),
+            Self::EngineParameter(parameter) => reading
+                .inputs()?
                 .engine_parameter_values
-                .as_ref()?
-                .values
                 .iter()
                 .find(|value| &value.parameter_id == parameter)
                 .and_then(|value| match value.value {
-                    Some(parameter_value::Value::UnsignedInteger(value)) => Some(value),
+                    Some(record::parameter_value::Value::UnsignedInteger(value)) => Some(value),
                     _ => None,
                 }),
         }
     }
-}
-
-/// One record's total memory use and the reading it came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TotalMemoryUseReading {
-    name: &'static str,
-    bytes: u64,
-}
-
-/// Returns a record's total memory use: the largest of its unified readings, since each one can miss
-/// memory the others see, or none without a reading.
-fn total_memory_use(record: &WorkloadResourceRecord) -> Option<TotalMemoryUseReading> {
-    let observation = record.observation.as_ref()?;
-    let whole_tree = observation.attributed_scope() == AttributedMemoryScope::ProcessTree;
-    [
-        observation
-            .host_used_increase_bytes
-            .map(|bytes| ("host-used-increase", bytes)),
-        observation
-            .total_memory_use_bytes
-            .map(|bytes| ("total-memory-use", bytes)),
-        whole_tree.then_some(("attributed-bytes", observation.attributed_memory_bytes)),
-    ]
-    .into_iter()
-    .flatten()
-    .max_by_key(|(_, bytes)| *bytes)
-    .map(|(name, bytes)| TotalMemoryUseReading { name, bytes })
 }
 
 /// Which measurement series of a binding a fit reads.
@@ -266,7 +237,7 @@ impl VllmFact {
         }
     }
 
-    fn value(self, facts: &VllmStartupFacts) -> Option<u64> {
+    fn value(self, facts: &VllmFigures) -> Option<u64> {
         match self {
             Self::KvTokenCapacity => facts.kv_cache_token_capacity,
             Self::KvCacheReservedBytes => facts.kv_cache_reserved_bytes,
@@ -486,23 +457,25 @@ pub enum FitError {
     CheckRequiresStoredEstimate,
 }
 
-/// Fits the request's parameters from the records: one joint solution, a fit per group of option
-/// choices, and the constants proposed for the binding, with residuals, margin, and growth.
+/// Fits the request's parameters from the launch and memory lines: one joint solution, a fit per
+/// group of option choices, and the constants proposed for the binding, with residuals, margin, and
+/// growth.
 pub fn fit(
     catalog: &Catalog,
     request: &FitRequest,
-    records: &[WorkloadResourceRecord],
+    lines: &[RecordLine],
 ) -> Result<FitReport, FitError> {
     let equation = match &request.equation {
         FitEquation::Estimate(resource) => SizingFitEquation::Estimate(resource),
         FitEquation::Inline(equation) => SizingFitEquation::Inline(equation),
     };
-    let mut selection = select(catalog, request, equation, &request.parameters, records)?;
+    let readings = launch_readings(lines);
+    let mut selection = select(catalog, request, equation, &request.parameters, &readings)?;
     let (mut evaluated, mut skipped) = evaluate_records(&selection, &request.observed);
     if evaluated.is_empty() {
         return Err(FitError::NoUsableRecords { skipped });
     }
-    let fit_records = fit_record_ids(evaluated.iter().map(|(record, _)| *record));
+    let fit_records = fit_record_ids(evaluated.iter().map(|(reading, _)| *reading));
 
     // A default parameter no fit point exercises, such as the slope of an option choice no record
     // made, keeps its stored value instead of making the fit unsolvable.
@@ -543,17 +516,17 @@ pub fn fit(
         .collect::<BTreeMap<_, _>>();
 
     let mut points = Vec::new();
-    for (record, point) in &evaluated {
-        match predict(model, configuration, &parameters, record) {
+    for (reading, point) in &evaluated {
+        match predict(model, configuration, &parameters, reading) {
             Ok(predicted) => points.push(point_report(
-                record,
+                reading,
                 &point.choices,
-                fit_records.contains(&record.record_id),
+                fit_records.contains(reading.record_id),
                 point.observed,
                 predicted,
             )),
             Err(reason) => skipped.push(SkippedRecord {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 reason,
             }),
         }
@@ -569,7 +542,7 @@ pub fn fit(
         model.unknowns(),
         &evaluated
             .iter()
-            .map(|(record, point)| (point, fit_records.contains(&record.record_id)))
+            .map(|(reading, point)| (point, fit_records.contains(reading.record_id)))
             .collect::<Vec<_>>(),
         default_choices.as_ref(),
     );
@@ -599,16 +572,16 @@ pub fn fit(
         series: selection.series,
         defaulted_options: defaulted_options(
             configuration,
-            evaluated.iter().map(|(record, _)| *record),
+            evaluated.iter().map(|(reading, _)| *reading),
         ),
         custom_argument_records: selection.custom_argument_records,
     })
 }
 
-/// The catalog sizing a request names and the records it reads.
+/// The catalog sizing a request names and the readings it reads.
 struct Selection<'a> {
     target: SizingFitTarget,
-    matching: Vec<&'a WorkloadResourceRecord>,
+    matching: Vec<&'a LaunchReading<'a>>,
 
     /// Records of the selection on an engine release that shares no sizing with the target's,
     /// with the reason.
@@ -616,18 +589,21 @@ struct Selection<'a> {
 
     /// Whether the configuration's engine path takes more memory after it is ready.
     grows_after_ready: bool,
+
+    /// Whether the configuration's engine takes more memory after it is ready in full GPU.
+    full_gpu_grows_after_ready: bool,
     series: SeriesReport,
     custom_argument_records: Vec<CustomArgumentRecord>,
 }
 
-/// Resolves the request's catalog sizing, then keeps the records of its model configuration,
+/// Resolves the request's catalog sizing, then keeps the readings of its model configuration,
 /// hardware class, binding and selected series, on an engine release sharing the target's sizing.
 fn select<'a>(
     catalog: &Catalog,
     request: &FitRequest,
     equation: SizingFitEquation<'_>,
     unknowns: &[String],
-    records: &'a [WorkloadResourceRecord],
+    readings: &'a [LaunchReading<'a>],
 ) -> Result<Selection<'a>, FitError> {
     let target = fit_target(catalog, request, equation, unknowns)?;
     let binding_auxiliaries = target
@@ -653,8 +629,8 @@ fn select<'a>(
     let mut matching = Vec::new();
     let mut custom_argument_records = Vec::new();
     let mut other_releases = Vec::new();
-    for record in records {
-        let Some(inputs) = record.inputs.as_ref() else {
+    for reading in readings {
+        let Some(inputs) = reading.inputs() else {
             continue;
         };
         if inputs.model_id != request.model_id
@@ -671,7 +647,7 @@ fn select<'a>(
             &inputs.engine_release_id,
         ) {
             other_releases.push(SkippedRecord {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 reason: format!(
                     "engine release {:?} shares no sizing with {:?} for this configuration",
                     inputs.engine_release_id, target.engine_release_id
@@ -681,7 +657,7 @@ fn select<'a>(
         }
         if !request.include_custom_argument_records && !inputs.custom_argument_tokens.is_empty() {
             custom_argument_records.push(CustomArgumentRecord {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 custom_argument_tokens: inputs.custom_argument_tokens.clone(),
             });
             continue;
@@ -697,7 +673,7 @@ fn select<'a>(
         };
         if accepted.contains(&added) {
             *resolved.entry(added).or_insert(0) += 1;
-            matching.push(record);
+            matching.push(reading);
         } else if realizable.contains(&added) {
             *ignored.entry(added).or_insert(0) += 1;
         } else {
@@ -720,6 +696,7 @@ fn select<'a>(
             target.engine_kind,
             &target.configuration,
         ),
+        full_gpu_grows_after_ready: EngineContext::full_gpu_grows_after_ready(target.engine_kind),
         target,
         matching,
         other_releases,
@@ -756,28 +733,28 @@ fn fit_target(
         .map_err(|error| FitError::Sizing(anyhow::Error::new(error)))
 }
 
-/// Evaluates every selected record, keeping the reason for each one that does not evaluate.
+/// One selected reading with its evaluated point.
+type Evaluated<'a> = (&'a LaunchReading<'a>, EvaluatedPoint);
+
+/// Evaluates every selected reading, keeping the reason for each one that does not evaluate.
 fn evaluate_records<'a>(
     selection: &Selection<'a>,
     observed: &ObservedQuantity,
-) -> (
-    Vec<(&'a WorkloadResourceRecord, EvaluatedPoint)>,
-    Vec<SkippedRecord>,
-) {
+) -> (Vec<Evaluated<'a>>, Vec<SkippedRecord>) {
     let mut evaluated = Vec::new();
     let mut skipped = selection.other_releases.clone();
-    for record in selection.matching.iter().copied() {
-        match admit(record, selection.grows_after_ready).and_then(|()| {
+    for reading in selection.matching.iter().copied() {
+        match admit(reading, selection).and_then(|()| {
             evaluate(
                 &selection.target.model,
                 &selection.target.configuration,
                 observed,
-                record,
+                reading,
             )
         }) {
-            Ok(point) => evaluated.push((record, point)),
+            Ok(point) => evaluated.push((reading, point)),
             Err(reason) => skipped.push(SkippedRecord {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 reason,
             }),
         }
@@ -786,12 +763,12 @@ fn evaluate_records<'a>(
 }
 
 fn fit_points<'a>(
-    evaluated: &'a [(&WorkloadResourceRecord, EvaluatedPoint)],
+    evaluated: &'a [Evaluated<'_>],
     fit_records: &'a BTreeSet<String>,
 ) -> impl Iterator<Item = &'a EvaluatedPoint> {
     evaluated
         .iter()
-        .filter(|(record, _)| fit_records.contains(&record.record_id))
+        .filter(|(reading, _)| fit_records.contains(reading.record_id))
         .map(|(_, point)| point)
 }
 
@@ -805,20 +782,20 @@ fn default_option_values(configuration: &ModelEngineConfiguration) -> Vec<ModelO
 }
 
 /// Fitted parameters the configuration's default choices use: those with a non-zero coefficient
-/// when the first evaluated record's inputs are taken at the default option values.
+/// when the first evaluated reading's inputs are taken at the default option values.
 fn default_parameters(
     model: &SizingFitModel,
     configuration: &ModelEngineConfiguration,
-    evaluated: &[(&WorkloadResourceRecord, EvaluatedPoint)],
+    evaluated: &[Evaluated<'_>],
 ) -> BTreeSet<String> {
-    let Some((record, _)) = evaluated.first() else {
+    let Some((reading, _)) = evaluated.first() else {
         return BTreeSet::new();
     };
-    let (engine_values, _) = record_inputs(configuration, record);
+    let (engine_values, _) = record_inputs(configuration, reading);
     let Ok(Some(point)) = model.point(
         &engine_values,
         &default_option_values(configuration),
-        &fact_values(record),
+        &fact_values(reading),
     ) else {
         return BTreeSet::new();
     };
@@ -831,16 +808,16 @@ fn default_parameters(
         .collect()
 }
 
-/// The records evaluated at the configuration's default for options they carry no value for.
+/// The readings evaluated at the configuration's default for options they carry no value for.
 fn defaulted_options<'a>(
     configuration: &ModelEngineConfiguration,
-    records: impl Iterator<Item = &'a WorkloadResourceRecord>,
+    readings: impl Iterator<Item = &'a LaunchReading<'a>>,
 ) -> Vec<DefaultedOptions> {
-    records
-        .filter_map(|record| {
-            let option_ids = defaulted_option_ids(configuration, record);
+    readings
+        .filter_map(|reading| {
+            let option_ids = defaulted_option_ids(configuration, reading);
             (!option_ids.is_empty()).then(|| DefaultedOptions {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 option_ids,
             })
         })
@@ -971,15 +948,15 @@ fn evaluate(
     model: &SizingFitModel,
     configuration: &ModelEngineConfiguration,
     observed: &ObservedQuantity,
-    record: &WorkloadResourceRecord,
+    reading: &LaunchReading<'_>,
 ) -> Result<EvaluatedPoint, String> {
     let value = observed
-        .value(record)
+        .value(reading)
         .ok_or_else(|| format!("record has no {}", observed.name()))?;
-    let (engine_values, option_values) = record_inputs(configuration, record);
+    let (engine_values, option_values) = record_inputs(configuration, reading);
     let describe = |error| format!("{:#}", anyhow::Error::new(error));
     let point = model
-        .point(&engine_values, &option_values, &fact_values(record))
+        .point(&engine_values, &option_values, &fact_values(reading))
         .map_err(describe)?
         .ok_or_else(|| "the estimate is unavailable for these inputs".to_owned())?;
     Ok(EvaluatedPoint {
@@ -991,7 +968,7 @@ fn evaluate(
             .map(|value| value as f64)
             .collect(),
         choices: model.group(&option_values).map_err(describe)?,
-        total_context: total_context(record),
+        total_context: total_context(reading),
     })
 }
 
@@ -999,56 +976,74 @@ fn predict(
     model: &SizingFitModel,
     configuration: &ModelEngineConfiguration,
     solution: &BTreeMap<String, u64>,
-    record: &WorkloadResourceRecord,
+    reading: &LaunchReading<'_>,
 ) -> Result<u64, String> {
-    let (engine_values, option_values) = record_inputs(configuration, record);
+    let (engine_values, option_values) = record_inputs(configuration, reading);
     model
         .predict(
             solution,
             &engine_values,
             &option_values,
-            &fact_values(record),
+            &fact_values(reading),
         )
         .map_err(|error| format!("{:#}", anyhow::Error::new(error)))
 }
 
-/// Admits a record whose memory relates to the total context it holds: one of an engine path that
-/// does not take more memory after it is ready, by context always and in full GPU when its engine
-/// reported the total it started with. A refusal is the reason the report names.
-fn admit(record: &WorkloadResourceRecord, grows_after_ready: bool) -> Result<(), String> {
-    if grows_after_ready {
+/// Admits a reading whose memory relates to the total context it holds: one its line could take,
+/// of an engine path that does not take more memory after it is ready, by context always and in
+/// full GPU when its engine reported the total it started with. A refusal is the reason the report
+/// names.
+fn admit(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), String> {
+    reading.reading.as_ref().map_err(Clone::clone)?;
+    if selection.grows_after_ready {
         return Err(
             "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
                 .to_owned(),
         );
     }
-    if !is_full_gpu(record) {
+    if !reading.is_full_gpu() {
         return Ok(());
     }
-    started_total_context(record)
+    if selection.full_gpu_grows_after_ready {
+        return Err(
+            "full GPU record of an engine whose context pool grows into free memory after it is ready, so its memory at ready is not what its context needs"
+                .to_owned(),
+        );
+    }
+    reading
+        .started_total_context()
         .map(|_| ())
         .ok_or_else(|| "full GPU record has no total context its engine started with".to_owned())
 }
 
-/// A record's engine parameter values and option values, completed with the configuration's
-/// defaults for the options the record carries no value for. A full GPU record's total context is
-/// the one its engine started with.
+/// A reading's engine parameter values and option values, as the catalog evaluates them, completed
+/// with the configuration's defaults for the options the launch carries no value for. A full GPU
+/// launch's total context is the one its engine started with.
 fn record_inputs(
     configuration: &ModelEngineConfiguration,
-    record: &WorkloadResourceRecord,
+    reading: &LaunchReading<'_>,
 ) -> (ParameterValues, Vec<ModelOptionValues>) {
-    let (mut engine_values, mut option_values) = record
-        .inputs
-        .as_ref()
+    let (mut engine_values, mut option_values) = reading
+        .inputs()
         .map(|inputs| {
             (
-                inputs.engine_parameter_values.clone().unwrap_or_default(),
-                inputs.option_values.clone(),
+                ParameterValues {
+                    values: inputs
+                        .engine_parameter_values
+                        .iter()
+                        .map(catalog_engine_value)
+                        .collect(),
+                },
+                inputs
+                    .option_values
+                    .iter()
+                    .map(catalog_option_values)
+                    .collect::<Vec<_>>(),
             )
         })
         .unwrap_or_default();
-    if is_full_gpu(record)
-        && let Some(started) = started_total_context(record)
+    if reading.is_full_gpu()
+        && let Some(started) = reading.started_total_context()
     {
         engine_values
             .values
@@ -1058,7 +1053,7 @@ fn record_inputs(
             value: Some(parameter_value::Value::UnsignedInteger(started)),
         });
     }
-    let defaulted = defaulted_option_ids(configuration, record);
+    let defaulted = defaulted_option_ids(configuration, reading);
     option_values.extend(
         configuration
             .options
@@ -1069,15 +1064,57 @@ fn record_inputs(
     (engine_values, option_values)
 }
 
-/// Options of the configuration the record carries no value for, in declaration order. Records
-/// always carry every option their launch resolved, so a missing one was declared afterwards.
+/// A recorded engine parameter value as the catalog holds it; a choice is the catalog's string.
+fn catalog_engine_value(value: &record::ParameterValue) -> ParameterValue {
+    ParameterValue {
+        parameter_id: value.parameter_id.clone(),
+        value: value.value.as_ref().map(|value| match value {
+            record::parameter_value::Value::Boolean(value) => {
+                parameter_value::Value::Boolean(*value)
+            }
+            record::parameter_value::Value::UnsignedInteger(value) => {
+                parameter_value::Value::UnsignedInteger(*value)
+            }
+            record::parameter_value::Value::Choice(value) => {
+                parameter_value::Value::String(value.clone())
+            }
+        }),
+    }
+}
+
+/// A recorded option's values as the catalog holds them; a choice is the catalog's string.
+fn catalog_option_values(option: &record::OptionValues) -> ModelOptionValues {
+    ModelOptionValues {
+        option_id: option.option_id.clone(),
+        values: option
+            .values
+            .iter()
+            .map(|value| ModelOptionParameterValue {
+                parameter_id: value.parameter_id.clone(),
+                value: value.value.as_ref().map(|value| match value {
+                    record::parameter_value::Value::Boolean(value) => {
+                        model_option_parameter_value::Value::Boolean(*value)
+                    }
+                    record::parameter_value::Value::UnsignedInteger(value) => {
+                        model_option_parameter_value::Value::UnsignedInteger(*value)
+                    }
+                    record::parameter_value::Value::Choice(value) => {
+                        model_option_parameter_value::Value::String(value.clone())
+                    }
+                }),
+            })
+            .collect(),
+    }
+}
+
+/// Options of the configuration the launch carries no value for, in declaration order. Launches
+/// always carry every option they resolved, so a missing one was declared afterwards.
 fn defaulted_option_ids(
     configuration: &ModelEngineConfiguration,
-    record: &WorkloadResourceRecord,
+    reading: &LaunchReading<'_>,
 ) -> Vec<String> {
-    let recorded = record
-        .inputs
-        .as_ref()
+    let recorded = reading
+        .inputs()
         .map(|inputs| inputs.option_values.as_slice())
         .unwrap_or_default();
     configuration
@@ -1092,86 +1129,69 @@ fn defaulted_option_ids(
         .collect()
 }
 
-fn fact_values(record: &WorkloadResourceRecord) -> BTreeMap<String, u64> {
-    let Some(EngineFacts::Vllm(facts)) = record
-        .observation
-        .as_ref()
-        .and_then(|observation| observation.engine_facts.as_ref())
-    else {
+fn fact_values(reading: &LaunchReading<'_>) -> BTreeMap<String, u64> {
+    let Some(figures) = reading.vllm_figures() else {
         return BTreeMap::new();
     };
     VllmFact::ALL
         .into_iter()
-        .filter_map(|fact| Some((fact.symbol().to_owned(), fact.value(facts)?)))
+        .filter_map(|fact| Some((fact.symbol().to_owned(), fact.value(figures)?)))
         .collect()
 }
 
-/// Picks each realization's fit record: its startup record, else its first measurement.
-fn fit_record_ids<'a>(
-    records: impl Iterator<Item = &'a WorkloadResourceRecord>,
-) -> BTreeSet<String> {
-    let mut chosen = BTreeMap::<(String, u64), &WorkloadResourceRecord>::new();
-    for record in records {
-        let rank = fit_rank(record);
+/// Picks each deployment generation's fit reading: its first engine start's reading at ready, else
+/// its development measurement.
+fn fit_record_ids<'a>(readings: impl Iterator<Item = &'a LaunchReading<'a>>) -> BTreeSet<String> {
+    let mut chosen = BTreeMap::<(String, u64), (u8, u64, &LaunchReading<'_>)>::new();
+    for reading in readings {
+        let rank = fit_rank(reading);
         if rank == 0 {
             continue;
         }
+        let candidate = (rank, reading.key.engine_start, reading);
         chosen
-            .entry(realization_key(record))
+            .entry(reading.realization())
             .and_modify(|current| {
-                if (rank, recorded_at(record)) > (fit_rank(current), recorded_at(current)) {
-                    *current = record;
+                // A higher rank wins, then the earlier engine start, then the earlier line.
+                if (rank, std::cmp::Reverse(reading.key.engine_start))
+                    > (current.0, std::cmp::Reverse(current.1))
+                {
+                    *current = candidate;
                 }
             })
-            .or_insert(record);
+            .or_insert(candidate);
     }
     chosen
         .into_values()
-        .map(|record| record.record_id.clone())
+        .map(|(_, _, reading)| reading.record_id.to_owned())
         .collect()
 }
 
-/// Startup records win over measurements; peaks never become fit points.
-fn fit_rank(record: &WorkloadResourceRecord) -> u8 {
-    match record
-        .observation
-        .as_ref()
-        .and_then(|observation| WorkloadResourceObservationKind::try_from(observation.kind).ok())
-    {
-        Some(WorkloadResourceObservationKind::Startup) => 2,
-        Some(WorkloadResourceObservationKind::Measurement) => 1,
+/// A launch's reading at ready wins over a development measurement; a memory line never becomes a
+/// fit point.
+fn fit_rank(reading: &LaunchReading<'_>) -> u8 {
+    match (reading.on_launch_line, reading.kind) {
+        (true, ReadingKind::Startup) => 2,
+        (true, ReadingKind::Measurement) => 1,
         _ => 0,
     }
 }
 
-fn recorded_at(record: &WorkloadResourceRecord) -> std::cmp::Reverse<(i64, i32)> {
-    let timestamp = record.recorded_at.unwrap_or_default();
-    std::cmp::Reverse((timestamp.seconds, timestamp.nanos))
-}
-
-fn realization_key(record: &WorkloadResourceRecord) -> (String, u64) {
-    record
-        .realization
-        .as_ref()
-        .map(|key| (key.owner_id.clone(), key.generation))
-        .unwrap_or_else(|| (record.record_id.clone(), 0))
-}
-
 fn point_report(
-    record: &WorkloadResourceRecord,
+    reading: &LaunchReading<'_>,
     choices: &BTreeMap<String, String>,
     fitted: bool,
     observed: u64,
     predicted: u64,
 ) -> FitPointReport {
-    let identity = point_identity(record);
+    let (owner_id, generation) = reading.realization();
     FitPointReport {
-        record_id: record.record_id.clone(),
-        owner_id: identity.owner_id,
-        generation: identity.generation,
-        node_id: identity.node_id,
-        accelerator: identity.accelerator,
-        kind: identity.kind,
+        record_id: reading.record_id.to_owned(),
+        owner_id,
+        generation,
+        node_id: reading.node_id(),
+        accelerator: reading.accelerator(),
+        kind: reading.kind.name(),
         choices: choices.clone(),
         fitted,
         observed,
@@ -1180,79 +1200,21 @@ fn point_report(
     }
 }
 
-/// Where a record comes from: its realization, node, first accelerator and observation kind.
-struct PointIdentity {
-    owner_id: String,
-    generation: u64,
-    node_id: String,
-    accelerator: String,
-    kind: &'static str,
-}
-
-fn point_identity(record: &WorkloadResourceRecord) -> PointIdentity {
-    let (owner_id, generation) = realization_key(record);
-    let node = record.node.as_ref();
-    PointIdentity {
-        owner_id,
-        generation,
-        node_id: node.map(|node| node.node_id.clone()).unwrap_or_default(),
-        accelerator: node
-            .and_then(|node| node.devices.first())
-            .map(|device| device.model.clone())
-            .unwrap_or_default(),
-        kind: record
-            .observation
-            .as_ref()
-            .and_then(|observation| {
-                WorkloadResourceObservationKind::try_from(observation.kind).ok()
-            })
-            .map_or("unspecified", |kind| match kind {
-                WorkloadResourceObservationKind::Startup => "startup",
-                WorkloadResourceObservationKind::Peak => "peak",
-                WorkloadResourceObservationKind::Measurement => "measurement",
-                WorkloadResourceObservationKind::Unspecified => "unspecified",
-            }),
+/// The total context a reading's memory holds: the one its engine started with in full GPU, else
+/// its launch's total context engine value, when it carries one.
+fn total_context(reading: &LaunchReading<'_>) -> Option<u64> {
+    if reading.is_full_gpu() {
+        return reading.started_total_context();
     }
-}
-
-/// The total context a record's memory holds: the one its engine started with in full GPU, else
-/// its total context engine value, when it carries one.
-fn total_context(record: &WorkloadResourceRecord) -> Option<u64> {
-    if is_full_gpu(record) {
-        return started_total_context(record);
-    }
-    record
-        .inputs
-        .as_ref()?
+    reading
+        .inputs()?
         .engine_parameter_values
-        .as_ref()?
-        .values
         .iter()
         .find(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
         .and_then(|value| match value.value {
-            Some(parameter_value::Value::UnsignedInteger(value)) => Some(value),
+            Some(record::parameter_value::Value::UnsignedInteger(value)) => Some(value),
             _ => None,
         })
-}
-
-/// Whether the record's launch left its memory to the engine; a record without a mode was sized
-/// by context.
-fn is_full_gpu(record: &WorkloadResourceRecord) -> bool {
-    record
-        .inputs
-        .as_ref()
-        .and_then(|inputs| inputs.memory_mode.as_ref())
-        .is_some_and(|mode| matches!(mode.mode, Some(Mode::FullGpu(_))))
-}
-
-/// The total context the record's engine reported it started with.
-fn started_total_context(record: &WorkloadResourceRecord) -> Option<u64> {
-    record
-        .observation
-        .as_ref()?
-        .started_context
-        .as_ref()?
-        .total_context_tokens
 }
 
 /// `left - right`, saturated to the signed range.
@@ -1296,19 +1258,19 @@ fn residual_summaries(points: &[FitPointReport]) -> BTreeMap<String, ResidualSum
 }
 
 fn warm_growth<'a>(
-    records: impl Iterator<Item = &'a WorkloadResourceRecord>,
+    readings: impl Iterator<Item = &'a LaunchReading<'a>>,
     fit_records: &BTreeSet<String>,
 ) -> WarmGrowthReport {
     let mut realizations = BTreeMap::<(String, u64), (Option<u64>, u64)>::new();
-    for record in records {
-        let bytes = record
-            .observation
-            .as_ref()
-            .map_or(0, |observation| observation.attributed_memory_bytes);
+    for reading in readings {
+        // A reading with no GPU part shows no growth, rather than growth from zero.
+        let Some(bytes) = reading.attributed_bytes() else {
+            continue;
+        };
         let entry = realizations
-            .entry(realization_key(record))
+            .entry(reading.realization())
             .or_insert((None, 0));
-        if fit_records.contains(&record.record_id) {
+        if fit_records.contains(reading.record_id) {
             entry.0 = Some(bytes);
         }
         entry.1 = entry.1.max(bytes);

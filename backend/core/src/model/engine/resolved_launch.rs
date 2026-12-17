@@ -34,7 +34,7 @@ use dotcore_proto::dotcore::{
         portable_model_artifact_binding::Artifact as BoundArtifact,
         portable_model_launch_argument_token::Value as ArgumentValue,
     },
-    telemetry::{record::v1 as record, v1::WorkloadResourceInputs},
+    telemetry::record::v1 as record,
 };
 
 use crate::inference::{ResolvedModelImageInputCapacity, memory_mode::MemoryMode};
@@ -177,58 +177,6 @@ impl ResolvedModelLaunch {
     /// Storage bindings of the engine release, retained in the deployment snapshot.
     pub(crate) fn engine_storage_bindings(&self) -> &[StorageBinding] {
         engine_storage_bindings(&self.snapshot)
-    }
-
-    /// Resolved launch inputs recorded with a development workload measurement.
-    pub(crate) fn telemetry_inputs(&self) -> WorkloadResourceInputs {
-        let snapshot = &self.snapshot;
-        WorkloadResourceInputs {
-            model_id: snapshot.model_id.clone(),
-            configuration_id: snapshot.configuration_id.clone(),
-            hardware_class_id: snapshot
-                .hardware_support
-                .as_ref()
-                .map(|support| support.hardware_class_id.clone())
-                .unwrap_or_default(),
-            profile_id: snapshot.profile_id.clone(),
-            model_artifact_id: snapshot
-                .model_artifact
-                .as_ref()
-                .map(|artifact| artifact.artifact_id.clone())
-                .unwrap_or_default(),
-            auxiliary_artifact_ids: snapshot
-                .auxiliary_artifacts
-                .iter()
-                .map(|artifact| artifact.auxiliary_artifact_id.clone())
-                .collect(),
-            engine_release_id: self.engine.release_id.clone(),
-            engine_artifact_id: self.engine.artifact_id.clone(),
-            engine_artifact_reference: match &self.engine.source {
-                ResolvedEngineSource::OciImage { reference } => reference.clone(),
-                // A Nix engine's launch identity is its evaluated store path.
-                ResolvedEngineSource::Nix { .. } | ResolvedEngineSource::NixDockerImage { .. } => {
-                    self.engine.launch_identity.clone()
-                }
-            },
-            // Sizing reads integers only, so records leave secret values out.
-            engine_parameter_values: snapshot.engine_parameter_values.as_ref().map(|values| {
-                ParameterValues {
-                    values: values
-                        .values
-                        .iter()
-                        .filter(|value| !is_secret_value(snapshot, &value.parameter_id))
-                        .cloned()
-                        .collect(),
-                }
-            }),
-            option_values: snapshot
-                .resolved_options
-                .iter()
-                .filter_map(|option| option.values.clone())
-                .collect(),
-            custom_argument_tokens: mask_sensitive_arguments(&snapshot.custom_argument_tokens),
-            memory_mode: snapshot.memory_mode,
-        }
     }
 
     /// What this launch runs, as a telemetry launch line records it: free-text and secret values
@@ -1617,10 +1565,6 @@ mod tests {
                 reference: "registry.dotcore.test/fixture:dev".to_owned()
             }
         );
-        assert_eq!(
-            launch.telemetry_inputs().engine_artifact_reference,
-            "registry.dotcore.test/fixture:dev"
-        );
     }
 
     #[test]
@@ -1630,37 +1574,15 @@ mod tests {
 
         let inputs = ResolvedModelLaunch::from_snapshot(&snapshot)
             .expect("retained snapshot")
-            .telemetry_inputs();
+            .launch_inputs();
 
         assert_eq!(
             (
                 inputs.engine_release_id.as_str(),
                 inputs.engine_artifact_id.as_str(),
-                inputs.engine_artifact_reference.as_str(),
                 inputs.hardware_class_id.as_str(),
             ),
-            (
-                "llama-cpp-2026-11-13",
-                "metal",
-                dotcore_domain::test_support::nix::STORE_PATH,
-                "apple",
-            )
-        );
-    }
-
-    #[test]
-    fn telemetry_records_custom_arguments_with_sensitive_values_masked() {
-        let snapshot = local_model_snapshot("fixture-model");
-        let mut launch = ResolvedModelLaunch::from_snapshot(&snapshot).expect("retained snapshot");
-        launch.snapshot.custom_argument_tokens = ["--seed", "7", "--api-key", "sk-1", "--verbose"]
-            .map(str::to_owned)
-            .to_vec();
-
-        let inputs = launch.telemetry_inputs();
-
-        assert_eq!(
-            inputs.custom_argument_tokens,
-            ["--seed", "7", "--api-key", "<redacted>", "--verbose"]
+            ("llama-cpp-2026-11-13", "metal", "apple")
         );
     }
 
@@ -1762,7 +1684,10 @@ mod tests {
         let full_gpu = crate::inference::memory_mode::MemoryMode::FullGpu.to_proto();
         launch.snapshot.memory_mode = Some(full_gpu);
 
-        assert_eq!(launch.telemetry_inputs().memory_mode, Some(full_gpu));
+        assert_eq!(
+            launch.launch_inputs().memory_mode(),
+            super::record::MemoryMode::FullGpu
+        );
     }
 
     #[test]

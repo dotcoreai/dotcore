@@ -112,6 +112,11 @@ impl EngineDefinition for Basalt {
         false
     }
 
+    // In full GPU Basalt's one context pool grows into free memory once it is ready.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
+        true
+    }
+
     fn realize_model(
         &self,
         model: &Model,
@@ -232,11 +237,23 @@ fn plain_relative_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::engine::EngineContext;
 
     #[test]
     fn basalt_needs_a_context_per_request_but_no_sizing_by_context() {
         assert!(!Basalt.sizes_context_per_request());
         assert!(!Basalt.by_context_needs_sizing());
+    }
+
+    #[test]
+    fn basalt_grows_after_ready_in_full_gpu_only() {
+        assert!(Basalt.grows_after_ready_in_full_gpu());
+        assert!(!EngineContext::full_gpu_grows_after_ready(
+            EngineKind::LlamaCpp as i32
+        ));
+        assert!(EngineContext::full_gpu_grows_after_ready(
+            EngineKind::Basalt as i32
+        ));
     }
 
     #[test]

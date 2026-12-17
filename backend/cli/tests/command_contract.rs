@@ -1189,21 +1189,29 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert_eq!(lines.len(), 1);
     let record: serde_json::Value = serde_json::from_str(lines[0]).expect("record JSON");
     assert_eq!(record["recordId"], payload["telemetry"]["record_id"]);
-    assert_eq!(record["source"], "WORKLOAD_RESOURCE_SOURCE_DEVELOPMENT");
-    assert_eq!(record["inputs"]["modelId"], "gemma-4-e2b");
-    assert_eq!(record["inputs"]["profileId"], "fast-start");
-    assert!(
-        !launch_payload["engine_parameter_values"]["values"]
-            .as_array()
-            .expect("launch parameter values")
-            .is_empty()
+    // The first measurement of a launch is its launch line.
+    let launch = &record["launch"];
+    assert_eq!(launch["eligibility"]["source"], "LAUNCH_SOURCE_DEVELOPMENT");
+    assert_eq!(launch["inputs"]["modelId"], "gemma-4-e2b");
+    // Integer and boolean engine values are recorded as launched; free text never is.
+    let launched = launch_payload["engine_parameter_values"]["values"]
+        .as_array()
+        .expect("launch parameter values")
+        .iter()
+        .filter(|value| value.get("unsignedInteger").is_some() || value.get("boolean").is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!launched.is_empty());
+    assert_eq!(
+        launch["inputs"]["engineParameterValues"],
+        serde_json::Value::Array(launched)
     );
     assert_eq!(
-        record["inputs"]["engineParameterValues"],
-        launch_payload["engine_parameter_values"]
+        launch["development"]["observation"],
+        "DEVELOPMENT_OBSERVATION_PEAK_UNDER_LOAD"
     );
     assert_eq!(
-        record["observation"]["attributedMemoryBytes"].as_str(),
+        launch["development"]["peak"]["highest"]["gpus"][0]["bytes"].as_str(),
         Some(observed_max.to_string().as_str())
     );
 }

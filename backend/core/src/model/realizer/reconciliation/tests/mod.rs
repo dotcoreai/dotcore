@@ -4238,7 +4238,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
     // Telemetry record inputs and the launch command, plan and materialized workload alike.
     let resolved = resolved_launch(&deployment).expect("resolved launch");
     assert!(!contains_sentinel(
-        &resolved.telemetry_inputs().encode_to_vec()
+        &resolved.launch_inputs().encode_to_vec()
     ));
     assert!(!contains_sentinel(&resolved.plan.encode_to_vec()));
     let launch = workload_launch(
