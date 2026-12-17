@@ -39,12 +39,16 @@
   (one release holds the CUDA and Metal artifacts), and make the new one the candidate of the
   `llama-cpp` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
 * On each bump, read the `CHECK` comments on the pinned releases in the engine line. Once a release
-  sizes clef's decision head by its spans again, move Clef Flash to it and re-check its sizing
+  sizes clef's decision head by its spans again, test Clef Flash at promotion and re-check sizing
   (`model-sizing` skill), then delete the pinned release's folder and catalog release.
+
+## Sizing
+
+By context, test reserved context at startup with short requests for compute buffers and prompt cache. Use full GPU evidence only when logs confirm every layer stayed on the GPU.
 
 ## Validate
 
-* `just smoke <key>` on a Mac checks the package and the build number it reports.
-* `just image-load <key>` on Linux loads the CUDA image.
-* The backend's hardware test recipes on each platform in the root "Platform scope":
+* Bump: `just smoke <key>` on a Mac checks the package and the build number it reports.
+* Bump: `just image-load <key>` on Linux loads the CUDA image.
+* Promotion: The backend's hardware test recipes on each platform in the root "Platform scope":
   `test-nvidia` (NVIDIA hosts), `test-gb10` (GB10) and `test-apple` (Mac).

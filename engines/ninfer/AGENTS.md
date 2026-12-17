@@ -46,20 +46,24 @@
    version and package path, and make it the candidate of the `ninfer` engine line
    (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
 
+## Sizing
+
+Check full parallel capacity only if the pool layout or reported capacity changed.
+
 ## Validate
 
-1. `just image-test <key>`: prints the absolute `ninfer-serve` path and checks it is executable. It
+1. Bump: `just image-test <key>`: prints the absolute `ninfer-serve` path and checks it is executable. It
    cannot launch it (that needs `libcuda.so.1` from a GPU host).
-2. Run `ldd` on `ninfer-serve` inside the image: `libcuda.so.1` is the only library allowed to be
+2. Bump: Run `ldd` on `ninfer-serve` inside the image: `libcuda.so.1` is the only library allowed to be
    missing.
-3. Launch the profile with `just dev::workload-launch` and the custom argument token
+3. Promotion: Launch the profile with `just dev::workload-launch` and the custom argument token
    `--log-level=debug`, and read its startup `context` lines with `dotc dev workload logs`: the
    block size must equal the configuration's state record size, and the device pool size must
    equal the context capacity the adapter passes. The `KV ~` token count is ninfer's own estimate
    and reads below the total context, since it counts a state block per context, so check capacity
-   under load instead: every parallel request at its full context at once must run together
+   under load only for a changed layout or capacity: every parallel request at full context must run
    without pausing.
-4. `just backend::test-nvidia-5090` on an RTX 5090 that no other workload uses (from the root)
+4. Promotion: `just backend::test-nvidia-5090` on an RTX 5090 that no other workload uses (from the root)
    deploys the engine from the workspace's development source through its loader and serves the
    profile. It needs the profile's `.ninfer` artifact in the shared cache and about 32 GB of free
    GPU memory.

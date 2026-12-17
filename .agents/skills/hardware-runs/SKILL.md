@@ -7,42 +7,31 @@ description: Plan, dispatch and collect hardware work across every host in paral
 
 ## Context
 
-Hardware work is the slowest part of engine and model work: downloads, engine starts, measurements and suites take minutes each, and a workflow runs dozens. Run one host at a time, with fixed waits, and a promotion or a sizing pass costs hours. Hosts are independent, so the work runs on all of them at once.
+Before launching anything, name the decision, the reference and what would change the answer. Use existing evidence first. The calling skill owns the minimum proof. Stop when it holds. Record unrelated findings separately.
 
-The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what to run and how to judge it; this skill says how to run it. [`dev/AGENTS.md`](../../../dev/AGENTS.md) owns the remote host commands, memory safety on real hardware and host disk. `dotc dev workload --help` owns the launch and measurement flags.
+The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what to run and how to judge it; this skill says how to run it. [`dev/AGENTS.md`](../../../dev/AGENTS.md) owns the remote host commands, memory safety on real hardware and host disk. Run `dotc --skill` first. The `dev` group has no separate guide. Use `dotc dev --help` and the subcommand's `--help` for launch, recording and telemetry flags.
 
 ## Instructions
 
-### Scope
+### Scope and timing
 
-* Run the smallest test that answers the question: the fewest rows, the shortest load and the smallest context that show the behavior or memory term in question. A full-context load of every parallel request takes many minutes of prompt processing per row; use it only where memory grows with the prompts, not where the engine allocates its context at start.
-* Unified memory machines (GB10, Apple) process prompts and decode slowly: a few hundred prompt tokens a second at long context on a GB10, so one 200K-token prompt takes about 15 minutes. Estimate each request from the host's prompt and decode speed (the engine log prints both), keep prompts and outputs short there, and send a long one only when the question needs it.
-* Give every row a time estimate, and the workflow a total. Before adding a round or a costly row (a full-context load, a large download), weigh what it would change against its time; when the user asked for something quick, ask before going past it.
+* For one launch, work directly with a deadline. For a batch, write down the minimum launches first. A row is one configuration, hardware class and set of launch values, or one suite. Give each row a question and a stopping condition. Keep possible follow-ups out of the queue until a result warrants them.
+* Estimate this job, not a standard allowance. Include builds, uncached bytes at available bandwidth, startup, requests, suites and cleanup. Use previous timings for similar work. Give the user a range before substantial work, with assumptions and the longest parallel queue. Ask before expanding scope.
+* Measure prompt and decode speeds on the first short request. On GB10 and Apple especially, throughput falls at long context. Keep prefill under a minute and output around 100 tokens unless testing longer requests. Launching at large context does not require filling it. Exercise only allocations that grow with use.
+* For a quick request, ask before adding expensive work such as a large download or long-context investigation. Record a finding outside the question rather than expanding the run.
 
-### Watch
+### Plan and prepare
 
-* The main agent watches the run, not only the reports: check each host's progress when a row's estimate ends.
-* A row past one and a half times its estimate is a finding: stop queuing behind it, find the cause, and re-plan the queue or the test before continuing.
+1. Check the local machine and `just dev::remote::list`. Split independent rows across available hosts of the right class. Keep rows sharing weights together to download once. Don't repeat a row just because a host is free.
+2. Preflight hosts together: memory including OS headroom, disk, other sites' workloads, cached weights and images. Follow the development rules above. Use dev-release for model downloads and launches. If a debug suite needs uncached weights, use a planned release-build launch to cache them first.
+3. Load required images before measuring. Run builds, image checks and catalog tests in parallel where they won't interfere. Recheck free memory before each launch.
+4. Keep plans, scripts, logs and records under `.scratch/hardware-runs/<run>/` in each workspace. For a batch, share one plan with hosts, launch values, estimated finishes and result paths. Try the common procedure on the first useful short row. Share fixes before continuing.
 
-### Plan
+### Dispatch and watch
 
-* Before the first launch, list every row the workflow needs: one configuration on one hardware class at one set of launch values, or one hardware suite. Assign each row to a host of its class.
-* Use every usable host (`just dev::remote::list`, plus the local machine). Hosts of one class split that class's rows; rows that share weights stay on one host, so they download once.
-* Balance the queues: the run takes as long as the longest one. Estimate each row from the last run's time report, and say the expected wall time with the plan.
-* Write the plan to a file the sub-agents read: rows, hosts, launch values, recording lengths, where results go.
-
-### Pre-flight
-
-* Prepare every host at once, before any measurement: check free memory, free disk per `dev/AGENTS.md`, and load every engine image the queue needs. A launch downloads its weights before it starts the engine, so a host's first launch of each model fetches them; never let one download while another row on that host measures.
-* Run the work that needs no GPU (image builds and tests, catalog checks, unit tests) at the same time, locally or on hosts not yet measuring.
-* Hardware suites run a debug build, which verifies downloads slowly: have a release-build launch cache their weights first.
-
-### Dispatch
-
-* Give each host one sub-agent for the whole run. It owns that host's launches, measurements, teardown and cleanup, and writes one result file per row: commands, outcome, record ids, timings and the evidence its workflow asks for.
-* A local workspace has one remote workspace per host, and a remote `run` holds it until it ends; one owner per host keeps a second `run` from failing on its lock.
-* Run long commands in the background and wait for them to end (`just dev::remote::run <host> --detach <recipe>`, then `wait`, or your harness's background jobs). Poll only what has no end to wait on, such as an engine reaching Ready: a short delay, up to a deadline.
-* Sub-agents don't edit the working copy. Every remote `run` and `sync`, and every local launch, reads the working copy as it is at that moment: edit files that queued rows read (catalog, engines, backend) only between rounds, and anything else at any time.
+* Give each host one owner for the round. A runner handles launch through teardown and records commands, record IDs, outcome, timings and evidence. Runners don't edit sources. Each remote sync reads the current working copy, so change queued inputs only between rounds.
+* Use `just dev::remote::run <host> --detach <recipe>`, then `just dev::remote::wait <host> <id> --timeout <seconds>` to the next checkpoint. This bounds the remote wait, not transport. Check status and logs on timeout. Verify the actual exit status.
+* Check progress at expected finishes, not just when runners report. Log start, Ready, load end and teardown. Inspect delays as they arise. At 1.5 times the estimate pause that queue, report the cause and revise or cut work. Never repeat a launch because its wait expired.
 
 ### Interference
 
@@ -50,22 +39,58 @@ The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what
 * Workloads side by side on one host (a multi-GPU host, or a smoke test beside an engine whose allocation doesn't follow free memory) each need their own `--runtime-scope` and `--handle`: a runtime scope holds one workload.
 * Hosts are shared with other sites. A device another site holds is busy: move its rows to another host of the class, and tell the user only when no host of the class is free.
 
-### Measurements
+### One launch
 
-* Write the measuring procedure once per workflow, and have every sub-agent run that same procedure. Try it on one short row before the queues start: a bug that every runner hits at once costs a rerun on every host.
-* When a runner fixes the procedure, pass the fix to the other runners before their next row.
-* `dotc dev workload vram` records for a fixed duration, and an interrupt discards the recording. Size each recording from the row's expected time: launch to Ready from the last run of that model on that class, plus the load, plus a short tail. With no earlier time, the model's first row records generously and its other rows use the time it measured. A generous default holds the host for nothing, and minutes per row add up to hours over a workflow.
+Use the same runtime, scope and handle throughout. The examples use NVIDIA on Linux. On a Mac use `--runtime native` instead of the NVIDIA device and skip the NVIDIA recorder.
+
+1. Create a directory under the workspace's `.scratch/hardware-runs/`. Remotely, run `just dev::remote::sync <host>` first, then `just dev::remote::exec <host> pwd` for the remote root. Pick a fresh scope and unused absolute handle and marker paths there. Set `DOTCORE_TELEMETRY_DIR` to an absolute directory there on the recording host. A local export doesn't configure remote jobs. Check free memory before launch.
+2. Run `dotc dev workload launch --model-id <model> --profile-id <profile> --device nvidia.com/gpu=0 --runtime-scope <scope> --handle <path>`. The calling skill supplies binding, release, memory mode and settings. On a remote host use `just dev::remote::run <host> dev::workload-launch <model> <profile> ...` with the same remaining flags.
+3. Require a successful launch result. Save the JSON `payload` fields for configuration, artifact, release, resolved options and engine parameters. Use `payload.loopback_endpoints` on that host for the probe and requests. A launched process isn't proof of Ready.
+4. If measuring NVIDIA memory, start the recorder below as soon as the process is measurable. Probe the returned host and port until Ready or the deadline. Follow the adapter's `readiness.rs`: llama.cpp needs healthy `/health` and the served alias in `/v1/models`, Strata needs the expected model loaded in `/health`.
+   * For OpenAI chat, POST to `/v1/chat/completions` on that endpoint with the served alias, a short user message and bounded output. Check the completion content or the required tool call. For other request kinds use the engine's test fixture. Record request times, token counts and failures.
+   * For example, for Strata or llama.cpp set `model` from `payload.model_id` and `base` to `http://<host>:<host_port>` from the engine's loopback endpoint. From local fish, with `host` the remote host name, probe until HTTP 200 and the fields match (Strata: `loaded: true` and `model` equals the alias). Send the request only after Ready:
+
+     ```fish
+     just dev::remote::exec "$host" curl -fsS --max-time "$probe_seconds" "$base/health"
+     # llama.cpp also needs the alias in data[].id:
+     just dev::remote::exec "$host" curl -fsS --max-time "$probe_seconds" "$base/v1/models"
+     set body (jq -cn --arg model "$model" '{model:$model,messages:[{role:"user",content:"Name two birds."}],max_tokens:100}')
+     just dev::remote::exec "$host" curl -fsS --max-time "$request_seconds" --json "'$body'" "$base/v1/chat/completions"
+     ```
+
+     Set both timeouts from the remaining budget. The extra quotes around this fixed JSON keep it one argument on the remote shell. For local calls drop the remote prefix and use `--json "$body"`.
+5. Finish the recording before inspecting. Run `dotc dev workload inspect --runtime-scope <scope> --handle <path>` and read `payload.memory.started_context` where reported. Check pending or failed reads separately. Use `dotc dev workload logs` with the same scope and handle for startup flags, capacity and errors. Keep `--maximum-entries` at or below 200.
+6. Even on failure, collect diagnostics and run `dotc dev workload teardown --runtime-scope <scope> --handle <path>` for the owned workload. Verify release before the next launch. Never reuse a stale handle.
+
+   For steps 5 and 6 on a remote host, use the already synced workspace after the recorder exits:
+
+   ```fish
+   just dev::remote::exec "$host" dotc dev workload inspect --runtime-scope "$scope" --handle "$handle"
+   just dev::remote::exec "$host" dotc dev workload logs --runtime-scope "$scope" --handle "$handle" --maximum-entries 200
+   just dev::remote::exec "$host" dotc dev workload teardown --runtime-scope "$scope" --handle "$handle"
+   ```
+
+### NVIDIA recording
+
+* In a separate terminal run `dotc dev workload vram --runtime-scope <scope> --handle <path> --duration-ms <limit> --stop-file <marker>`. Pass the actual values and set `DOTCORE_TELEMETRY_DIR` in that process, not just in the launch terminal. Use a fresh absent absolute marker path. Allow ample time for startup and load. The duration is a safety limit, not the intended recording length.
+* Remotely, use `just dev::remote::run <host> --detach dev::workload-vram ...` with those flags if the remote environment already sets the telemetry directory. Otherwise run `just dev::remote::exec <host> env DOTCORE_TELEMETRY_DIR=<dir> dotc dev workload vram ...` in a separate managed terminal after syncing. Use remote paths throughout.
 * While `vram` records, it holds the workload's runtime scope, so `inspect` and `logs` wait for it: detect Ready and send the load through the engine's endpoint, and read the started context and logs after the recording.
-* On a remote host, record with `just dev::workload-vram` through `run <host> --detach`, so the recording runs in the background like any other long command.
-* Copy each host's telemetry directory back as soon as its queue ends.
+* After the last response create the marker with `touch <marker>` on the recording host (remotely, `just dev::remote::exec <host> touch <marker>`). Ctrl-C cancels and discards samples. Wait for the recorder to exit. For detached runs use the bounded wait above with the recorder's run ID, then `just dev::remote::logs <host> <id>`.
+* Verify `payload.started_unix_millis` and `duration_millis` cover the intended load. A successful exit can still have `payload.telemetry.status` other than `recorded`. Check it, save `record_id` and `path`, or report the reason. Don't claim a startup peak if recording began too late.
 
 ### Collect
 
-* Wait for the sub-agents to finish, read every row's result file, and decide by the workflow's rules.
-* A row that failed for host reasons (busy device, full disk, lost connection) moves to another host of its class. A row that failed on its own merits is a result, not a retry.
-* Run hardware suites one per host, at the same time on every platform, narrowed to the engines in scope.
+* Copy measurements before cleaning a remote workspace. `remote::pull` retrieves a commit, not scratch files. Use the recorder's absolute `payload.telemetry.path` and `record_id`. Only read a dedicated run directory. Use simple paths without spaces or shell punctuation: `exec` joins words for the remote shell.
+* From the local workspace, set `run` to your run name and `host`, `path_on_host` and `id` from that run. Use a fresh local directory per host and run. The recorder appends several records to one daily file. Copy each distinct file once after its writers finish, checking every expected ID. For one file in fish:
 
-### Time report
+  ```fish
+  set records .scratch/hardware-runs/$run/$host
+  mkdir -p "$records/workload-resources"
+  and just dev::remote::exec "$host" cat "$path_on_host" >? "$records/incoming"
+  and jq -e -s --arg id "$id" 'any(.[]; .recordId == $id)' "$records/incoming"
+  and mv -n "$records/incoming" "$records/workload-resources/$id.jsonl"
+  ```
 
-* End every hardware workflow with a time report: for each row, launch to Ready, load, recording and idle time; for each host, busy time; the wall time against the longest queue. Keep the row times with the workflow's notes (the project's plan, else the change description): the next run sizes its recordings from them.
-* Name each avoidable wait and fix it: a small fix (a skill line, a recipe default) in the same session, a larger one as planned work in the project's plan or a ticket, before reporting the workflow done.
+* On failure stop and inspect the transfer. Don't feed a partial copy to the reader. Pass `--telemetry-dir "$records"` (the parent of `workload-resources`) to `check` or `fit`. Match points to planned rows by record ID. Save notes alongside the records.
+* A host failure isn't a candidate failure: address the cause before rescheduling only missing evidence. A genuine failure is a result, not a retry.
+* Report the verdict, missing evidence, which checks changed the decision and actual versus estimated wall time. Keep per-host busy time and row timings (startup, load, recording and idle) with batch notes for future estimates. Fix small avoidable delays or record follow-up work.

@@ -90,13 +90,9 @@ in the same change that adds, removes or renames a folder it lists.
 
 - Read [`dev/AGENTS.md`](dev/AGENTS.md) before any development work: running the stack, the
   development site, tests, remote hosts or the cluster.
-- Time is the cost of every workflow. Run independent work at once (sub-agents, hosts, background
-  jobs), wait for an event rather than a timer or a polling loop, and skip steps the task doesn't
-  need. When a step wastes time (a fixed wait, a repeated run, a missing tool option), fix it in
-  the same session when it's small, else record it as planned work before reporting the task done.
-  Every wait, a loop checking for completion or a wait on an agent or job, has an expected time.
-  Past it, check what is happening and act (re-plan, stop, or tell the user); don't keep waiting.
-  The `hardware-runs` skill applies this to work on real hardware.
+- Do the smallest work that answers the question. Run independent work in parallel. Wait for
+  events with a deadline. When late, investigate and act. Fix small avoidable delays or record
+  follow-up work. Use `hardware-runs` for real hardware.
 - Give every repeatable developer workflow a recipe in the folder where developers do it, with a
   one-line doc comment saying what it does for the person running it. Docs name that recipe, not
   the command it runs; a one-off lookup, such as reading an upstream release's digest, can be

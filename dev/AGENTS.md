@@ -25,6 +25,8 @@ removing it is not an irreversible action and needs no approval.
   other workspaces, agents and the user share it. Propose the load, its scope and duration first.
 - Leave the stack running when you finish so the user can review it.
 
+- Keep run data and temporary scripts in the workspace's `.scratch/`, never in the home directory.
+
 ## Nix and the environment
 
 - Run every command in the workspace's direnv shell. Nix provides the tools there, plus `dotc` and

@@ -32,7 +32,7 @@
   `/health` reports the lowered value, which a request can fill. The wrapper
   turns its host-RAM KV spill and its smaller-chunk start retry off, so an undersized estimate
   shrinks the context or fails. The engine's own lines, such as its auto-sizing line, go to the
-  engine log in the deployment's data folder, not to the container output.
+  engine log (`/data/strata-engine.log` in the container), not to the container output.
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 
@@ -75,9 +75,22 @@
    the candidate of the `strata` engine line (`catalog/engine-lines/`); the `bump-engines` skill
    promotes it.
 
+## Sizing
+
+For a promotion sample, load the candidate with `just engines::strata::image-load <key>` on the host
+before measuring. When DFlash 2 is enabled, check it during one of the two requests:
+* Read `GET /metrics` on the engine endpoint before the request. Use a predictable prompt such
+  as counting from 1 to 60 separated by spaces, temperature zero and bounded output.
+* After the response, wait within the deadline for `totals.drafts_accepted` to increase.
+  Require `engine.drafting` to be `dflash2` and reject a `DFlash 2 not loaded` note.
+  See `assert_strata_drafts_accepted` in the backend's NVIDIA Docker tests.
+
+To measure idle conversation memory, switch conversations and verify parking in metrics before attributing growth.
+
 ## Validate
 
-1. `just image-test <key>` on both platforms: the wrapper's refusals, its run configuration for each
+1. Bump: `just image-test <key>` on both platforms: the wrapper's refusals, its run configuration for each
    model file layout ([`test_start.py`](test_start.py)), then the keyless mock engine.
-2. From the root, through `just dev::remote::run`: `just backend::test-nvidia-5090 strata` and
+2. Promotion: [Switch the default before the suites](../../.agents/skills/bump-engines/SKILL.md#switch-the-default-before-the-suites).
+   From the root, through `just dev::remote::run`: `just backend::test-nvidia-5090 strata` and
    `just backend::test-gb10 strata`. Check the host's free memory first; the tests need it.
