@@ -2952,6 +2952,8 @@ fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::
         observed: dotcore::sizing_fit::ObservedQuantity::AttributedBytes,
         series: dotcore::sizing_fit::SeriesSelection::from_values(&[]).expect("declared series"),
         include_custom_argument_records: false,
+        // The worker's launches are simulated; reading them proves the reading path.
+        include_simulated_records: true,
     };
     let skipped = |skipped: &[dotcore::sizing_fit::SkippedRecord]| {
         skipped
@@ -2960,6 +2962,30 @@ fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::
             .collect::<Vec<_>>()
     };
     let bytes = support::SIZED_FIXTURE_MODEL_ACCELERATOR_BYTES;
+
+    // A person's read leaves every simulated reading out and names why.
+    let Err(dotcore::sizing_fit::FitError::NoUsableRecords { skipped: simulated }) =
+        dotcore::sizing_fit::check(
+            &catalog,
+            &dotcore::sizing_fit::FitRequest {
+                include_simulated_records: false,
+                ..check_request.clone()
+            },
+            &lines,
+        )
+    else {
+        panic!("a check of simulated launches alone must refuse them");
+    };
+    assert_eq!(
+        simulated
+            .iter()
+            .map(|record| record.reason.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "simulated launch, whose readings are its own estimate rather than a measurement";
+            readings.len() + unreadable.len()
+        ]
+    );
 
     let check = dotcore::sizing_fit::check(&catalog, &check_request, &lines).expect("sizing check");
     assert_eq!(check.failure(), None);

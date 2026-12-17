@@ -19,7 +19,7 @@ use dotcore_proto::dotcore::{
 use super::load_catalog;
 use crate::{
     RootPathArgs,
-    config::environment_value,
+    config::packaged_revision,
     output::{OutputFormat, write_plain, write_text},
     terminal::Message,
 };
@@ -169,15 +169,6 @@ fn hardware_classes(
 /// Formats a byte count in GiB with one decimal.
 pub(crate) fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB)
-}
-
-/// Returns the revision of the source a packaged Dotcore was built from, when it says so.
-fn packaged_revision() -> Result<Option<String>> {
-    Ok(
-        environment_value(dotcore::composition::PACKAGED_SOURCE_FLAKE_ENV)?
-            .and_then(|value| dotcore_domain::nix::LocalDotcoreSource::parse(value.trim()))
-            .map(|source| source.revision().to_owned()),
-    )
 }
 
 #[cfg(test)]

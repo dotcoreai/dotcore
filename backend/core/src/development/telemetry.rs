@@ -4,9 +4,11 @@
 //! reported while starting.
 //!
 //! The first measurement of a launch is its launch line; a later one of the same launch is a
-//! memory line, since a development launch has one launch line. The line names the measuring host
-//! instead of a site node, since development workloads run outside any site, and has no ready
-//! time.
+//! memory line, since a development launch has one launch line. A launch whose engine refused to
+//! start, by its own output, gets a failed start's launch line instead; another exit gets none,
+//! since the engine may have become ready before it. The line names the measuring
+//! host instead of a site node, since development workloads run outside any site, and has no
+//! ready time.
 
 use std::time::Duration;
 
@@ -17,13 +19,15 @@ use dotcore_proto::dotcore::{
     telemetry::record::v1::{
         AttributedScope, CatalogOrigin, DevelopmentObservation, DevelopmentRun, Eligibility, Gpu,
         HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
-        MemoryLine, MemoryMethod, MemoryPeak, RecordLine, StartedContext, Startup, StartupOutcome,
-        record_line::Line, startup::EngineFigures,
+        MemoryLine, MemoryMethod, MemoryPeak, RecordLine, StartedContext, Startup, StartupFailure,
+        StartupOutcome, record_line::Line, startup::EngineFigures,
     },
 };
 use sysinfo::System;
 
-use super::{DevelopmentWorkloadProcessIdentity, readings::MeasurementReadings};
+use super::{
+    DevelopmentOwnershipHandle, DevelopmentWorkloadProcessIdentity, readings::MeasurementReadings,
+};
 
 /// Engine start number of a development launch: each generation starts its engine once.
 const DEVELOPMENT_ENGINE_START: u64 = 1;
@@ -55,10 +59,56 @@ pub fn measurement_line(
 
 /// The launch key of a development workload's measurements.
 pub fn launch_key(identity: &DevelopmentWorkloadProcessIdentity) -> LaunchKey {
+    key(&identity.owner_id, identity.generation)
+}
+
+/// The launch line of a development launch whose engine refused to start, with the inputs, build
+/// and machine its ownership handle kept from the launch.
+pub(super) fn failed_start_line(
+    handle: &DevelopmentOwnershipHandle,
+    failure: StartupFailure,
+) -> RecordLine {
+    RecordLine {
+        record_id: crate::telemetry::new_record_id(),
+        key: Some(key(&handle.owner_id, handle.generation)),
+        line: Some(Line::Launch(LaunchLine {
+            started_at_unix_ms: None,
+            eligibility: Some(eligibility()),
+            build: handle.build.clone(),
+            inputs: Some(handle.launch_inputs.clone()),
+            machine: handle.machine.clone(),
+            memory_method: None,
+            startup: Some(Startup {
+                outcome: StartupOutcome::Failed.into(),
+                failure: Some(failure),
+                ..Startup::default()
+            }),
+            development: None,
+            workload_instance_id: String::new(),
+        })),
+    }
+}
+
+/// Name of the host development launches run on; empty when it can't be read.
+pub(super) fn host_name() -> String {
+    System::host_name().unwrap_or_default()
+}
+
+fn key(owner_id: &str, generation: u64) -> LaunchKey {
     LaunchKey {
-        deployment_id: identity.owner_id.clone(),
-        lifecycle_generation: identity.generation,
+        deployment_id: owner_id.to_owned(),
+        lifecycle_generation: generation,
         engine_start: DEVELOPMENT_ENGINE_START,
+    }
+}
+
+/// A development launch's eligibility. The catalog that declared the model may be the master
+/// catalog or a development one, so its origin stays unknown.
+fn eligibility() -> Eligibility {
+    Eligibility {
+        source: LaunchSource::Development.into(),
+        catalog_origin: CatalogOrigin::Unspecified.into(),
+        simulated: false,
     }
 }
 
@@ -77,7 +127,7 @@ impl HostFacts {
             .filter(|kernel| *kernel != os_version)
             .unwrap_or_default();
         Self {
-            host_name: System::host_name().unwrap_or_default(),
+            host_name: host_name(),
             os_version,
             kernel_version,
         }
@@ -135,15 +185,11 @@ fn launch_line(
             engine_figures: measurement.engine_figures,
             ..Startup::default()
         });
-    // The measurement starts after the engine did, so the engine's start time stays unknown, and
-    // the catalog that declared the model may be the master catalog or a development one.
+    // The measurement starts after the engine did, so the engine's start time stays unknown.
     LaunchLine {
         started_at_unix_ms: None,
-        eligibility: Some(Eligibility {
-            source: LaunchSource::Development.into(),
-            catalog_origin: CatalogOrigin::Unspecified.into(),
-            simulated: false,
-        }),
+        eligibility: Some(eligibility()),
+        build: identity.build.clone(),
         inputs: Some(identity.launch_inputs.clone()),
         machine: Some(machine(host, observation)),
         memory_method: Some(MemoryMethod {
@@ -208,7 +254,8 @@ fn cuda_driver_version(version: i32) -> String {
 mod tests {
     use dotcore_node_hardware::vram::{VramGpuIdentity, VramOtherProcess, VramSample};
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        GpuReading, LaunchInputs, MemoryMode, MemoryReading, VllmFigures,
+        Build, GpuReading, LaunchInputs, MemoryMode, MemoryReading, StartupFailureReason,
+        VllmFigures,
     };
     use dotcore_runtime::WorkloadId;
 
@@ -271,6 +318,7 @@ mod tests {
                     catalog_origin: CatalogOrigin::Unspecified.into(),
                     simulated: false,
                 }),
+                build: Some(build()),
                 inputs: Some(identity.launch_inputs.clone()),
                 machine: Some(Machine {
                     node_id: "spark".to_owned(),
@@ -384,12 +432,16 @@ mod tests {
     }
 
     #[test]
-    fn a_measurement_without_readings_leaves_its_peak_and_host_method_absent() {
-        let readings = readings_on(&identity(), false, Vec::new(), |_| Ok(3 * GIB));
+    fn a_measurement_without_readings_or_build_leaves_them_absent() {
+        let identity = DevelopmentWorkloadProcessIdentity {
+            build: None,
+            ..identity()
+        };
+        let readings = readings_on(&identity, false, Vec::new(), |_| Ok(3 * GIB));
 
         let line = host_measurement_line(
             &host(),
-            &identity(),
+            &identity,
             Measurement {
                 observation: &observation(VramGpuMemory::Dedicated {
                     total_bytes: 32 * GIB,
@@ -405,6 +457,7 @@ mod tests {
             panic!("expected a launch line, got {:?}", line.line);
         };
         assert_eq!(launch.startup, None);
+        assert_eq!(launch.build, None);
         assert_eq!(
             launch.memory_method.map(|method| method.host()),
             Some(HostMemoryMethod::Unspecified)
@@ -420,6 +473,81 @@ mod tests {
                 load: None,
             })
         );
+    }
+
+    #[test]
+    fn a_failed_start_is_the_launch_line_with_its_reason_and_what_the_handle_kept() {
+        let machine = Machine {
+            node_id: "spark".to_owned(),
+            os: "linux".to_owned(),
+            host_memory_bytes: Some(130_000_000_000),
+            ..Machine::default()
+        };
+        let mut handle = DevelopmentOwnershipHandle::prepared(
+            "development-scope".to_owned(),
+            "runtime/docker".to_owned(),
+            "runner-owner".to_owned(),
+            7,
+            "a".repeat(64),
+            identity().launch_inputs,
+            None,
+        );
+        handle.build = Some(build());
+        handle.machine = Some(machine.clone());
+        let failure = StartupFailure {
+            reason: StartupFailureReason::InsufficientKvCacheMemory.into(),
+            needed_bytes: Some(4 * GIB),
+            available_bytes: Some(3 * GIB),
+            context_tokens: Some(131_072),
+            exit_code: Some(1),
+        };
+
+        let line = failed_start_line(&handle, failure);
+
+        assert_eq!(line.record_id.len(), 32);
+        assert_eq!(line.key, Some(launch_key(&identity())));
+        assert_eq!(
+            line.line,
+            Some(Line::Launch(LaunchLine {
+                started_at_unix_ms: None,
+                eligibility: Some(Eligibility {
+                    source: LaunchSource::Development.into(),
+                    catalog_origin: CatalogOrigin::Unspecified.into(),
+                    simulated: false,
+                }),
+                build: Some(build()),
+                inputs: Some(identity().launch_inputs),
+                machine: Some(machine),
+                memory_method: None,
+                startup: Some(Startup {
+                    outcome: StartupOutcome::Failed.into(),
+                    failure: Some(failure),
+                    ..Startup::default()
+                }),
+                development: None,
+                workload_instance_id: String::new(),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_failed_start_of_a_handle_without_build_or_machine_leaves_them_absent() {
+        let handle = DevelopmentOwnershipHandle::prepared(
+            "development-scope".to_owned(),
+            "runtime/docker".to_owned(),
+            "runner-owner".to_owned(),
+            7,
+            "a".repeat(64),
+            LaunchInputs::default(),
+            None,
+        );
+
+        let line = failed_start_line(&handle, StartupFailure::default());
+
+        let Some(Line::Launch(launch)) = line.line else {
+            panic!("expected a launch line, got {:?}", line.line);
+        };
+        assert_eq!((launch.build, launch.machine), (None, None));
     }
 
     fn host() -> HostFacts {
@@ -448,8 +576,19 @@ mod tests {
                 ..LaunchInputs::default()
             },
             host_used_before_launch_bytes: Some(20 * GIB),
+            build: Some(build()),
         }
     }
+
+    fn build() -> Build {
+        Build {
+            node_revision: REVISION.to_owned(),
+            development_build: false,
+            catalog_revision: REVISION.to_owned(),
+        }
+    }
+
+    const REVISION: &str = "3f1c2a9e8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e";
 
     fn observation(memory: VramGpuMemory) -> VramObservation {
         let unified = matches!(memory, VramGpuMemory::Unified { .. });

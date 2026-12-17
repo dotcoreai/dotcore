@@ -156,6 +156,8 @@ fn generated_bindings_preserve_chat_payload_semantics() {
                 total_tokens: 14,
                 cached_prompt_tokens: Some(6),
                 reasoning_tokens: Some(0),
+                draft_tokens: Some(3),
+                accepted_draft_tokens: Some(2),
             })),
         },
         ChatStreamEvent {
@@ -248,6 +250,8 @@ fn chat_contract_keeps_wire_numbers_types_and_presence() {
             ("total_tokens", 3, Type::Uint64, false),
             ("cached_prompt_tokens", 4, Type::Uint64, true),
             ("reasoning_tokens", 5, Type::Uint64, true),
+            ("draft_tokens", 6, Type::Uint64, true),
+            ("accepted_draft_tokens", 7, Type::Uint64, true),
         ]
     );
 }

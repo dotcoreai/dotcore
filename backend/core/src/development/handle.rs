@@ -18,7 +18,8 @@ use std::{
 };
 
 use dotcore_proto::dotcore::{
-    model::v1::ResolvedLocalModelDeploymentSnapshot, telemetry::record::v1::LaunchInputs,
+    model::v1::ResolvedLocalModelDeploymentSnapshot,
+    telemetry::record::v1::{Build, LaunchInputs, Machine},
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -61,6 +62,15 @@ pub struct DevelopmentOwnershipHandle {
     /// grow from; absent when it couldn't be read.
     #[serde(default)]
     pub host_used_before_launch_bytes: Option<u64>,
+    /// Dotcore and catalog revisions behind the launch; absent on a handle that predates them.
+    #[serde(default)]
+    pub build: Option<Build>,
+    /// The machine the launch runs on, read just before it; absent on a handle that predates it.
+    #[serde(default)]
+    pub machine: Option<Machine>,
+    /// Whether a read of the running engine saw it ready, after which an exit is no failed start.
+    #[serde(default)]
+    pub ready_observed: bool,
 }
 
 impl DevelopmentOwnershipHandle {
@@ -88,6 +98,9 @@ impl DevelopmentOwnershipHandle {
             launch_inputs,
             launch_snapshot,
             host_used_before_launch_bytes: None,
+            build: None,
+            machine: None,
+            ready_observed: false,
         }
     }
 

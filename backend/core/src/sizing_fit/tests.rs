@@ -4,8 +4,8 @@ use dotcore_catalog::test_support::{
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
     DevelopmentObservation, DevelopmentRun, Eligibility, Gpu, GpuReading, LaunchInputs, LaunchKey,
-    LaunchLine, LaunchSource, Machine, MemoryArchitecture, MemoryLine, MemoryMode, MemoryPeak,
-    MemoryReading, OptionValues, StartedContext, Startup, StartupOutcome, VllmFigures,
+    LaunchLine, LaunchSource, LlamaCppFigures, Machine, MemoryArchitecture, MemoryLine, MemoryMode,
+    MemoryPeak, MemoryReading, OptionValues, StartedContext, Startup, StartupOutcome, VllmFigures,
     record_line::Line, startup::EngineFigures,
 };
 
@@ -1377,6 +1377,384 @@ fn a_unified_launch_without_a_total_reading_is_unread_never_zero() {
 }
 
 #[test]
+fn simulated_launches_are_left_out_with_the_reason_unless_a_test_reads_them() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let records = [
+        record(
+            "measured",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        simulated(record(
+            "simulated",
+            "d1",
+            Kind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        )),
+    ];
+    let reason = "simulated launch, whose readings are its own estimate rather than a measurement";
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+    let included = check(
+        &catalog,
+        &FitRequest {
+            include_simulated_records: true,
+            ..estimate_request()
+        },
+        &records,
+    )
+    .expect("check");
+
+    assert_eq!(
+        (checked_record_ids(&report.points), report.skipped),
+        (
+            vec!["measured"],
+            vec![SkippedRecord {
+                record_id: "simulated".to_owned(),
+                reason: reason.to_owned(),
+            }]
+        )
+    );
+    assert_eq!(
+        (checked_record_ids(&included.points), included.skipped),
+        (vec!["measured", "simulated"], Vec::new())
+    );
+    let Err(FitError::NoUsableRecords { skipped }) =
+        fit(&catalog, &estimate_request(), &records[1..])
+    else {
+        panic!("a fit of simulated launches alone must refuse them");
+    };
+    assert_eq!(
+        skipped,
+        [SkippedRecord {
+            record_id: "simulated".to_owned(),
+            reason: reason.to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_start_capped_at_the_maximum_context_is_named_and_never_a_fit_point() {
+    let not_sized = unsized_catalog();
+    let capped_at = |mut record: RecordLine, maximum: Option<u64>| {
+        inputs_mut(&mut record).maximum_context_tokens = maximum;
+        record
+    };
+    let records = [
+        record(
+            "by-context",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        record(
+            "by-context-2",
+            "d1",
+            Kind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        ),
+        // A by-context launch at the maximum chose that context; it is not capped.
+        capped_at(
+            record(
+                "by-context-max",
+                "d2",
+                Kind::Startup,
+                24_576,
+                BASE + PER_TOKEN * 24_576,
+            ),
+            Some(24_576),
+        ),
+        capped_at(
+            full_gpu(
+                record(
+                    "capped",
+                    "f0",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 32_768,
+                ),
+                Some(32_768),
+            ),
+            Some(32_768),
+        ),
+        capped_at(
+            full_gpu(
+                record(
+                    "below",
+                    "f1",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 49_152,
+                ),
+                Some(49_152),
+            ),
+            Some(65_536),
+        ),
+        // Without a recorded maximum a start can't be told capped.
+        capped_at(
+            full_gpu(
+                record(
+                    "no-maximum",
+                    "f2",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 65_536,
+                ),
+                Some(65_536),
+            ),
+            None,
+        ),
+    ];
+    let request = FitRequest {
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let report = fit(&not_sized, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            fitted_record_ids(&report.joint.points),
+            report.capped_at_maximum_context,
+            report.skipped,
+        ),
+        (
+            vec![
+                "below",
+                "by-context",
+                "by-context-2",
+                "by-context-max",
+                "no-maximum"
+            ],
+            vec!["capped".to_owned()],
+            Vec::new(),
+        )
+    );
+    let checked = check(
+        &catalog(LINEAR_EQUATION, None),
+        &estimate_request(),
+        &records,
+    )
+    .expect("check");
+    assert_eq!(
+        (
+            checked_record_ids(&checked.points).len(),
+            checked.capped_at_maximum_context
+        ),
+        (6, vec!["capped".to_owned()])
+    );
+}
+
+#[test]
+fn a_llama_cpp_start_that_left_layers_off_the_gpu_is_left_out_with_the_reason() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let with_layers =
+        |mut record: RecordLine, layers_on_gpu: Option<u32>, layer_count: Option<u32>| {
+            launch_mut(&mut record)
+                .startup
+                .get_or_insert_default()
+                .engine_figures = Some(EngineFigures::LlamaCpp(LlamaCppFigures {
+                extractor_version: 1,
+                layers_on_gpu,
+                layer_count,
+            }));
+            record
+        };
+    let records = [
+        with_layers(
+            record("partial", "d0", Kind::Startup, 8_192, BASE),
+            Some(40),
+            Some(49),
+        ),
+        with_layers(
+            record("full", "d1", Kind::Startup, 8_192, BASE + PER_TOKEN * 8_192),
+            Some(49),
+            Some(49),
+        ),
+        with_layers(
+            record(
+                "unreported",
+                "d2",
+                Kind::Startup,
+                16_384,
+                BASE + PER_TOKEN * 16_384,
+            ),
+            Some(40),
+            None,
+        ),
+    ];
+    let partial = SkippedRecord {
+        record_id: "partial".to_owned(),
+        reason: "llama.cpp start left 9 of 49 layers off the GPU, so its GPU memory is not what its context needs there".to_owned(),
+    };
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+    let fitted = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    assert_eq!(
+        (checked_record_ids(&report.points), report.skipped),
+        (vec!["full", "unreported"], vec![partial.clone()])
+    );
+    assert_eq!(
+        (fitted_record_ids(&fitted.joint.points), fitted.skipped),
+        (vec!["full", "unreported"], vec![partial])
+    );
+}
+
+#[test]
+fn a_dedicated_start_peak_above_the_estimate_is_reported_apart_and_never_fails_the_check() {
+    // The fixture catalog stores a base and per-token cost of one.
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let ready = 1 + 8_192;
+    let records = [
+        with_start_peak(
+            record("warm", "d0", Kind::Startup, 8_192, ready),
+            ready + 500,
+        ),
+        record("no-peak", "d1", Kind::Startup, 16_384, 1 + 16_384),
+        // A development measurement has no start peak of its own.
+        record("measured", "d2", Kind::Measurement, 8_192, ready),
+    ];
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+
+    assert_eq!(
+        report
+            .start_peaks
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.observed,
+                point.host_estimate,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [("warm", "start-peak", ready + 500, None, -500)]
+    );
+    assert_eq!(
+        checked_record_ids(&report.points),
+        ["warm", "no-peak", "measured"]
+    );
+    assert_eq!(report.failure(), None);
+}
+
+#[test]
+fn a_unified_start_peak_above_the_estimate_fails_the_check() {
+    let accelerator = BASE + PER_TOKEN * 8_192;
+    let total = accelerator + HOST_BASE;
+    let peak = |start_peak_total: u64| {
+        let mut record = on_unified(
+            record("warm", "d0", Kind::Startup, 8_192, accelerator),
+            Some(total),
+            None,
+        );
+        let start_peak = launch_mut(&mut record)
+            .startup
+            .get_or_insert_default()
+            .start_peak
+            .get_or_insert_default();
+        start_peak.highest = Some(MemoryReading {
+            total_bytes: Some(start_peak_total),
+            ..MemoryReading::default()
+        });
+        [record]
+    };
+
+    let within = check(
+        &unified_catalog(HOST_BASE),
+        &estimate_request(),
+        &peak(total),
+    )
+    .expect("check");
+    let above = check(
+        &unified_catalog(HOST_BASE),
+        &estimate_request(),
+        &peak(total + 1),
+    )
+    .expect("check");
+
+    assert_eq!(
+        within
+            .start_peaks
+            .iter()
+            .map(|point| (point.reading.as_str(), point.host_estimate, point.headroom))
+            .collect::<Vec<_>>(),
+        [("total-memory-use", Some(HOST_BASE), 0)]
+    );
+    assert_eq!(within.failure(), None);
+    assert_eq!(
+        above
+            .start_peaks
+            .iter()
+            .map(|point| point.headroom)
+            .collect::<Vec<_>>(),
+        [-1]
+    );
+    assert_eq!(
+        above.failure(),
+        Some("1 unified start peak(s) read above the estimate".to_owned())
+    );
+}
+
+#[test]
+fn dedicated_host_memory_is_compared_with_the_host_estimate_where_read() {
+    let unified = unified_catalog(HOST_BASE);
+    let accelerator = BASE + PER_TOKEN * 8_192;
+    let with_host = |mut record: RecordLine, host_bytes: u64| {
+        reading_mut(&mut record).host_bytes = Some(host_bytes);
+        record
+    };
+    let records = [
+        with_host(
+            record("host", "d0", Kind::Startup, 8_192, accelerator),
+            HOST_BASE + 300,
+        ),
+        record("unread", "d1", Kind::Startup, 8_192, accelerator),
+        // On unified memory host memory is part of the total memory use already judged.
+        with_host(
+            on_unified(
+                record("unified", "d2", Kind::Startup, 8_192, accelerator),
+                Some(accelerator + HOST_BASE),
+                None,
+            ),
+            HOST_BASE,
+        ),
+    ];
+
+    let report = check(&unified, &estimate_request(), &records).expect("check");
+    let without_host_estimate = check(
+        &catalog(LINEAR_EQUATION, None),
+        &estimate_request(),
+        &records[..2],
+    )
+    .expect("check");
+
+    assert_eq!(
+        report
+            .host_points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.reading.as_str(),
+                point.equation,
+                point.residual,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [("host", "host-bytes", HOST_BASE, 300, -300)]
+    );
+    assert_eq!(report.failure(), None);
+    assert_eq!(without_host_estimate.host_points, Vec::new());
+}
+
+#[test]
 fn records_with_custom_arguments_are_skipped_and_listed_unless_included() {
     let catalog = catalog(LINEAR_EQUATION, None);
     let mut records = [8_192, 16_384, 32_768]
@@ -2244,6 +2622,13 @@ fn two_class_catalog() -> Catalog {
     catalog
 }
 
+fn checked_record_ids(points: &[CheckPointReport]) -> Vec<&str> {
+    points
+        .iter()
+        .map(|point| point.record_id.as_str())
+        .collect()
+}
+
 fn fitted_record_ids(points: &[FitPointReport]) -> Vec<&str> {
     let mut ids = points
         .iter()
@@ -2265,6 +2650,7 @@ fn estimate_request() -> FitRequest {
         observed: ObservedQuantity::AttributedBytes,
         series: SeriesSelection::Declared,
         include_custom_argument_records: false,
+        include_simulated_records: false,
     }
 }
 
@@ -2456,6 +2842,33 @@ fn on_unified(
     let reading = reading_mut(&mut record);
     reading.total_bytes = total_memory_use;
     reading.host_used_increase_bytes = host_used_increase;
+    record
+}
+
+/// The launch as a simulated realization.
+fn simulated(mut record: RecordLine) -> RecordLine {
+    launch_mut(&mut record)
+        .eligibility
+        .get_or_insert_default()
+        .simulated = true;
+    record
+}
+
+/// The launch with its highest attributed reading while its engine started.
+fn with_start_peak(mut record: RecordLine, attributed_bytes: u64) -> RecordLine {
+    launch_mut(&mut record)
+        .startup
+        .get_or_insert_default()
+        .start_peak = Some(MemoryPeak {
+        highest: Some(MemoryReading {
+            gpus: vec![GpuReading {
+                bytes: attributed_bytes,
+                ..GpuReading::default()
+            }],
+            ..MemoryReading::default()
+        }),
+        ..MemoryPeak::default()
+    });
     record
 }
 

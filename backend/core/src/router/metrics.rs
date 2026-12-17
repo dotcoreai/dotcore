@@ -44,7 +44,9 @@ use dotcore_proto::dotcore::{
     inference::v1::{
         ChatStreamEvent, DecisionUsage, TokenUsage, chat_stream_event::Event, chat_text_delta,
     },
-    telemetry::record::v1::{LaunchKey, RequestOutcome as RecordedOutcome, RequestSample},
+    telemetry::record::v1::{
+        DraftCounts, LaunchKey, RequestOutcome as RecordedOutcome, RequestSample,
+    },
 };
 use tokio::{task::JoinHandle, time::Instant};
 
@@ -417,6 +419,8 @@ impl RequestMeter {
             total_tokens: usage.input_tokens,
             cached_prompt_tokens: None,
             reasoning_tokens: None,
+            draft_tokens: None,
+            accepted_draft_tokens: None,
         });
     }
 
@@ -932,11 +936,18 @@ impl AttemptRequest {
             most_at_once: overlap.most_at_once,
             outcome: recorded_outcome(outcome, attempt.memory_refused) as i32,
         };
+        let drafts = usage.and_then(|usage| {
+            Some(DraftCounts {
+                proposed_tokens: usage.draft_tokens?,
+                accepted_tokens: usage.accepted_draft_tokens?,
+            })
+        });
         requests.records.request_finished(
             &launch,
             overlap.running_before_end,
             self.started_at,
             sample,
+            drafts,
         );
     }
 }
@@ -1517,7 +1528,12 @@ mod tests {
         second.observe(&text("Hi"));
         telemetry.clock.advance(Duration::from_millis(3_000));
         second.observe(&finished());
-        second.observe(&usage(30, Some(10), 61));
+        let mut drafted = usage(30, Some(10), 61);
+        if let Some(Event::Usage(usage)) = &mut drafted.event {
+            usage.draft_tokens = Some(20);
+            usage.accepted_draft_tokens = Some(9);
+        }
+        second.observe(&drafted);
         second.finish(RequestOutcome::Success);
         first.finish(RequestOutcome::Cancelled);
 
@@ -1533,6 +1549,10 @@ mod tests {
                     largest_context_tokens: 91,
                     prompt_tokens: 30,
                     completion_tokens: 61,
+                    drafts: Some(DraftCounts {
+                        proposed_tokens: 20,
+                        accepted_tokens: 9,
+                    }),
                     ..RequestLoad::default()
                 },
                 vec![
@@ -1867,6 +1887,8 @@ mod tests {
                 total_tokens: prompt + completion,
                 cached_prompt_tokens: cached,
                 reasoning_tokens: None,
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             })),
         }
     }

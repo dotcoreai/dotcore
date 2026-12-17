@@ -2,7 +2,8 @@
 //!
 //! Each reading is paired with the launch line of its engine start, which says what ran and on
 //! which machine: a launch's reading at ready, a development measurement's peak under load, or a
-//! memory line's highest readings. A line that can't give a usable reading, such as a failed start
+//! memory line's highest readings. A launch's highest readings while it started are a reading of
+//! their own, which only a check reads. A line that can't give a usable reading, such as a failed start
 //! or a stop line taken with no reading, still yields one with the reason, so a fit names it. A
 //! memory line whose launch line isn't among the lines can't be matched to any selection.
 
@@ -125,6 +126,10 @@ pub(super) enum ReadingKind {
 
     /// A development measurement: the highest readings under the load it sent.
     Measurement,
+
+    /// The highest readings of a deployment's engine from its start until it was ready, which can
+    /// hold warm-up memory an engine takes only when it is free.
+    StartPeak,
 }
 
 impl ReadingKind {
@@ -133,6 +138,7 @@ impl ReadingKind {
             Self::Startup => "startup",
             Self::Peak => "peak",
             Self::Measurement => "measurement",
+            Self::StartPeak => "start-peak",
         }
     }
 }
@@ -140,6 +146,63 @@ impl ReadingKind {
 impl<'a> LaunchReading<'a> {
     pub(super) fn inputs(&self) -> Option<&'a LaunchInputs> {
         self.launch.inputs.as_ref()
+    }
+
+    /// The highest readings of this launch line's engine while it started, as a reading of their
+    /// own; none on other readings, or when the engine never became ready or none was taken.
+    pub(super) fn start_peak(&self) -> Option<Self> {
+        if !self.on_launch_line || self.kind != ReadingKind::Startup || self.reading.is_err() {
+            return None;
+        }
+        let startup = self.launch.startup.as_ref()?;
+        if startup.outcome() != StartupOutcome::Ready {
+            return None;
+        }
+        let highest = startup.start_peak.as_ref()?.highest.as_ref()?;
+        Some(Self {
+            record_id: self.record_id,
+            key: self.key,
+            launch: self.launch,
+            kind: ReadingKind::StartPeak,
+            on_launch_line: true,
+            reading: Ok(highest),
+        })
+    }
+
+    /// Whether the launch was a simulated realization, whose readings are its own estimate.
+    pub(super) fn simulated(&self) -> bool {
+        self.launch
+            .eligibility
+            .as_ref()
+            .is_some_and(|eligibility| eligibility.simulated)
+    }
+
+    /// Layers a llama.cpp start left off the GPU, out of those it can offload; none when it kept
+    /// every one or didn't report them.
+    pub(super) fn layers_off_gpu(&self) -> Option<(u32, u32)> {
+        let Some(EngineFigures::LlamaCpp(figures)) =
+            self.launch.startup.as_ref()?.engine_figures.as_ref()
+        else {
+            return None;
+        };
+        let (on_gpu, count) = (figures.layers_on_gpu?, figures.layer_count?);
+        (on_gpu < count).then_some((count - on_gpu, count))
+    }
+
+    /// Whether a full GPU start's total context stopped at the model's maximum context rather
+    /// than at its memory.
+    pub(super) fn capped_at_maximum_context(&self) -> bool {
+        self.is_full_gpu()
+            && self.started_total_context().is_some()
+            && self.started_total_context()
+                == self
+                    .inputs()
+                    .and_then(|inputs| inputs.maximum_context_tokens)
+    }
+
+    /// The launch's host memory in the reading; none when it wasn't read.
+    pub(super) fn host_bytes(&self) -> Option<u64> {
+        self.reading.as_ref().ok()?.host_bytes
     }
 
     /// The deployment generation the reading belongs to, which contributes one fit point.

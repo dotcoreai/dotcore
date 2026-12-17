@@ -525,6 +525,8 @@ fn response(
         total_tokens: prompt_tokens + u64::from(completion_tokens),
         cached_prompt_tokens: Some(cached_prompt_tokens),
         reasoning_tokens: None,
+        draft_tokens: None,
+        accepted_draft_tokens: None,
     };
     let (choice, events) = tool.map_or_else(
         || simulated_text_response(model_id, completion_tokens, finish_reason, usage),
@@ -804,6 +806,8 @@ mod tests {
                 total_tokens: 6,
                 cached_prompt_tokens: Some(0),
                 reasoning_tokens: None,
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             })
         );
         assert_eq!(
@@ -857,6 +861,8 @@ mod tests {
                 total_tokens: 1548 + 3,
                 cached_prompt_tokens: Some(1035),
                 reasoning_tokens: None,
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             }
         );
     }

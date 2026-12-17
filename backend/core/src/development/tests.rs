@@ -208,6 +208,35 @@ async fn facade_launches_exact_materialized_workload_and_reports_private_facts()
         handle.handle().launch_inputs.custom_argument_tokens,
         ["--seed", "7"]
     );
+    // The engine cache this launch attaches doesn't exist yet in the runtime; a development build
+    // of a catalog without a revision records no revision.
+    assert_eq!(
+        handle.handle().launch_inputs.engine_cache(),
+        dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState::Cold
+    );
+    assert_eq!(
+        handle.handle().build,
+        Some(dotcore_proto::dotcore::telemetry::record::v1::Build {
+            node_revision: String::new(),
+            development_build: true,
+            catalog_revision: String::new(),
+        })
+    );
+    assert_eq!(
+        handle
+            .handle()
+            .machine
+            .as_ref()
+            .map(|machine| (machine.os.as_str(), machine.architecture.as_str())),
+        Some((
+            std::env::consts::OS,
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "amd64"
+            }
+        ))
+    );
     assert_eq!(
             oci.requests(),
             [OciPreparationRequest {
@@ -672,6 +701,168 @@ async fn a_runtime_that_starts_on_create_launches_and_tears_down_with_the_same_c
 
     assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
     assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+}
+
+#[tokio::test]
+async fn an_exit_with_readiness_unknown_is_left_unrecorded_and_a_running_engine_reads_as_none() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "exited", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    let running = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("running read");
+    *runtime.running.lock().expect("running") = false;
+
+    // The fixture's llama.cpp engine prints no typed refusal, so its exit proves nothing.
+    let exited = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("exited read");
+
+    assert_eq!(running, DevelopmentFailedStart::NotExited);
+    assert_eq!(
+        exited,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine exited without refusing to start in its output, so it may have become ready first"
+        )
+    );
+    facade.teardown(&handle_path).await.expect("teardown");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn an_engine_seen_ready_then_exited_is_no_failed_start() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "ready", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    {
+        let mut transaction = OwnershipHandleFile::open(&handle_path).expect("handle");
+        note_ready(&mut transaction);
+    }
+    *runtime.running.lock().expect("running") = false;
+
+    let exited = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("exited read");
+
+    assert!(
+        OwnershipHandleFile::open(&handle_path)
+            .expect("handle")
+            .handle()
+            .ready_observed
+    );
+    assert_eq!(
+        exited,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine was seen ready before it exited, so it did not fail to start"
+        )
+    );
+    facade.teardown(&handle_path).await.expect("teardown");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn an_engine_stopped_by_dotcore_is_no_failed_start() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "stopped", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    facade.teardown(&handle_path).await.expect("teardown");
+
+    let stopped = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("stopped read");
+
+    assert_eq!(stopped, DevelopmentFailedStart::NotExited);
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn an_engine_that_refused_to_start_is_a_failed_start_with_its_typed_reason() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
+    };
+
+    let mut handle = DevelopmentOwnershipHandle::prepared(
+        "development-scope".to_owned(),
+        "runtime/docker".to_owned(),
+        "runner-owner".to_owned(),
+        7,
+        "a".repeat(64),
+        LaunchInputs {
+            model_id: "fixture-model".to_owned(),
+            ..LaunchInputs::default()
+        },
+        None,
+    );
+    let refusal =
+        crate::model::engine::startup_refusal::StartupRefusal::InsufficientKvCacheMemory {
+            context_tokens: 131_072,
+            needed_bytes: 4_000,
+            available_bytes: 3_000,
+            line: "engine output text".to_owned(),
+        };
+
+    let refused = failed_start(&handle, Some(1), false, Some(&refusal));
+    handle.ready_observed = true;
+    let refused_after_ready = failed_start(&handle, Some(1), false, Some(&refusal));
+
+    let DevelopmentFailedStart::Failed(line) = refused else {
+        panic!("expected a failed start, got {refused:?}");
+    };
+    let Some(Line::Launch(launch)) = line.line else {
+        panic!("expected a launch line, got {:?}", line.line);
+    };
+    assert_eq!(
+        (
+            launch.inputs.map(|inputs| inputs.model_id),
+            launch
+                .startup
+                .map(|startup| (startup.outcome(), startup.failure)),
+        ),
+        (
+            Some("fixture-model".to_owned()),
+            Some((
+                StartupOutcome::Failed,
+                Some(StartupFailure {
+                    reason: StartupFailureReason::InsufficientKvCacheMemory.into(),
+                    needed_bytes: Some(4_000),
+                    available_bytes: Some(3_000),
+                    context_tokens: Some(131_072),
+                    exit_code: Some(1),
+                })
+            )),
+        )
+    );
+    assert_eq!(
+        refused_after_ready,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine was seen ready before it exited, so it did not fail to start"
+        )
+    );
 }
 
 #[tokio::test]

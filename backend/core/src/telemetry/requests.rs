@@ -18,8 +18,8 @@ use dotcore_domain::{
     background_loop::log_unexpected_loop_end, clock::Clock, real_time, timing::TelemetryTiming,
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    LaunchKey, RecordLine, RequestBatch, RequestLoad, RequestOutcome, RequestSample, TimingSource,
-    record_line::Line,
+    DraftCounts, LaunchKey, RecordLine, RequestBatch, RequestLoad, RequestOutcome, RequestSample,
+    TimingSource, record_line::Line,
 };
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::{info, warn};
@@ -105,6 +105,7 @@ impl RequestRecords {
         running: u32,
         started_at: SystemTime,
         mut sample: RequestSample,
+        drafts: Option<DraftCounts>,
     ) {
         let now = self.shared.clock.now();
         let wall = self.shared.clock.wall_now();
@@ -126,7 +127,7 @@ impl RequestRecords {
             &self.shared.timing,
             &limits,
         );
-        batch.count_finished(&sample, running);
+        batch.count_finished(&sample, running, drafts);
         sample.offset_ms = i32::try_from(signed_ms(started_at, batch.opened_at)).unwrap_or(
             if started_at < batch.opened_at {
                 i32::MIN
@@ -388,7 +389,12 @@ struct OpenBatch {
 }
 
 impl OpenBatch {
-    fn count_finished(&mut self, sample: &RequestSample, running: u32) {
+    fn count_finished(
+        &mut self,
+        sample: &RequestSample,
+        running: u32,
+        drafts: Option<DraftCounts>,
+    ) {
         let load = &mut self.load;
         let outcome = match sample.outcome() {
             RequestOutcome::Success => &mut load.succeeded,
@@ -408,6 +414,12 @@ impl OpenBatch {
             load.largest_context_tokens = load
                 .largest_context_tokens
                 .max(u64::from(prompt) + u64::from(completion));
+        }
+        // Requests whose engine reported no draft counts add nothing, never zero.
+        if let Some(drafts) = drafts {
+            let total = load.drafts.get_or_insert_default();
+            total.proposed_tokens = total.proposed_tokens.saturating_add(drafts.proposed_tokens);
+            total.accepted_tokens = total.accepted_tokens.saturating_add(drafts.accepted_tokens);
         }
         self.finished = self.finished.saturating_add(1);
     }
@@ -570,6 +582,7 @@ mod tests {
             2,
             second_started,
             sample(None, None, None, 2, RequestOutcome::Cancelled),
+            None,
         );
         fixture.clock.advance(Duration::from_millis(1_000));
         fixture.records.request_finished(
@@ -583,6 +596,7 @@ mod tests {
                 2,
                 RequestOutcome::Success,
             ),
+            None,
         );
 
         let lines = fixture.flush().await;
@@ -629,6 +643,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn draft_counts_sum_the_requests_that_reported_them_and_stay_absent_otherwise() {
+        let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
+        let launch = fixture.launch(READY_SECONDS);
+        let finish = |drafts: Option<(u64, u64)>| {
+            fixture.records.request_started(&launch, 1);
+            fixture.records.request_finished(
+                &launch,
+                1,
+                fixture.clock.wall_now(),
+                sample(Some(10), None, Some(5), 1, RequestOutcome::Success),
+                drafts.map(|(proposed_tokens, accepted_tokens)| DraftCounts {
+                    proposed_tokens,
+                    accepted_tokens,
+                }),
+            );
+        };
+
+        finish(Some((100, 60)));
+        finish(None);
+        finish(Some((20, 5)));
+        let reported = fixture.flush().await;
+        finish(None);
+        let unreported = fixture.flush().await;
+
+        let drafts = |lines: &[(RecordLine, String)]| match &lines[0].0.line {
+            Some(Line::Requests(batch)) => batch.load.unwrap_or_default().drafts,
+            other => panic!("not a request batch: {other:?}"),
+        };
+        assert_eq!(
+            drafts(&reported),
+            Some(DraftCounts {
+                proposed_tokens: 120,
+                accepted_tokens: 65,
+            })
+        );
+        assert_eq!(drafts(&unreported), None);
+    }
+
+    #[tokio::test]
     async fn a_request_lands_in_the_batch_it_ends_in_with_a_negative_offset() {
         let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
         let launch = fixture.launch(READY_SECONDS);
@@ -643,6 +696,7 @@ mod tests {
             1,
             started,
             sample(Some(10), None, Some(5), 1, RequestOutcome::Success),
+            None,
         );
         let second = fixture.flush().await;
 
@@ -708,6 +762,7 @@ mod tests {
                     1,
                     started,
                     sample(Some(request), None, Some(1), 1, RequestOutcome::Success),
+                    None,
                 );
             }
             let lines = fixture.flush().await;
@@ -753,6 +808,7 @@ mod tests {
                 1,
                 fixture.clock.wall_now(),
                 sample(Some(1), None, Some(1), 1, RequestOutcome::Success),
+                None,
             );
         };
 
@@ -794,6 +850,7 @@ mod tests {
                     1,
                     fixture.clock.wall_now(),
                     sample(Some(request), None, Some(1), 1, RequestOutcome::Success),
+                    None,
                 );
             }
         }

@@ -16,11 +16,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use dotcore::{
     development::{
-        DevelopmentAcceleratorTransport, DevelopmentInspectionState, DevelopmentLaunchParameters,
-        DevelopmentLaunchProgress, DevelopmentRuntimeChoice, DevelopmentStartedContext,
-        DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
-        DirectWorkloadLaunchRequest, Measurement, MeasurementReadings, launch_key,
-        measurement_line,
+        DevelopmentAcceleratorTransport, DevelopmentFailedStart, DevelopmentInspectionState,
+        DevelopmentLaunchParameters, DevelopmentLaunchProgress, DevelopmentRuntimeChoice,
+        DevelopmentStartedContext, DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade,
+        DirectWorkloadFacadeConfig, DirectWorkloadLaunchRequest, Measurement, MeasurementReadings,
+        launch_key, measurement_line,
     },
     telemetry::{FileTelemetrySink, TelemetrySink, record_day},
 };
@@ -36,7 +36,7 @@ use dotcore_proto::dotcore::{
         DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
         deployment_memory_mode,
     },
-    telemetry::record::v1::record_line::Line,
+    telemetry::record::v1::{LaunchKey, record_line::Line},
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -575,10 +575,7 @@ fn record_measurement(
     let reason = match directory {
         Ok(Some(directory)) => {
             let sink = FileTelemetrySink::new(directory);
-            let key = Some(launch_key(identity));
-            let launch_recorded = sink.recorded_launches_and_memory().iter().any(|recorded| {
-                recorded.line.key == key && matches!(recorded.line.line, Some(Line::Launch(_)))
-            });
+            let launch_recorded = launch_recorded(&sink, &launch_key(identity));
             let line = measurement_line(identity, measurement, launch_recorded);
             match sink.append(&line, &record_day(real_time::wall_now())) {
                 Ok(path) => {
@@ -592,10 +589,7 @@ fn record_measurement(
                 Err(error) => format!("{:#}", anyhow::Error::new(error)),
             }
         }
-        Ok(None) => format!(
-            "no telemetry directory: set {} or pass --site-dir or set DOTCORE_SITE_DIR",
-            dotcore::telemetry::TELEMETRY_DIR
-        ),
+        Ok(None) => no_telemetry_directory(),
         Err(error) => format!("{error:#}"),
     };
     json!({
@@ -612,28 +606,86 @@ async fn teardown(paths: &RootPathArgs, args: TeardownArgs) -> Result<()> {
     }
     let facade = connect(paths, &args.common).await?;
     let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
+    let telemetry = record_failed_start(paths, &facade, &handle_path).await;
     let handle = facade
         .teardown(&handle_path)
         .await
         .context("workload teardown failed")?;
-    print_success(
-        "teardown",
-        json!({
-            "handle": handle_path,
-            "handle_format_version": handle.format_version,
-            "state": handle.state,
-            "runtime_scope": handle.runtime_scope,
-            "runtime_backend_id": handle.runtime_backend_id,
-            "owner_id": handle.owner_id,
-            "generation": handle.generation,
-            "launch_fingerprint": handle.launch_fingerprint,
-            "workload_id": handle.workload_id,
-            "runtime_process_id": handle.runtime_process_id,
-            "process_id": handle.process_id,
-            "dirty_reason": handle.dirty_reason,
-        }),
-    );
+    let mut payload = json!({
+        "handle": handle_path,
+        "handle_format_version": handle.format_version,
+        "state": handle.state,
+        "runtime_scope": handle.runtime_scope,
+        "runtime_backend_id": handle.runtime_backend_id,
+        "owner_id": handle.owner_id,
+        "generation": handle.generation,
+        "launch_fingerprint": handle.launch_fingerprint,
+        "workload_id": handle.workload_id,
+        "runtime_process_id": handle.runtime_process_id,
+        "process_id": handle.process_id,
+        "dirty_reason": handle.dirty_reason,
+    });
+    if let Some(telemetry) = telemetry {
+        payload["telemetry"] = telemetry;
+    }
+    print_success("teardown", payload);
     Ok(())
+}
+
+/// Records the launch line of a workload whose engine refused to start, read before teardown
+/// removes its exit and output, unless a measurement already recorded its launch. Reports where it
+/// landed, or why an exit of the engine was not recorded; none when the engine didn't exit on its
+/// own. It never fails the teardown.
+async fn record_failed_start(
+    paths: &RootPathArgs,
+    facade: &DirectWorkloadFacade,
+    handle_path: &Path,
+) -> Option<Value> {
+    let line = match facade.read_failed_start(handle_path).await.ok()? {
+        DevelopmentFailedStart::NotExited => return None,
+        DevelopmentFailedStart::Unrecorded(reason) => {
+            return Some(json!({"status": "not_recorded", "reason": reason}));
+        }
+        DevelopmentFailedStart::Failed(line) => line,
+    };
+    let reason = match paths.telemetry_dir() {
+        Ok(Some(directory)) => {
+            let sink = FileTelemetrySink::new(directory);
+            let key = line.key.clone().unwrap_or_default();
+            if launch_recorded(&sink, &key) {
+                return None;
+            }
+            match sink.append(&line, &record_day(real_time::wall_now())) {
+                Ok(path) => {
+                    return Some(json!({
+                        "status": "recorded",
+                        "path": path,
+                        "record_id": line.record_id,
+                    }));
+                }
+                Err(error) => format!("{:#}", anyhow::Error::new(error)),
+            }
+        }
+        Ok(None) => no_telemetry_directory(),
+        Err(error) => format!("{error:#}"),
+    };
+    Some(json!({"status": "not_recorded", "reason": reason}))
+}
+
+/// Whether the directory already holds the launch line of `key`.
+fn launch_recorded(sink: &FileTelemetrySink, key: &LaunchKey) -> bool {
+    sink.recorded_launches_and_memory().iter().any(|recorded| {
+        recorded.line.key.as_ref() == Some(key)
+            && matches!(recorded.line.line, Some(Line::Launch(_)))
+    })
+}
+
+/// Why a record has nowhere to go.
+fn no_telemetry_directory() -> String {
+    format!(
+        "no telemetry directory: set {} or pass --site-dir or set DOTCORE_SITE_DIR",
+        dotcore::telemetry::TELEMETRY_DIR
+    )
 }
 
 async fn logs(paths: &RootPathArgs, args: LogsArgs) -> Result<()> {
@@ -746,6 +798,8 @@ async fn connect(paths: &RootPathArgs, args: &CommonArgs) -> Result<DirectWorklo
         master_catalog_root: paths.master_catalog()?,
         development_catalog_root: args.development_catalog.clone(),
         development_source: args.development_source.clone(),
+        // An unreadable revision leaves the records without one rather than failing the command.
+        build_revision: crate::config::packaged_revision().ok().flatten(),
         cache_root: paths.cache_root()?,
         runtime_scope: args.runtime_scope.clone(),
         runtime: match args.runtime() {
@@ -1447,6 +1501,7 @@ mod tests {
                 process_id: 4242,
                 launch_inputs: Default::default(),
                 host_used_before_launch_bytes: None,
+                build: None,
             },
             VramObservation {
                 process_id: 4242,
@@ -1893,6 +1948,7 @@ mod tests {
             process_id: 4242,
             launch_inputs: Default::default(),
             host_used_before_launch_bytes: None,
+            build: None,
         }
     }
 

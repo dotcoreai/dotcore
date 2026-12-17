@@ -51,7 +51,10 @@ use dotcore_proto::dotcore::{
         ExecutionTarget as SiteExecutionTarget, ModelRuntimeBinding,
         execution_target::RuntimeBinding, model_runtime_binding,
     },
-    telemetry::record::v1::{LaunchInputs, PoolBytes, startup::EngineFigures},
+    telemetry::record::v1::{
+        Build, EngineCacheState, LaunchInputs, Machine, PoolBytes, RecordLine,
+        startup::EngineFigures,
+    },
 };
 use dotcore_runtime::{
     ExecutionTarget, RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeFuture,
@@ -72,6 +75,7 @@ use crate::SecretGenerator;
 use crate::inference::EngineReadiness;
 use crate::model::{
     engine::resolved_launch::ResolvedModelLaunch,
+    engine::startup_refusal::StartupRefusal,
     engine::{self, EngineIntegrationRegistry, started_context::StartedContextRead},
     resolution::{
         apply_profile_defaults, resolve_local_launch, resolve_local_values_on_target,
@@ -85,6 +89,10 @@ pub use readings::MeasurementReadings;
 pub use telemetry::{Measurement, launch_key, measurement_line};
 
 const LAUNCH_FACTS_FORMAT_VERSION: u32 = 2;
+
+/// Bound on reading a stopped engine's output for the refusal it printed; past it the failed start
+/// is recorded without one.
+const STOPPED_OUTPUT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const LOOPBACK_HOST: &str = "127.0.0.1";
 const DEVELOPMENT_RUNTIME_SCOPE_DOMAIN: &[u8] = b"dotcore-development-runtime-scope-v1\0";
 const DEVELOPMENT_RUNTIME_OWNER_DOMAIN: &[u8] = b"dotcore-development-runtime-owner-v1\0";
@@ -103,6 +111,9 @@ pub struct DirectWorkloadFacade {
 
     /// Timing of this process, read once when the facade connects.
     timing: Timing,
+
+    /// Dotcore source revision of a packaged build; `None` on a development build.
+    build_revision: Option<String>,
     #[cfg(test)]
     test_target_capabilities: Option<(
         dotcore_domain::ExecutionPlatform,
@@ -135,7 +146,8 @@ impl DirectWorkloadFacade {
                 crate::model::engine::declaration_validator(),
             ),
         }
-        .map_err(DirectWorkloadLaunchError::catalog)?;
+        .map_err(DirectWorkloadLaunchError::catalog)?
+        .with_revision(config.build_revision.clone());
         let model_artifacts = dotcore_domain::CacheLayout(&config.cache_root).model_artifacts();
         // Only a Docker runtime prepares images, so a native facade needs no Docker daemon.
         let oci_preparer = match &config.runtime {
@@ -195,6 +207,7 @@ impl DirectWorkloadFacade {
                 Arc::new(SystemClock),
             )),
             timing,
+            build_revision: config.build_revision,
             #[cfg(test)]
             test_target_capabilities: None,
         })
@@ -215,6 +228,7 @@ impl DirectWorkloadFacade {
             secret_generator: crate::test_support::test_secret_generator(),
             hardware: Arc::new(tests::FixedHardware::default()),
             timing: Timing::test(),
+            build_revision: None,
             test_target_capabilities: Some((
                 dotcore_domain::ExecutionPlatform::linux_amd64(),
                 "580".parse().expect("valid test NVIDIA driver"),
@@ -365,15 +379,54 @@ impl DirectWorkloadFacade {
         ))
     }
 
-    /// The memory free on this machine before the engine starts on `devices`, read as a
-    /// deployment's launch line reads it; a part the hardware read can't give stays absent.
-    async fn free_before_start(&self, devices: &[String]) -> PoolBytes {
+    /// The memory free on this machine before the engine starts on `devices`, and the machine
+    /// the launch runs on, read as a deployment's launch line reads them; a part the hardware read
+    /// can't give stays absent.
+    async fn machine_before_start(&self, devices: &[String]) -> (PoolBytes, Machine) {
         let hardware = Arc::clone(&self.hardware);
         let snapshot = tokio::task::spawn_blocking(move || hardware.collect_snapshot())
             .await
             .ok();
         let devices = ResolvedAccelerators::resolve(devices, snapshot.as_ref()).ids;
-        crate::model::realizer::free_before_start(snapshot.as_ref(), &devices)
+        let platform = dotcore_domain::ExecutionPlatform::normalize(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .ok();
+        let machine = Machine {
+            node_id: telemetry::host_name(),
+            os: platform.as_ref().map_or_else(String::new, |platform| {
+                platform.operating_system().to_owned()
+            }),
+            architecture: platform
+                .as_ref()
+                .map_or_else(String::new, |platform| platform.architecture().to_owned()),
+            ..crate::model::realizer::snapshot_machine(snapshot.as_ref(), &devices)
+        };
+        (
+            crate::model::realizer::free_before_start(snapshot.as_ref(), &devices),
+            machine,
+        )
+    }
+
+    /// Whether the engine caches `launch` attaches exist, by the check deployments use: `None`
+    /// when it attaches none, or the runtime can't tell within a short bound, so the check never
+    /// holds up the start for long.
+    async fn engine_cache_state(&self, launch: &WorkloadLaunch) -> Option<EngineCacheState> {
+        let runtime = &self.runtime;
+        let check =
+            crate::model::realizer::engine_cache_state(&launch.spec.storage, |key| async move {
+                runtime.storage_exists(&key).await
+            });
+        match dotcore_domain::real_time::bound(
+            crate::model::realizer::ENGINE_CACHE_CHECK_TIMEOUT,
+            check,
+        )
+        .await
+        {
+            Ok(Ok(state)) => state,
+            Ok(Err(_)) | Err(_) => None,
+        }
     }
 
     /// This machine's hardware, which a measurement of a launched workload reads.
@@ -512,10 +565,10 @@ impl DirectWorkloadFacade {
             )
         };
         let mut launch_inputs = resolved.launch_inputs();
-        launch_inputs.free_before_start = Some(
-            self.free_before_start(&request.execution_target.accelerator_device_ids)
-                .await,
-        );
+        let (free_before_start, machine) = self
+            .machine_before_start(&request.execution_target.accelerator_device_ids)
+            .await;
+        launch_inputs.free_before_start = Some(free_before_start);
         let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         // Scope custody is always acquired before handle custody so lifecycle operations cannot deadlock.
         let _scope = ScopeLock::acquire(&self.namespace.runtime_scope).await?;
@@ -523,6 +576,12 @@ impl DirectWorkloadFacade {
         let existing = self.runtime.discover_workloads().await?;
         if namespace_evidence != 0 || !existing.is_empty() {
             return Err(DirectWorkloadLaunchError::NamespaceNotEmpty);
+        }
+        // Only an engine whose launch keeps a cache waits for the state its start sees.
+        if launch_inputs.engine_cache() == EngineCacheState::Unspecified
+            && let Some(engine_cache) = self.engine_cache_state(&launch).await
+        {
+            launch_inputs.engine_cache = engine_cache.into();
         }
         let mut prepared = DevelopmentOwnershipHandle::prepared(
             self.namespace.runtime_scope.clone(),
@@ -536,6 +595,12 @@ impl DirectWorkloadFacade {
         // A measurement without the baseline still records the workload's own readings.
         prepared.host_used_before_launch_bytes =
             dotcore_node_hardware::vram::host_used_bytes().ok();
+        prepared.build = Some(Build {
+            node_revision: self.build_revision.clone().unwrap_or_default(),
+            development_build: self.build_revision.is_none(),
+            catalog_revision: snapshot.catalog_revision.clone().unwrap_or_default(),
+        });
+        prepared.machine = Some(machine);
         let mut handle = OwnershipHandleFile::create(&request.handle_path, prepared)?;
         progress.mark_ownership_established();
         transition(
@@ -864,6 +929,77 @@ impl DirectWorkloadFacade {
         Ok(facts.map(|read| read.extracted.facts))
     }
 
+    /// Whether the owned workload's engine failed to start, read once it exited on its own: the
+    /// launch line of its failed start when its own output shows it refused to start, with the
+    /// typed reason and figures read from its exit and that output, never the output's text.
+    /// Without that evidence the exit is left unrecorded with the reason, since the engine may
+    /// have become ready first.
+    pub async fn read_failed_start(
+        &self,
+        handle_path: &Path,
+    ) -> Result<DevelopmentFailedStart, DirectWorkloadTeardownError> {
+        let (scope, transaction, observation) = self.prove_inspection_custody(handle_path).await?;
+        let handle = transaction.handle();
+        // Only a launched workload that Dotcore never stopped ended on its own.
+        let (
+            Some((
+                WorkloadObservation::Stopped {
+                    exit_status,
+                    out_of_memory_killed,
+                    ..
+                },
+                process,
+            )),
+            DevelopmentOwnershipState::Running,
+        ) = (observation, handle.state)
+        else {
+            return Ok(DevelopmentFailedStart::NotExited);
+        };
+        let refusal = match handle.launch_snapshot.as_ref() {
+            Some(snapshot) if !handle.ready_observed => {
+                self.startup_refusal(snapshot, &process.workload_id).await
+            }
+            _ => None,
+        };
+        let read = failed_start(handle, exit_status, out_of_memory_killed, refusal.as_ref());
+        drop(transaction);
+        drop(scope);
+        Ok(read)
+    }
+
+    /// The refusal the stopped workload's engine printed, read from the newest page of its output
+    /// within a short bound; none when it printed none or the output can't be read.
+    async fn startup_refusal(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        workload_id: &WorkloadId,
+    ) -> Option<StartupRefusal> {
+        let query = RuntimeWorkloadLogQuery::new(
+            RuntimeLogSource {
+                name: "workload".to_owned(),
+                label: "workload".to_owned(),
+            },
+            RuntimeLogQuery::new(
+                NonZeroU16::new(dotcore_runtime::MAX_RUNTIME_LOG_ENTRIES)
+                    .expect("positive stopped output limit"),
+                None,
+            )
+            .ok()?,
+        );
+        let history = dotcore_domain::real_time::bound(
+            STOPPED_OUTPUT_READ_TIMEOUT,
+            self.runtime.read_workload_logs(workload_id, &query),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let lines = crate::management_logs::failure_output_lines(
+            history.entries,
+            &crate::management_logs::ProtectedLogValues::default(),
+        );
+        EngineIntegrationRegistry::production().startup_refusal(snapshot, &lines.join("\n"))
+    }
+
     /// Reads the context the engine of the running workload started with and applies the
     /// deployment failure rule to it, next to the launch's memory mode and accelerator memory
     /// claim. An engine that isn't ready yet, or hasn't given a context it needs to serve, reads as
@@ -873,7 +1009,8 @@ impl DirectWorkloadFacade {
         &self,
         handle_path: &Path,
     ) -> Result<DevelopmentStartedContext, DirectWorkloadTeardownError> {
-        let (scope, transaction, observation) = self.prove_inspection_custody(handle_path).await?;
+        let (scope, mut transaction, observation) =
+            self.prove_inspection_custody(handle_path).await?;
         let Some((WorkloadObservation::Running(workload), _)) = observation else {
             return Err(DirectWorkloadTeardownError::Dirty(
                 "ownership handle has no live running runtime workload".to_owned(),
@@ -907,6 +1044,9 @@ impl DirectWorkloadFacade {
             binding.probe().probe(cancellation).await,
             Ok(EngineReadiness::Ready { served_model_id }) if served_model_id == snapshot.model_id
         );
+        if ready {
+            note_ready(&mut transaction);
+        }
         let read = if ready {
             let output = DevelopmentWorkloadOutput {
                 runtime: self.runtime.as_ref(),
@@ -1448,6 +1588,20 @@ pub struct DevelopmentStartedContext {
     pub failure: Option<String>,
 }
 
+/// What a development workload's exit says about its start, read before teardown removes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevelopmentFailedStart {
+    /// The engine still runs, Dotcore stopped it, or the workload is gone.
+    NotExited,
+
+    /// The engine refused to start: the launch line of its failed start.
+    Failed(Box<RecordLine>),
+
+    /// The engine exited on its own, but nothing shows it never became ready, so its exit is not
+    /// recorded as a failed start.
+    Unrecorded(&'static str),
+}
+
 /// Exact live workload and process identity held under development custody.
 /// These facts are stable across one successful read-only operation.
 #[derive(Clone, Debug, PartialEq)]
@@ -1463,6 +1617,8 @@ pub struct DevelopmentWorkloadProcessIdentity {
     pub launch_inputs: LaunchInputs,
     /// The host's used memory read just before the launch, when it was read.
     pub host_used_before_launch_bytes: Option<u64>,
+    /// Dotcore and catalog revisions behind the launch, when the handle holds them.
+    pub build: Option<Build>,
 }
 
 impl DevelopmentWorkloadProcessIdentity {
@@ -1502,6 +1658,10 @@ pub struct DirectWorkloadFacadeConfig {
     pub development_catalog_root: Option<PathBuf>,
     /// Flake `self` Nix engine artifacts are evaluated and built from, when any.
     pub development_source: Option<String>,
+
+    /// Dotcore source revision of a packaged build, which also built its master catalog; `None`
+    /// on a development build.
+    pub build_revision: Option<String>,
     pub cache_root: PathBuf,
     pub runtime_scope: String,
     pub runtime: DevelopmentRuntimeChoice,
@@ -1853,6 +2013,7 @@ fn live_process_identity(
         process_id,
         launch_inputs: handle.launch_inputs.clone(),
         host_used_before_launch_bytes: handle.host_used_before_launch_bytes,
+        build: handle.build.clone(),
     })
 }
 
@@ -1870,6 +2031,41 @@ fn transition(
     next.process_id = process_id.or(next.process_id);
     next.dirty_reason = None;
     transaction.replace(next)
+}
+
+/// The failed start an exit of the engine owned by `handle` reads as. Only the engine's own typed
+/// refusal to start proves it never became ready: an exit code or an out-of-memory kill can come
+/// as well after it served, and a missing record is better than a wrong one.
+fn failed_start(
+    handle: &DevelopmentOwnershipHandle,
+    exit_status: Option<i64>,
+    out_of_memory_killed: bool,
+    refusal: Option<&StartupRefusal>,
+) -> DevelopmentFailedStart {
+    if handle.ready_observed {
+        return DevelopmentFailedStart::Unrecorded(
+            "the engine was seen ready before it exited, so it did not fail to start",
+        );
+    }
+    let Some(refusal) = refusal else {
+        return DevelopmentFailedStart::Unrecorded(
+            "the engine exited without refusing to start in its output, so it may have become ready first",
+        );
+    };
+    let failure =
+        crate::model::realizer::startup_failure(exit_status, out_of_memory_killed, Some(refusal));
+    DevelopmentFailedStart::Failed(Box::new(telemetry::failed_start_line(handle, failure)))
+}
+
+/// Keeps in the handle that a read saw the engine ready, so a later exit is never taken for a
+/// failed start. A failed write leaves the exit unrecorded at worst, so it never fails the read.
+fn note_ready(transaction: &mut OwnershipHandleFile) {
+    if transaction.handle().ready_observed {
+        return;
+    }
+    let mut ready = transaction.handle().clone();
+    ready.ready_observed = true;
+    let _ = transaction.replace(ready);
 }
 
 fn mark_dirty(transaction: &mut OwnershipHandleFile, reason: &str) {

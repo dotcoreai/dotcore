@@ -2252,6 +2252,8 @@ mod tests {
                 total_tokens: 42,
                 cached_prompt_tokens: Some(16),
                 reasoning_tokens: Some(5),
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             }),
             json!({"input_tokens":30,"output_tokens":12,"total_tokens":42,"input_tokens_details":{"cached_tokens":16},"output_tokens_details":{"reasoning_tokens":5}})
         );

@@ -11,7 +11,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use dotcore_artifact::{
@@ -91,10 +90,6 @@ mod serving_target_retention;
 mod workload_transition;
 
 pub(super) use crash::CrashTracker;
-
-/// Bound on the check of whether an engine's cache exists before it starts. The runtime answers a
-/// local folder lookup at once; past this the start goes on and the cache state stays unknown.
-const ENGINE_CACHE_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl ModelRealizerInner {
     pub(super) async fn reconcile(&self) -> Result<ReconcileOutcome, ModelLifecycleError> {
@@ -3305,7 +3300,7 @@ impl ModelRealizerInner {
     ) -> Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState> {
         tokio::select! {
             state = self.check_engine_cache(execution_target_id, launch) => state,
-            () = self.clock.sleep(ENGINE_CACHE_CHECK_TIMEOUT) => {
+            () = self.clock.sleep(crate::model::realizer::ENGINE_CACHE_CHECK_TIMEOUT) => {
                 debug!(
                     event_kind = "telemetry_engine_cache_unknown",
                     execution_target_id,
@@ -3323,28 +3318,20 @@ impl ModelRealizerInner {
         execution_target_id: &str,
         launch: &dotcore_runtime::WorkloadLaunch,
     ) -> Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState> {
-        use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
-
-        let keys = crate::workload_storage::engine_cache_keys(&launch.spec.storage);
-        if keys.is_empty() {
-            return None;
-        }
-        for key in &keys {
-            match self.runtimes.storage_exists(execution_target_id, key).await {
-                Ok(true) => {}
-                Ok(false) => return Some(EngineCacheState::Cold),
-                Err(error) => {
-                    debug!(
-                        event_kind = "telemetry_engine_cache_unknown",
-                        execution_target_id,
-                        error = %error,
-                        "engine cache state is not recorded: its storage could not be checked"
-                    );
-                    return None;
-                }
-            }
-        }
-        Some(EngineCacheState::Existing)
+        let runtimes = &self.runtimes;
+        crate::model::realizer::engine_cache_state(&launch.spec.storage, |key| async move {
+            runtimes.storage_exists(execution_target_id, &key).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            debug!(
+                event_kind = "telemetry_engine_cache_unknown",
+                execution_target_id,
+                error = %error,
+                "engine cache state is not recorded: its storage could not be checked"
+            );
+            None
+        })
     }
 
     /// Records that this node started the deployment's engine, as `observation` shows it.

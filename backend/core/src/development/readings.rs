@@ -342,6 +342,7 @@ mod tests {
             process_id: 42,
             launch_inputs: LaunchInputs::default(),
             host_used_before_launch_bytes: Some(20 * GIB),
+            build: None,
         }
     }
 }
