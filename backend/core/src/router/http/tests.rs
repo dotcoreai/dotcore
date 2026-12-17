@@ -1506,6 +1506,8 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
         total_tokens: 25,
         cached_prompt_tokens: Some(4),
         reasoning_tokens: None,
+        draft_tokens: None,
+        accepted_draft_tokens: None,
     }));
     send(Event::Completed(Default::default()));
     drop(events);
@@ -2036,6 +2038,8 @@ async fn a_stream_failing_midway_fails_its_attempt_and_keeps_the_usage_that_arri
             total_tokens: 12,
             cached_prompt_tokens: Some(2),
             reasoning_tokens: None,
+            draft_tokens: None,
+            accepted_draft_tokens: None,
         }),
     ]))
     .await;

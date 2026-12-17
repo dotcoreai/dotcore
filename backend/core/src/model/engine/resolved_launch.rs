@@ -214,6 +214,7 @@ impl ResolvedModelLaunch {
         record::LaunchInputs {
             model_id: snapshot.model_id.clone(),
             configuration_id: snapshot.configuration_id.clone(),
+            profile_id: self.profile_id.clone(),
             hardware_class_id: snapshot
                 .hardware_support
                 .as_ref()
@@ -231,6 +232,7 @@ impl ResolvedModelLaunch {
                 .collect(),
             engine_release_id: self.engine.release_id.clone(),
             engine_artifact_id: self.engine.artifact_id.clone(),
+            engine_version: self.engine.version.clone(),
             engine_parameter_values: snapshot
                 .engine_parameter_values
                 .iter()
@@ -1568,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn nix_engine_telemetry_identifies_the_engine_and_the_resolved_hardware_class() {
+    fn nix_engine_telemetry_identifies_the_engine_profile_and_the_resolved_hardware_class() {
         let snapshot =
             crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model");
 
@@ -1578,11 +1580,19 @@ mod tests {
 
         assert_eq!(
             (
+                inputs.profile_id.as_str(),
                 inputs.engine_release_id.as_str(),
                 inputs.engine_artifact_id.as_str(),
+                inputs.engine_version.as_str(),
                 inputs.hardware_class_id.as_str(),
             ),
-            ("llama-cpp-2026-11-13", "metal", "apple")
+            (
+                "fixture-profile",
+                "llama-cpp-2026-11-13",
+                "metal",
+                "1",
+                "apple"
+            )
         );
     }
 

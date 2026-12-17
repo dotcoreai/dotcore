@@ -160,6 +160,7 @@ fn request(
         observed: selection.observed.parse::<ObservedQuantity>()?,
         series: SeriesSelection::from_values(&selection.series)?,
         include_custom_argument_records: selection.include_custom_argument_records,
+        include_simulated_records: false,
     })
 }
 

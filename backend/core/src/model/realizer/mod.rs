@@ -37,7 +37,10 @@ pub(crate) use construction::{
     ArtifactDependencies, ModelControllerDependencies, NodeModelRealizerDependencies,
 };
 pub(crate) use launch_pins::NodePinnedModelInput;
-pub(crate) use launch_records::{LaunchRecording, free_before_start};
+pub(crate) use launch_records::{
+    ENGINE_CACHE_CHECK_TIMEOUT, LaunchRecording, engine_cache_state, free_before_start,
+    snapshot_machine, startup_failure,
+};
 pub(crate) use node_logs::NodeModelLogs;
 #[cfg(test)]
 pub(crate) use node_view::deployment_status;

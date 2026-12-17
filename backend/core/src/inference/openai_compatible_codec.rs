@@ -347,8 +347,12 @@ pub(crate) fn decode_completion(body: &[u8]) -> Result<ChatCompletionResult, Cod
 }
 
 /// Decodes one complete upstream SSE JSON payload: the stream events of a chunk, or the error
-/// an engine sends in place of a chunk when it fails the stream.
-pub(crate) fn decode_sse_frame(data: &str) -> Result<SseFrame, CodecError> {
+/// an engine sends in place of a chunk when it fails the stream. `drafts` carries the stream's
+/// draft token counts to its usage.
+pub(crate) fn decode_sse_frame(
+    data: &str,
+    drafts: &mut StreamDrafts,
+) -> Result<SseFrame, CodecError> {
     let value: Value = serde_json::from_str(data)?;
     if let Some(error) = stream_error(&value) {
         return Ok(SseFrame::Error(StreamErrorFrame {
@@ -356,7 +360,52 @@ pub(crate) fn decode_sse_frame(data: &str) -> Result<SseFrame, CodecError> {
             body: data.as_bytes().to_vec(),
         }));
     }
-    stream_events_from_value(&value).map(SseFrame::Events)
+    stream_events_from_value(&value, drafts).map(SseFrame::Events)
+}
+
+/// The speculative draft token counts of one stream, carried from the chunk that reports them to
+/// the stream's usage: llama.cpp reports them with the usage, Basalt on the finish chunk before it.
+#[derive(Debug, Default)]
+pub(crate) struct StreamDrafts(Option<DraftTokens>);
+
+impl StreamDrafts {
+    /// Keeps the counts a chunk reports, which cover the whole request.
+    fn note(&mut self, object: &Map<String, Value>) {
+        if let Some(drafts) = reported_drafts(object) {
+            self.0 = Some(drafts);
+        }
+    }
+
+    /// Adds the counts reported so far to `usage`.
+    fn fill(&self, usage: &mut TokenUsage) {
+        if let Some(drafts) = self.0 {
+            drafts.fill(usage);
+        }
+    }
+}
+
+/// Draft tokens an engine proposed and the model accepted over one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DraftTokens {
+    proposed: u64,
+    accepted: u64,
+}
+
+impl DraftTokens {
+    fn fill(self, usage: &mut TokenUsage) {
+        usage.draft_tokens = Some(self.proposed);
+        usage.accepted_draft_tokens = Some(self.accepted);
+    }
+}
+
+/// The draft token counts in a response's or chunk's `timings`, the llama.cpp field that Basalt
+/// also sends; none when they are absent or malformed, since they never fail a response.
+fn reported_drafts(object: &Map<String, Value>) -> Option<DraftTokens> {
+    let timings = object.get("timings")?.as_object()?;
+    Some(DraftTokens {
+        proposed: timings.get("draft_n")?.as_u64()?,
+        accepted: timings.get("draft_n_accepted")?.as_u64()?,
+    })
 }
 
 /// One decoded upstream SSE JSON payload.
@@ -629,7 +678,15 @@ fn completion_from_value(value: &Value) -> Result<ChatCompletionResult, CodecErr
             "completion created",
         )?,
         choices,
-        usage: present(object, "usage").map(usage_from_value).transpose()?,
+        usage: present(object, "usage")
+            .map(|usage| {
+                let mut usage = usage_from_value(usage)?;
+                if let Some(drafts) = reported_drafts(object) {
+                    drafts.fill(&mut usage);
+                }
+                Ok::<_, CodecError>(usage)
+            })
+            .transpose()?,
     })
 }
 fn choice_from_value(
@@ -829,8 +886,12 @@ fn stream_error_status(error: &Map<String, Value>) -> u16 {
         .unwrap_or(500)
 }
 
-fn stream_events_from_value(value: &Value) -> Result<Vec<ChatStreamEvent>, CodecError> {
+fn stream_events_from_value(
+    value: &Value,
+    drafts: &mut StreamDrafts,
+) -> Result<Vec<ChatStreamEvent>, CodecError> {
     let object = upstream_object(value, "stream event")?;
+    drafts.note(object);
     let mut events = Vec::new();
     if object.contains_key("id") || object.contains_key("model") || object.contains_key("created") {
         events.push(ChatStreamEvent {
@@ -932,8 +993,10 @@ fn stream_events_from_value(value: &Value) -> Result<Vec<ChatStreamEvent>, Codec
         }
     }
     if let Some(usage) = present(object, "usage") {
+        let mut usage = usage_from_value(usage)?;
+        drafts.fill(&mut usage);
         events.push(ChatStreamEvent {
-            event: Some(Event::Usage(usage_from_value(usage)?)),
+            event: Some(Event::Usage(usage)),
         });
     }
     Ok(events)
@@ -1007,6 +1070,8 @@ fn usage_from_value(value: &Value) -> Result<TokenUsage, CodecError> {
         )?,
         cached_prompt_tokens: detail("prompt_tokens_details", "cached_tokens")?,
         reasoning_tokens: detail("completion_tokens_details", "reasoning_tokens")?,
+        draft_tokens: None,
+        accepted_draft_tokens: None,
     })
 }
 fn finish_from_value(value: &Value) -> Result<ChatFinishReason, CodecError> {
@@ -1082,6 +1147,7 @@ pub(crate) fn decode_sse(body: &[u8]) -> Result<Vec<ChatStreamEvent>, CodecError
     let text = std::str::from_utf8(body)?.replace("\r\n", "\n");
     let mut events = Vec::new();
     let mut validator = StreamValidator::default();
+    let mut drafts = StreamDrafts::default();
     let mut done = false;
     for frame in text.split("\n\n") {
         let Some(data) = frame.lines().find_map(|line| {
@@ -1095,7 +1161,7 @@ pub(crate) fn decode_sse(body: &[u8]) -> Result<Vec<ChatStreamEvent>, CodecError
             done = true;
             break;
         }
-        for event in stream_events_from_value(&serde_json::from_str(data)?)? {
+        for event in stream_events_from_value(&serde_json::from_str(data)?, &mut drafts)? {
             if validator.apply(&event)? == StreamAction::Forward {
                 events.push(event);
             }
@@ -1344,7 +1410,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                decode_sse_frame(data).expect("error frame"),
+                decode_sse_frame(data, &mut StreamDrafts::default()).expect("error frame"),
                 SseFrame::Error(StreamErrorFrame {
                     status,
                     body: data.as_bytes().to_vec(),
@@ -1368,6 +1434,7 @@ mod tests {
                 }]
             })
             .to_string(),
+            &mut StreamDrafts::default(),
         )
         .expect("reasoning stream chunk") else {
             panic!("a chunk decodes as stream events")
@@ -1612,6 +1679,8 @@ mod tests {
                     total_tokens: 14,
                     cached_prompt_tokens: None,
                     reasoning_tokens: None,
+                    draft_tokens: None,
+                    accepted_draft_tokens: None,
                 }),
                 Event::Completed(Default::default()),
             ]
@@ -1675,11 +1744,94 @@ mod tests {
                     total_tokens: 42,
                     cached_prompt_tokens: Some(16),
                     reasoning_tokens: Some(5),
+                    draft_tokens: None,
+                    accepted_draft_tokens: None,
                 }),
                 Event::Completed(Default::default()),
             ]
             .map(|event| ChatStreamEvent { event: Some(event) })
         );
+    }
+
+    #[test]
+    fn draft_counts_reach_the_usage_from_the_usage_chunk_or_an_earlier_finish_chunk() {
+        let chunk = |extra: Value| {
+            let mut chunk = json!({"id": "c", "model": "m", "created": 1, "choices": []});
+            chunk
+                .as_object_mut()
+                .expect("chunk object")
+                .extend(extra.as_object().expect("extra object").clone());
+            format!("data: {chunk}\n\n")
+        };
+        let finish = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+        let usage =
+            json!({"usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}});
+        let timings = json!({"timings": {"draft_n": 20, "draft_n_accepted": 9}});
+        let with = |mut value: Value, extra: &Value| {
+            value
+                .as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("extra").clone());
+            value
+        };
+        let drafts_of = |stream: String| {
+            decode_sse(format!("{stream}data: [DONE]\n\n").as_bytes())
+                .expect("stream")
+                .into_iter()
+                .find_map(|event| match event.event {
+                    Some(Event::Usage(usage)) => {
+                        Some((usage.draft_tokens, usage.accepted_draft_tokens))
+                    }
+                    _ => None,
+                })
+                .expect("usage event")
+        };
+
+        // llama.cpp: timings with the usage.
+        assert_eq!(
+            drafts_of(chunk(finish.clone()) + &chunk(with(usage.clone(), &timings))),
+            (Some(20), Some(9))
+        );
+        // Basalt: timings on the finish chunk, usage in a later one.
+        assert_eq!(
+            drafts_of(chunk(with(finish.clone(), &timings)) + &chunk(usage.clone())),
+            (Some(20), Some(9))
+        );
+        // An engine that reports none, or only one of the two counts.
+        assert_eq!(
+            drafts_of(chunk(finish.clone()) + &chunk(usage.clone())),
+            (None, None)
+        );
+        assert_eq!(
+            drafts_of(chunk(finish) + &chunk(with(usage, &json!({"timings": {"draft_n": 20}})))),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_completion_carries_its_draft_counts_into_its_usage() {
+        let completion = |timings: Value| {
+            decode_completion(
+                &serde_json::to_vec(&json!({
+                    "id": "completion",
+                    "model": "engine",
+                    "created": 1,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+                    "timings": timings
+                }))
+                .expect("completion JSON"),
+            )
+            .expect("completion")
+            .usage
+            .map(|usage| (usage.draft_tokens, usage.accepted_draft_tokens))
+        };
+
+        assert_eq!(
+            completion(json!({"draft_n": 20, "draft_n_accepted": 9})),
+            Some((Some(20), Some(9)))
+        );
+        assert_eq!(completion(json!({"prompt_n": 3})), Some((None, None)));
     }
 
     #[test]
@@ -1733,6 +1885,8 @@ mod tests {
                 total_tokens: 5,
                 cached_prompt_tokens: Some(1),
                 reasoning_tokens: None,
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             })
         );
         for usage in [

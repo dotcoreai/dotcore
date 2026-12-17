@@ -1721,11 +1721,13 @@ fn inputs() -> LaunchInputs {
     LaunchInputs {
         model_id: "fixture-model".to_owned(),
         configuration_id: "fixture-configuration".to_owned(),
+        profile_id: "fixture-profile".to_owned(),
         hardware_class_id: "nvidia".to_owned(),
         model_artifact_id: "fixture-artifact".to_owned(),
         auxiliary_artifact_ids: Vec::new(),
         engine_release_id: "fixture-engine".to_owned(),
         engine_artifact_id: "fixture-linux".to_owned(),
+        engine_version: "1".to_owned(),
         engine_parameter_values: vec![
             unsigned("prompt-cache-memory-mib", 0),
             unsigned("total-context", 32_768),

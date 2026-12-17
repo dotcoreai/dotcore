@@ -132,3 +132,12 @@ pub(crate) fn environment_value(variable: &'static str) -> Result<Option<String>
         Err(error) => Err(anyhow::Error::new(error).context(format!("could not read {variable}"))),
     }
 }
+
+/// Returns the revision of the source a packaged Dotcore was built from, when it says so.
+pub(crate) fn packaged_revision() -> Result<Option<String>> {
+    Ok(
+        environment_value(dotcore::composition::PACKAGED_SOURCE_FLAKE_ENV)?
+            .and_then(|value| dotcore_domain::nix::LocalDotcoreSource::parse(value.trim()))
+            .map(|source| source.revision().to_owned()),
+    )
+}

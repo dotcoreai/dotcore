@@ -557,6 +557,8 @@ mod tests {
                 total_tokens: 5,
                 cached_prompt_tokens: Some(1),
                 reasoning_tokens: Some(2),
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             }),
             Event::Completed(ChatStreamCompleted {}),
         ];

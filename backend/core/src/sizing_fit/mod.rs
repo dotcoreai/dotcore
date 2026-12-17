@@ -26,6 +26,12 @@
 //! includes an engine whose context pool grows into free memory. Otherwise a by-context record
 //! counts at the total context it resolved, and a full GPU record at the total context its engine
 //! started with. A record left out is named in the report with the reason.
+//!
+//! Some launches are no evidence of what their configuration needs. A simulated launch reports its
+//! own estimate, and a llama.cpp start that left layers off the GPU holds less GPU memory than its
+//! context needs there, so both are left out. A full GPU start whose total context stopped at the
+//! model's maximum context says nothing of how far its memory goes: it is never a fit point, and
+//! the report names it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -77,6 +83,10 @@ pub struct FitRequest {
     /// Whether records launched with custom arguments are fitted; they are skipped by default
     /// because a custom argument may change memory the equation does not model.
     pub include_custom_argument_records: bool,
+
+    /// Whether records of simulated launches are read; they are skipped otherwise, since a
+    /// simulated realization reports its own estimate. Only tests of the reading path read them.
+    pub include_simulated_records: bool,
 }
 
 /// Equation whose constants are fitted.
@@ -278,6 +288,10 @@ pub struct FitReport {
     /// Matching records launched with custom arguments that the fit left out; empty when the
     /// request includes them.
     pub custom_argument_records: Vec<CustomArgumentRecord>,
+
+    /// Evaluated records of full GPU starts whose total context stopped at the model's maximum,
+    /// which are never fit points.
+    pub capped_at_maximum_context: Vec<String>,
 }
 
 /// The fitted parameters solved over every fit point at once, with one shared intercept, and
@@ -575,6 +589,9 @@ pub fn fit(
             evaluated.iter().map(|(reading, _)| *reading),
         ),
         custom_argument_records: selection.custom_argument_records,
+        capped_at_maximum_context: capped_at_maximum_context(
+            evaluated.iter().map(|(reading, _)| *reading),
+        ),
     })
 }
 
@@ -583,9 +600,9 @@ struct Selection<'a> {
     target: SizingFitTarget,
     matching: Vec<&'a LaunchReading<'a>>,
 
-    /// Records of the selection on an engine release that shares no sizing with the target's,
-    /// with the reason.
-    other_releases: Vec<SkippedRecord>,
+    /// Records of the selection left out before they are evaluated, with the reason: simulated
+    /// launches, and those on an engine release that shares no sizing with the target's.
+    left_out: Vec<SkippedRecord>,
 
     /// Whether the configuration's engine path takes more memory after it is ready.
     grows_after_ready: bool,
@@ -628,7 +645,7 @@ fn select<'a>(
     let mut unmatched_record_count = 0;
     let mut matching = Vec::new();
     let mut custom_argument_records = Vec::new();
-    let mut other_releases = Vec::new();
+    let mut left_out = Vec::new();
     for reading in readings {
         let Some(inputs) = reading.inputs() else {
             continue;
@@ -640,13 +657,21 @@ fn select<'a>(
         {
             continue;
         }
+        if !request.include_simulated_records && reading.simulated() {
+            left_out.push(SkippedRecord {
+                record_id: reading.record_id.to_owned(),
+                reason: "simulated launch, whose readings are its own estimate rather than a measurement"
+                    .to_owned(),
+            });
+            continue;
+        }
         if !catalog.shares_sizing(
             &request.model_id,
             &request.configuration_id,
             &target.engine_release_id,
             &inputs.engine_release_id,
         ) {
-            other_releases.push(SkippedRecord {
+            left_out.push(SkippedRecord {
                 record_id: reading.record_id.to_owned(),
                 reason: format!(
                     "engine release {:?} shares no sizing with {:?} for this configuration",
@@ -680,10 +705,8 @@ fn select<'a>(
             unmatched_record_count += 1;
         }
     }
-    if matching.is_empty() && !other_releases.is_empty() {
-        return Err(FitError::NoUsableRecords {
-            skipped: other_releases,
-        });
+    if matching.is_empty() && !left_out.is_empty() {
+        return Err(FitError::NoUsableRecords { skipped: left_out });
     }
     if matching.is_empty() {
         return Err(FitError::NoMatchingRecords {
@@ -699,7 +722,7 @@ fn select<'a>(
         full_gpu_grows_after_ready: EngineContext::full_gpu_grows_after_ready(target.engine_kind),
         target,
         matching,
-        other_releases,
+        left_out,
         series: SeriesReport {
             mode: request.series.mode(),
             read: series_records(resolved),
@@ -742,7 +765,7 @@ fn evaluate_records<'a>(
     observed: &ObservedQuantity,
 ) -> (Vec<Evaluated<'a>>, Vec<SkippedRecord>) {
     let mut evaluated = Vec::new();
-    let mut skipped = selection.other_releases.clone();
+    let mut skipped = selection.left_out.clone();
     for reading in selection.matching.iter().copied() {
         match admit(reading, selection).and_then(|()| {
             evaluate(
@@ -995,6 +1018,11 @@ fn predict(
 /// names.
 fn admit(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), String> {
     reading.reading.as_ref().map_err(Clone::clone)?;
+    if let Some((off_gpu, count)) = reading.layers_off_gpu() {
+        return Err(format!(
+            "llama.cpp start left {off_gpu} of {count} layers off the GPU, so its GPU memory is not what its context needs there"
+        ));
+    }
     if selection.grows_after_ready {
         return Err(
             "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
@@ -1167,9 +1195,12 @@ fn fit_record_ids<'a>(readings: impl Iterator<Item = &'a LaunchReading<'a>>) -> 
         .collect()
 }
 
-/// A launch's reading at ready wins over a development measurement; a memory line never becomes a
-/// fit point.
+/// A launch's reading at ready wins over a development measurement; a memory line, or a start
+/// capped at the model's maximum context, never becomes a fit point.
 fn fit_rank(reading: &LaunchReading<'_>) -> u8 {
+    if reading.capped_at_maximum_context() {
+        return 0;
+    }
     match (reading.on_launch_line, reading.kind) {
         (true, ReadingKind::Startup) => 2,
         (true, ReadingKind::Measurement) => 1,
@@ -1198,6 +1229,23 @@ fn point_report(
         predicted,
         residual: signed_difference(observed, predicted),
     }
+}
+
+/// The record ids of the readings whose full GPU start stopped at the model's maximum context, each
+/// once in reading order.
+fn capped_at_maximum_context<'a>(
+    readings: impl Iterator<Item = &'a LaunchReading<'a>>,
+) -> Vec<String> {
+    let mut capped = Vec::<String>::new();
+    for reading in readings.filter(|reading| reading.capped_at_maximum_context()) {
+        if !capped
+            .iter()
+            .any(|record_id| record_id == reading.record_id)
+        {
+            capped.push(reading.record_id.to_owned());
+        }
+    }
+    capped
 }
 
 /// The total context a reading's memory holds: the one its engine started with in full GPU, else

@@ -1794,6 +1794,9 @@ mod tests {
                 total_tokens: 42,
                 cached_prompt_tokens: Some(16),
                 reasoning_tokens: Some(0),
+                // Draft counts are telemetry only and never reach the caller.
+                draft_tokens: Some(20),
+                accepted_draft_tokens: Some(9),
             }),
             json!({"prompt_tokens":30,"completion_tokens":12,"total_tokens":42,"prompt_tokens_details":{"cached_tokens":16},"completion_tokens_details":{"reasoning_tokens":0}})
         );

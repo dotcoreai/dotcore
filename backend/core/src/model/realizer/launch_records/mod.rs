@@ -65,7 +65,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{
     HostMemory, ObservedWorkload, ProcessMemory, ProcessMemoryObservation, RuntimeLogHistory,
     RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId, WorkloadObservation,
-    WorkloadServiceAccess,
+    WorkloadServiceAccess, WorkloadStorageAttachment, WorkloadStorageKey,
 };
 use dotcore_site::node::hardware_inventory::HardwareCollection;
 use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
@@ -103,6 +103,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Bound on reading the engine's own startup figures from its output before the launch line is
 /// written without them.
 const FIGURES_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound on the check of whether an engine's cache exists before it starts. The runtime answers a
+/// local folder lookup at once; past this the start goes on and the cache state stays unknown.
+pub(crate) const ENGINE_CACHE_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Closings of open launches on disk waiting for their task; more are dropped, since a stalled disk
 /// must never hold up reconciliation, and a later pass discovers the workloads again.
@@ -1366,7 +1370,7 @@ fn ended_startup(
 /// A failed start's typed reason and figures: an out-of-memory kill, whatever the engine printed
 /// before it, else the refusal the engine printed; an engine that printed none exited without a
 /// recognized reason.
-fn startup_failure(
+pub(crate) fn startup_failure(
     exit_status: Option<i64>,
     out_of_memory_killed: bool,
     refusal: Option<&StartupRefusal>,
@@ -1465,15 +1469,6 @@ fn launch_facts(
         .and_then(|entry| entry.snapshot.as_ref());
     let host = hardware.and_then(host_facts);
     let devices = ResolvedAccelerators::resolve(&target.accelerator_device_ids, hardware).ids;
-    let facts = devices
-        .iter()
-        .map(|device_id| {
-            hardware
-                .into_iter()
-                .flat_map(accelerator_facts)
-                .find(|facts| facts.device_id == *device_id)
-        })
-        .collect::<Vec<_>>();
     let platform = target.platform.as_ref();
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
     let gpu_scope = attributed_memory_scope(target);
@@ -1502,24 +1497,15 @@ fn launch_facts(
             os: operating_system.to_owned(),
             architecture: platform
                 .map_or_else(String::new, |platform| platform.architecture.clone()),
-            os_version: host
-                .map_or_else(String::new, |host| host.operating_system_or_kernel.clone()),
-            kernel_version: host.map_or_else(String::new, |host| host.kernel_version.clone()),
-            host_memory_bytes: host.map(|host| host.total_memory_bytes),
-            gpus: devices
-                .iter()
-                .zip(&facts)
-                .map(|(device_id, facts)| gpu(device_id, *facts))
-                .collect(),
+            ..snapshot_machine(hardware, &devices)
         },
         gpu_scope,
         source,
         gpus: devices
             .iter()
-            .zip(&facts)
-            .map(|(device_id, facts)| ReadingGpu {
+            .map(|device_id| ReadingGpu {
                 device_id: device_id.clone(),
-                unified: facts.is_some_and(unified),
+                unified: device_facts(hardware, device_id).is_some_and(unified),
             })
             .collect(),
         host_scope: HostScope::for_operating_system(operating_system),
@@ -1555,6 +1541,34 @@ fn catalog_origin(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> CatalogOri
     }
 }
 
+/// What a hardware snapshot says of the machine a launch runs on: its operating system and kernel
+/// versions, its host memory and the GPUs in `devices`, in that order. The node, operating system
+/// and architecture of the execution target are the caller's to name.
+pub(crate) fn snapshot_machine(hardware: Option<&HardwareSnapshot>, devices: &[String]) -> Machine {
+    let host = hardware.and_then(host_facts);
+    Machine {
+        os_version: host.map_or_else(String::new, |host| host.operating_system_or_kernel.clone()),
+        kernel_version: host.map_or_else(String::new, |host| host.kernel_version.clone()),
+        host_memory_bytes: host.map(|host| host.total_memory_bytes),
+        gpus: devices
+            .iter()
+            .map(|device_id| gpu(device_id, device_facts(hardware, device_id)))
+            .collect(),
+        ..Machine::default()
+    }
+}
+
+/// The snapshot's facts of one accelerator, when it read them.
+fn device_facts<'a>(
+    hardware: Option<&'a HardwareSnapshot>,
+    device_id: &str,
+) -> Option<&'a AcceleratorFacts> {
+    hardware
+        .into_iter()
+        .flat_map(accelerator_facts)
+        .find(|facts| facts.device_id == device_id)
+}
+
 /// One GPU of the machine as a launch line records it; its own memory only when it has some.
 fn gpu(device_id: &str, facts: Option<&AcceleratorFacts>) -> Gpu {
     let architecture = match facts.map(AcceleratorFacts::memory_architecture) {
@@ -1587,11 +1601,7 @@ pub(crate) fn free_before_start(
     let gpu_bytes = devices
         .iter()
         .map(|device_id| {
-            let facts = hardware
-                .into_iter()
-                .flat_map(accelerator_facts)
-                .find(|facts| facts.device_id == *device_id)
-                .filter(|facts| !unified(facts))?;
+            let facts = device_facts(hardware, device_id).filter(|facts| !unified(facts))?;
             Some(
                 facts
                     .total_memory_bytes?
@@ -1606,6 +1616,30 @@ pub(crate) fn free_before_start(
             .and_then(host_facts)
             .map(|host| host.available_memory_bytes),
     }
+}
+
+/// Whether the engine caches among a launch's storage `attachments` existed just before its
+/// engine started, asking `exists` for each one and stopping at the first missing: cold when any
+/// is missing, existing when all are there. `None` when the launch attaches no engine cache; an
+/// error when a check fails, since a failed check says nothing about the cache.
+pub(crate) async fn engine_cache_state<F, Fut, E>(
+    attachments: &[WorkloadStorageAttachment],
+    exists: F,
+) -> Result<Option<EngineCacheState>, E>
+where
+    F: Fn(WorkloadStorageKey) -> Fut,
+    Fut: Future<Output = Result<bool, E>>,
+{
+    let keys = crate::workload_storage::engine_cache_keys(attachments);
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    for key in keys {
+        if !exists(key).await? {
+            return Ok(Some(EngineCacheState::Cold));
+        }
+    }
+    Ok(Some(EngineCacheState::Existing))
 }
 
 fn unified(facts: &AcceleratorFacts) -> bool {

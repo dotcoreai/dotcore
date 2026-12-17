@@ -220,6 +220,7 @@ async fn forward_stream(
     let mut forwarded = false;
     let include_usage = request.include_stream_usage.unwrap_or(false);
     let mut validator = codec::StreamValidator::new(include_usage);
+    let mut drafts = codec::StreamDrafts::default();
     loop {
         while !done {
             let Some((end, separator_len)) = sse_frame_end(&pending) else {
@@ -237,7 +238,7 @@ async fn forward_stream(
                 done = true;
                 break;
             }
-            let events = match codec::decode_sse_frame(data)
+            let events = match codec::decode_sse_frame(data, &mut drafts)
                 .map_err(|error| upstream_transport(TransportError::StreamDecode(error)))?
             {
                 codec::SseFrame::Events(events) => events,

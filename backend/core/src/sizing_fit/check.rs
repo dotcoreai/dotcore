@@ -8,6 +8,15 @@
 //! device checking the accelerator estimate is judged by its total memory use against both estimates
 //! together. A unified record without a total memory use reading can't be judged, and is reported apart
 //! from the skipped records.
+//!
+//! A deployment's highest readings while its engine started are judged apart from its readings once
+//! ready, since an engine can take warm-up memory then that it takes only when free. On dedicated
+//! memory such a start peak above the estimate is reported for a person to judge from the engine's
+//! log; on unified memory it comes out of what the host keeps for itself, so it fails the check.
+//!
+//! On dedicated memory the host estimate is compared with the host memory a record read, where the
+//! catalog estimates it. That estimate leaves out the engine's own base host footprint, so the
+//! comparison is reported and never fails the check.
 
 use std::collections::BTreeMap;
 
@@ -21,8 +30,8 @@ use serde::Serialize;
 
 use super::{
     CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, ObservedQuantity,
-    ResidualSummary, SeriesReport, SkippedRecord, admit, defaulted_options, fact_values,
-    fit_target,
+    ResidualSummary, SeriesReport, SkippedRecord, admit, capped_at_maximum_context,
+    defaulted_options, fact_values, fit_target,
     groups::ContextRange,
     readings::{LaunchReading, TotalMemoryUseReading, launch_readings},
     record_inputs, select, signed_difference, total_context,
@@ -40,6 +49,17 @@ pub struct CheckReport {
 
     /// Records from a unified device with no total memory use reading, which can't be judged.
     pub unread_total_memory_use: Vec<String>,
+
+    /// Each judged launch's highest readings while its engine started, against the same estimate.
+    pub start_peaks: Vec<CheckPointReport>,
+
+    /// On dedicated memory, each record's host memory against the host estimate, for the records
+    /// that read it where the catalog estimates it.
+    pub host_points: Vec<CheckPointReport>,
+
+    /// Checked records of full GPU starts whose total context stopped at the model's maximum,
+    /// which say nothing of how far memory goes.
+    pub capped_at_maximum_context: Vec<String>,
     pub skipped: Vec<SkippedRecord>,
     pub series: SeriesReport,
     pub defaulted_options: Vec<DefaultedOptions>,
@@ -79,6 +99,16 @@ impl CheckReport {
             return Some(format!(
                 "{} record(s) read above the estimate",
                 self.under_predictions.len()
+            ));
+        }
+        let unified_start_peaks = self
+            .start_peaks
+            .iter()
+            .filter(|point| point.host_estimate.is_some() && point.headroom < 0)
+            .count();
+        if unified_start_peaks > 0 {
+            return Some(format!(
+                "{unified_start_peaks} unified start peak(s) read above the estimate"
             ));
         }
         if !self.unread_total_memory_use.is_empty() {
@@ -150,29 +180,53 @@ pub fn check(
         None
     };
 
-    let mut points = Vec::new();
-    let mut unread_total_memory_use = Vec::new();
-    let mut skipped = selection.other_releases.clone();
-    for reading in selection.matching.iter().copied() {
-        let judged = if summed && reading.unified() {
+    let judged = |reading: &LaunchReading<'_>| {
+        if summed && reading.unified() {
             reading.total_memory_use().map(|total| Judged::Summed {
                 reading: total,
                 host: host.as_ref(),
             })
         } else {
             Some(Judged::Alone(&request.observed))
-        };
-        let checked = admit(reading, &selection).and_then(|()| match judged {
+        }
+    };
+    let mut points = Vec::new();
+    let mut unread_total_memory_use = Vec::new();
+    let mut start_peaks = Vec::new();
+    let mut host_points = Vec::new();
+    let mut checked_readings = Vec::new();
+    let mut skipped = selection.left_out.clone();
+    for reading in selection.matching.iter().copied() {
+        let checked = admit(reading, &selection).and_then(|()| match judged(reading) {
             Some(judged) => check_point(model, configuration, judged, reading).map(Some),
             None => Ok(None),
         });
         match checked {
-            Ok(Some(point)) => points.push(point),
+            Ok(Some(point)) => {
+                points.push(point);
+                checked_readings.push(reading);
+            }
             Ok(None) => unread_total_memory_use.push(reading.record_id.to_owned()),
-            Err(reason) => skipped.push(SkippedRecord {
-                record_id: reading.record_id.to_owned(),
-                reason,
-            }),
+            Err(reason) => {
+                skipped.push(SkippedRecord {
+                    record_id: reading.record_id.to_owned(),
+                    reason,
+                });
+                continue;
+            }
+        }
+        // A start peak without a reading it can be judged by is left out with no point.
+        if let Some(start_peak) = reading.start_peak()
+            && let Some(judged) = judged(&start_peak)
+            && let Ok(point) = check_point(model, configuration, judged, &start_peak)
+        {
+            start_peaks.push(point);
+        }
+        if let Some(host) = host.as_ref().filter(|_| !reading.unified())
+            && reading.host_bytes().is_some()
+            && let Ok(point) = check_point(host, configuration, Judged::HostBytes, reading)
+        {
+            host_points.push(point);
         }
     }
 
@@ -211,6 +265,9 @@ pub fn check(
         groups,
         under_predictions,
         unread_total_memory_use,
+        start_peaks,
+        host_points,
+        capped_at_maximum_context: capped_at_maximum_context(checked_readings.into_iter()),
         skipped,
         series: selection.series,
         custom_argument_records: selection.custom_argument_records,
@@ -228,6 +285,9 @@ enum Judged<'a> {
         reading: TotalMemoryUseReading,
         host: Option<&'a SizingFitModel>,
     },
+
+    /// The launch's host memory against the host estimate.
+    HostBytes,
 }
 
 fn check_point(
@@ -280,6 +340,13 @@ fn check_point(
             };
             (reading.name.to_owned(), reading.bytes, Some(host_estimate))
         }
+        Judged::HostBytes => (
+            HOST_BYTES_READING.to_owned(),
+            launch
+                .host_bytes()
+                .ok_or_else(|| format!("record has no {HOST_BYTES_READING}"))?,
+            None,
+        ),
     };
     let host_bytes = host_estimate.unwrap_or(0);
     let (owner_id, generation) = launch.realization();
@@ -306,6 +373,9 @@ fn check_point(
         ),
     })
 }
+
+/// Name of the host memory reading a host point is judged by.
+const HOST_BYTES_READING: &str = "host-bytes";
 
 fn context_range_of(points: &[&CheckPointReport]) -> Option<ContextRange> {
     let contexts = points
