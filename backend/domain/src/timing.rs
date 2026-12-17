@@ -165,6 +165,8 @@ impl Timing {
                 startup_reading_interval: Duration::from_millis(250),
                 ready_reading_interval: Duration::from_secs(1),
                 memory_line_interval: Duration::from_secs(60 * 60),
+                record_retention: Duration::from_secs(30 * 24 * 60 * 60),
+                record_prune_interval: Duration::from_secs(60 * 60),
             },
         }
     }
@@ -299,6 +301,8 @@ impl Timing {
         if telemetry.startup_reading_interval.is_zero()
             || telemetry.startup_reading_interval > telemetry.ready_reading_interval
             || telemetry.ready_reading_interval > telemetry.memory_line_interval
+            || telemetry.record_retention < Duration::from_secs(24 * 60 * 60)
+            || telemetry.record_prune_interval.is_zero()
         {
             return Err(TimingError::TelemetryReadings);
         }
@@ -438,6 +442,8 @@ impl Timing {
                 startup_reading_interval: Duration::from_millis(10),
                 ready_reading_interval: Duration::from_millis(40),
                 memory_line_interval: Duration::from_secs(1),
+                record_retention: production.telemetry.record_retention,
+                record_prune_interval: Duration::from_millis(200),
             },
         }
     }
@@ -541,7 +547,8 @@ pub enum TimingError {
 
     #[error(
         "telemetry memory readings must be taken at a nonzero interval, no slower while an engine \
-         starts than once it is ready, and at least once per memory line"
+         starts than once it is ready, and at least once per memory line; record retention must \
+         be at least a day and pruned at a nonzero interval"
     )]
     TelemetryReadings,
 }
@@ -905,6 +912,12 @@ pub struct TelemetryTiming {
 
     /// Stretch of time one memory line covers, counted from the moment the engine became ready.
     pub memory_line_interval: Duration,
+
+    /// How long a node keeps its record day files, counted back from the end of each file's day.
+    pub record_retention: Duration,
+
+    /// Interval between passes that remove record day files over the retention limits.
+    pub record_prune_interval: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1314,6 +1327,13 @@ mod tests {
         longer_than_a_line.telemetry.ready_reading_interval =
             longer_than_a_line.telemetry.memory_line_interval + Duration::from_millis(1);
 
+        let mut short_retention = Timing::test();
+        short_retention.telemetry.record_retention = Duration::from_secs(60 * 60);
+        let mut no_pruning = Timing::test();
+        no_pruning.telemetry.record_prune_interval = Duration::ZERO;
+
+        assert_eq!(short_retention.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(no_pruning.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(zero.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(slower_start.check(), Err(TimingError::TelemetryReadings));
         assert_eq!(

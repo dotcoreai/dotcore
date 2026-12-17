@@ -1081,6 +1081,91 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
     );
 }
 
+#[tokio::test]
+async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_numbering_across_a_restart()
+ {
+    let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+    let node = Node::new(Some(file_sink(directory.path())));
+    let before = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    before.started(
+        node.mark(&before),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.reading(1).await;
+    node.advance(Duration::from_millis(300));
+    before.ready("deployment", None, no_figures);
+    node.lines(1).await;
+    // The engine sits idle across three more days, repeating its launch line in each file.
+    for day in ["2026-12-17", "2026-12-18", "2026-12-19"] {
+        node.advance(Duration::from_secs(24 * 60 * 60));
+        wait("the launch line of the new day", || {
+            node.written().iter().any(|(line, last_day)| {
+                matches!(line.line, Some(Line::Launch(_))) && last_day == day
+            })
+        })
+        .await;
+    }
+    drop(before);
+
+    // A cap far below the files' size takes every day it may.
+    let report = crate::telemetry::RecordPruner::for_test(
+        directory.path().to_path_buf(),
+        crate::telemetry::RetentionPolicy {
+            max_age: Duration::from_secs(30 * 24 * 60 * 60),
+            max_bytes: 1,
+            pass_interval: HOUR,
+        },
+    )
+    .prune(dotcore_domain::clock::Clock::wall_now(&node.clock));
+    let after = node.records();
+    after.observed(
+        &node.collection(),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    let continued = node.identity(&after).await;
+    after.ended(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: None,
+            refusal: None,
+            out_of_memory_killed: false,
+        },
+    );
+    after.started(
+        node.mark(&after),
+        &desired(),
+        &docker_target(),
+        &engine(42, 900),
+    );
+    let restarted = node.identity(&after).await;
+
+    assert_eq!(
+        report.removed,
+        ["2026-12-16.jsonl", "2026-12-17.jsonl"],
+        "the two newest days stay"
+    );
+    assert_eq!(
+        continued,
+        LaunchIdentity {
+            key: key(1),
+            ready_at: Some(t0() + Duration::from_millis(300)),
+        },
+        "the running engine's launch line survived in the newest file"
+    );
+    assert_eq!(
+        restarted,
+        LaunchIdentity {
+            key: key(2),
+            ready_at: None,
+        }
+    );
+}
+
 #[test]
 fn a_rediscovered_engine_is_matched_only_by_its_own_instance() {
     let line = |start: u64, instance: &str| RecordedLine {
@@ -1094,13 +1179,21 @@ fn a_rediscovered_engine_is_matched_only_by_its_own_instance() {
         },
         last_day: "2026-12-16".to_owned(),
     };
-    let disk = DiskLaunches::index(vec![
-        line(1, "workload-a#41-700"),
-        line(2, "workload-a#42-900"),
-    ]);
+    let disk = DiskLaunches::index(
+        vec![line(1, "workload-a#41-700"), line(2, "workload-a#42-900")],
+        BTreeMap::from([
+            (("deployment".to_owned(), 3), 5),
+            (("deployment".to_owned(), 6), 9),
+        ]),
+    );
     let generation = ("deployment".to_owned(), 3);
 
-    assert_eq!(disk.highest_start(&generation), 2);
+    assert_eq!(
+        disk.highest_start(&generation),
+        5,
+        "a pruned launch's start number still counts"
+    );
+    assert_eq!(disk.highest_start(&("deployment".to_owned(), 6)), 9);
     assert_eq!(
         disk.find(&generation, "workload-a#41-700")
             .map(|found| found.line.record_id.as_str()),
@@ -1152,6 +1245,8 @@ impl Node {
                     startup_reading_interval: Duration::from_millis(250),
                     ready_reading_interval: Duration::from_secs(1),
                     memory_line_interval: HOUR,
+                    record_retention: Duration::from_secs(30 * 24 * 60 * 60),
+                    record_prune_interval: HOUR,
                 },
                 clock: Arc::new(self.clock.clone()),
             },

@@ -291,8 +291,11 @@ impl Backend {
             &configuration.site_paths,
             super::ManagerProcessInputs {
                 telemetry_sink: configuration.telemetry_directory.clone().map(|directory| {
-                    Arc::new(crate::telemetry::FileTelemetrySink::new(directory))
-                        as Arc<dyn crate::telemetry::TelemetrySink>
+                    Arc::new(crate::telemetry::FileTelemetrySink::for_site(
+                        directory,
+                        &configuration.site_paths.root,
+                        &timing.telemetry,
+                    )) as Arc<dyn crate::telemetry::TelemetrySink>
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
@@ -529,8 +532,11 @@ where
             _ => None,
         },
         telemetry_sink: configuration.telemetry_directory.clone().map(|directory| {
-            Arc::new(crate::telemetry::FileTelemetrySink::new(directory))
-                as Arc<dyn crate::telemetry::TelemetrySink>
+            Arc::new(crate::telemetry::FileTelemetrySink::for_site(
+                directory,
+                &configuration.site_paths.root,
+                &timing.telemetry,
+            )) as Arc<dyn crate::telemetry::TelemetrySink>
         }),
         dotcore_sources: configuration.dotcore_sources.clone(),
         declared_machine,

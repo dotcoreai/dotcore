@@ -683,12 +683,16 @@ impl RecordingContext {
         self.disk
             .get_or_init(|| async {
                 let sink = Arc::clone(&self.recording.sink);
-                // Reading back every day file is blocking file I/O, kept off the executor.
-                let lines =
-                    tokio::task::spawn_blocking(move || sink.recorded_launches_and_memory())
-                        .await
-                        .unwrap_or_default();
-                DiskLaunches::index(lines)
+                // Reading back every day file is blocking file I/O, kept off the executor. The
+                // start numbers of pruned launches are read after the files: pruning records
+                // them before it removes a file, so none is missed.
+                let (lines, floors) = tokio::task::spawn_blocking(move || {
+                    let lines = sink.recorded_launches_and_memory();
+                    (lines, sink.pruned_start_floors())
+                })
+                .await
+                .unwrap_or_default();
+                DiskLaunches::index(lines, floors)
             })
             .await
     }
@@ -748,12 +752,16 @@ impl RecordingContext {
 struct DiskLaunches {
     launches: BTreeMap<(String, u64), Vec<RecordedLine>>,
     open: OpenLaunches,
+
+    /// Highest start number of launches whose lines were pruned from disk.
+    pruned_starts: BTreeMap<(String, u64), u64>,
 }
 
 impl DiskLaunches {
-    fn index(lines: Vec<RecordedLine>) -> Self {
+    fn index(lines: Vec<RecordedLine>, pruned_starts: BTreeMap<(String, u64), u64>) -> Self {
         let mut index = Self {
             open: OpenLaunches::index(&lines),
+            pruned_starts,
             ..Self::default()
         };
         for recorded in lines {
@@ -770,6 +778,7 @@ impl DiskLaunches {
         index
     }
 
+    /// The highest start number of the generation, on disk or already pruned from it.
     fn highest_start(&self, key: &(String, u64)) -> u64 {
         self.launches
             .get(key)
@@ -779,6 +788,7 @@ impl DiskLaunches {
             .map(|key| key.engine_start)
             .max()
             .unwrap_or(0)
+            .max(self.pruned_starts.get(key).copied().unwrap_or(0))
     }
 
     /// The newest launch line of the generation that recorded this workload instance.

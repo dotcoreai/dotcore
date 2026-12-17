@@ -5,24 +5,29 @@
 //! Each line is appended as one JSON line to a per-day file under the telemetry directory, for
 //! example `<dir>/records/2026-12-16.jsonl`. Recording is best-effort: a failed write is logged and
 //! never fails the launch, measurement, or reconciliation that produced it. Writers only emit;
-//! retention and reading stay inside this module.
+//! retention and reading stay inside this module. Only a running node's own site folder is
+//! pruned, by age and size, and never the day files holding development measurements; any other
+//! directory is only appended to and read.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
-use dotcore_domain::real_time;
+use dotcore_domain::{real_time, timing::TelemetryTiming};
 use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use tracing::{debug, warn};
 
 mod reader;
 mod records;
+mod retention;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError};
 pub use records::{RecordLines, RecordedLine, record_day};
+pub use retention::{PruneReport, RecordPruner, RetentionPolicy};
 
 /// Environment variable selecting the telemetry directory; composition roots read it, this module never does.
 pub const TELEMETRY_DIR: &str = "DOTCORE_TELEMETRY_DIR";
@@ -39,17 +44,44 @@ pub trait TelemetrySink: Send + Sync {
     /// Reads back every launch and memory line written so far; a line or file that can't be read
     /// is left out.
     fn recorded_launches_and_memory(&self) -> Vec<RecordedLine>;
+
+    /// The highest engine start number of each launch whose lines were pruned, by deployment and
+    /// lifecycle generation, so later starts number after them.
+    fn pruned_start_floors(&self) -> BTreeMap<(String, u64), u64> {
+        BTreeMap::new()
+    }
+
+    /// The pruner of this sink's directory; only a node's own site folder has one.
+    fn record_pruner(&self) -> Option<RecordPruner> {
+        None
+    }
 }
 
 /// Appends record lines to per-day JSON-lines files under one local telemetry directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileTelemetrySink {
     directory: PathBuf,
+    retention: Option<RetentionPolicy>,
 }
 
 impl FileTelemetrySink {
+    /// A sink over `directory` that is only appended to and read, never pruned.
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            retention: None,
+        }
+    }
+
+    /// A sink over the telemetry directory of a running node. It is pruned only when
+    /// `directory` is the telemetry folder of the node's own site folder `site_root`, never an
+    /// explicitly chosen one that measurements write to or sizing reads.
+    pub fn for_site(directory: PathBuf, site_root: &Path, timing: &TelemetryTiming) -> Self {
+        let own = directory == site_root.join(SITE_TELEMETRY_CHILD);
+        Self {
+            directory,
+            retention: own.then(|| RetentionPolicy::site(timing)),
+        }
     }
 
     /// Appends one record line to the file of UTC day `day` and returns the file, reporting
@@ -103,6 +135,15 @@ impl TelemetrySink for FileTelemetrySink {
                 Vec::new()
             }
         }
+    }
+
+    fn pruned_start_floors(&self) -> BTreeMap<(String, u64), u64> {
+        retention::read_start_floors(&self.directory)
+    }
+
+    fn record_pruner(&self) -> Option<RecordPruner> {
+        self.retention
+            .map(|policy| RecordPruner::new(self.directory.clone(), policy))
     }
 }
 

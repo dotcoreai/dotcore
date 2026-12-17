@@ -538,6 +538,10 @@ async fn node_model_for(
 ) -> Result<(NodeModel, NodeObservation), CompositionError> {
     // The node attributes accelerator memory from its reporter's own collections, so no second
     // hardware collector runs on the node.
+    let record_pruner = sources
+        .telemetry_sink
+        .as_ref()
+        .and_then(|sink| sink.record_pruner());
     let launch_recording =
         sources
             .telemetry_sink
@@ -640,6 +644,7 @@ async fn node_model_for(
         model_cache,
         nix_root_keeper: sources.nix_root_keeper,
         realizer_started,
+        record_pruner,
         timing: sources.timing,
         clock: sources.clock,
     }
@@ -669,6 +674,10 @@ struct ModelRealizerStart {
 
     /// Set once the realizer has discovered its workloads, which the node logs wait for.
     realizer_started: Arc<AtomicBool>,
+
+    /// Removes the node's record day files over the retention limits; only a node's own site
+    /// folder has one.
+    record_pruner: Option<crate::telemetry::RecordPruner>,
     timing: Timing,
     clock: Arc<dyn Clock>,
 }
@@ -682,7 +691,14 @@ impl ModelRealizerStart {
         let model_construction = Arc::clone(&lifecycle.construction);
         let model_shutdown = lifecycle.shutdown.clone();
         let model_root_keeper = Arc::clone(&lifecycle.root_keeper);
+        let model_record_pruner = Arc::clone(&lifecycle.record_pruner);
         Box::new(move || {
+            // Pruning runs on its own task, apart from reconciliation and requests.
+            if let Some(pruner) = self.record_pruner.clone() {
+                let pruning = tokio::spawn(pruner.run(Arc::clone(&self.clock)));
+                *model_record_pruner.lock().expect("node record pruner lock") =
+                    Some(pruning.abort_handle());
+            }
             // The node keeps the Nix artifacts it pins rooted for as long as it realizes
             // deployments.
             let keeper = tokio::spawn(log_unexpected_loop_end(
@@ -1289,6 +1305,7 @@ struct NodeModelLifecycle {
     realizer: Arc<Mutex<Option<crate::model::realizer::ModelRealizer>>>,
     construction: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     root_keeper: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+    record_pruner: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     shutdown: tokio_util::sync::CancellationToken,
 }
 
@@ -1298,6 +1315,7 @@ impl NodeModelLifecycle {
             realizer: Arc::new(Mutex::new(None)),
             construction: Arc::new(Mutex::new(None)),
             root_keeper: Arc::new(Mutex::new(None)),
+            record_pruner: Arc::new(Mutex::new(None)),
             shutdown: tokio_util::sync::CancellationToken::new(),
         }
     }
@@ -1306,7 +1324,7 @@ impl NodeModelLifecycle {
 impl Drop for NodeModelLifecycle {
     fn drop(&mut self) {
         self.shutdown.cancel();
-        for task in [&self.construction, &self.root_keeper] {
+        for task in [&self.construction, &self.root_keeper, &self.record_pruner] {
             if let Some(task) = task
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
