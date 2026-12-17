@@ -3699,6 +3699,7 @@ async fn a_capability_mismatch_writes_then_withdraws_then_logs() {
 #[tokio::test]
 async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
     let harness = EffectHarness::serving().await;
+    let crashed = harness.served_target();
     harness.observe(WorkloadObservation::Stopped {
         workload: harness.workload.clone(),
         exit_status: Some(9),
@@ -3722,6 +3723,14 @@ async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
         0,
         "a started workload seen starting is not announced again"
     );
+
+    // The restarted engine keeps its workload, port and generation, so its binding identity
+    // stays; the binding token still changes, so a request sent for the crashed start is refused.
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    assert_eq!(harness.reconcile().await, ["write Ready", "publish"]);
+    let restarted = harness.served_target();
+    assert_eq!(restarted.binding_identity, crashed.binding_identity);
+    assert_ne!(restarted.binding_token(), crashed.binding_token());
 }
 
 #[tokio::test]
@@ -3958,6 +3967,18 @@ impl EffectHarness {
         self.current
             .upsert(record, Some(revision))
             .expect("retained record");
+    }
+
+    /// The deployment's serving target as published now.
+    fn served_target(&self) -> crate::serving_state::LocalServingTarget {
+        self.inner
+            .serving_targets_source
+            .snapshot()
+            .targets
+            .iter()
+            .find(|target| target.deployment_id.0 == "deployment")
+            .cloned()
+            .expect("published serving target")
     }
 
     /// Returns how many times the deployment's engine was announced started since the last call.

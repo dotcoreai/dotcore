@@ -76,6 +76,7 @@ pub(crate) async fn invoke(
             status,
             headers,
             body: read_body(response, &mut cancellation).await?,
+            memory_refusal: false,
         }));
     }
     if request.stream.unwrap_or(false) {

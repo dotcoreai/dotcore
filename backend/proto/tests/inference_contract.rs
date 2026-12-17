@@ -340,6 +340,16 @@ fn peer_contract_keeps_request_error_numbers_and_presence() {
             ("kind", 2, Type::Enum, false),
             ("safe_param", 3, Type::String, true),
             ("request_error_category", 4, Type::Enum, true),
+            ("memory_refused", 5, Type::Bool, false),
+        ]
+    );
+    assert_eq!(
+        fields(&message("dotcore.inference.private.v1.PassthroughResponse")),
+        [
+            ("status", 1, Type::Uint32, false),
+            ("headers", 2, Type::Message, false),
+            ("body", 3, Type::Bytes, false),
+            ("memory_refused", 4, Type::Bool, false),
         ]
     );
     assert_eq!(
@@ -412,6 +422,7 @@ fn generated_bindings_preserve_peer_request_error_details() {
         kind: ExactTargetFailureKind::InvalidRequest as i32,
         safe_param: None,
         request_error_category: Some(RequestErrorCategory::RequestLimit as i32),
+        memory_refused: false,
     };
 
     assert_eq!(

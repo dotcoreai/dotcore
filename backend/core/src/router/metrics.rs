@@ -335,8 +335,10 @@ impl RequestMeter {
             started: shared.clock.now(),
             first_event: None,
             first_content: None,
+            first_output: None,
             finished: None,
             usage: None,
+            memory_refused: false,
             request: AttemptRequest::start(shared, self.kind, target, images),
         });
         if let Some(rows) = &mut self.rows {
@@ -386,7 +388,11 @@ impl RequestMeter {
                 attempt.first_content = Some(now);
                 first_content = true;
             }
-            if matches!(event.event, Some(Event::Finished(_))) {
+            let finished = matches!(event.event, Some(Event::Finished(_)));
+            if content || finished {
+                attempt.first_output.get_or_insert(now);
+            }
+            if finished {
                 attempt.finished = Some(now);
             }
         }
@@ -412,6 +418,14 @@ impl RequestMeter {
             cached_prompt_tokens: None,
             reasoning_tokens: None,
         });
+    }
+
+    /// Notes that the engine refused or failed the current attempt for lack of memory, so its
+    /// request telemetry records a failure as a memory refusal rather than an engine error.
+    pub(crate) fn memory_refused(&mut self) {
+        if let Some(attempt) = &mut self.attempt {
+            attempt.memory_refused = true;
+        }
     }
 
     /// Records the current attempt's end with `outcome` and, when unsuccessful, the failure
@@ -649,9 +663,16 @@ struct AttemptMeter {
     first_event: Option<Instant>,
     first_content: Option<Instant>,
 
+    /// When the stream first carried generated output: content, or a choice finishing without
+    /// any. Engines that open their stream before prefill ends send other events earlier.
+    first_output: Option<Instant>,
+
     /// When the stream last reported a choice finished.
     finished: Option<Instant>,
     usage: Option<TokenUsage>,
+
+    /// Whether the engine refused or failed the attempt for lack of memory.
+    memory_refused: bool,
 
     /// The attempt as a request of a node-hosted deployment's engine start, while telemetry
     /// records are kept.
@@ -902,14 +923,14 @@ impl AttemptRequest {
             completion_tokens: usage.map(|usage| saturating_u32(usage.completion_tokens)),
             images: self.images,
             prefill_ms: attempt
-                .first_event
+                .first_output
                 .map(|first| milliseconds(first.saturating_duration_since(attempt.started))),
             decode_ms: attempt
-                .first_event
+                .first_output
                 .zip(attempt.finished)
                 .map(|(first, finished)| milliseconds(finished.saturating_duration_since(first))),
             most_at_once: overlap.most_at_once,
-            outcome: recorded_outcome(outcome) as i32,
+            outcome: recorded_outcome(outcome, attempt.memory_refused) as i32,
         };
         requests.records.request_finished(
             &launch,
@@ -937,12 +958,14 @@ fn request_launch(
     })
 }
 
-/// How an attempt that ended with `outcome` is recorded: every unsuccessful attempt the caller
-/// didn't cancel is an engine error, since memory refusals aren't told apart yet.
-fn recorded_outcome(outcome: RequestOutcome) -> RecordedOutcome {
+/// How an attempt that ended with `outcome` is recorded: a failure the engine named a refusal
+/// for lack of memory is a memory refusal, and any other unsuccessful attempt the caller didn't
+/// cancel is an engine error.
+fn recorded_outcome(outcome: RequestOutcome, memory_refused: bool) -> RecordedOutcome {
     match outcome {
         RequestOutcome::Success => RecordedOutcome::Success,
         RequestOutcome::Cancelled => RecordedOutcome::Cancelled,
+        RequestOutcome::Failed if memory_refused => RecordedOutcome::MemoryRefusal,
         RequestOutcome::Failed | RequestOutcome::Rejected | RequestOutcome::TimedOutWaiting => {
             RecordedOutcome::EngineError
         }
@@ -1536,6 +1559,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prefill_ends_at_the_first_generated_output_not_at_an_earlier_event() {
+        use dotcore_proto::dotcore::telemetry::record::v1::record_line::Line;
+
+        let telemetry = Telemetered::start();
+        let role = ChatStreamEvent {
+            event: Some(Event::TextDelta(ChatTextDelta {
+                role: Some(
+                    dotcore_proto::dotcore::inference::v1::ChatMessageRole::Assistant as i32,
+                ),
+                ..Default::default()
+            })),
+        };
+        let started = ChatStreamEvent {
+            event: Some(Event::Started(ChatStreamStarted::default())),
+        };
+        // An engine opening its stream with an empty role chunk before prefill, as oMLX, ninfer
+        // and Basalt do, then generating its first token.
+        let mut early = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        early.observe(&started);
+        early.observe(&role);
+        telemetry.clock.advance(Duration::from_millis(1_500));
+        early.observe(&text("Hi"));
+        telemetry.clock.advance(Duration::from_millis(2_000));
+        early.observe(&finished());
+        early.finish(RequestOutcome::Success);
+        // A choice that finishes without any content ends its prefill when it finishes.
+        let mut empty = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        empty.observe(&started);
+        telemetry.clock.advance(Duration::from_millis(700));
+        empty.observe(&finished());
+        empty.finish(RequestOutcome::Success);
+
+        let [line] = telemetry.batches().await.try_into().expect("one batch");
+        let Some(Line::Requests(batch)) = line.line else {
+            panic!("a request batch");
+        };
+        assert_eq!(
+            batch
+                .samples
+                .iter()
+                .map(|sample| (sample.prefill_ms, sample.decode_ms))
+                .collect::<Vec<_>>(),
+            [(Some(1_500), Some(2_000)), (Some(700), Some(0))]
+        );
+    }
+
+    #[tokio::test]
     async fn a_dropped_meter_releases_its_running_count_once_as_a_cancel_and_a_failure_is_an_engine_error()
      {
         let telemetry = Telemetered::start();
@@ -1543,31 +1613,38 @@ mod tests {
         let mut failed = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
         failed.end_attempt(RequestOutcome::Failed, Some("engine_error"));
         failed.finish(RequestOutcome::Failed);
+        let mut refused = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        refused.memory_refused();
+        refused.end_attempt(RequestOutcome::Failed, Some("engine_error"));
+        refused.finish(RequestOutcome::Failed);
+        // A refusal the caller cancelled anyway counts as cancelled.
+        let mut cancelled = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        cancelled.memory_refused();
+        cancelled.finish(RequestOutcome::Cancelled);
 
+        let sample = |outcome: RecordedOutcome| RequestSample {
+            images: 1,
+            most_at_once: 1,
+            outcome: outcome as i32,
+            ..RequestSample::default()
+        };
         assert_eq!(
             telemetry.batches().await,
             vec![batch(
                 1,
                 RequestLoad {
-                    started: 2,
-                    cancelled: 1,
+                    started: 4,
+                    cancelled: 2,
+                    memory_refused: 1,
                     other_errors: 1,
                     most_at_once: 1,
                     ..RequestLoad::default()
                 },
                 vec![
-                    RequestSample {
-                        images: 1,
-                        most_at_once: 1,
-                        outcome: RecordedOutcome::Cancelled as i32,
-                        ..RequestSample::default()
-                    },
-                    RequestSample {
-                        images: 1,
-                        most_at_once: 1,
-                        outcome: RecordedOutcome::EngineError as i32,
-                        ..RequestSample::default()
-                    },
+                    sample(RecordedOutcome::Cancelled),
+                    sample(RecordedOutcome::EngineError),
+                    sample(RecordedOutcome::MemoryRefusal),
+                    sample(RecordedOutcome::Cancelled),
                 ],
             )]
         );

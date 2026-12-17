@@ -239,9 +239,10 @@ pub(crate) struct LocalServingTarget {
 impl LocalServingTarget {
     /// Returns the opaque binding token reported as worker serving evidence.
     ///
-    /// The token is a domain-separated SHA-256 over the exact engine binding identity and the
-    /// lifecycle generation it serves, rendered as lowercase hex. It names one binding without
-    /// revealing an endpoint, so a replaced binding or a new generation always yields a new token.
+    /// The token is a domain-separated SHA-256 over the exact engine binding identity, which
+    /// binding of that identity serves it, and the lifecycle generation, rendered as lowercase
+    /// hex. It names one binding without revealing an endpoint, so a replaced binding, one issued
+    /// again after its engine restarted in place, or a new generation always yields a new token.
     pub(crate) fn binding_token(&self) -> String {
         let identity = &self.binding_identity;
         let mut hasher = Sha256::new();
@@ -255,6 +256,7 @@ impl LocalServingTarget {
             hasher.update(value.as_bytes());
         }
         hasher.update(identity.revision().to_be_bytes());
+        hasher.update(self.binding.instance().to_be_bytes());
         hasher.update(self.lifecycle_generation.to_be_bytes());
         hasher
             .finalize()
@@ -289,6 +291,7 @@ impl PartialEq for LocalServingTarget {
             && self.reconcile_generation == other.reconcile_generation
             && self.engine_kind == other.engine_kind
             && self.binding_identity == other.binding_identity
+            && self.binding.instance() == other.binding.instance()
             && self.image_capacity == other.image_capacity
             && self.request_kinds == other.request_kinds
             && self.started_context == other.started_context
