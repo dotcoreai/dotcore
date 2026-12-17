@@ -8,7 +8,8 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 
 ## Capabilities
 
-- Call models by stable route names, never catalog model or deployment identities.
+- Call models by stable route names, never catalog model or deployment identities, with an API key
+  or your console session ([access](access.md#calling-a-model)).
 - Use OpenAI-compatible model discovery, Chat Completions, and stateless Responses with text,
   client-defined function tools and supported image inputs. Supported models keep their reasoning
   output separate.
@@ -84,7 +85,8 @@ sequenceDiagram
   R->>C: Answer streams back
 ```
 
-The router resolves the route, admits the request to an eligible member, and invokes it.
+The router resolves the route, admits the request to an eligible member, and invokes it. Only
+requests the inference API accepted reach it ([access](access.md#calling-a-model)).
 
 - Public requests resolve by route name, never by catalog model or deployment identity.
 - Chat and decision requests travel as inference request kinds through one pipeline. Each public wire
@@ -393,7 +395,6 @@ flowchart LR
 
 ## Open decisions
 
-- Inference access enforcement, entitlement integration, serving-state persistence and remote
-  exposure.
+- Entitlement integration, serving-state persistence and remote exposure.
 - Routing beyond bounded safe fallback, and external-provider authority.
 - Batch inference ownership, scheduling and result retention.

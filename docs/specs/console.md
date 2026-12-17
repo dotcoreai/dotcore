@@ -7,7 +7,12 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
 
 ## Capabilities
 
+- Sign in with your account, stay signed in across restarts, and sign out
+  ([access](access.md#signing-in)).
 - Manage and observe the site, its machines, deployments and routes, through the management API.
+- Create, list and revoke API keys for inference ([access](access.md#calling-a-model)).
+- See when the console's connection to the site isn't encrypted, and when the site runs without
+  sign-in for development ([security](security.md)).
 - See live updates as the site changes.
 - Add a machine: start a join, show the command that installs Dotcore if needed and joins, then
   review the joining machine and approve or reject it
@@ -64,7 +69,7 @@ flowchart LR
   CHAT -->|"decision drafts, saved question sets"| BS["Browser storage"]
 ```
 
-- The chat is an ordinary inference client of the inference API.
+- The chat is an ordinary inference client of the inference API, calling with your session.
 - Conversations last for the browser session. Decision drafts and saved question sets are kept in
   browser storage.
 
@@ -161,5 +166,5 @@ flowchart LR
 - Never shows representative or fixture data as infrastructure-backed.
 - The chat has no assistant tools, console actions, attachments or saved history
   ([README](README.md#non-goals)).
-- Not used for site initialization, destructive recovery or installing Dotcore on the
-  machine that joins ([cli](cli.md)).
+- Not used for site initialization, creating the administrator, setting a new password,
+  destructive recovery or installing Dotcore on the machine that joins ([cli](cli.md)).
