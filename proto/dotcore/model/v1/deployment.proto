@@ -19,6 +19,7 @@ import "dotcore/engine/v1/engine.proto";
 import "dotcore/model/v1/state.proto";
 import "dotcore/observation/v1/observation.proto";
 import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
 
 // Declarative active model deployment in a desired site. It is written only by
 // the inference controller through the desired site repository.
@@ -94,6 +95,18 @@ message ModelDeployment {
 
   // Set when a by-context engine started with less total context than resolved; advisory only.
   StartedContextAdvisory started_context_advisory = 11;
+
+  // Engine start number of the launch the hosting node reports for this deployment's current
+  // engine, counted from one within the lifecycle generation; with the deployment ID and the
+  // lifecycle generation it names the launch in telemetry records. Absent until the node assigns
+  // it, once the engine stopped, crashed or was replaced, when the node records no telemetry and
+  // for upstream deployments.
+  optional uint64 engine_start = 12;
+
+  // When the engine became ready, on the hosting node's clock, which can differ from the
+  // manager's. Set only with `engine_start`; absent while the engine is starting and when the node
+  // never recorded its start.
+  google.protobuf.Timestamp engine_ready_at = 13;
 }
 
 // Context an engine holds once it started, each value either reported by the engine or filled from
