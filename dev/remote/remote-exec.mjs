@@ -341,12 +341,7 @@ async function listCommand(args, io) {
   }
 
   const hosts = Object.values(config.groups).flat();
-  // One host at a time: concurrent connections send concurrent signing requests, which an agent that
-  // prompts for each approval cannot serve.
-  const results = [];
-  for (const host of hosts) {
-    results.push(await checkHost(host, io));
-  }
+  const results = await Promise.all(hosts.map((host) => checkHost(host, io)));
   if (json) {
     io.stdout(`${JSON.stringify({ configured: true, hosts: results }, null, 2)}\n`);
   } else {
