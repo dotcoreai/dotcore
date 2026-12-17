@@ -34,7 +34,8 @@ flowchart LR
   deployments, then memory lines ([models](models.md#running-a-local-deployment)).
 - The inference router writes request batches for the node-hosted deployments it serves
   ([inference](inference.md)).
-- Development tooling writes the same lines for the transient workloads it measures.
+- Development tooling writes launch and memory lines for the transient workloads it measures, never
+  request batches.
 - The sizing tools read record lines from any number of machines' folders.
 
 ### Recording an engine start
@@ -78,6 +79,10 @@ sequenceDiagram
   running engine's lines.
 - Request batches carry a load summary of every request and a sample of each, thinned at random past
   a budget. The summary is never thinned.
+- A request an engine refused for lack of memory is told apart from other engine errors only where
+  the engine says so. No refusals recorded never means memory was enough.
+- A development launch is a failed start only when its engine reported a refusal. An exit whose
+  readiness is unknown is left out, never guessed.
 - Recording is best-effort. It never slows or fails a launch or a request, and drops under pressure,
   counting what it dropped.
 
@@ -86,6 +91,11 @@ sequenceDiagram
 - The sizing tools read the same lines on every machine, with no engine log and no access to the
   machine. Lines from several folders join by launch key; repeated or copied lines are one by
   record identity.
+- A reading that can't show what a configuration needs is never fitted, and the tools name it with
+  the reason: a simulated launch, a start that left layers off the GPU, or a full GPU start that
+  stopped at the maximum context.
+- The highest memory while starting is judged apart from memory once ready, since an engine can take
+  warm-up memory only when it is free.
 - A request batch whose launch line was removed is counted as unmatched, never an error.
 
 ## Resources
