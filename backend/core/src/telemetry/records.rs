@@ -49,10 +49,7 @@ impl RecordLines {
     /// Reads only the launch and memory lines under the given directories, like [`Self::read`].
     /// Request batches are skipped without being decoded or kept, so they cost a scan only.
     pub fn read_launches_and_memory(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
-        Self::read_kept(directories, |line| {
-            serde_json::from_slice::<LineKind>(line)
-                .map(|kind| kind.launch.is_some() || kind.memory.is_some())
-        })
+        Self::read_kept(directories, launch_or_memory)
     }
 
     /// Reads the lines `keep` selects from their raw JSON, decoding only those.
@@ -67,6 +64,21 @@ impl RecordLines {
             }
             files.extend(record_files(&directory.join(RECORDS_CHILD))?);
         }
+        Self::read_files(files, keep)
+    }
+
+    /// Reads the launch and memory lines of the given day files, like [`Self::read`]. A file
+    /// that is removed while the read runs is skipped.
+    pub(super) fn read_launches_and_memory_of(
+        files: Vec<PathBuf>,
+    ) -> Result<Self, TelemetryReadError> {
+        Self::read_files(files, launch_or_memory)
+    }
+
+    fn read_files(
+        mut files: Vec<PathBuf>,
+        keep: impl Fn(&[u8]) -> serde_json::Result<bool>,
+    ) -> Result<Self, TelemetryReadError> {
         // Day order across directories, so a repeated line's newest day is the last one seen.
         files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
         let mut result = Self::default();
@@ -75,7 +87,7 @@ impl RecordLines {
             let day = day_of_file(&path);
             let lines = &mut result.lines;
             let malformed = &mut result.malformed;
-            for_each_line(&path, |number, raw| {
+            let read = for_each_line(&path, |number, raw| {
                 if raw.iter().all(u8::is_ascii_whitespace) {
                     return;
                 }
@@ -104,10 +116,21 @@ impl RecordLines {
                         });
                     }
                 }
-            })?;
+            });
+            match read {
+                // A day file pruned after it was listed has nothing left to read.
+                Err(TelemetryReadError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound => {}
+                other => other?,
+            }
         }
         Ok(result)
     }
+}
+
+fn launch_or_memory(line: &[u8]) -> serde_json::Result<bool> {
+    serde_json::from_slice::<LineKind>(line)
+        .map(|kind| kind.launch.is_some() || kind.memory.is_some())
 }
 
 /// The kind of a raw record line, from the field its line kind is written under; every other

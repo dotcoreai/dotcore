@@ -247,6 +247,16 @@ Operator-triggered cleanup of one machine's disk.
 - A start keeps its number and ready time across backend restarts: the node finds the running
   engine's line on disk by its workload instance. A line still running is written again in each new
   day's file with the same record ID, and readers count it once.
+- A node keeps its day files for 30 days and about 200 MB in all, removing the oldest day first.
+  Only the node's own site folder is pruned; a folder that development measurements write to by
+  choice or that sizing reads is never pruned.
+- Development measurements recorded in the site folder are kept: a day file holding a development
+  launch line, or a later memory line of one, is never removed and doesn't count toward the size.
+  A file too damaged to tell is kept too.
+- The current day's file and the two newest files are never removed, even when they alone exceed
+  the size, so a running engine's repeated line always stays. A removed launch's highest engine
+  start number is kept, so a later start never reuses a launch key; if that record can't be read,
+  nothing is removed. A failed removal is retried later and never stops recording.
 - Recording is best effort: a failed write or a slow reading never delays a launch, readiness, a
   stop or a request.
 - Development tooling records its own workload measurements.
@@ -377,6 +387,6 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
   folders.
 - Supported storage backends and protection enforcement.
 - Backup coverage, app data protection, retention, recovery objectives and restore coordination.
-- Durable telemetry, audit and batch result retention, and how telemetry records are
-  retained and aggregated.
+- Audit and batch result retention, and how telemetry is aggregated and kept beyond a node's local
+  records.
 - Health thresholds, metrics export requirements and external time-series backends.
