@@ -3454,7 +3454,7 @@ impl crate::telemetry::TelemetrySink for BatchSink {
         self.0.lock().expect("batches").push(line.clone());
     }
 
-    fn recorded_launches_and_memory(&self) -> Vec<crate::telemetry::RecordedLine> {
-        Vec::new()
+    fn recorded_launches_and_memory(&self) -> crate::telemetry::ReadBackLines {
+        crate::telemetry::ReadBackLines::default()
     }
 }

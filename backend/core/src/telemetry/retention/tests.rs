@@ -373,9 +373,9 @@ fn start_numbers_of_removed_launches_keep_counting() {
     let report = pruner.prune(noon("2026-12-16"));
 
     assert_eq!(report.removed, ["2026-01-01.jsonl"]);
-    assert!(sink.recorded_launches_and_memory().is_empty());
+    assert!(sink.recorded_launches_and_memory().lines.is_empty());
     assert_eq!(
-        sink.pruned_start_floors(),
+        sink.start_floors(),
         BTreeMap::from([(("deployment-1".to_owned(), 7), 4)])
     );
 }

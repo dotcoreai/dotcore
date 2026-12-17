@@ -81,7 +81,8 @@ pub(crate) struct ReadingPass<'a> {
 
     pub(crate) host_scope: HostScope,
 
-    /// The host's used memory just before the workload started, when it was read.
+    /// The host's used memory just before the workload started, for a workload measured alone;
+    /// `None` when it wasn't read or other workloads share the host, as a deployment's do.
     pub(crate) host_used_before_start: Option<u64>,
 }
 

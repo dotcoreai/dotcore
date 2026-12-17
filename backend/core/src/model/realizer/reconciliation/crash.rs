@@ -334,6 +334,19 @@ impl ModelRealizerInner {
         Ok(recorded)
     }
 
+    /// The refusal a stopped engine printed, read from the newest page of its output.
+    pub(super) async fn stopped_refusal(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        workload: &dotcore_runtime::ObservedWorkload,
+        launch: &dotcore_runtime::WorkloadLaunch,
+    ) -> Option<StartupRefusal> {
+        self.stopped_output(desired, target, workload, launch)
+            .await
+            .refusal
+    }
+
     /// Reads the newest page of a stopped engine's output for its failure, letting its engine
     /// recognize a refusal that the shown tail would cut off.
     async fn stopped_output(

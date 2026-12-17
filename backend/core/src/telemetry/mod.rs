@@ -45,18 +45,44 @@ pub trait TelemetrySink: Send + Sync {
     fn record_line(&self, line: &RecordLine, day: &str);
 
     /// Reads back every launch and memory line written so far; a line or file that can't be read
-    /// is left out.
-    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine>;
+    /// is left out, and the newest day file left out is named.
+    fn recorded_launches_and_memory(&self) -> ReadBackLines;
 
-    /// The highest engine start number of each launch whose lines were pruned, by deployment and
-    /// lifecycle generation, so later starts number after them.
-    fn pruned_start_floors(&self) -> BTreeMap<(String, u64), u64> {
+    /// The highest engine start number given out in each deployment's lifecycle generation, kept
+    /// apart from the day files, so later starts number after it even when its lines were pruned,
+    /// can't be read or were never written.
+    fn start_floors(&self) -> BTreeMap<(String, u64), u64> {
         BTreeMap::new()
+    }
+
+    /// Keeps `engine_start` as given out in `deployment_id`'s `lifecycle_generation`, before any
+    /// reader learns it, best-effort.
+    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
+        let _ = (deployment_id, lifecycle_generation, engine_start);
     }
 
     /// The pruner of this sink's directory; only a node's own site folder has one.
     fn record_pruner(&self) -> Option<RecordPruner> {
         None
+    }
+}
+
+/// Launch and memory lines a sink read back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReadBackLines {
+    pub lines: Vec<RecordedLine>,
+
+    /// UTC day, as `YYYY-MM-DD`, of the newest day file left out because it couldn't be read, so
+    /// lines written that day or before may be missing.
+    pub newest_unread_day: Option<String>,
+}
+
+impl From<Vec<RecordedLine>> for ReadBackLines {
+    fn from(lines: Vec<RecordedLine>) -> Self {
+        Self {
+            lines,
+            newest_unread_day: None,
+        }
     }
 }
 
@@ -112,12 +138,12 @@ impl TelemetrySink for FileTelemetrySink {
         }
     }
 
-    fn recorded_launches_and_memory(&self) -> Vec<RecordedLine> {
+    fn recorded_launches_and_memory(&self) -> ReadBackLines {
         if !self.directory.is_dir() {
-            return Vec::new();
+            return ReadBackLines::default();
         }
-        match RecordLines::read_launches_and_memory(std::slice::from_ref(&self.directory)) {
-            Ok(read) => {
+        match RecordLines::read_launches_and_memory_skipping(&self.directory) {
+            Ok((read, unread)) => {
                 for malformed in &read.malformed {
                     warn!(
                         event_kind = "telemetry_line_unreadable",
@@ -127,7 +153,18 @@ impl TelemetrySink for FileTelemetrySink {
                         "telemetry record line could not be read back"
                     );
                 }
-                read.lines
+                for unread in &unread {
+                    warn!(
+                        event_kind = "telemetry_file_unreadable",
+                        day = %unread.day,
+                        error = %unread.error,
+                        "telemetry day file could not be read back; the others are read"
+                    );
+                }
+                ReadBackLines {
+                    lines: read.lines,
+                    newest_unread_day: unread.into_iter().map(|unread| unread.day).max(),
+                }
             }
             Err(error) => {
                 warn!(
@@ -135,13 +172,30 @@ impl TelemetrySink for FileTelemetrySink {
                     error = %error,
                     "telemetry record lines could not be read back"
                 );
-                Vec::new()
+                ReadBackLines::default()
             }
         }
     }
 
-    fn pruned_start_floors(&self) -> BTreeMap<(String, u64), u64> {
+    fn start_floors(&self) -> BTreeMap<(String, u64), u64> {
         retention::read_start_floors(&self.directory)
+    }
+
+    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
+        if let Err(error) = retention::raise_start_floor(
+            &self.directory,
+            (deployment_id.to_owned(), lifecycle_generation),
+            engine_start,
+        ) {
+            warn!(
+                event_kind = "telemetry_start_floor_unwritten",
+                deployment_id,
+                lifecycle_generation,
+                engine_start,
+                error = %error,
+                "telemetry engine start number was not kept"
+            );
+        }
     }
 
     fn record_pruner(&self) -> Option<RecordPruner> {
@@ -303,7 +357,56 @@ mod tests {
             Err(TelemetryWriteError::Io { .. })
         ));
         sink.record_line(&RecordLine::default(), "2026-12-16");
-        assert_eq!(sink.recorded_launches_and_memory(), Vec::new());
+        assert_eq!(
+            sink.recorded_launches_and_memory(),
+            ReadBackLines::default()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_day_file_is_left_out_and_named_while_the_others_are_read() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let sink = FileTelemetrySink::new(directory.path().to_path_buf());
+        let line = launch_line("kept");
+        sink.append(&line, "2026-12-16").expect("line appends");
+        // A folder where a day file should be can't be read as one.
+        fs::create_dir(directory.path().join("records/2026-12-15.jsonl")).expect("unreadable day");
+
+        assert_eq!(
+            sink.recorded_launches_and_memory(),
+            ReadBackLines {
+                lines: vec![RecordedLine {
+                    line,
+                    last_day: "2026-12-16".to_owned(),
+                }],
+                newest_unread_day: Some("2026-12-15".to_owned()),
+            }
+        );
+        assert!(
+            matches!(
+                RecordLines::read(&[directory.path().to_path_buf()]),
+                Err(TelemetryReadError::Io { .. })
+            ),
+            "a sizing read still fails on it"
+        );
+    }
+
+    #[test]
+    fn a_start_number_kept_as_given_out_is_never_lowered() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let sink = FileTelemetrySink::new(directory.path().join("telemetry"));
+
+        sink.keep_start_floor("deployment-1", 7, 3);
+        sink.keep_start_floor("deployment-1", 7, 2);
+        sink.keep_start_floor("deployment-2", 1, 1);
+
+        assert_eq!(
+            sink.start_floors(),
+            BTreeMap::from([
+                (("deployment-1".to_owned(), 7), 3),
+                (("deployment-2".to_owned(), 1), 1),
+            ])
+        );
     }
 
     #[test]

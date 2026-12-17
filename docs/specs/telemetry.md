@@ -62,25 +62,32 @@ sequenceDiagram
   number) and the ready time, and reports both in deployment status. The router keys and times its
   request batches from them, offset from the ready time on the node's clock, which can differ from
   the manager's by seconds. After a backend restart, the node re-derives both from its records.
+  A start number is kept before status shows it and is never given out again, even when the
+  backend stopped before the launch line was written. A day file that can't be read is left out;
+  the others are still read.
 - Status never shows a number or ready time before the node knows it, or after the engine stopped,
   crashed or was replaced: unknown stays absent, never zero.
 - Readings start at engine start, so the highest memory before ready is kept. GPU and host memory
   are read together, so a total is one instant's sum.
 - The launch line is written when startup ends: ready, failed or stopped. A failed start keeps its
-  typed reason and figures, never log text.
+  typed reason and figures, never log text, a crash restart's included.
+- The memory free before start is read just before the engine starts. An engine found already
+  running, as after a backend restart, has none.
 - Memory lines cover each hour since ready, and the stop line the last partial hour with why the
   engine stopped. A backend shutdown isn't a stop. An engine that keeps running across a backend
   restart keeps its hours and loses only the open hour's readings, and those of the hours while the
   backend was down.
 - An engine that ended while the backend was down gets one stop line when the backend comes back,
-  saying so, with no end time.
+  saying so, with no end time. An engine another one replaced before its end was seen ends as
+  unknown, never as stopped by Dotcore.
 - Lines after the launch line name their launch by key. While the engine runs, its launch line is
   repeated in each day's file with the same record identity, so removing old files never orphans a
   running engine's lines.
 - Request batches carry a load summary of every request and a sample of each, thinned at random past
   a budget. The summary is never thinned.
 - A request an engine refused for lack of memory is told apart from other engine errors only where
-  the engine says so. No refusals recorded never means memory was enough.
+  the engine says so. No refusals recorded never means memory was enough. Requests refused as the
+  caller's mistake, and those that waited past the wake limit, are never engine errors.
 - A development launch is a failed start only when its engine reported a refusal. An exit whose
   readiness is unknown is left out, never guessed.
 - Recording is best-effort. It never slows or fails a launch or a request, and drops under pressure,
@@ -96,6 +103,8 @@ sequenceDiagram
   stopped at the maximum context.
 - The highest memory while starting is judged apart from memory once ready, since an engine can take
   warm-up memory only when it is free.
+- The rise in the host's used memory counts as a launch's own only for a development measurement,
+  which runs alone; a deployment's would count other workloads' memory, so it isn't recorded.
 - A request batch whose launch line was removed is counted as unmatched, never an error.
 
 ## Resources

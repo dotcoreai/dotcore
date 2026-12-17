@@ -121,6 +121,11 @@ pub(super) fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
             since_ready_ms,
             exit_code: None,
         },
+        LaunchEnd::Unknown => Stop {
+            reason: StopReason::Unknown.into(),
+            since_ready_ms,
+            exit_code: None,
+        },
         LaunchEnd::Exited {
             exit_status,
             out_of_memory_killed,
@@ -149,7 +154,9 @@ pub(super) struct OpenLaunches {
 impl OpenLaunches {
     /// Finds the open launches among the launch and memory lines on disk. A launch line repeated
     /// in several day files is one launch, and only a ready one with a known ready time is open.
-    pub(super) fn index(lines: &[RecordedLine]) -> Self {
+    /// A launch whose newest launch line is no later than `newest_unread_day`, a day file that
+    /// couldn't be read, may have its stop line there, so it is never taken as open.
+    pub(super) fn index(lines: &[RecordedLine], newest_unread_day: Option<&str>) -> Self {
         let mut launches = BTreeMap::new();
         let mut hours = BTreeMap::<(String, u64, u64), Option<u32>>::new();
         let mut stopped = Vec::new();
@@ -160,6 +167,10 @@ impl OpenLaunches {
             let id = launch_id(key);
             match &recorded.line.line {
                 Some(Line::Launch(line)) => {
+                    if newest_unread_day.is_some_and(|unread| recorded.last_day.as_str() <= unread)
+                    {
+                        continue;
+                    }
                     if let Some(ready_at) = ready_at(line) {
                         launches.insert(
                             id,

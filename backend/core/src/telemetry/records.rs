@@ -52,6 +52,16 @@ impl RecordLines {
         Self::read_kept(directories, launch_or_memory)
     }
 
+    /// Reads the launch and memory lines under one directory, like
+    /// [`Self::read_launches_and_memory`], but a day file that can't be read is left out and
+    /// returned with the rest instead of failing the read.
+    pub(super) fn read_launches_and_memory_skipping(
+        directory: &Path,
+    ) -> Result<(Self, Vec<UnreadDayFile>), TelemetryReadError> {
+        let files = record_files(&directory.join(RECORDS_CHILD))?;
+        Ok(Self::read_files(files, launch_or_memory))
+    }
+
     /// Reads the lines `keep` selects from their raw JSON, decoding only those.
     fn read_kept(
         directories: &[PathBuf],
@@ -64,7 +74,7 @@ impl RecordLines {
             }
             files.extend(record_files(&directory.join(RECORDS_CHILD))?);
         }
-        Self::read_files(files, keep)
+        strict(Self::read_files(files, keep))
     }
 
     /// Reads the launch and memory lines of the given day files, like [`Self::read`]. A file
@@ -72,16 +82,18 @@ impl RecordLines {
     pub(super) fn read_launches_and_memory_of(
         files: Vec<PathBuf>,
     ) -> Result<Self, TelemetryReadError> {
-        Self::read_files(files, launch_or_memory)
+        strict(Self::read_files(files, launch_or_memory))
     }
 
+    /// Reads the files in day order; a file that can't be read is left out and returned apart.
     fn read_files(
         mut files: Vec<PathBuf>,
         keep: impl Fn(&[u8]) -> serde_json::Result<bool>,
-    ) -> Result<Self, TelemetryReadError> {
+    ) -> (Self, Vec<UnreadDayFile>) {
         // Day order across directories, so a repeated line's newest day is the last one seen.
         files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
         let mut result = Self::default();
+        let mut unread = Vec::new();
         let mut positions = BTreeMap::<String, usize>::new();
         for path in files {
             let day = day_of_file(&path);
@@ -118,13 +130,33 @@ impl RecordLines {
                 }
             });
             match read {
+                Ok(()) => {}
                 // A day file pruned after it was listed has nothing left to read.
                 Err(TelemetryReadError::Io { source, .. })
                     if source.kind() == std::io::ErrorKind::NotFound => {}
-                other => other?,
+                Err(error) => unread.push(UnreadDayFile { day, error }),
             }
         }
-        Ok(result)
+        (result, unread)
+    }
+}
+
+/// A day file a read left out because it could not be read.
+#[derive(Debug)]
+pub(super) struct UnreadDayFile {
+    /// UTC day, as `YYYY-MM-DD`, the file holds.
+    pub(super) day: String,
+
+    pub(super) error: TelemetryReadError,
+}
+
+/// Fails a read that left out a day file it couldn't read, with that file's error.
+fn strict(
+    (lines, unread): (RecordLines, Vec<UnreadDayFile>),
+) -> Result<RecordLines, TelemetryReadError> {
+    match unread.into_iter().next() {
+        Some(unread) => Err(unread.error),
+        None => Ok(lines),
     }
 }
 

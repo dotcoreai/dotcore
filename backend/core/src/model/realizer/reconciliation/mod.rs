@@ -2660,12 +2660,20 @@ impl ModelRealizerInner {
                 }
                 StoppedAction::Start { record_loading } => record_loading,
             };
+        // A launch that never became ready failed to start, and keeps the refusal its engine
+        // printed; the output is read only then, so a restart after ready waits for nothing.
+        let refusal = if self.engine_launch_starting(desired) {
+            self.stopped_refusal(desired, target, &workload, launch)
+                .await
+        } else {
+            None
+        };
         self.record_engine_ended(
             desired,
             crate::model::realizer::launch_records::LaunchEnd::Exited {
                 exit_status,
                 out_of_memory_killed,
-                refusal: None,
+                refusal,
             },
         );
         self.engine_integrations
@@ -3286,7 +3294,9 @@ impl ModelRealizerInner {
             .accelerator_attribution
             .as_ref()
             .and_then(|attribution| attribution.engine_start_mark())?;
-        let engine_cache = self.engine_cache_state(execution_target_id, launch).await;
+        // Both reads are bounded and run together, so the start waits for the slower one only.
+        let (mark, engine_cache) =
+            tokio::join!(mark, self.engine_cache_state(execution_target_id, launch));
         Some(mark.with_engine_cache(engine_cache))
     }
 
@@ -3345,6 +3355,16 @@ impl ModelRealizerInner {
         if let Some(attribution) = &self.accelerator_attribution {
             attribution.engine_started(mark, desired, target, observation);
         }
+    }
+
+    /// Whether the deployment's recorded launch is still starting.
+    fn engine_launch_starting(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) -> bool {
+        self.accelerator_attribution
+            .as_ref()
+            .is_some_and(|attribution| attribution.engine_starting(&desired.model_deployment_id))
     }
 
     /// Ends the deployment's recorded launch the way its engine ended.

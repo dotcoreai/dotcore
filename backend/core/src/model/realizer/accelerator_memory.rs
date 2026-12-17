@@ -127,8 +127,11 @@ impl AcceleratorAttribution {
         }
     }
 
-    /// Marks the moment just before the realizer starts an engine, when launches are recorded.
-    pub(super) fn engine_start_mark(&self) -> Option<EngineStartMark> {
+    /// Marks the moment just before the realizer starts an engine, when launches are recorded,
+    /// once the node's memory then is read.
+    pub(super) fn engine_start_mark(
+        &self,
+    ) -> Option<impl Future<Output = EngineStartMark> + Send + '_> {
         self.launches
             .as_ref()
             .map(|launches| launches.start_mark(self.view.collection()))
@@ -190,6 +193,14 @@ impl AcceleratorAttribution {
         if let Some(launches) = &self.launches {
             launches.ready(deployment_id, started_context, figures);
         }
+    }
+
+    /// Whether the deployment's recorded launch is still starting, so how its engine ended is a
+    /// failed start; false when launches aren't recorded.
+    pub(super) fn engine_starting(&self, deployment_id: &str) -> bool {
+        self.launches
+            .as_ref()
+            .is_some_and(|launches| launches.starting(deployment_id))
     }
 
     /// Ends the deployment's launch: its engine exited or Dotcore stopped it.

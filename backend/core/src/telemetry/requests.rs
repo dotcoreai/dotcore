@@ -400,6 +400,8 @@ impl OpenBatch {
             RequestOutcome::Success => &mut load.succeeded,
             RequestOutcome::Cancelled => &mut load.cancelled,
             RequestOutcome::MemoryRefusal => &mut load.memory_refused,
+            RequestOutcome::Rejected => &mut load.rejected,
+            RequestOutcome::TimedOutWaiting => &mut load.timed_out_waiting,
             RequestOutcome::EngineError | RequestOutcome::Unspecified => &mut load.other_errors,
         };
         *outcome = outcome.saturating_add(1);
@@ -563,7 +565,6 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::telemetry::RecordedLine;
 
     #[tokio::test]
     async fn a_batch_counts_every_request_and_keeps_each_sample_at_its_offset() {
@@ -1067,8 +1068,8 @@ mod tests {
             let _ = self.lines.send((line, day.to_owned()));
         }
 
-        fn recorded_launches_and_memory(&self) -> Vec<RecordedLine> {
-            Vec::new()
+        fn recorded_launches_and_memory(&self) -> crate::telemetry::ReadBackLines {
+            crate::telemetry::ReadBackLines::default()
         }
     }
 
