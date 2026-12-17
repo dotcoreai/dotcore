@@ -251,7 +251,7 @@ Operator-triggered cleanup of one machine's disk.
 - A start keeps its number and ready time across backend restarts: the node finds the running
   engine's line on disk by its workload instance. A line still running is written again in each new
   day's file with the same record ID, and readers count it once.
-- A node keeps its day files for 30 days and about 200 MB in all, removing the oldest day first.
+- A node keeps its day files for a bounded age and total size, removing the oldest day first.
   Only the node's own site folder is pruned; a folder that development measurements write to by
   choice or that sizing reads is never pruned.
 - Development measurements recorded in the site folder are kept: a day file holding a development
