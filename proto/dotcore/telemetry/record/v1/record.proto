@@ -60,7 +60,7 @@ message LaunchLine {
   // Readings and facts from engine start until it became ready or failed.
   Startup startup = 7;
 
-  // The development measurement; present only on development launches.
+  // The development measurement; present only on a measured development launch.
   DevelopmentRun development = 8;
 
   // Runtime's identity of the workload instance, mapping a rediscovered workload back to its launch; never sent.
@@ -138,6 +138,9 @@ message LaunchInputs {
   // Model-local engine configuration.
   string configuration_id = 2;
 
+  // Model profile the launch started from.
+  string profile_id = 18;
+
   // Hardware class whose sizing applies; empty when none was resolved.
   string hardware_class_id = 3;
 
@@ -152,6 +155,10 @@ message LaunchInputs {
 
   // Engine artifact of the release that ran.
   string engine_artifact_id = 7;
+
+  // Upstream version of the engine release, which still names the engine build once the catalog
+  // no longer knows the release.
+  string engine_version = 19;
 
   // Complete resolved engine parameter values.
   repeated ParameterValue engine_parameter_values = 8;
@@ -342,7 +349,7 @@ message RequestLoad {
   // Completion tokens of every request that reported usage.
   uint64 completion_tokens = 9;
 
-  // Speculative draft tokens; absent when the engine reports none.
+  // Speculative draft tokens of the requests whose engine reported them; absent when none did.
   DraftCounts drafts = 10;
 }
 
