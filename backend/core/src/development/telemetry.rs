@@ -1,34 +1,40 @@
-//! Builds the telemetry record line of one development workload VRAM measurement: the peak under
-//! the load the run sent, with the launch inputs kept with the workload's ownership handle, the
-//! measuring host and GPU, the context the engine started with, and the figures it reported while
-//! starting.
+//! Builds the telemetry record line of one development workload VRAM measurement: the peak of its
+//! readings under the load the run sent, with the launch inputs kept with the workload's ownership
+//! handle, the measuring host and GPU, the context the engine started with, and the figures it
+//! reported while starting.
 //!
 //! The first measurement of a launch is its launch line; a later one of the same launch is a
 //! memory line, since a development launch has one launch line. The line names the measuring host
 //! instead of a site node, since development workloads run outside any site, and has no ready
 //! time.
 
+use std::time::Duration;
+
 use dotcore_domain::ExecutionPlatform;
-use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation, WorkloadHostMemory};
+use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
 use dotcore_proto::dotcore::{
     model::v1::StartedContext as ModelStartedContext,
     telemetry::record::v1::{
         AttributedScope, CatalogOrigin, DevelopmentObservation, DevelopmentRun, Eligibility, Gpu,
-        GpuReading, HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine,
-        MemoryArchitecture, MemoryLine, MemoryMethod, MemoryPeak, MemoryReading, RecordLine,
-        StartedContext, Startup, StartupOutcome, record_line::Line, startup::EngineFigures,
+        HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
+        MemoryLine, MemoryMethod, MemoryPeak, RecordLine, StartedContext, Startup, StartupOutcome,
+        record_line::Line, startup::EngineFigures,
     },
 };
 use sysinfo::System;
 
-use super::DevelopmentWorkloadProcessIdentity;
+use super::{DevelopmentWorkloadProcessIdentity, readings::MeasurementReadings};
 
 /// Engine start number of a development launch: each generation starts its engine once.
 const DEVELOPMENT_ENGINE_START: u64 = 1;
 
 /// What one development measurement adds to the launch's record line.
 pub struct Measurement<'a> {
+    /// The sampler's observation, which names the measured GPU and the reading interval.
     pub observation: &'a VramObservation,
+
+    /// The readings taken at each of the observation's samples.
+    pub readings: &'a MeasurementReadings,
 
     /// The context the engine reported it started with, when it was read.
     pub started_context: Option<ModelStartedContext>,
@@ -84,17 +90,12 @@ fn host_measurement_line(
     measurement: Measurement<'_>,
     launch_recorded: bool,
 ) -> RecordLine {
-    let observation = measurement.observation;
-    let peak = MemoryPeak {
-        highest: Some(reading(identity, observation)),
-        highest_total_offset_ms: 0,
-        reading_count: u32::try_from(observation.samples.len()).unwrap_or(u32::MAX),
-        interval_ms: u32::try_from(observation.interval_millis).unwrap_or(u32::MAX),
-    };
+    let interval = u64::try_from(measurement.observation.interval_millis).unwrap_or(u64::MAX);
+    let peak = measurement.readings.peak(Duration::from_millis(interval));
     let line = if launch_recorded {
         Line::Memory(MemoryLine {
             hour_since_ready: 0,
-            peak: Some(peak),
+            peak,
             stop: None,
         })
     } else {
@@ -111,17 +112,13 @@ fn launch_line(
     host: &HostFacts,
     identity: &DevelopmentWorkloadProcessIdentity,
     measurement: Measurement<'_>,
-    peak: MemoryPeak,
+    peak: Option<MemoryPeak>,
 ) -> LaunchLine {
     let observation = measurement.observation;
-    let unified = matches!(observation.gpu.memory, VramGpuMemory::Unified { .. });
-    // Development launches read the workload's own host memory only on unified memory.
-    let host_method = if unified && identity.workload_host_memory() == WorkloadHostMemory::Container
-    {
-        HostMemoryMethod::CgroupChargedLessPageCache
-    } else {
-        HostMemoryMethod::Unavailable
-    };
+    let host_method = measurement
+        .readings
+        .host_method()
+        .unwrap_or(HostMemoryMethod::Unspecified);
     // A started context is read only once the engine is ready.
     let startup = (measurement.started_context.is_some() || measurement.engine_figures.is_some())
         .then(|| Startup {
@@ -156,7 +153,7 @@ fn launch_line(
         startup,
         development: Some(DevelopmentRun {
             observation: DevelopmentObservation::PeakUnderLoad.into(),
-            peak: Some(peak),
+            peak,
             load: None,
         }),
         ..LaunchLine::default()
@@ -197,27 +194,6 @@ fn machine(host: &HostFacts, observation: &VramObservation) -> Machine {
     }
 }
 
-/// The measurement's highest readings: each value is its own maximum over the window.
-fn reading(
-    identity: &DevelopmentWorkloadProcessIdentity,
-    observation: &VramObservation,
-) -> MemoryReading {
-    MemoryReading {
-        gpus: vec![GpuReading {
-            bytes: observation.observed_max_bytes,
-            others_bytes: Some(observation.unattributed_max_bytes),
-            device_used_bytes: None,
-        }],
-        host_bytes: None,
-        total_bytes: observation.total_memory_use_max_bytes,
-        host_used_increase_bytes: observation
-            .host_used_max_bytes
-            .zip(identity.host_used_before_launch_bytes)
-            .map(|(peak, before)| peak.saturating_sub(before)),
-        others_host_bytes: None,
-    }
-}
-
 /// The CUDA version the driver supports, as major and minor; empty when it reports none.
 fn cuda_driver_version(version: i32) -> String {
     // NVML encodes it as 1000 times the major version plus 10 times the minor.
@@ -231,10 +207,13 @@ fn cuda_driver_version(version: i32) -> String {
 #[cfg(test)]
 mod tests {
     use dotcore_node_hardware::vram::{VramGpuIdentity, VramOtherProcess, VramSample};
-    use dotcore_proto::dotcore::telemetry::record::v1::{LaunchInputs, MemoryMode, VllmFigures};
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        GpuReading, LaunchInputs, MemoryMode, MemoryReading, VllmFigures,
+    };
     use dotcore_runtime::WorkloadId;
 
     use super::*;
+    use crate::development::tests::{GIB, memory_sample, readings_on};
 
     #[test]
     fn first_unified_measurement_is_the_launch_line_with_its_peak_context_and_figures() {
@@ -245,6 +224,16 @@ mod tests {
             ..VllmFigures::default()
         });
 
+        let readings = readings_on(
+            &identity,
+            true,
+            vec![
+                memory_sample(50 * GIB, None, &[(42, 1, 30 * GIB), (99, 3, 2 * GIB)]),
+                memory_sample(45 * GIB, None, &[(42, 1, 28 * GIB), (99, 3, 2 * GIB)]),
+            ],
+            |_| Ok(4 * GIB),
+        );
+
         let line = host_measurement_line(
             &host(),
             &identity,
@@ -253,6 +242,7 @@ mod tests {
                     host_total_bytes: 130_000_000_000,
                     host_available_bytes: 90_000_000_000,
                 }),
+                readings: &readings,
                 started_context: Some(ModelStartedContext {
                     total_context_tokens: Some(172_480),
                     context_tokens_per_request: Some(43_120),
@@ -319,14 +309,14 @@ mod tests {
                     peak: Some(MemoryPeak {
                         highest: Some(MemoryReading {
                             gpus: vec![GpuReading {
-                                bytes: 30_000,
-                                others_bytes: Some(4_000),
+                                bytes: 30 * GIB,
+                                others_bytes: Some(2 * GIB),
                                 device_used_bytes: None,
                             }],
-                            host_bytes: None,
-                            total_bytes: Some(45_000),
-                            host_used_increase_bytes: Some(40_000),
-                            others_host_bytes: None,
+                            host_bytes: Some(4 * GIB),
+                            total_bytes: Some(34 * GIB),
+                            host_used_increase_bytes: Some(30 * GIB),
+                            others_host_bytes: Some(16 * GIB),
                         }),
                         highest_total_offset_ms: 0,
                         reading_count: 2,
@@ -341,13 +331,25 @@ mod tests {
 
     #[test]
     fn a_later_measurement_of_the_launch_is_a_memory_line() {
+        let readings = readings_on(
+            &identity(),
+            false,
+            vec![memory_sample(
+                30 * GIB,
+                Some(20 * GIB),
+                &[(42, 1, 12 * GIB)],
+            )],
+            |_| Ok(3 * GIB),
+        );
+
         let line = host_measurement_line(
             &host(),
             &identity(),
             Measurement {
                 observation: &observation(VramGpuMemory::Dedicated {
-                    total_bytes: 32_000,
+                    total_bytes: 32 * GIB,
                 }),
+                readings: &readings,
                 started_context: None,
                 engine_figures: None,
             },
@@ -360,34 +362,39 @@ mod tests {
         };
         assert_eq!(memory.hour_since_ready, 0);
         assert_eq!(memory.stop, None);
-        let highest = memory.peak.and_then(|peak| peak.highest);
         assert_eq!(
-            highest,
-            Some(MemoryReading {
-                gpus: vec![GpuReading {
-                    bytes: 30_000,
-                    others_bytes: Some(4_000),
-                    device_used_bytes: None,
-                }],
-                ..MemoryReading::default()
+            memory.peak,
+            Some(MemoryPeak {
+                highest: Some(MemoryReading {
+                    gpus: vec![GpuReading {
+                        bytes: 12 * GIB,
+                        others_bytes: Some(0),
+                        device_used_bytes: Some(20 * GIB),
+                    }],
+                    host_bytes: Some(3 * GIB),
+                    total_bytes: Some(15 * GIB),
+                    host_used_increase_bytes: None,
+                    others_host_bytes: Some(27 * GIB),
+                }),
+                highest_total_offset_ms: 0,
+                reading_count: 1,
+                interval_ms: 25,
             })
         );
     }
 
     #[test]
-    fn dedicated_measurement_without_a_start_or_baseline_holds_no_host_facts() {
-        let identity = DevelopmentWorkloadProcessIdentity {
-            host_used_before_launch_bytes: None,
-            ..identity()
-        };
+    fn a_measurement_without_readings_leaves_its_peak_and_host_method_absent() {
+        let readings = readings_on(&identity(), false, Vec::new(), |_| Ok(3 * GIB));
 
         let line = host_measurement_line(
             &host(),
-            &identity,
+            &identity(),
             Measurement {
                 observation: &observation(VramGpuMemory::Dedicated {
-                    total_bytes: 32_000,
+                    total_bytes: 32 * GIB,
                 }),
+                readings: &readings,
                 started_context: None,
                 engine_figures: None,
             },
@@ -400,18 +407,19 @@ mod tests {
         assert_eq!(launch.startup, None);
         assert_eq!(
             launch.memory_method.map(|method| method.host()),
-            Some(HostMemoryMethod::Unavailable)
+            Some(HostMemoryMethod::Unspecified)
         );
         let machine = launch.machine.expect("machine");
         assert_eq!(machine.host_memory_bytes, None);
-        assert_eq!(machine.gpus[0].memory_bytes, Some(32_000));
-        let highest = launch
-            .development
-            .and_then(|run| run.peak)
-            .and_then(|peak| peak.highest)
-            .expect("peak reading");
-        assert_eq!(highest.total_bytes, None);
-        assert_eq!(highest.host_used_increase_bytes, None);
+        assert_eq!(machine.gpus[0].memory_bytes, Some(32 * GIB));
+        assert_eq!(
+            launch.development,
+            Some(DevelopmentRun {
+                observation: DevelopmentObservation::PeakUnderLoad.into(),
+                peak: None,
+                load: None,
+            })
+        );
     }
 
     fn host() -> HostFacts {
@@ -439,7 +447,7 @@ mod tests {
                 memory_mode: MemoryMode::FullGpu.into(),
                 ..LaunchInputs::default()
             },
-            host_used_before_launch_bytes: Some(20_000),
+            host_used_before_launch_bytes: Some(20 * GIB),
         }
     }
 

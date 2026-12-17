@@ -19,14 +19,15 @@ use dotcore::{
         DevelopmentAcceleratorTransport, DevelopmentInspectionState, DevelopmentLaunchParameters,
         DevelopmentLaunchProgress, DevelopmentRuntimeChoice, DevelopmentStartedContext,
         DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
-        DirectWorkloadLaunchRequest, Measurement, launch_key, measurement_line,
+        DirectWorkloadLaunchRequest, Measurement, MeasurementReadings, launch_key,
+        measurement_line,
     },
     telemetry::{FileTelemetrySink, TelemetrySink, record_day},
 };
 use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{SiteNodeId, real_time};
 use dotcore_node_hardware::vram::{
-    VramAccounting, VramAvailability, VramCancellation, VramGpuMemory, VramObservation,
+    VramAccounting, VramAvailability, VramCancellation, VramGpuMemory, VramObservation, VramSample,
     sample_process_observing,
 };
 use dotcore_proto::dotcore::{
@@ -482,20 +483,25 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         }
     });
     let sampling_cancellation = cancellation.clone();
+    let hardware = facade.hardware();
     let measurement = facade
         .with_live_process(
             &handle_path,
             custody_cancellation,
             move |identity| async move {
                 tokio::task::spawn_blocking(move || {
-                    sample_process_observing(
+                    // Each sample also takes a deployment's reading, so the record measures the
+                    // same way a deployment's launch records do.
+                    let mut readings = MeasurementReadings::new(hardware, &identity);
+                    let observation = sample_process_observing(
                         identity.process_id,
                         None,
                         identity.workload_host_memory(),
                         duration,
                         interval,
                         &sampling_cancellation,
-                        &mut |_| {
+                        &mut |gpu, sample| {
+                            readings.read(gpu, sample_offset(sample));
                             if let Some(path) = &stop_file
                                 && path.try_exists().context("check recording stop file")?
                             {
@@ -503,7 +509,8 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
                             }
                             Ok(())
                         },
-                    )
+                    )?;
+                    Ok::<_, anyhow::Error>((observation, readings))
                 })
                 .await
                 .context("join workload VRAM sampling task")?
@@ -515,7 +522,7 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         return Err(VramInterrupted.into());
     }
     let (identity, observation) = measurement.context("workload VRAM custody failed")?;
-    let observation = observation.context("workload VRAM sampling failed")?;
+    let (observation, readings) = observation.context("workload VRAM sampling failed")?;
     if observation.process_id != identity.process_id {
         bail!("VRAM observation process identity differs from workload custody");
     }
@@ -539,6 +546,7 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         &identity,
         Measurement {
             observation: &observation,
+            readings: &readings,
             started_context,
             engine_figures,
         },
@@ -549,6 +557,11 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         vram_payload(&handle_path, identity, observation, telemetry),
     );
     Ok(())
+}
+
+/// How long after the measurement began a sample was taken.
+fn sample_offset(sample: &VramSample) -> Duration {
+    Duration::from_millis(u64::try_from(sample.elapsed_millis).unwrap_or(u64::MAX))
 }
 
 /// Appends the measurement's record line and reports where it landed, or why it was not
@@ -1078,10 +1091,16 @@ mod tests {
     };
     use crate::{RootPathArgs, deploy::Setting};
     use dotcore::{
-        development::{Measurement, launch_key},
+        development::{Measurement, MeasurementReadings, launch_key},
         telemetry::{RecordLines, record_day},
     };
-    use dotcore_domain::real_time;
+    use dotcore_domain::{
+        hardware_observation::{
+            AcceleratorProcessObservation, HardwareSample, HardwareSnapshotSource, MemorySample,
+        },
+        real_time,
+    };
+    use dotcore_proto::dotcore::observation::v1::{HardwareSnapshot, ObservationUnavailable};
 
     #[test]
     fn unified_gpu_memory_payload_reports_shared_host_memory() {
@@ -1570,8 +1589,10 @@ mod tests {
         let directory = crate::test_support::canonical_tempdir().expect("telemetry directory");
         let identity = measured_identity();
         let observation = measured_observation();
+        let readings = MeasurementReadings::new(std::sync::Arc::new(UnreadHardware), &identity);
         let measurement = || Measurement {
             observation: &observation,
+            readings: &readings,
             started_context: None,
             engine_figures: None,
         };
@@ -1900,6 +1921,29 @@ mod tests {
             total_memory_use_max_bytes: None,
             processes: Vec::new(),
             other_processes: Vec::new(),
+        }
+    }
+
+    /// Hardware whose memory is never read, for measurements whose values don't matter.
+    struct UnreadHardware;
+
+    impl HardwareSnapshotSource for UnreadHardware {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            HardwareSnapshot::default()
+        }
+
+        fn sample(&self) -> HardwareSample {
+            HardwareSample::default()
+        }
+
+        fn sample_memory(&self) -> MemorySample {
+            MemorySample {
+                host: None,
+                accelerators: Vec::new(),
+                accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                    ObservationUnavailable::default(),
+                ),
+            }
         }
     }
 }

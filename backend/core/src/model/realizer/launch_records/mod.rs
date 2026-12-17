@@ -50,10 +50,10 @@ use dotcore_proto::dotcore::{
     },
     site::v1::ExecutionTarget,
     telemetry::record::v1::{
-        AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu, GpuReading,
+        AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu,
         HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
-        MemoryLine, MemoryMethod, MemoryPeak, MemoryReading, PoolBytes, RecordLine, StartedContext,
-        Startup, StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
+        MemoryLine, MemoryMethod, MemoryReading, PoolBytes, RecordLine, StartedContext, Startup,
+        StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
         startup::EngineFigures,
     },
 };
@@ -75,7 +75,10 @@ use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::{
         attribution::{AttributionSource, attributed_memory_scope},
-        memory_reading::{HostScope, ReadingGpu, ReadingPass, host_memory_method, memory_reading},
+        memory_reading::{
+            HostScope, PeakReadings, Reading, ReadingGpu, ReadingPass, host_memory_method,
+            memory_reading,
+        },
     },
     inference::InferenceFuture,
     model::engine::{
@@ -1207,12 +1210,6 @@ fn ready_at(line: &LaunchLine) -> Option<SystemTime> {
     Some(started_at + Duration::from_millis(startup.duration_ms))
 }
 
-/// One reading pass of a launch, with the host method the runtime's answer names.
-struct Reading {
-    reading: MemoryReading,
-    host_method: Option<HostMemoryMethod>,
-}
-
 /// Takes one reading of the launch: the node's memory sample and the runtime's answer, read
 /// together and each bounded.
 async fn read(context: &RecordingContext, plan: &LaunchPlan, shared: &LaunchShared) -> Reading {
@@ -1384,7 +1381,7 @@ fn launch_line(
             memory_method: Some(MemoryMethod {
                 host: launch
                     .peak
-                    .host_method
+                    .host_method()
                     .unwrap_or(HostMemoryMethod::Unspecified)
                     .into(),
                 gpu_scope: facts.gpu_scope.into(),
@@ -1394,56 +1391,6 @@ fn launch_line(
             workload_instance_id: instance.recorded(),
         })),
         ..launch.record.clone()
-    }
-}
-
-/// The highest readings over a stretch: each value its own maximum, the total the highest sum
-/// taken at one instant, and the host method the readings named.
-#[derive(Default)]
-struct PeakReadings {
-    highest: MemoryReading,
-    highest_total_offset_ms: u64,
-    reading_count: u32,
-    host_method: Option<HostMemoryMethod>,
-}
-
-impl PeakReadings {
-    fn add(&mut self, reading: &Reading, offset_ms: u64) {
-        let reading_value = &reading.reading;
-        self.reading_count = self.reading_count.saturating_add(1);
-        self.host_method = self.host_method.or(reading.host_method);
-        let highest = &mut self.highest;
-        if highest.gpus.is_empty() {
-            highest.gpus.clone_from(&reading_value.gpus);
-        } else if highest.gpus.len() == reading_value.gpus.len() {
-            for (highest, gpu) in highest.gpus.iter_mut().zip(&reading_value.gpus) {
-                *highest = GpuReading {
-                    bytes: highest.bytes.max(gpu.bytes),
-                    others_bytes: max(highest.others_bytes, gpu.others_bytes),
-                    device_used_bytes: max(highest.device_used_bytes, gpu.device_used_bytes),
-                };
-            }
-        }
-        if reading_value.total_bytes > highest.total_bytes {
-            highest.total_bytes = reading_value.total_bytes;
-            self.highest_total_offset_ms = offset_ms;
-        }
-        highest.host_bytes = max(highest.host_bytes, reading_value.host_bytes);
-        highest.host_used_increase_bytes = max(
-            highest.host_used_increase_bytes,
-            reading_value.host_used_increase_bytes,
-        );
-        highest.others_host_bytes = max(highest.others_host_bytes, reading_value.others_host_bytes);
-    }
-
-    /// The peak of the readings taken, or `None` before the first one.
-    fn peak(&self, interval: Duration) -> Option<MemoryPeak> {
-        (self.reading_count > 0).then(|| MemoryPeak {
-            highest: Some(self.highest.clone()),
-            highest_total_offset_ms: self.highest_total_offset_ms,
-            reading_count: self.reading_count,
-            interval_ms: u32::try_from(interval.as_millis()).unwrap_or(u32::MAX),
-        })
     }
 }
 
@@ -1477,20 +1424,6 @@ fn launch_facts(
     let platform = target.platform.as_ref();
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
     let gpu_scope = attributed_memory_scope(target);
-    // Each dedicated GPU's free memory, listed only when every GPU has its own, and the host's
-    // available memory.
-    let gpu_free = facts
-        .iter()
-        .map(|facts| {
-            let facts = facts.filter(|facts| !unified(facts))?;
-            Some(
-                facts
-                    .total_memory_bytes?
-                    .saturating_sub(facts.used_memory_bytes?),
-            )
-        })
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default();
     let mut inputs = launch.launch_inputs();
     // Only an engine whose launch keeps a cache waits for the state its start saw.
     if let Some(engine_cache) = engine_cache
@@ -1498,10 +1431,7 @@ fn launch_facts(
     {
         inputs.engine_cache = engine_cache.into();
     }
-    inputs.free_before_start = Some(PoolBytes {
-        gpu_bytes: gpu_free,
-        host_bytes: host.map(|host| host.available_memory_bytes),
-    });
+    inputs.free_before_start = Some(free_before_start(hardware, &devices));
     LaunchFacts {
         eligibility: Eligibility {
             source: LaunchSource::Deployment.into(),
@@ -1594,6 +1524,37 @@ fn gpu(device_id: &str, facts: Option<&AcceleratorFacts>) -> Gpu {
     }
 }
 
+/// The memory free on a machine before an engine starts on `devices`: each dedicated GPU's free
+/// memory, listed only when every GPU has its own, and the host's available memory, each absent
+/// when the hardware snapshot couldn't read it.
+pub(crate) fn free_before_start(
+    hardware: Option<&HardwareSnapshot>,
+    devices: &[String],
+) -> PoolBytes {
+    let gpu_bytes = devices
+        .iter()
+        .map(|device_id| {
+            let facts = hardware
+                .into_iter()
+                .flat_map(accelerator_facts)
+                .find(|facts| facts.device_id == *device_id)
+                .filter(|facts| !unified(facts))?;
+            Some(
+                facts
+                    .total_memory_bytes?
+                    .saturating_sub(facts.used_memory_bytes?),
+            )
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    PoolBytes {
+        gpu_bytes,
+        host_bytes: hardware
+            .and_then(host_facts)
+            .map(|host| host.available_memory_bytes),
+    }
+}
+
 fn unified(facts: &AcceleratorFacts) -> bool {
     facts.memory_architecture() == AcceleratorMemoryArchitecture::Unified
 }
@@ -1614,10 +1575,6 @@ fn accelerator_facts(snapshot: &HardwareSnapshot) -> impl Iterator<Item = &Accel
             _ => None,
         })
         .flatten()
-}
-
-fn max(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    left.max(right)
 }
 
 /// Milliseconds from `from` to `to`; zero when `from` is unknown or later.

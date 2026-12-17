@@ -201,13 +201,13 @@ pub fn sample_process(
         duration,
         interval,
         cancellation,
-        &mut |_| Ok(()),
+        &mut |_, _| Ok(()),
     )
 }
 
-/// Samples one workload's process tree on a selected device while reporting each sample to a
-/// caller, so callers can synchronize their own evidence without duplicating NVML logic.
-#[doc(hidden)]
+/// Samples one workload's process tree on a selected device while reporting each sample, with
+/// the device it was taken on, to a caller, so callers can take their own readings at the same
+/// instants without duplicating NVML logic.
 pub fn sample_process_observing(
     process_id: u32,
     selected_device: Option<u32>,
@@ -215,7 +215,7 @@ pub fn sample_process_observing(
     duration: Duration,
     interval: Duration,
     cancellation: &VramCancellation,
-    observer: &mut dyn FnMut(&VramSample) -> Result<()>,
+    observer: &mut dyn FnMut(&VramGpuIdentity, &VramSample) -> Result<()>,
 ) -> Result<VramObservation> {
     let source = SystemNvidiaObservationSource::open().context("initialize NVML")?;
     sample_process_from(
@@ -304,7 +304,7 @@ fn sample_process_from(
     window: SamplingWindow,
     clock: &dyn SamplingClock,
     cancellation: &VramCancellation,
-    observer: &mut dyn FnMut(&VramSample) -> Result<()>,
+    observer: &mut dyn FnMut(&VramGpuIdentity, &VramSample) -> Result<()>,
 ) -> Result<VramObservation> {
     validate_window(window.duration, window.interval)?;
     if cancellation.is_cancelled() {
@@ -374,7 +374,7 @@ fn sample_process_from(
             host_used_bytes,
             total_memory_use_bytes,
         };
-        observer(&sample)?;
+        observer(&gpu, &sample)?;
         samples.push(sample);
         if cancellation.finished.load(Ordering::Acquire) {
             break;
@@ -889,7 +889,7 @@ mod tests {
             },
             &FakeSamplingClock::default(),
             &control,
-            &mut |sample| {
+            &mut |_, sample| {
                 if sample.elapsed_millis >= 20 {
                     control.finish();
                 }
@@ -927,7 +927,7 @@ mod tests {
             window,
             &FakeSamplingClock::default(),
             &VramCancellation::default(),
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
         .unwrap();
 
@@ -1024,7 +1024,7 @@ mod tests {
             },
             &clock,
             &VramCancellation::default(),
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
         .unwrap();
 
@@ -1078,7 +1078,7 @@ mod tests {
             },
             &clock,
             &VramCancellation::default(),
-            &mut |_| panic!("an unrelated process must not produce a workload sample"),
+            &mut |_, _| panic!("an unrelated process must not produce a workload sample"),
         )
         .unwrap_err();
 
@@ -1237,7 +1237,7 @@ mod tests {
             vec![usage(41, Some(100)), usage(1290, Some(300))],
         ]]);
         let processes = workload_table();
-        let mut restart_child = |_: &VramSample| {
+        let mut restart_child = |_: &VramGpuIdentity, _: &VramSample| {
             processes.set(1275, None);
             processes.set(1290, Some((41, 900)));
             Ok(())
@@ -1267,7 +1267,7 @@ mod tests {
     fn rejects_process_identity_change() {
         let source = FakeNvidia::single(vec![usage(41, Some(100))]);
         let processes = workload_table();
-        let mut replace_root = |_: &VramSample| {
+        let mut replace_root = |_: &VramGpuIdentity, _: &VramSample| {
             processes.set(41, Some((1, 701)));
             Ok(())
         };
@@ -1345,7 +1345,7 @@ mod tests {
             },
             &FakeSamplingClock::default(),
             &cancellation,
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
         .unwrap_err();
 
@@ -1357,7 +1357,7 @@ mod tests {
         let source = FakeNvidia::single(vec![usage(41, Some(100))]);
         let cancellation = VramCancellation::default();
         let mut observed_samples = 0;
-        let mut observer = |_: &VramSample| {
+        let mut observer = |_: &VramGpuIdentity, _: &VramSample| {
             observed_samples += 1;
             cancellation.cancel();
             Ok(())
@@ -1429,7 +1429,7 @@ mod tests {
                 window,
                 &FakeSamplingClock::default(),
                 &VramCancellation::default(),
-                &mut |_| Ok(()),
+                &mut |_, _| Ok(()),
             )
             .unwrap_err();
 
@@ -1465,7 +1465,7 @@ mod tests {
             short_window(),
             &FakeSamplingClock::default(),
             &VramCancellation::default(),
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
     }
 

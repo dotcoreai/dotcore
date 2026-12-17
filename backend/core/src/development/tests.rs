@@ -13,7 +13,10 @@ use dotcore_artifact::{
     PreparedModelArtifacts,
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
-use dotcore_domain::SiteNodeId;
+use dotcore_domain::{
+    SiteNodeId,
+    hardware_observation::{AcceleratorProcessObservation, MemorySample},
+};
 use dotcore_node_hardware::MachineDescription;
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -25,7 +28,11 @@ use dotcore_proto::dotcore::{
         LocalModelDeploymentConfiguration, ModelCatalogSource, ModelDeploymentSnapshot,
         model_deployment_snapshot,
     },
-    observation::v1::AcceleratorMemoryArchitecture,
+    observation::v1::{
+        AcceleratorFacts, AcceleratorFactsSet, AcceleratorMemoryArchitecture,
+        AcceleratorObservation, AcceleratorVendor, HardwareSnapshot, HostFacts, HostObservation,
+        accelerator_observation, host_observation,
+    },
 };
 use dotcore_runtime::{
     ExecutionTarget, ObservedWorkload, RuntimeBackend, RuntimeBackendError, RuntimeBackendId,
@@ -1782,6 +1789,62 @@ async fn launch_parameters_are_the_selected_engine_release_and_configuration_opt
     assert!(runtime.launches().is_empty());
 }
 
+#[tokio::test]
+async fn a_launch_records_the_memory_free_before_its_engine_starts() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (mut facade, request, _, handle_path) =
+        direct_fixture(runtime.clone(), "free-before-start", true);
+    facade.hardware = Arc::new(FixedHardware {
+        snapshot: machine_snapshot(),
+        ..FixedHardware::default()
+    });
+
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("direct development launch");
+
+    let handle = OwnershipHandleFile::open(&handle_path).expect("handle");
+    assert_eq!(
+        handle.handle().launch_inputs.free_before_start,
+        Some(PoolBytes {
+            gpu_bytes: vec![30_000 * MIB],
+            host_bytes: Some(41_000 * MIB),
+        })
+    );
+    assert_eq!(runtime.launches().len(), 1);
+}
+
+#[tokio::test]
+async fn a_launch_on_unreadable_hardware_leaves_free_memory_absent_and_still_starts() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, _, handle_path) =
+        direct_fixture(runtime.clone(), "free-before-start-unread", true);
+
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("direct development launch");
+
+    let handle = OwnershipHandleFile::open(&handle_path).expect("handle");
+    assert_eq!(
+        handle.handle().launch_inputs.free_before_start,
+        Some(PoolBytes {
+            gpu_bytes: Vec::new(),
+            host_bytes: None,
+        })
+    );
+    assert_eq!(runtime.launches().len(), 1);
+}
+
 fn direct_fixture(
     runtime: Arc<RecordingDevelopmentRuntime>,
     case: &str,
@@ -2724,3 +2787,154 @@ impl CorrelationWorkloadId for WorkloadLaunch {
         ))
     }
 }
+
+/// A machine whose hardware reads return a fixed snapshot and a series of memory samples, the last
+/// one repeating. By default it reads nothing, as a machine whose hardware can't be read.
+#[derive(Default)]
+pub(super) struct FixedHardware {
+    pub(super) snapshot: HardwareSnapshot,
+    pub(super) samples: Mutex<std::collections::VecDeque<MemorySample>>,
+}
+
+impl HardwareSnapshotSource for FixedHardware {
+    fn collect_snapshot(&self) -> HardwareSnapshot {
+        self.snapshot.clone()
+    }
+
+    fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+        dotcore_domain::hardware_observation::HardwareSample::default()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        let mut samples = self.samples.lock().expect("samples");
+        if samples.len() > 1 {
+            return samples.pop_front().expect("a sample");
+        }
+        samples.front().cloned().unwrap_or_else(|| MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                dotcore_proto::dotcore::observation::v1::ObservationUnavailable::default(),
+            ),
+        })
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// A machine with 41,000 MiB of host memory available and 2,000 of 32,000 MiB used on its one GPU.
+fn machine_snapshot() -> HardwareSnapshot {
+    HardwareSnapshot {
+        host: Some(HostObservation {
+            result: Some(host_observation::Result::Facts(HostFacts {
+                total_memory_bytes: 64_000 * MIB,
+                available_memory_bytes: 41_000 * MIB,
+                ..HostFacts::default()
+            })),
+        }),
+        accelerators: vec![AcceleratorObservation {
+            vendor: AcceleratorVendor::Nvidia.into(),
+            result: Some(accelerator_observation::Result::Facts(
+                AcceleratorFactsSet {
+                    facts: vec![AcceleratorFacts {
+                        vendor: AcceleratorVendor::Nvidia.into(),
+                        memory_architecture: AcceleratorMemoryArchitecture::Dedicated.into(),
+                        total_memory_bytes: Some(32_000 * MIB),
+                        used_memory_bytes: Some(2_000 * MIB),
+                        device_id: "GPU-a".to_owned(),
+                        vendor_index: Some(0),
+                        ..AcceleratorFacts::default()
+                    }],
+                },
+            )),
+        }],
+        ..HardwareSnapshot::default()
+    }
+}
+
+/// Readings of the workload `identity` names, root process 42 started at token 1, over `samples`,
+/// with its container's held memory from `read_held_bytes`.
+pub(super) fn readings_on(
+    identity: &DevelopmentWorkloadProcessIdentity,
+    unified: bool,
+    samples: Vec<MemorySample>,
+    read_held_bytes: fn(u32) -> anyhow::Result<u64>,
+) -> MeasurementReadings {
+    let gpu = dotcore_node_hardware::vram::VramGpuIdentity {
+        index: 0,
+        uuid: "GPU-a".to_owned(),
+        name: "NVIDIA GPU".to_owned(),
+        driver_version: "580.95".to_owned(),
+        cuda_driver_version: 13_000,
+        memory: if unified {
+            dotcore_node_hardware::vram::VramGpuMemory::Unified {
+                host_total_bytes: 64 * GIB,
+                host_available_bytes: 24 * GIB,
+            }
+        } else {
+            dotcore_node_hardware::vram::VramGpuMemory::Dedicated {
+                total_bytes: 32 * GIB,
+            }
+        },
+    };
+    let count = samples.len();
+    let mut readings = MeasurementReadings::from_parts(
+        Arc::new(FixedHardware {
+            samples: Mutex::new(samples.into()),
+            ..FixedHardware::default()
+        }),
+        identity,
+        Some(dotcore_domain::host_process::HostProcessIdentity {
+            managed_node_id: SiteNodeId::for_test("development"),
+            process_id: 42,
+            process_start_token: 1,
+        }),
+        crate::hardware::memory_reading::HostScope::Separate,
+        read_held_bytes,
+    );
+    for index in 0..count {
+        readings.read(&gpu, Duration::from_millis(25 * index as u64));
+    }
+    readings
+}
+
+/// A memory sample of a 64 GiB host with `host_used` in use, and GPU `GPU-a` with `device_used`
+/// in use and its process rows, each a process id, start token and bytes.
+pub(super) fn memory_sample(
+    host_used: u64,
+    device_used: Option<u64>,
+    rows: &[(u32, u64, u64)],
+) -> MemorySample {
+    MemorySample {
+        host: Some(dotcore_domain::hardware_observation::HostMemorySample {
+            total_bytes: 64 * GIB,
+            available_bytes: 64 * GIB - host_used,
+            cached_bytes: None,
+        }),
+        accelerators: vec![dotcore_domain::hardware_observation::AcceleratorSample {
+            memory_used_bytes: device_used,
+            ..dotcore_domain::hardware_observation::AcceleratorSample::new("GPU-a".to_owned())
+        }],
+        accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+            dotcore_domain::hardware_observation::AcceleratorVendorProcessObservation {
+                vendor: dotcore_proto::dotcore::observation::v1::AcceleratorVendor::Nvidia,
+                result:
+                    dotcore_domain::hardware_observation::AcceleratorVendorProcessResult::Observed(
+                        rows.iter()
+                            .map(|&(process_id, process_start_token, bytes)| {
+                                dotcore_domain::hardware_observation::ObservedAcceleratorProcess {
+                                    device_id: "GPU-a".to_owned(),
+                                    process_id,
+                                    process_start_token,
+                                    ancestors: Vec::new(),
+                                    used_memory_bytes: Some(bytes),
+                                }
+                            })
+                            .collect(),
+                    ),
+            },
+        ]),
+    }
+}
+
+pub(super) const GIB: u64 = 1024 * MIB;

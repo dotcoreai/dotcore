@@ -1181,7 +1181,7 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert!(capacity.expect("GPU memory capacity") > observed_max);
 
     assert_eq!(payload["telemetry"]["status"], "recorded");
-    assert_eq!(payload["telemetry"]["engine_facts"], "unsupported");
+    assert_eq!(payload["telemetry"]["engine_facts"], "extracted");
     let record_path = payload["telemetry"]["path"].as_str().expect("record path");
     assert!(record_path.starts_with(telemetry.path().to_str().expect("UTF-8 telemetry path")));
     let records = std::fs::read_to_string(record_path).expect("telemetry records");
@@ -1210,10 +1210,22 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
         launch["development"]["observation"],
         "DEVELOPMENT_OBSERVATION_PEAK_UNDER_LOAD"
     );
+    // The record reads memory as a deployment does, at each of the sampler's instants, so an idle
+    // engine on its own device reads the same bytes.
+    let peak = &launch["development"]["peak"];
     assert_eq!(
-        launch["development"]["peak"]["highest"]["gpus"][0]["bytes"].as_str(),
+        peak["highest"]["gpus"][0]["bytes"].as_str(),
         Some(observed_max.to_string().as_str())
     );
+    assert_eq!(peak["highest"]["gpus"][0]["othersBytes"], "0");
+    assert_eq!(peak["readingCount"], samples.len());
+    assert_eq!(peak["intervalMs"], 25);
+    // The launch read the memory free before its engine started.
+    let free = &launch["inputs"]["freeBeforeStart"];
+    assert!(free["hostBytes"].as_str().is_some_and(|bytes| bytes != "0"));
+    if memory["architecture"] == "dedicated" {
+        assert_eq!(free["gpuBytes"].as_array().map(Vec::len), Some(1));
+    }
 }
 
 #[test]

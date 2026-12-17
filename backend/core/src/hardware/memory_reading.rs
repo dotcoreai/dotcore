@@ -8,7 +8,10 @@
 //! target's platform, never by the runtime: on an Apple machine the workload's footprint already
 //! holds its host memory, so the GPU reading is the whole total.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dotcore_domain::{
     hardware_observation::{
@@ -18,7 +21,9 @@ use dotcore_domain::{
     host_process::HostProcessIdentity,
 };
 use dotcore_host_process::ProcessLifetime;
-use dotcore_proto::dotcore::telemetry::record::v1::{GpuReading, HostMemoryMethod, MemoryReading};
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    GpuReading, HostMemoryMethod, MemoryPeak, MemoryReading,
+};
 use dotcore_runtime::{HostMemory, ProcessMemory};
 
 use super::attribution::AttributionSource;
@@ -170,6 +175,70 @@ pub(crate) fn host_memory_method(
         (HostScope::Separate, HostMemory::Estimate { .. }) => Some(HostMemoryMethod::Estimate),
         (HostScope::Separate, HostMemory::NotMeasured) => Some(HostMemoryMethod::Unavailable),
         (HostScope::Separate, HostMemory::Unavailable(_)) => None,
+    }
+}
+
+/// One reading pass of a workload, with the host method the runtime's answer names.
+pub(crate) struct Reading {
+    pub(crate) reading: MemoryReading,
+    pub(crate) host_method: Option<HostMemoryMethod>,
+}
+
+/// The highest readings over a stretch: each value its own maximum, the total the highest sum
+/// taken at one instant, and the host method the readings named. A value no reading held stays
+/// absent.
+#[derive(Default)]
+pub(crate) struct PeakReadings {
+    highest: MemoryReading,
+    highest_total_offset_ms: u64,
+    reading_count: u32,
+    host_method: Option<HostMemoryMethod>,
+}
+
+impl PeakReadings {
+    /// Adds one reading taken `offset_ms` after the stretch began.
+    pub(crate) fn add(&mut self, reading: &Reading, offset_ms: u64) {
+        let reading_value = &reading.reading;
+        self.reading_count = self.reading_count.saturating_add(1);
+        self.host_method = self.host_method.or(reading.host_method);
+        let highest = &mut self.highest;
+        if highest.gpus.is_empty() {
+            highest.gpus.clone_from(&reading_value.gpus);
+        } else if highest.gpus.len() == reading_value.gpus.len() {
+            for (highest, gpu) in highest.gpus.iter_mut().zip(&reading_value.gpus) {
+                *highest = GpuReading {
+                    bytes: highest.bytes.max(gpu.bytes),
+                    others_bytes: highest.others_bytes.max(gpu.others_bytes),
+                    device_used_bytes: highest.device_used_bytes.max(gpu.device_used_bytes),
+                };
+            }
+        }
+        if reading_value.total_bytes > highest.total_bytes {
+            highest.total_bytes = reading_value.total_bytes;
+            self.highest_total_offset_ms = offset_ms;
+        }
+        highest.host_bytes = highest.host_bytes.max(reading_value.host_bytes);
+        highest.host_used_increase_bytes = highest
+            .host_used_increase_bytes
+            .max(reading_value.host_used_increase_bytes);
+        highest.others_host_bytes = highest
+            .others_host_bytes
+            .max(reading_value.others_host_bytes);
+    }
+
+    /// The peak of the readings taken, or `None` before the first one.
+    pub(crate) fn peak(&self, interval: Duration) -> Option<MemoryPeak> {
+        (self.reading_count > 0).then(|| MemoryPeak {
+            highest: Some(self.highest.clone()),
+            highest_total_offset_ms: self.highest_total_offset_ms,
+            reading_count: self.reading_count,
+            interval_ms: u32::try_from(interval.as_millis()).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// The host method the first reading that named one gave.
+    pub(crate) fn host_method(&self) -> Option<HostMemoryMethod> {
+        self.host_method
     }
 }
 
