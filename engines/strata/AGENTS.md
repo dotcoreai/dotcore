@@ -29,8 +29,7 @@
   file. Reading it from a pack needs a zstd module the image's Python lacks, and the GGUF
   repositories ship no tokenizer files.
 * The Inkling engine lowers its context to what fits in free GPU memory without failing, and its
-  `/health` reports the lowered value. Its fit over-promises: a request can't fill all of it, so
-  the adapter keeps only a measured share when the engine chose the context itself. The wrapper
+  `/health` reports the lowered value, which a request can fill. The wrapper
   turns its host-RAM KV spill and its smaller-chunk start retry off, so an undersized estimate
   shrinks the context or fails. The engine's own lines, such as its auto-sizing line, go to the
   engine log in the deployment's data folder, not to the container output.
@@ -60,7 +59,7 @@
    `terminal/tools/iq_pack.py` and its `native_experts.txt`, the image's paths, data files and
    environment, and the pinned model files, including the Inkling packs' Hugging Face revision (a
    changed digest means a new artifact).
-4. Add a release folder keyed like the release id (`0-2-23`) with a `docker-image.pins.json`
+4. Add a release folder keyed like the release id (`0-2-31`) with a `docker-image.pins.json`
    holding the amd64 image digest and the arm64 packages (control, engine and the
    `strata-inkling` shape engine): their URLs, checksums and engine versions, together. The
    engine versions name the arm64 folders, which match the amd64 image's under `components/`.
