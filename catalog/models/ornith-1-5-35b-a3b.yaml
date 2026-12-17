@@ -185,7 +185,13 @@ configurations:
     # 500 MB to the GB10 fit, since the NVFP4 configuration reads up to that much higher on an RTX 5090.
     # mtpBytes is the larger per-group fit; visionBytes is the NVFP4 configuration's, the larger of the two
     # for the same vision tensors. marginBytes covers the largest growth under four concurrent long requests.
+    # The host terms are rough: a GB10 first start at the default 131,072 tokens with vLLM v0.35.0 used
+    # 6.22 GB of host memory beside its GPU memory from the start through four concurrent long requests,
+    # read as the host's used memory, 5.26 GB of it in the engine container. The per-token term is the
+    # Qwen3.6 35B A3B one, which has the same layer layout, and hostBaseBytes adds 0.8 GB, as much as that
+    # reading moves between starts.
     sizing:
+      classParameters: ["hostBaseBytes", "hostBytesPerContextToken"]
       parameters:
         modelLoadingBaseBytes: 39356507392
         mtpBytes: 2901782544
@@ -220,19 +226,37 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # The minimum covers the largest default profile estimate, which keeps 32 GB GPUs below it.
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "53700000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 7000000000
+          hostBytesPerContextToken: 360
+        bindingSizing:
+          - bindingId: "fp8"
+      # The minimum keeps 32 GB GPUs out. It is below the default profile estimate of 46.6 GB, so a card
+      # at the minimum needs a smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-11-19" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46100000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
+          hostBytesPerContextToken: 0
         bindingSizing:
           - bindingId: "fp8"
     engineConfiguration:
@@ -315,7 +339,14 @@ configurations:
     # Every launch was a first start: vLLM compiles anew for each new context per request and keeps that
     # memory. The constants are the RTX 5090 fit, which reads above the GB10 for every term; vision points
     # include an image request. marginBytes covers the largest growth under four concurrent long requests.
+    # The host terms cover what GB10 starts with vLLM v0.35.0 used beside their GPU memory, read as the
+    # host's used memory from the start through four concurrent long requests: 6.01-7.53 GB at the default
+    # 131,072 tokens, 7.73 GB at 1,048,576 and 8.05 GB at 5,478,400, 6.0-6.2 GB of it in the engine
+    # container. The per-token term is the Qwen3.6 35B A3B one, which has the same layer layout. One first
+    # start read 20 GB more outside the container while it loaded, gone by Ready; two starts after fresh
+    # downloads and engine builds didn't repeat it, so the estimate leaves it out.
     sizing:
+      classParameters: ["hostBaseBytes", "hostBytesPerContextToken"]
       parameters:
         modelLoadingBaseBytes: 23214256718
         mtpBytes: 2447415018
@@ -350,19 +381,37 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # The minimum covers the largest default profile estimate.
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "37700000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 7600000000
+          hostBytesPerContextToken: 360
+        bindingSizing:
+          - bindingId: "nvfp4"
+      # The minimum is below the default profile estimate of 30.0 GB, so a card at the minimum needs a
+      # smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-11-19" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "29500000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
+          hostBytesPerContextToken: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:

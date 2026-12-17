@@ -365,9 +365,7 @@ const UNIFIED_SIZING_DEBT: &[(&str, &str, &str)] = &[
     ("gemma-4-12b-it-qat", "llama-cpp", "nvidia-unified"),
     ("gemma-4-26b-a4b-it", "llama-cpp", "nvidia-unified"),
     ("gemma-4-31b-it", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-e2b", "llama-cpp", "nvidia-unified"),
     ("gemma-4-e4b-it-qat", "llama-cpp", "nvidia-unified"),
-    ("inkling-2-mini", "strata-nvidia-gb10", "nvidia-gb10"),
     ("muse-glimmer-30b", "llama-cpp", "nvidia-unified"),
     ("nanbeige-4-3-33b", "llama-cpp", "nvidia-unified"),
     (
@@ -380,12 +378,6 @@ const UNIFIED_SIZING_DEBT: &[(&str, &str, &str)] = &[
     ("qwen3-5-9b", "llama-cpp", "nvidia-unified"),
     ("qwen3-6-35b-a3b", "llama-cpp", "nvidia-unified"),
     ("qwen3-8-27b", "llama-cpp", "nvidia-unified"),
-    (
-        "qwen3-8-flash-next",
-        "strata-nvfp4-nvidia-gb10",
-        "nvidia-gb10",
-    ),
-    ("qwen3-8-flash-next", "strata-nvidia-gb10", "nvidia-gb10"),
     ("qwen4-35b-a3b", "llama-cpp", "nvidia-unified"),
 ];
 

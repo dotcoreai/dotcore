@@ -382,7 +382,13 @@ configurations:
     # and some points ran four concurrent long requests. visionBytes keeps the larger NVIDIA GB10
     # measurement; marginBytes covers the largest growth under load seen. First starts on an NVIDIA GB10 host
     # (unified memory, linux/arm64) at total contexts 32,768-131,072 read below these constants.
+    # hostBaseBytes is the largest host memory a GB10 start used beside its GPU memory, read as the host's
+    # used memory from the start through four concurrent long requests (vLLM v0.35.0, 9.19 GB at 1,048,576
+    # tokens). It doesn't follow the total context: 6.45 GB at 32,768, 7.03-9.19 GB at 1,048,576 and
+    # 6.66 GB at 2,028,544. The engine container holds 5.1-5.3 GB of it; the rest is host memory outside
+    # the container that moves by up to 3 GB between starts.
     sizing:
+      classParameters: ["hostBaseBytes"]
       parameters:
         modelLoadingBaseBytes: 25917652992
         mtpBytes: 1089765376
@@ -417,18 +423,34 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # Host KV offload size only (rough estimate).
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory as
+        # whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # The minimum covers the largest default profile estimate.
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "45900000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 9200000000
+        bindingSizing:
+          - bindingId: "nvfp4"
+      # The minimum is below the default profile estimate of 36.6 GB, so a card at the minimum needs a
+      # smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-11-18" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "33300000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:
@@ -608,7 +630,7 @@ configurations:
           values:
             - parameterId: "enabled"
               boolean: true
-      # ninfer accepts 1 to 5 MTP draft tokens (docs/startup-configuration.md at 40dec5f); 0 turns it off.
+      # ninfer accepts 1 to 5 MTP draft tokens (docs/startup-configuration.md at 10fed7e); 0 turns it off.
       - optionId: "mtp"
         parameters:
           - parameterId: "token-count"
@@ -642,8 +664,9 @@ configurations:
         # Attention scores of one full prefill chunk at the default 32k context per request: oMLX's
         # 2048-token chunk x 24 attention heads x 4 bytes x 32768 tokens.
         prefillBytes: 6442450944
-        # oMLX refuses prompts above 95% of its ceiling less the prompt cache, and the adapter sets
-        # the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
+        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
+        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
         # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
         guardBytesPerToken: 8279

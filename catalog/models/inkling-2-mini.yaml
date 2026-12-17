@@ -207,8 +207,15 @@ configurations:
         modelArtifactId: "nvfp4"
         auxiliaryArtifactIds: ["inkling-chat-template"]
     # The KV pool follows the engine's block layout; the base, activation, vision and margin constants
-    # are measured per hardware class.
+    # are measured per hardware class. hostBaseBytes is the host memory a GB10 start used beside its GPU
+    # memory with vLLM v0.35.0, read as the host's used memory from the start through two concurrent long
+    # requests. While it starts, the engine container holds up to 12.13 GB (11.76 GB at the default
+    # 65,536 tokens, 12.13 GB at 32,768) before its KV pool is allocated; at Ready and under load it holds
+    # about 5 GB, so a start at 3,781,632 tokens used 6.21 GB beside the GPU. The constant covers the start,
+    # since the estimate can't hold the larger of the two, and leaves about 6 GB of headroom at large
+    # contexts.
     sizing:
+      classParameters: ["hostBaseBytes"]
       bindingParameters:
         - "modelLoadingBaseBytes"
         - "activationBytesPerBatchedToken"
@@ -287,21 +294,22 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # The minimum covers the default profile estimate with DSpark off at the default 32K total context, plus
-      # the 1% the placement keeps free, so 24 GB GPUs such as the RTX 4090 qualify with a short context and
-      # the drafter off. With the drafter on, the same estimate needs about 26.7 GB.
-      - hardwareClassId: "nvidia"
-        evidence: { level: FITTED, engineReleaseId: "vllm-inkling-2-mini", date: "2026-11-27" }
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-inkling-2-mini", date: "2026-12-16" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "25500000000"
+          minimumMemoryBytesPerDevice: "39400000000"
           minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 12200000000
         bindingSizing:
           # Text constants fitted on an RTX 5090 from 12 launches on the pre-release engine image at 512-4,096
           # batched tokens, 1-2 requests and 32K-526K total context, and re-checked on the nightly engine
@@ -314,6 +322,27 @@ configurations:
           # 889 MB at 512 batched tokens and 929 MB at 2,048 on an RTX 5090 and a GB10 at the same KV pool,
           # sized for 4,096 on that line. The margin covers the largest under-prediction with room for load
           # the launches did not show.
+          - bindingId: "nvfp4"
+            parameters:
+              modelLoadingBaseBytes: 20038563636
+              activationBytesPerBatchedToken: 309106
+              visionBytes: 1277000000
+              visionCeilingBytes: 1788000000
+              dsparkBytes: 985000000
+              marginBytes: 268435456
+      # The minimum covers the default profile estimate with DSpark off at the default 32K total context, plus
+      # the 1% the placement keeps free, so 24 GB GPUs such as the RTX 4090 qualify with a short context and
+      # the drafter off. With the drafter on, the same estimate needs about 26.7 GB.
+      - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "vllm-inkling-2-mini", date: "2026-11-27" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "25500000000"
+          minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
+        bindingSizing:
+          # The binding constants are the nvidia-unified entry's.
           - bindingId: "nvfp4"
             parameters:
               modelLoadingBaseBytes: 20038563636
@@ -646,6 +675,13 @@ configurations:
         # drafter and its batched drafting, above this term; the one-request chunk the weights hold covers it.
         dflashBaseBytes: 1176502272
         dflashSlotBytes: 44040192
+        # Host memory beside the GPU's, from SQ-10 starts on Strata 0.2.31 and 0.2.23 read as the host's
+        # used memory from the start through the load: 2.54 GB at 1 x 32,768 filled, 2.70 GB at
+        # 1 x 262,144 filled, 3.37 GB at 1 x 1,048,576 filled and 2.44 GB at 8 x 32,768. The engine
+        # container holds a flat 2.0-2.4 GB of it; the rest is the kernel's own memory for the GPU's
+        # allocations, which grows with the context the engine holds.
+        hostBaseBytes: 2550000000
+        hostBytesPerContextToken: 850
       estimates:
         acceleratorMemory:
           unit: bytes
@@ -661,9 +697,13 @@ configurations:
             + if(${options.dflash.enabled}, 1, 0) * (${dflashBaseBytes} + ${dflashSlotBytes} * ${parallel-requests})
           allowance: >-
             ${marginBytes}
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes} + ${hostBytesPerContextToken} * ${total-context}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
-        evidence: { level: FITTED, engineReleaseId: "strata-0-2-23", date: "2026-11-28" }
+        evidence: { level: FITTED, engineReleaseId: "strata-0-2-23", date: "2026-12-16" }
         bindingSizing:
           # weightBytes: the model file plus CUDA context and engine buffers, fitted per binding to the peak of one
           # request with the drafter on. sq-10 and sq-20 (the v2 file) filled 1,040,384 tokens; sq-15 filled 253,952
@@ -783,8 +823,9 @@ configurations:
         # Attention scores of one full prefill chunk at the default 32k context per request: oMLX's
         # 2048-token chunk x 24 attention heads x 4 bytes x 32768 tokens.
         prefillBytes: 6442450944
-        # oMLX refuses prompts above 95% of its ceiling less the prompt cache, and the adapter sets
-        # the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
+        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
+        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
         # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
         guardBytesPerToken: 4140

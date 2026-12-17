@@ -65,8 +65,12 @@ configurations:
     # MTP terms estimated, not measured: draft file size plus 20 MiB of buffers, and the per-token
     # term of the measured E4B draft head, which shares this head's architecture.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "visionBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes"]
+      classParameters:
+        - "promptCacheOnAccelerator"
+        - "baseOffsetBytes"
+        - "visionBytes"
+        - "hostBytesPerContextToken"
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes", "baseHostBytes"]
       parameters:
         # Per-slot llama.cpp state: sliding-window KV, sized from the google/gemma-4-E2B-it config.json
         # (revision 3e22461): 512 cells per slot (sliding_window, unified KV) x 12 sliding layers with
@@ -76,7 +80,7 @@ configurations:
         mtpBaseBytes: 118789184
         mtpBytesPerContextToken: 1024
       estimates:
-        # The prompt cache lives in host memory. Where the accelerator allocates from the host pool
+        # The prompt cache lives in host memory. Where the measured footprint is the whole process tree
         # (promptCacheOnAccelerator 1), it counts in accelerator memory instead and the host memory
         # estimate is unavailable.
         # Available when vision is on, or when the class's measured footprint carries the vision tower
@@ -95,34 +99,50 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-16" }
+        # Admits the smaller tier at its defaults, with the host estimate, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
+          minimumMemoryBytesPerDevice: "10900000000"
           minimumSystemMemoryBytes: "32000000000"
-        # The prompt cache shares the unified pool with the model.
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the host
+        # estimate with it. Both bindings measured beside their GPU memory with the b12977 release
+        # (llama-cpp-2026-12-04), read as the host's used memory from the start through four concurrent long
+        # requests at total contexts 8,192, 131,072 and 524,288: q4-k-m 3.05, 4.33 and 4.54 GB, q8-0 4.12,
+        # 4.56 and 6.14 GB. The engine container grows by about 2,500 bytes per token on both and holds
+        # 1.1 GB more for q8-0; the rest moves by up to 1.3 GB between starts. The slope is the steepest the
+        # readings give, and each base covers its binding's readings.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
           baseOffsetBytes: 0
           visionBytes: 1199243263
+          hostBytesPerContextToken: 3900
         # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, llama.cpp b11429, contexts 4096-131072.
+        # The b12977 launches above read within the margin of these accelerator constants.
         bindingSizing:
           - bindingId: "q4-k-m"
             parameters:
               baseAccelBytes: 1808580607
               accelBytesPerContextToken: 7168
               marginBytes: 132120576
+              baseHostBytes: 3850000000
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 2869411838
               accelBytesPerContextToken: 7168
               marginBytes: 132120576
+              baseHostBytes: 4100000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         hardwareRequirements:
@@ -135,19 +155,24 @@ configurations:
           # the RTX 5090 host smoke runs of the speculative decoding project (b11429).
           baseOffsetBytes: 419430400
           visionBytes: 1199243263
-        # The binding parameters are the nvidia-unified (GB10) values verbatim until measured on
-        # dedicated memory, so a GB10 remeasurement updates both classes.
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
+        # The accelerator binding parameters are the nvidia-unified (GB10) values verbatim until measured
+        # on dedicated memory, so a GB10 remeasurement of them updates both classes. The engine's own host
+        # memory is not estimated here.
         bindingSizing:
           - bindingId: "q4-k-m"
             parameters:
               baseAccelBytes: 1808580607
               accelBytesPerContextToken: 7168
               marginBytes: 132120576
+              baseHostBytes: 0
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 2869411838
               accelBytesPerContextToken: 7168
               marginBytes: 132120576
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         hardwareRequirements:
@@ -158,6 +183,8 @@ configurations:
           baseOffsetBytes: 0
           # The Apple measurement was taken with vision on, so the vision tower is already in the base.
           visionBytes: 0
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
         # Measured on an Apple M3 Max: unified memory, darwin/arm64, llama.cpp b11417, contexts 8192-30000, vision on.
         bindingSizing:
           - bindingId: "q4-k-m"
@@ -166,11 +193,13 @@ configurations:
               accelBytesPerContextToken: 8402
               # The measurement carries no separate margin.
               marginBytes: 0
+              baseHostBytes: 0
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 7657834176
               accelBytesPerContextToken: 8402
               marginBytes: 0
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

@@ -255,8 +255,9 @@ configurations:
         # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens. oMLX prefills one chunk at
         # a time and shrinks chunks of longer contexts to fit its ceiling rather than refusing them.
         prefillBytes: 4294967296
-        # oMLX refuses prompts above 95% of its ceiling less the prompt cache, and the adapter sets
-        # the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
+        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
+        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
         # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
         guardBytesPerToken: 4140

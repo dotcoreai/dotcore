@@ -6,16 +6,20 @@
 //! parameter's declared estimate shrinks as its value grows, alone or, on unified memory, with the
 //! other memory estimate.
 
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 use dotcore_domain::test_support::{canonical_temp_dir, unique_suffix};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         Application, EngineParameterSchema, EngineRelease, HardwareClass, HardwareSupport,
         MemoryPool, Model, ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues,
-        ModelProfile, ParameterValue, Selector, UpstreamModelTemplate, UpstreamWireProtocol,
-        model_option_parameter_definition, model_option_parameter_value, parameter_definition,
-        parameter_value,
+        ModelProfile, ParameterValue, ParameterValues, Selector, UpstreamModelTemplate,
+        UpstreamWireProtocol, model_option_parameter_definition, model_option_parameter_value,
+        parameter_definition, parameter_value,
     },
     observation::v1::AcceleratorMemoryArchitecture,
 };
@@ -29,6 +33,7 @@ use crate::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
         TOTAL_CONTEXT_PARAMETER_ID, derived_context_values, maximum_context_tokens,
     },
+    sizing::CompiledSizing,
     validation,
 };
 
@@ -68,37 +73,15 @@ impl EngineDeclarationValidator for AcceptEngineDeclarations {
 pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
     let mut problems = Vec::new();
     for (key, sizing) in &catalog.sizing {
-        let Some(model) = catalog.models.get(&key.model_id) else {
+        let Some(sized) = sized_configuration(catalog, key) else {
             continue;
         };
-        let Some(configuration) = model
-            .configurations
-            .iter()
-            .find(|configuration| configuration.configuration_id == key.configuration_id)
-        else {
-            continue;
-        };
-        let Some(engine) =
-            validation::configuration_engine_release(configuration, catalog.engine_catalog())
-        else {
-            continue;
-        };
-        let Some(schema) = engine.parameter_schema.as_ref() else {
-            continue;
-        };
-        let Ok(behavior) = ContextBehavior::from_schema(schema) else {
-            continue;
-        };
-        let maximum = maximum_context_tokens(model, configuration);
+        let (schema, behavior, maximum) = (&sized.schema, &sized.behavior, sized.maximum_context);
         let middle = u64::from(maximum).max(2048);
         let totals = [1024, middle, 2 * middle];
         let moved_values = moved_values(schema);
-        for profile in model
-            .profiles
-            .iter()
-            .filter(|profile| profile.configuration_ids.contains(&key.configuration_id))
-        {
-            for (choice, options) in option_variants(model, configuration, profile) {
+        for profile in sized.profiles() {
+            for (choice, options) in option_variants(sized.model, sized.configuration, profile) {
                 let options = match options {
                     Ok(options) => options,
                     Err(error) => {
@@ -145,7 +128,7 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
                         values
                             .values
                             .push(unsigned_value(TOTAL_CONTEXT_PARAMETER_ID, total));
-                        let derived = derived_context_values(schema, &values, maximum, &behavior);
+                        let derived = derived_context_values(schema, &values, maximum, behavior);
                         values.values.extend(derived);
                         let derived = sizing.derive(&values, &options)?;
                         values.values.extend(
@@ -293,11 +276,13 @@ pub fn unified_memory_estimates_decreasing(catalog: &Catalog) -> UnifiedMemoryRe
     report
 }
 
-/// Names each model configuration on an NVIDIA hardware class that can be unified whose sizing
-/// gives no host estimate at any swept value. Those are outside the unified convention, where a
-/// live host estimate holds the memory a workload takes beside its accelerator allocations, its
-/// engine processes included. Apple classes are left out: their measured memory is the whole
-/// process tree, so the accelerator estimate already covers it.
+/// Names each model configuration on an NVIDIA hardware class that can be unified whose measured
+/// host equation is zero, or absent, at any profile's defaults with every host memory budget at its
+/// minimum and every accelerator memory budget at its maximum. Those are outside the unified
+/// convention, where a live host estimate holds the memory a workload takes beside its accelerator
+/// allocations, its engine processes included, so a host budget, a host copy of what the GPU
+/// doesn't hold, or an allowance alone doesn't count. Apple classes are left out: their measured
+/// memory is the whole process tree, so the accelerator estimate already covers it.
 pub fn unified_sizing_without_host_estimate(catalog: &Catalog) -> Vec<String> {
     let unified = unified_class_ids(catalog);
     let nvidia = |class_id: &str| {
@@ -312,29 +297,46 @@ pub fn unified_sizing_without_host_estimate(catalog: &Catalog) -> Vec<String> {
                     .any(|vendor| vendor == "nvidia")
             })
     };
-    let mut live = catalog
-        .sizing
-        .keys()
-        .filter(|key| {
-            unified.contains(&key.hardware_class_id.as_str()) && nvidia(&key.hardware_class_id)
-        })
-        .map(|key| (entry_label(key), false))
-        .collect::<BTreeMap<_, _>>();
-    // Sweeps that don't resolve are reported by the never-shrink checks.
-    for sweep in memory_sweeps(catalog, &mut Vec::new()) {
-        let host = sweep.points.iter().any(|(_, estimates)| {
-            estimates
-                .as_ref()
-                .is_ok_and(|estimates| estimates.contains_key(HOST_MEMORY_RESOURCE))
-        });
-        if host && let Some(live) = live.get_mut(&sweep.entry) {
-            *live = true;
+    let mut outside = BTreeSet::new();
+    for (key, sizing) in &catalog.sizing {
+        if !unified.contains(&key.hardware_class_id.as_str()) || !nvidia(&key.hardware_class_id) {
+            continue;
+        }
+        let Some(sized) = sized_configuration(catalog, key) else {
+            outside.insert(entry_label(key));
+            continue;
+        };
+        let profiles = sized.profiles().collect::<Vec<_>>();
+        let host_at_defaults = |profile: &ModelProfile| {
+            let options = options::resolve_model_option_values(
+                &sized.model.options,
+                sized.configuration,
+                profile,
+                &[],
+            )
+            .map_err(|error| format!("options don't resolve: {error:#}"))?;
+            let mut defaults = profile_defaults(catalog, key, profile)?;
+            for (parameter_id, value) in sized.budget_extremes() {
+                defaults
+                    .values
+                    .retain(|value| value.parameter_id != parameter_id);
+                defaults.values.push(unsigned_value(parameter_id, value));
+            }
+            let values = sized.values_at(sizing, &defaults, &options, None)?;
+            let equations = sizing
+                .evaluate_equations(&values, &options)
+                .map_err(|error| format!("sizing fails: {error:#}"))?;
+            Ok::<_, String>(equations.get(HOST_MEMORY_RESOURCE).copied().unwrap_or(0))
+        };
+        if profiles.is_empty()
+            || profiles
+                .into_iter()
+                .any(|profile| !matches!(host_at_defaults(profile), Ok(bytes) if bytes > 0))
+        {
+            outside.insert(entry_label(key));
         }
     }
-    live.into_iter()
-        .filter(|(_, live)| !live)
-        .map(|(entry, _)| entry)
-        .collect()
+    outside.into_iter().collect()
 }
 
 /// The hardware classes whose selector can match a GPU with unified memory: every class that
@@ -366,7 +368,6 @@ fn entry_label(key: &SizingKey) -> String {
 /// sized binding, with every estimate sizing gives at each value or the reason it gives none.
 struct MemorySweep {
     label: String,
-    entry: String,
     hardware_class_id: String,
     resource: &'static str,
     points: Vec<(u64, SweepEstimates)>,
@@ -381,29 +382,10 @@ type SweepEstimates = Result<BTreeMap<String, u64>, String>;
 fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySweep> {
     let mut sweeps = Vec::new();
     for (key, sizing) in &catalog.sizing {
-        let Some(model) = catalog.models.get(&key.model_id) else {
+        let Some(sized) = sized_configuration(catalog, key) else {
             continue;
         };
-        let Some(configuration) = model
-            .configurations
-            .iter()
-            .find(|configuration| configuration.configuration_id == key.configuration_id)
-        else {
-            continue;
-        };
-        let Some(engine) =
-            validation::configuration_engine_release(configuration, catalog.engine_catalog())
-        else {
-            continue;
-        };
-        let Some(schema) = engine.parameter_schema.as_ref() else {
-            continue;
-        };
-        let Ok(behavior) = ContextBehavior::from_schema(schema) else {
-            continue;
-        };
-        let maximum_context = maximum_context_tokens(model, configuration);
-        let memory_parameters = schema.parameters.iter().filter_map(|parameter| {
+        let memory_parameters = sized.schema.parameters.iter().filter_map(|parameter| {
             let Some(parameter_definition::ParameterType::UnsignedInteger(range)) =
                 &parameter.parameter_type
             else {
@@ -422,12 +404,9 @@ fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySwe
                 .chain((0..64).map(|power| range.minimum.saturating_add(1 << power)))
                 .take_while(|value| *value <= maximum)
                 .collect::<Vec<_>>();
-            for profile in model
-                .profiles
-                .iter()
-                .filter(|profile| profile.configuration_ids.contains(&key.configuration_id))
-            {
-                for (choice, options) in option_variants(model, configuration, profile) {
+            for profile in sized.profiles() {
+                for (choice, options) in option_variants(sized.model, sized.configuration, profile)
+                {
                     let label = format!(
                         "model {:?} profile {:?}{choice} hardware class {:?} binding {:?} parameter {parameter_id:?}",
                         key.model_id, profile.profile_id, key.hardware_class_id, key.binding_id
@@ -439,32 +418,20 @@ fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySwe
                             continue;
                         }
                     };
-                    let Some(defaults) = catalog.local_configuration_defaults_for(
-                        &CatalogModelId(key.model_id.clone()),
-                        &profile.profile_id,
-                        &key.configuration_id,
-                        &crate::EngineReleasePick::default(),
-                    ) else {
-                        problems.push(format!("{label} profile defaults don't resolve"));
-                        continue;
+                    let defaults = match profile_defaults(catalog, key, profile) {
+                        Ok(defaults) => defaults,
+                        Err(reason) => {
+                            problems.push(format!("{label} {reason}"));
+                            continue;
+                        }
                     };
                     let estimates_at = |value: u64| {
-                        let mut values = defaults.clone();
-                        values
-                            .values
-                            .retain(|value| value.parameter_id != parameter_id);
-                        values.values.push(unsigned_value(parameter_id, value));
-                        let derived =
-                            derived_context_values(schema, &values, maximum_context, &behavior);
-                        values.values.extend(derived);
-                        let derived = sizing
-                            .derive(&values, &options)
-                            .map_err(|error| format!("derived values fail: {error:#}"))?;
-                        values.values.extend(
-                            derived
-                                .iter()
-                                .map(|(parameter_id, value)| unsigned_value(parameter_id, *value)),
-                        );
+                        let values = sized.values_at(
+                            sizing,
+                            &defaults,
+                            &options,
+                            Some((parameter_id, value)),
+                        )?;
                         let estimates = sizing
                             .evaluate(&values, &options)
                             .map_err(|error| format!("sizing fails: {error:#}"))?;
@@ -475,7 +442,6 @@ fn memory_sweeps(catalog: &Catalog, problems: &mut Vec<String>) -> Vec<MemorySwe
                     };
                     sweeps.push(MemorySweep {
                         label,
-                        entry: entry_label(key),
                         hardware_class_id: key.hardware_class_id.clone(),
                         resource,
                         points: samples
@@ -509,6 +475,128 @@ fn decreases(
         previous = Some((value, bytes));
     }
     problems
+}
+
+/// One sized binding's model configuration, with the engine schema and context behavior its
+/// sizing evaluates against.
+struct SizedConfiguration<'a> {
+    model: &'a Model,
+    configuration: &'a ModelEngineConfiguration,
+    schema: EngineParameterSchema,
+    behavior: ContextBehavior,
+    maximum_context: u32,
+}
+
+impl SizedConfiguration<'_> {
+    /// The model's profiles that run this configuration.
+    fn profiles(&self) -> impl Iterator<Item = &ModelProfile> {
+        self.model.profiles.iter().filter(|profile| {
+            profile
+                .configuration_ids
+                .contains(&self.configuration.configuration_id)
+        })
+    }
+
+    /// Each memory budget the configuration offers, at the extreme that leaves the host estimate
+    /// least: a host budget at its minimum, and an accelerator budget at its maximum, or beyond any
+    /// GPU when it has none.
+    fn budget_extremes(&self) -> Vec<(&str, u64)> {
+        self.schema
+            .parameters
+            .iter()
+            .filter(|parameter| {
+                !self
+                    .configuration
+                    .excluded_engine_parameter_ids
+                    .contains(&parameter.parameter_id)
+            })
+            .filter_map(|parameter| {
+                let Some(parameter_definition::ParameterType::UnsignedInteger(range)) =
+                    &parameter.parameter_type
+                else {
+                    return None;
+                };
+                let value = match range.memory_pool? {
+                    pool if pool == MemoryPool::Host as i32 => range.minimum,
+                    // Large in any unit without overflowing when sizing converts it to bytes.
+                    pool if pool == MemoryPool::Accelerator as i32 => {
+                        range.maximum.unwrap_or(u64::MAX >> 30)
+                    }
+                    _ => return None,
+                };
+                Some((parameter.parameter_id.as_str(), value))
+            })
+            .collect()
+    }
+
+    /// The engine values sizing evaluates at, from a profile's `defaults` with `moved` replacing
+    /// one value: the context values resolution derives, then the binding's derived parameters.
+    fn values_at(
+        &self,
+        sizing: &CompiledSizing,
+        defaults: &ParameterValues,
+        options: &[ModelOptionValues],
+        moved: Option<(&str, u64)>,
+    ) -> Result<ParameterValues, String> {
+        let mut values = defaults.clone();
+        if let Some((parameter_id, value)) = moved {
+            values
+                .values
+                .retain(|value| value.parameter_id != parameter_id);
+            values.values.push(unsigned_value(parameter_id, value));
+        }
+        let derived =
+            derived_context_values(&self.schema, &values, self.maximum_context, &self.behavior);
+        values.values.extend(derived);
+        let derived = sizing
+            .derive(&values, options)
+            .map_err(|error| format!("derived values fail: {error:#}"))?;
+        values.values.extend(
+            derived
+                .iter()
+                .map(|(parameter_id, value)| unsigned_value(parameter_id, *value)),
+        );
+        Ok(values)
+    }
+}
+
+/// The configuration a sized binding belongs to, absent when its model, configuration, engine
+/// release, schema or context behavior doesn't resolve.
+fn sized_configuration<'a>(
+    catalog: &'a Catalog,
+    key: &SizingKey,
+) -> Option<SizedConfiguration<'a>> {
+    let model = catalog.models.get(&key.model_id)?;
+    let configuration = model
+        .configurations
+        .iter()
+        .find(|configuration| configuration.configuration_id == key.configuration_id)?;
+    let engine = validation::configuration_engine_release(configuration, catalog.engine_catalog())?;
+    let schema = engine.parameter_schema.clone()?;
+    let behavior = ContextBehavior::from_schema(&schema).ok()?;
+    Some(SizedConfiguration {
+        model,
+        configuration,
+        schema,
+        behavior,
+        maximum_context: maximum_context_tokens(model, configuration),
+    })
+}
+
+/// A profile's default engine values for a sized binding's configuration.
+fn profile_defaults(
+    catalog: &Catalog,
+    key: &SizingKey,
+    profile: &ModelProfile,
+) -> Result<ParameterValues, String> {
+    catalog
+        .local_configuration_defaults_for(
+            &CatalogModelId(key.model_id.clone()),
+            &profile.profile_id,
+            &key.configuration_id,
+            &crate::EngineReleasePick::default(),
+        )
+        .ok_or_else(|| "profile defaults don't resolve".to_owned())
 }
 
 /// Hardware class whose selector names exactly the given accelerator vendor, with the vendor as

@@ -84,11 +84,13 @@ auxiliaryArtifacts:
 # - baseAccelBytes: the fit's base for IQ2_XS. IQ3_S adds 208,591,360 bytes of larger dense weights
 #   and NVFP4 a further 2,012,011,520, both read from the GGUF headers. The IQ3_S base on the
 #   RTX 5090 adds 796,000,000 bytes to that estimate, fitted to records measured on Strata 0.2.17
-#   and not re-measured on 0.2.21; the GB10 IQ3_S and NVFP4 bases keep the unmeasured estimate.
+#   and not re-measured on 0.2.21. The GB10 IQ3_S base is that fitted one; the GB10 NVFP4 base keeps
+#   the unmeasured estimate.
 # - kvBytesPerToken: 13 attention layers (12 and the draft layer) x 1056 bytes of int8 KV.
 #   workBytesPerToken: the measured slope above the KV cache.
 # - expertBytes: a full expert cache, 48 layers x 512 slots of the pack's largest per-layer expert
-#   block, from the GGUF headers; the cap's slots never exceed it.
+#   block, from the GGUF headers; the cap's slots never exceed it. Where the cap holds every expert, as
+#   on the GB10, the cache holds the experts' own bytes, which IQ3_S's smaller blocks keep below that.
 # - expertHostMib: the default expert host memory. It holds the experts outside the default cap:
 #   the experts' own bytes (IQ2_XS 35,454,976,000, IQ3_S 50,292,326,400, from the GGUF headers)
 #   times the share of expertBytes the cap leaves out, rounded up to MiB. Where the host has room,
@@ -222,34 +224,63 @@ configurations:
       classParameters: ["workBytesPerToken"]
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
       parameters:
+        # Host memory beside the GPU's other than idle conversations, from Strata 0.2.31 and 0.2.23 starts on a
+        # GB10 read as the host's used memory from the start through the load, less the conversation cache
+        # the engine reported: IQ3_S 5.4-5.9 GB at 1 x 32,768 and 2 x 32,768, 7.4 GB at 8 x 32,768 and
+        # 2 x 262,144, NVFP4 5.6-6.3 GB at 1 x 32,768. It grows with the context the engine holds.
+        hostBaseBytes: 6300000000
+        hostBytesPerContextToken: 2400
+        # Strata keeps idle conversations whole in host memory, at least 4 and up to its budget (24,320 MiB on
+        # a GB10). IQ3_S on Strata 0.2.31 parked 241 MB for 328 tokens, 0.50 GB each for 25,066 and 4.59 GB
+        # each for 250,065; at 8 parallel requests all 8 parked before the cache evicted 4.
+        parkedBytes: 241146312
+        parkedBytesPerToken: 18200
         kvBytesPerToken: 13728
       derivedParameters:
         expert-vram-mib: "${expertVramMib}"
-      # The experts are mapped from their files rather than copied, so nothing is pinned in host
-      # memory beside the GPU's cache.
+      # The experts are mapped from their files rather than copied, so the host estimate holds the
+      # engine process and its idle conversations beside the GPU's cache. With several parallel
+      # requests Strata keeps a solo session beside the batch slots, with one more request's KV, as on
+      # the RTX 5090: GB10 IQ3_S starts on Strata 0.2.31 grew 1.15 GB from 1 x 32,768 to 2 x 32,768,
+      # 0.51 GB of it without that session.
       estimates:
         acceleratorMemory:
           unit: bytes
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * ${total-context}
+            + ${kvBytesPerToken} * (${total-context} + if(${parallel-requests} > 1, ${context-per-request}, 0))
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
+        # Idle conversations fill host memory as requests finish, so they sit in the allowance: the larger
+        # of the parallel requests and 4, each at most its context per request. Below 4 requests that is
+        # 4 times the total context at 1 request and twice it at 2 or 3, which stays linear in the total
+        # context. The cache's budget stays out for the same reason; it only binds above 5 conversations
+        # of the maximum context.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes} + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
+            if(${parallel-requests} > 4, ${parallel-requests}, 4) * ${parkedBytes}
+            + if(${parallel-requests} >= 4, 1, if(${parallel-requests} == 1, 4, 2)) * ${parkedBytesPerToken} * ${total-context}
     hardwareSupport:
       # The GPU shares the host memory, so the cap holds every expert.
       - hardwareClassId: "nvidia-gb10"
-        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-12" }
+        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-12-16" }
         # Estimated: copies the RTX 5090's measured value.
         parameters:
           workBytesPerToken: 1952
         bindingSizing:
-          # Estimated: the CUDA base, with a larger margin for the larger prompt chunk on the GB10.
+          # The RTX 5090's fitted IQ3_S base, with a larger margin for the larger prompt chunk on the
+          # GB10. The cap holds every expert, so the cache holds the experts' own bytes rather than a
+          # full cache of the largest block: GB10 starts on Strata 0.2.31 at 1 x 32,768 and 2 x 32,768
+          # read 0.37 and 0.18 GB below these terms, and a 60,000 MiB cap held the same 57.15 GB.
           - bindingId: "iq3-s"
             parameters:
-              baseAccelBytes: 5917039104
-              expertBytes: 65431142400
+              baseAccelBytes: 6713039104
+              expertBytes: 50292326400
               expertVramMib: 62400
               marginBytes: 4294967296
     engineConfiguration:
@@ -375,6 +406,17 @@ configurations:
       classParameters: ["workBytesPerToken"]
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
       parameters:
+        # Host memory beside the GPU's other than idle conversations, from Strata 0.2.31 and 0.2.23 starts on a
+        # GB10 read as the host's used memory from the start through the load, less the conversation cache
+        # the engine reported: IQ3_S 5.4-5.9 GB at 1 x 32,768 and 2 x 32,768, 7.4 GB at 8 x 32,768 and
+        # 2 x 262,144, NVFP4 5.6-6.3 GB at 1 x 32,768. It grows with the context the engine holds.
+        hostBaseBytes: 6300000000
+        hostBytesPerContextToken: 2400
+        # Strata keeps idle conversations whole in host memory, at least 4 and up to its budget (24,320 MiB on
+        # a GB10). IQ3_S on Strata 0.2.31 parked 241 MB for 328 tokens, 0.50 GB each for 25,066 and 4.59 GB
+        # each for 250,065; at 8 parallel requests all 8 parked before the cache evicted 4.
+        parkedBytes: 241146312
+        parkedBytesPerToken: 18200
         kvBytesPerToken: 13728
       derivedParameters:
         expert-vram-mib: "${expertVramMib}"
@@ -384,13 +426,25 @@ configurations:
           equation: >-
             ${baseAccelBytes}
             + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expert-vram-mib} * MiB, ${expertBytes})
-            + ${kvBytesPerToken} * ${total-context}
+            + ${kvBytesPerToken} * (${total-context} + if(${parallel-requests} > 1, ${context-per-request}, 0))
             + ${workBytesPerToken} * ${total-context}
           allowance: >-
             ${marginBytes}
+        # Idle conversations fill host memory as requests finish, so they sit in the allowance: the larger
+        # of the parallel requests and 4, each at most its context per request. Below 4 requests that is
+        # 4 times the total context at 1 request and twice it at 2 or 3, which stays linear in the total
+        # context. The cache's budget stays out for the same reason; it only binds above 5 conversations
+        # of the maximum context.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes} + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
+            if(${parallel-requests} > 4, ${parallel-requests}, 4) * ${parkedBytes}
+            + if(${parallel-requests} >= 4, 1, if(${parallel-requests} == 1, 4, 2)) * ${parkedBytesPerToken} * ${total-context}
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
-        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-12" }
+        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-12-16" }
         # Estimated: copies the RTX 5090's measured value.
         parameters:
           workBytesPerToken: 1952

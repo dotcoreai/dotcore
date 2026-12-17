@@ -62,6 +62,7 @@ Upstream: [Strata](https://github.com/Niko1221/Strata).
 
 - It keeps the most used experts on the GPU and the rest in host memory, or on disk for models that support it. **Advanced** settings change the split; a smaller host memory share saves memory but makes long prompts and replies slower.
 - Inkling models place their experts themselves: the GPU takes as many as fit.
+- Inkling models keep a conversation cache on disk, up to 8 GB per deployment, so a returning conversation skips reprocessing its prompt.
 - On a GPU with its own memory, the **KV resident tokens** advanced setting keeps the context in host memory and only that many tokens of it on the GPU. It frees GPU memory at long context but uses host memory for every request's full context. To give the freed memory to experts, also raise their GPU share.
 - It has no API key: anything that can reach its port can use the model.
 

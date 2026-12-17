@@ -893,6 +893,11 @@ configurations:
         # The engine's own host memory beyond the terms here: host memory used rose 0.46 GB past
         # them at 4 x 262,144.
         engineProcessBytes: 500000000
+        # One parked conversation in host memory: the RTX 5090 configuration's measurement, which
+        # matches the GB10's logged sizes (164 MiB at 3.1K tokens, 314 MiB at 15.3K, int8 KV).
+        parkedBytes: 142119201
+        parkedInt8BytesPerToken: 12897
+        parkedFp16ExtraBytesPerToken: 10480
       estimates:
         # Every expert slot, then every slot's full context.
         acceleratorMemory:
@@ -911,7 +916,11 @@ configurations:
           allowance: >-
             ${marginBytes}
         # Host memory beside the GPU's own: the engine process and the RAM copy of borrowed
-        # experts. The conversation cache counts at its setting.
+        # experts. The conversation cache counts at its setting. Parked conversations fill host
+        # memory as requests finish, so they sit in the allowance, at Basalt's own bound: with the
+        # cache in the equation, the larger of the cache and one parked conversation per parallel
+        # request, which idle requests keep even with the cache off. Each holds at most its context
+        # per request, so together they follow the total context.
         hostMemory:
           unit: bytes
           equation: >-
@@ -920,12 +929,16 @@ configurations:
             + ${conversation-cache-mib} * MiB
             + ${checkpointBytes} * if(13 + 3 * ${parallel-requests} < 64, 13 + 3 * ${parallel-requests}, 64)
             + if(${options.vision.enabled}, 1, 0) * ${visionHostBytes}
+          allowance: >-
+            if(${conversation-cache-mib} * MiB < ${parallel-requests} * ${parkedBytes} + (${parkedInt8BytesPerToken} + if(${options.kv-cache.precision} == "fp16", ${parkedFp16ExtraBytesPerToken}, 0)) * ${total-context},
+            ${parallel-requests} * ${parkedBytes} + (${parkedInt8BytesPerToken} + if(${options.kv-cache.precision} == "fp16", ${parkedFp16ExtraBytesPerToken}, 0)) * ${total-context},
+            ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
         # The default estimate, accelerator and host memory together: 4 parallel requests of
         # 32,768 tokens, int8 KV, 3 MTP draft tokens.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "43320000000"
+          minimumSystemMemoryBytes: "45590000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes.
         bindingSizing:
           - bindingId: "basalt-nvfp4"

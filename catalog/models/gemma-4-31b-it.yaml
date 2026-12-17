@@ -339,8 +339,15 @@ configurations:
     # marginBytes covers this fit's 0.8 MB under-prediction plus the 1.13 GiB vLLM warm growth measured
     # on this rig for this engine image. vLLM v0.34.0 first starts on the same host, at the default
     # profile's 4 parallel requests and 32,768 total context, read 2.64 GB above the v0.32.0 base with
-    # MTP off; modelLoadingBaseBytes carries that shift, and vision was not re-measured.
+    # MTP off; modelLoadingBaseBytes carries that shift, and vision was not re-measured. On the GB10, vLLM
+    # v0.35.0 first starts at the default 131,072 and at 262,144 tokens peak 2.70 GB above the estimate,
+    # 45 s into the start and 2.54 GB above where the GPU memory settles; firstStartBytes carries that
+    # peak there, since no dedicated GPU was measured on that release. hostBaseBytes is the largest host
+    # memory those GB10 starts used beside their GPU memory, read as the host's used memory from the start
+    # through four concurrent long requests: 5.51 and 7.13 GB at 131,072 tokens, 7.35 GB at 262,144, 5.5 GB
+    # of it in the engine container.
     sizing:
+      classParameters: ["firstStartBytes", "hostBaseBytes"]
       parameters:
         modelLoadingBaseBytes: 27797536768
         visionBytes: 1061830655
@@ -368,23 +375,43 @@ configurations:
           unit: bytes
           equation: >-
             ${modelLoadingBaseBytes}
+            + ${firstStartBytes}
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
             + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpBytes}
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "62600000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          firstStartBytes: 2700000000
+          hostBaseBytes: 7400000000
+        bindingSizing:
+          - bindingId: "nvfp4"
+      # The minimum is below the default profile estimate of 52.4 GB, so a card at the minimum needs a
+      # smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46500000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The first-start peak and the engine's own host memory were measured on unified memory only, so
+        # they are not estimated here.
+        parameters:
+          firstStartBytes: 0
+          hostBaseBytes: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:

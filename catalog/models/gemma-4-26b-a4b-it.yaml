@@ -294,8 +294,13 @@ configurations:
         auxiliaryArtifactIds: ["gemma-chat-template"]
     # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, contexts 8192-32768, text and vision.
     # marginBytes covers this fit's 124.7 MB under-prediction plus the 1.13 GiB vLLM warm growth measured
-    # on this rig for this engine image.
+    # on this rig for this engine image. hostBaseBytes covers what a GB10 first start used beyond the
+    # accelerator estimate with vLLM v0.35.0, read as the host's used memory from the start through four
+    # concurrent long requests: the engine's own host memory (5.36 GB beside the GPU at a total context of
+    # 32,768, 6.17 GB at 2,700,288) and GPU memory 0.94 GB above the accelerator estimate at both, which
+    # the earlier warm starts didn't show. The engine container holds 5.4-5.5 GB of it.
     sizing:
+      classParameters: ["hostBaseBytes"]
       parameters:
         modelLoadingBaseBytes: 17701666799
         visionBytes: 1088667647
@@ -328,18 +333,34 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: ROUGH, engineReleaseId: "vllm-v0-34-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "33300000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 7200000000
+        bindingSizing:
+          - bindingId: "nvfp4"
+      # The minimum is below the default profile estimate of 26.0 GB, so a card at the minimum needs a
+      # smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "vllm-v0-34-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24000000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:

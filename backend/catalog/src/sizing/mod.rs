@@ -257,6 +257,34 @@ impl CompiledSizing {
         insert_option_values(&mut values, option_values)?;
         Ok(values)
     }
+
+    /// Evaluates each available estimate's measured equation, without its allowance, in
+    /// deterministic resource-name order: the memory launches measure, apart from budgets the
+    /// engine fills later.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn evaluate_equations(
+        &self,
+        engine_values: &ParameterValues,
+        option_values: &[ModelOptionValues],
+    ) -> Result<BTreeMap<String, u64>, SizingError> {
+        let values = self.symbol_values(engine_values, option_values)?;
+        let mut equations = BTreeMap::new();
+        for estimate in &self.estimates {
+            if !estimate
+                .available_when
+                .evaluate_boolean(&values)
+                .map_err(SizingError::Arithmetic)?
+            {
+                continue;
+            }
+            let equation = estimate
+                .expression
+                .evaluate_unsigned(&values)
+                .map_err(SizingError::Arithmetic)?;
+            equations.insert(estimate.resource.clone(), equation);
+        }
+        Ok(equations)
+    }
 }
 
 #[derive(Clone, Debug)]
