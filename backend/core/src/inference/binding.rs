@@ -6,7 +6,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use dotcore_proto::dotcore::catalog::v1::ThinkingDeclaration;
@@ -140,6 +143,9 @@ pub(crate) trait NativeInferenceProvider: Send + Sync {
 #[derive(Clone, Default)]
 pub(crate) struct EngineBindingResolver {
     bindings: Arc<RwLock<HashMap<EngineBindingIdentity, RetainedEngineBinding>>>,
+
+    /// The last binding instance issued, shared by every identity.
+    issued: Arc<AtomicU64>,
 }
 
 struct RetainedEngineBinding {
@@ -207,6 +213,7 @@ impl EngineBindingResolver {
         }
         let binding = integration.bind(request)?;
         let (revocation, _) = watch::channel(None);
+        let instance = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
         let binding = EngineBinding::new(
             identity.clone(),
             Arc::new(RevocableProbe {
@@ -218,7 +225,8 @@ impl EngineBindingResolver {
                 revocation: revocation.subscribe(),
             }),
         )
-        .with_revocation(revocation.clone());
+        .with_revocation(revocation.clone())
+        .with_instance(instance);
         let mut bindings = self
             .bindings
             .write()
@@ -330,6 +338,11 @@ pub(crate) struct EngineBinding {
     invoker: Arc<dyn EngineInvoker>,
     revocation: Option<watch::Sender<Option<InferenceCancellationReason>>>,
 
+    /// Which binding of its identity this is: the resolver numbers each binding it issues anew,
+    /// so one issued after the identity's previous binding retired, as when its engine restarts
+    /// in place, is told apart from it. Zero for a binding no resolver issued.
+    instance: u64,
+
     /// The context the engine started with and the figures about itself it gave with it, read
     /// once for the realization and shared by every clone of the binding.
     started: Arc<OnceLock<(Option<StartedContext>, Option<EngineFigures>)>>,
@@ -346,8 +359,21 @@ impl EngineBinding {
             probe,
             invoker,
             revocation: None,
+            instance: 0,
             started: Arc::default(),
         }
+    }
+
+    fn with_instance(mut self, instance: u64) -> Self {
+        self.instance = instance;
+        self
+    }
+
+    /// This binding numbered as the resolver's `instance`th, for tests that stand in for a
+    /// resolver issuing it.
+    #[cfg(test)]
+    pub(crate) fn issued_for_test(self, instance: u64) -> Self {
+        self.with_instance(instance)
     }
 
     fn with_revocation(
@@ -372,6 +398,11 @@ impl EngineBinding {
 
     pub(crate) fn identity(&self) -> &EngineBindingIdentity {
         &self.identity
+    }
+
+    /// Which binding of its identity this is; see the field.
+    pub(crate) fn instance(&self) -> u64 {
+        self.instance
     }
 
     pub(crate) fn probe(&self) -> &Arc<dyn EngineReadinessProbe> {
@@ -640,6 +671,7 @@ mod tests {
         let second = bind().expect("reused binding");
 
         assert_eq!(first.identity(), second.identity());
+        assert_eq!((first.instance(), second.instance()), (1, 1));
         assert!(first.revoke());
         assert!(!first.revoke());
         assert!(matches!(bind(), Err(EngineBindingError::Unavailable(_))));
@@ -693,15 +725,28 @@ mod tests {
         let previous = bind(8080).expect("initial endpoint binding");
         assert_eq!(resolver.retire_inactive_deployment("deployment-a"), 1);
         let resumed = bind(9090).expect("resumed endpoint binding");
+        assert_eq!(resolver.retire_inactive_deployment("deployment-a"), 1);
+        let restarted = bind(9090).expect("binding after an in-place restart");
 
-        assert_eq!(*ports.lock().expect("recorded ports"), [8080, 9090]);
+        // Each binding issued anew for the same identity is another instance.
+        assert_eq!(
+            (
+                previous.instance(),
+                resumed.instance(),
+                restarted.instance()
+            ),
+            (1, 2, 3)
+        );
+        assert_eq!(restarted.identity(), resumed.identity());
+
+        assert_eq!(*ports.lock().expect("recorded ports"), [8080, 9090, 9090]);
         assert!(
             !previous.revoke(),
             "inactive binding must already be revoked"
         );
         let (_, cancellation) = inference_cancellation();
         assert!(matches!(
-            resumed
+            restarted
                 .invoker()
                 .invoke(ChatRequest::default(), cancellation)
                 .await,

@@ -406,6 +406,13 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                         "inference stream failed",
                     );
                 }
+                if let Ok(StreamWriteOutcome::Failed {
+                    memory_refusal: true,
+                    ..
+                }) = &result
+                {
+                    meter.memory_refused();
+                }
                 let (attempt_outcome, stage) = stream_attempt_end(&result);
                 meter.end_attempt(attempt_outcome, stage);
                 meter.finish(record_stream(span, &result));
@@ -537,6 +544,11 @@ fn end_answered_attempt(
                 meter.observe_decision_usage(usage);
             }
         }
+        Ok(
+            InferenceResponse::Chat(ChatResponse::Passthrough(response))
+            | InferenceResponse::Decision(DecisionResponse::Passthrough(response)),
+        ) if response.memory_refusal => meter.memory_refused(),
+        Err(error) if error.is_memory_refusal() => meter.memory_refused(),
         _ => {}
     }
     meter.end_attempt(outcome, stage);

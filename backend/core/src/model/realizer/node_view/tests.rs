@@ -1296,7 +1296,8 @@ fn started_context() -> StartedContext {
 }
 
 /// Independent rendering of the binding-token contract: domain-separated SHA-256 over the
-/// length-prefixed binding identity, its revision, and the served lifecycle generation.
+/// length-prefixed binding identity, its revision, the binding instance, and the served lifecycle
+/// generation.
 fn expected_binding_token(
     id: &str,
     realization_id: &str,
@@ -1312,6 +1313,8 @@ fn expected_binding_token(
         hasher.update(value.as_bytes());
     }
     hasher.update(binding_revision.to_be_bytes());
+    // Each fixture binding is the first one its own resolver issued.
+    hasher.update(1_u64.to_be_bytes());
     hasher.update(lifecycle_generation.to_be_bytes());
     hasher
         .finalize()

@@ -361,6 +361,7 @@ fn response_frame(response: InferenceResponse) -> Frame {
                     .map(|(name, value)| PassthroughHeader { name, value })
                     .collect(),
                 body: response.body,
+                memory_refused: response.memory_refusal,
             })
         }
         InferenceResponse::Chat(ChatResponse::Stream(_)) => {
@@ -417,6 +418,7 @@ async fn failed(
             safe_param: invalid.and_then(|invalid| invalid.param).map(str::to_owned),
             request_error_category: invalid
                 .map(|invalid| peer_request_error_category(invalid.category) as i32),
+            memory_refused: error.is_memory_refusal(),
         }),
     )
     .await;
@@ -687,6 +689,48 @@ mod tests {
                         value: "application/json".to_owned(),
                     }],
                     body: b"{\"error\":\"bad\"}".to_vec(),
+                    memory_refused: false,
+                }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_memory_refusal_is_marked_on_its_passthrough_and_on_its_stream_failure() {
+        let refusal = Fixture::serving(Script::MemoryRefusal);
+        assert_eq!(
+            refusal.frames(refusal.request()).await,
+            [
+                Frame::Admitted(ExactTargetAdmitted {}),
+                Frame::Passthrough(PassthroughResponse {
+                    status: 500,
+                    headers: vec![PassthroughHeader {
+                        name: "content-type".to_owned(),
+                        value: "application/json".to_owned(),
+                    }],
+                    body: super::test_support::MEMORY_REFUSAL_BODY.to_vec(),
+                    memory_refused: true,
+                }),
+            ]
+        );
+
+        let started = Event::Started(ChatStreamStarted {
+            completion_id: "completion-a".to_owned(),
+            model_id: "route-a".to_owned(),
+            created_at_unix_seconds: 7,
+        });
+        let refusal = Fixture::serving(Script::StreamThenRefuseForMemory(vec![started.clone()]));
+        assert_eq!(
+            refusal.frames(refusal.request()).await,
+            [
+                Frame::Admitted(ExactTargetAdmitted {}),
+                Frame::StreamEvent(ChatStreamEvent {
+                    event: Some(started)
+                }),
+                Frame::Failure(ExactTargetFailure {
+                    kind: ExactTargetFailureKind::Provider as i32,
+                    memory_refused: true,
+                    ..Default::default()
                 }),
             ]
         );
@@ -804,6 +848,7 @@ mod tests {
                     kind: ExactTargetFailureKind::InvalidRequest as i32,
                     safe_param: Some("top_k".to_owned()),
                     request_error_category: Some(RequestErrorCategory::InvalidField as i32),
+                    memory_refused: false,
                 }),
             ]
         );
@@ -842,6 +887,7 @@ mod tests {
                         value: "application/json".to_owned(),
                     }],
                     body: b"{\"error\":\"bad\"}".to_vec(),
+                    memory_refused: false,
                 }),
             ]
         );
@@ -1061,6 +1107,17 @@ pub(crate) mod test_support {
             }
         }
 
+        /// Publishes the deployment's target again with the binding a resolver issues as its
+        /// `instance`th for the same identity, as the realizer does once the engine restarted in
+        /// place, and returns that binding's token.
+        pub(crate) fn restart_in_place(&self, instance: u64) -> String {
+            let mut target = self.local_target();
+            target.binding = target.binding.issued_for_test(instance);
+            let token = target.binding_token();
+            self.publisher.publish(vec![target]);
+            token
+        }
+
         pub(crate) fn request(&self) -> InvokeExactTargetRequest {
             InvokeExactTargetRequest {
                 target: Some(ExactServingTarget {
@@ -1126,6 +1183,9 @@ pub(crate) mod test_support {
         /// The engine refuses with `status` and an error body carrying `message`.
         EngineRefusal(u16, &'static str),
 
+        /// Answers like [`Self::Passthrough`] with the engine's refusal for lack of memory.
+        MemoryRefusal,
+
         /// Ends the attempt with its own cancellation, as a node reports one the router's
         /// local state does not hold.
         CancelledBy(RequestCancellationReason),
@@ -1133,6 +1193,10 @@ pub(crate) mod test_support {
         Stream(Vec<Event>),
 
         StreamThenFail(Vec<Event>),
+
+        /// Streams the events, then fails with the engine's error frame refusing the request for
+        /// lack of memory.
+        StreamThenRefuseForMemory(Vec<Event>),
 
         StreamThenAwaitCancellation(Vec<Event>),
 
@@ -1230,8 +1294,10 @@ pub(crate) mod test_support {
                 Script::Complete
                 | Script::Passthrough
                 | Script::EngineRefusal(..)
+                | Script::MemoryRefusal
                 | Script::Stream(_)
                 | Script::StreamThenFail(_)
+                | Script::StreamThenRefuseForMemory(_)
                 | Script::StreamThenAwaitCancellation(_)
                 | Script::Driven(_) => {
                     panic!("script answers only the request kind it was written for")
@@ -1267,8 +1333,10 @@ pub(crate) mod test_support {
                             status: *status,
                             headers: vec![("x-engine-host".to_owned(), "gpu-host-1".to_owned())],
                             body: format!(r#"{{"error":{{"message":"{message}"}}}}"#).into_bytes(),
+                            memory_refusal: false,
                         }))
                     }
+                    Script::MemoryRefusal => Ok(ChatResponse::Passthrough(memory_refusal())),
                     Script::Stream(events) => {
                         Ok(ChatResponse::Stream(scripted_stream(events, None)))
                     }
@@ -1278,6 +1346,19 @@ pub(crate) mod test_support {
                             "engine stream broke"
                         ))),
                     ))),
+                    Script::StreamThenRefuseForMemory(events) => {
+                        Ok(ChatResponse::Stream(scripted_stream(
+                            events,
+                            Some(InferenceError::memory_refusal(anyhow::Error::new(
+                                crate::inference::TransportError::EngineStreamError(
+                                    crate::inference::openai_compatible_codec::StreamErrorFrame {
+                                        status: 500,
+                                        body: MEMORY_REFUSAL_BODY.to_vec(),
+                                    },
+                                ),
+                            ))),
+                        )))
+                    }
                     Script::Driven(stream) => Ok(ChatResponse::Stream(
                         stream
                             .lock()
@@ -1317,6 +1398,7 @@ pub(crate) mod test_support {
                 match &self.script {
                     Script::Complete => Ok(DecisionResponse::Complete(decision_result())),
                     Script::Passthrough => Ok(DecisionResponse::Passthrough(passthrough())),
+                    Script::MemoryRefusal => Ok(DecisionResponse::Passthrough(memory_refusal())),
                     script => self.failure(script, cancellation).await,
                 }
             })
@@ -1409,6 +1491,20 @@ pub(crate) mod test_support {
             status: 400,
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
             body: b"{\"error\":\"bad\"}".to_vec(),
+            memory_refusal: false,
+        }
+    }
+
+    /// The error body of a llama.cpp server whose context pool has no room left.
+    pub(crate) const MEMORY_REFUSAL_BODY: &[u8] =
+        br#"{"error":{"code":500,"message":"Context size has been exceeded.","type":"server_error"}}"#;
+
+    fn memory_refusal() -> InferencePassthroughResponse {
+        InferencePassthroughResponse {
+            status: 500,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: MEMORY_REFUSAL_BODY.to_vec(),
+            memory_refusal: true,
         }
     }
 

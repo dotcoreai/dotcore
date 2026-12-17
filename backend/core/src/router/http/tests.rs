@@ -589,6 +589,7 @@ async fn a_second_responses_choice_fails_the_stream_before_or_after_commit() {
                 failure_stage: "unexpected_choice",
                 committed,
                 status: if committed { 200 } else { 502 },
+                memory_refusal: false,
             }
         );
         let expected_status: &[u8] = if committed {
@@ -1551,6 +1552,70 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
 }
 
 #[tokio::test]
+async fn a_memory_refusal_answers_the_client_as_any_engine_error_and_is_recorded_as_one() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        RequestOutcome as RecordedOutcome, record_line::Line,
+    };
+
+    let refusal = r#"{"error":{"code":null,"message":"Context size has been exceeded.","param":null,"type":"upstream_error"}}"#;
+    let started = Event::Started(ChatStreamStarted {
+        completion_id: "completion-a".to_owned(),
+        model_id: "fallback".to_owned(),
+        created_at_unix_seconds: 7,
+    });
+    for (case, script, stream, status_line, ending) in [
+        (
+            "answered",
+            Script::MemoryRefusal,
+            false,
+            "HTTP/1.1 502 ",
+            refusal.to_owned(),
+        ),
+        (
+            "mid-stream",
+            Script::StreamThenRefuseForMemory(vec![started]),
+            true,
+            "HTTP/1.1 200 ",
+            format!("data: {refusal}\n\n"),
+        ),
+    ] {
+        let router = MeteredRouter::start_with(script).await;
+        let mut client = router.send("fallback", stream).await;
+        client.read_to_end().await;
+        let received = String::from_utf8(std::mem::take(&mut client.received)).expect("UTF-8");
+        router.finish(client).await;
+
+        // The engine's own message reaches the client, as for any engine error it names, and
+        // the route doesn't fall back.
+        assert!(received.starts_with(status_line), "{case}: {received}");
+        assert!(received.ends_with(&ending), "{case}: {received}");
+        assert_eq!(router.node.invoker.invoked_models(), ["fallback"], "{case}");
+        let [line] = router
+            .request_batches()
+            .await
+            .try_into()
+            .expect("one batch");
+        let Some(Line::Requests(batch)) = line.line else {
+            panic!("{case}: a request batch");
+        };
+        assert_eq!(
+            (
+                batch
+                    .load
+                    .map(|load| (load.memory_refused, load.other_errors)),
+                batch
+                    .samples
+                    .iter()
+                    .map(|sample| sample.outcome)
+                    .collect::<Vec<_>>()
+            ),
+            (Some((1, 0)), vec![RecordedOutcome::MemoryRefusal as i32]),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_non_streamed_attempt_records_its_duration_and_tokens_without_speeds() {
     let router = MeteredRouter::start().await;
     let mut client = router.send("chat", false).await;
@@ -1683,6 +1748,7 @@ fn a_failed_client_write_cancels_the_attempt_rather_than_failing_its_deployment(
                 failure_stage: "sse_decoding",
                 committed: true,
                 status: 200,
+                memory_refusal: false,
             }),
             (RequestOutcome::Failed, Some("sse_decoding")),
         ),
@@ -1711,6 +1777,7 @@ fn a_target_refusing_a_request_mid_stream_rejects_the_attempt_as_without_a_strea
             failure_stage: stage,
             committed: true,
             status: 200,
+            memory_refusal: false,
         });
 
         assert_eq!(

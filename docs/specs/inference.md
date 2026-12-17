@@ -334,6 +334,8 @@ flowchart LR
 - A closed node control stream and unrelated changes to the node's view don't revoke it, so a stream
   interruption doesn't cancel requests in flight.
 - Revoking a binding is terminal.
+- Each engine start gets a new binding, even when it restarts in place with the same workload, so a
+  request sent for an earlier start is refused before dispatch, which is safe to fall back from.
 
 ### Publishing request lifecycles
 
