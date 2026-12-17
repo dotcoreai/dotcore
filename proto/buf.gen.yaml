@@ -25,3 +25,5 @@ plugins:
     out: ../frontend/src/gen
     opt:
       - target=ts
+    # The types filter keeps only files defining the listed types; the console needs their imports too.
+    include_imports: true
