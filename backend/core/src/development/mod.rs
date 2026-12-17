@@ -49,7 +49,7 @@ use dotcore_proto::dotcore::{
         ExecutionTarget as SiteExecutionTarget, ModelRuntimeBinding,
         execution_target::RuntimeBinding, model_runtime_binding,
     },
-    telemetry::v1::{WorkloadResourceInputs, workload_resource_observation::EngineFacts},
+    telemetry::record::v1::{LaunchInputs, startup::EngineFigures},
 };
 use dotcore_runtime::{
     ExecutionTarget, RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeFuture,
@@ -79,7 +79,7 @@ use crate::model::{
 use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
-pub use telemetry::measurement_record;
+pub use telemetry::{Measurement, launch_key, measurement_line};
 
 const LAUNCH_FACTS_FORMAT_VERSION: u32 = 2;
 const LOOPBACK_HOST: &str = "127.0.0.1";
@@ -486,7 +486,7 @@ impl DirectWorkloadFacade {
                     .collect::<Vec<_>>(),
             )
         };
-        let launch_inputs = resolved.telemetry_inputs();
+        let launch_inputs = resolved.launch_inputs();
         let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         // Scope custody is always acquired before handle custody so lifecycle operations cannot deadlock.
         let _scope = ScopeLock::acquire(&self.namespace.runtime_scope).await?;
@@ -796,7 +796,7 @@ impl DirectWorkloadFacade {
     pub async fn read_engine_startup_facts(
         &self,
         handle_path: &Path,
-    ) -> Result<Option<EngineFacts>, DirectWorkloadTeardownError> {
+    ) -> Result<Option<EngineFigures>, DirectWorkloadTeardownError> {
         let (scope, transaction, workload_id) = self.prove_log_custody(handle_path).await?;
         let engine_release_id = &transaction.handle().launch_inputs.engine_release_id;
         let Some(kind) = self
@@ -832,7 +832,7 @@ impl DirectWorkloadFacade {
         .map_err(DirectWorkloadTeardownError::Runtime)?;
         drop(transaction);
         drop(scope);
-        Ok(facts.and_then(|read| telemetry::record_engine_facts(read.extracted.facts)))
+        Ok(facts.map(|read| read.extracted.facts))
     }
 
     /// Reads the context the engine of the running workload started with and applies the
@@ -1431,7 +1431,7 @@ pub struct DevelopmentWorkloadProcessIdentity {
     pub workload_id: WorkloadId,
     pub runtime_process_id: String,
     pub process_id: u32,
-    pub launch_inputs: WorkloadResourceInputs,
+    pub launch_inputs: LaunchInputs,
     /// The host's used memory read just before the launch, when it was read.
     pub host_used_before_launch_bytes: Option<u64>,
 }

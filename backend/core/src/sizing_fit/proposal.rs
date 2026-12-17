@@ -11,11 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_catalog::SizingFitTarget;
-use dotcore_proto::dotcore::telemetry::v1::WorkloadResourceRecord;
 use serde::Serialize;
 
 use super::{
-    EvaluatedPoint, ResidualSummary,
+    Evaluated, ResidualSummary,
     groups::{GroupReport, choices_label},
     predict, signed_difference,
 };
@@ -60,7 +59,7 @@ pub(super) struct ProposalInputs<'a> {
 
     /// Fitted parameters with a non-zero coefficient under the configuration's default choices.
     pub(super) default_parameters: &'a BTreeSet<String>,
-    pub(super) evaluated: &'a [(&'a WorkloadResourceRecord, EvaluatedPoint)],
+    pub(super) evaluated: &'a [Evaluated<'a>],
 }
 
 /// Proposes every fitted parameter's value from the groups, then the margin when all are known.
@@ -282,14 +281,21 @@ fn block(
     margin_parameter: Option<&String>,
     residuals: Option<&ResidualSummary>,
 ) -> String {
-    let records = inputs.evaluated.iter().map(|(record, _)| *record);
-    let accelerators = records
+    let readings = inputs.evaluated.iter().map(|(reading, _)| *reading);
+    let accelerators = readings
         .clone()
-        .filter_map(|record| Some(record.node.as_ref()?.devices.first()?.model.clone()))
+        .filter(|reading| {
+            reading
+                .launch
+                .machine
+                .as_ref()
+                .is_some_and(|machine| !machine.gpus.is_empty())
+        })
+        .map(|reading| reading.accelerator())
         .collect::<BTreeSet<_>>();
-    let engines = records
-        .filter_map(|record| {
-            let inputs = record.inputs.as_ref()?;
+    let engines = readings
+        .filter_map(|reading| {
+            let inputs = reading.inputs()?;
             Some(format!(
                 "{}/{}",
                 inputs.engine_release_id, inputs.engine_artifact_id

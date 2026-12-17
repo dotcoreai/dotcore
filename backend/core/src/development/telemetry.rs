@@ -1,317 +1,443 @@
-//! Builds the workload resource telemetry record for one development workload VRAM
-//! measurement, pairing the launch inputs kept with the workload's ownership
-//! handle with the measured peak accelerator memory, the peak memory of other processes
-//! sharing the device, on unified memory the workload's peak total memory use and the host's peak use
-//! over its reading before the launch, the context the engine started with, and any engine
-//! startup facts.
+//! Builds the telemetry record line of one development workload VRAM measurement: the peak under
+//! the load the run sent, with the launch inputs kept with the workload's ownership handle, the
+//! measuring host and GPU, the context the engine started with, and the figures it reported while
+//! starting.
 //!
-//! The record names the measuring host instead of a site node, since development
-//! workloads run outside any site, and has no time since readiness.
+//! The first measurement of a launch is its launch line; a later one of the same launch is a
+//! memory line, since a development launch has one launch line. The line names the measuring host
+//! instead of a site node, since development workloads run outside any site, and has no ready
+//! time.
 
-use std::time::SystemTime;
-
-use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
+use dotcore_domain::ExecutionPlatform;
+use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation, WorkloadHostMemory};
 use dotcore_proto::dotcore::{
-    model::v1::StartedContext,
-    observation::v1::AcceleratorMemoryArchitecture,
-    telemetry::{
-        record::v1::startup::EngineFigures,
-        v1::{
-            AttributedMemoryScope, VllmStartupFacts, WorkloadRealizationKey,
-            WorkloadResourceDevice, WorkloadResourceNode, WorkloadResourceObservation,
-            WorkloadResourceObservationKind, WorkloadResourceRecord, WorkloadResourceSource,
-            workload_resource_observation::EngineFacts,
-        },
+    model::v1::StartedContext as ModelStartedContext,
+    telemetry::record::v1::{
+        AttributedScope, CatalogOrigin, DevelopmentObservation, DevelopmentRun, Eligibility, Gpu,
+        GpuReading, HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine,
+        MemoryArchitecture, MemoryLine, MemoryMethod, MemoryPeak, MemoryReading, RecordLine,
+        StartedContext, Startup, StartupOutcome, record_line::Line, startup::EngineFigures,
     },
 };
 use sysinfo::System;
 
 use super::DevelopmentWorkloadProcessIdentity;
 
-/// Builds the telemetry record of one development VRAM measurement on this host.
-pub fn measurement_record(
-    identity: &DevelopmentWorkloadProcessIdentity,
-    observation: &VramObservation,
-    started_context: Option<StartedContext>,
-    engine_facts: Option<EngineFacts>,
-    recorded_at: SystemTime,
-) -> WorkloadResourceRecord {
-    host_measurement_record(
-        System::host_name().unwrap_or_default(),
-        identity,
-        observation,
-        started_context,
-        engine_facts,
-        recorded_at,
-    )
+/// Engine start number of a development launch: each generation starts its engine once.
+const DEVELOPMENT_ENGINE_START: u64 = 1;
+
+/// What one development measurement adds to the launch's record line.
+pub struct Measurement<'a> {
+    pub observation: &'a VramObservation,
+
+    /// The context the engine reported it started with, when it was read.
+    pub started_context: Option<ModelStartedContext>,
+
+    /// The figures the engine reported while starting, when its engine reports any.
+    pub engine_figures: Option<EngineFigures>,
 }
 
-/// The engine facts a measurement record holds, from the figures its engine printed: the vLLM
-/// figures the record format has fields for, under the extraction version that first read them,
-/// since later versions only added figures it can't hold. Other engines' figures have no place in
-/// it.
-pub(super) fn record_engine_facts(figures: EngineFigures) -> Option<EngineFacts> {
-    match figures {
-        EngineFigures::Vllm(figures) => Some(EngineFacts::Vllm(VllmStartupFacts {
-            extractor_version: FIRST_VLLM_EXTRACTOR_VERSION,
-            kv_cache_token_capacity: figures.kv_cache_token_capacity,
-            kv_cache_reserved_bytes: figures.kv_cache_reserved_bytes,
-            model_loading_bytes: figures.model_loading_bytes,
-            cuda_graph_bytes: figures.cuda_graph_bytes,
-            startup_cuda_free_bytes: figures.startup_cuda_free_bytes,
-        })),
-        _ => None,
+/// Builds the record line of one development measurement on this host: the launch's line when
+/// `launch_recorded` is false, else a memory line of the launch already recorded.
+pub fn measurement_line(
+    identity: &DevelopmentWorkloadProcessIdentity,
+    measurement: Measurement<'_>,
+    launch_recorded: bool,
+) -> RecordLine {
+    host_measurement_line(&HostFacts::read(), identity, measurement, launch_recorded)
+}
+
+/// The launch key of a development workload's measurements.
+pub fn launch_key(identity: &DevelopmentWorkloadProcessIdentity) -> LaunchKey {
+    LaunchKey {
+        deployment_id: identity.owner_id.clone(),
+        lifecycle_generation: identity.generation,
+        engine_start: DEVELOPMENT_ENGINE_START,
     }
 }
 
-/// The vLLM extraction version that read the figures measurement records hold.
-const FIRST_VLLM_EXTRACTOR_VERSION: u32 = 1;
-
-fn host_measurement_record(
+/// Facts of the measuring host a launch line names.
+struct HostFacts {
     host_name: String,
+    os_version: String,
+    kernel_version: String,
+}
+
+impl HostFacts {
+    fn read() -> Self {
+        let os_version = System::long_os_version().unwrap_or_default();
+        let kernel_version = System::kernel_version()
+            .ok()
+            .filter(|kernel| *kernel != os_version)
+            .unwrap_or_default();
+        Self {
+            host_name: System::host_name().unwrap_or_default(),
+            os_version,
+            kernel_version,
+        }
+    }
+}
+
+fn host_measurement_line(
+    host: &HostFacts,
     identity: &DevelopmentWorkloadProcessIdentity,
-    observation: &VramObservation,
-    started_context: Option<StartedContext>,
-    engine_facts: Option<EngineFacts>,
-    recorded_at: SystemTime,
-) -> WorkloadResourceRecord {
-    let (architecture, device_total, host_total, host_available) = match observation.gpu.memory {
-        VramGpuMemory::Dedicated { total_bytes } => (
-            AcceleratorMemoryArchitecture::Dedicated,
-            Some(total_bytes),
-            None,
-            None,
-        ),
-        VramGpuMemory::Unified {
-            host_total_bytes,
-            host_available_bytes,
-        } => (
-            AcceleratorMemoryArchitecture::Unified,
-            None,
-            Some(host_total_bytes),
-            Some(host_available_bytes),
-        ),
+    measurement: Measurement<'_>,
+    launch_recorded: bool,
+) -> RecordLine {
+    let observation = measurement.observation;
+    let peak = MemoryPeak {
+        highest: Some(reading(identity, observation)),
+        highest_total_offset_ms: 0,
+        reading_count: u32::try_from(observation.samples.len()).unwrap_or(u32::MAX),
+        interval_ms: u32::try_from(observation.interval_millis).unwrap_or(u32::MAX),
     };
-    WorkloadResourceRecord {
-        realization: Some(WorkloadRealizationKey {
-            owner_id: identity.owner_id.clone(),
-            generation: identity.generation,
+    let line = if launch_recorded {
+        Line::Memory(MemoryLine {
+            hour_since_ready: 0,
+            peak: Some(peak),
+            stop: None,
+        })
+    } else {
+        Line::Launch(launch_line(host, identity, measurement, peak))
+    };
+    RecordLine {
+        record_id: crate::telemetry::new_record_id(),
+        key: Some(launch_key(identity)),
+        line: Some(line),
+    }
+}
+
+fn launch_line(
+    host: &HostFacts,
+    identity: &DevelopmentWorkloadProcessIdentity,
+    measurement: Measurement<'_>,
+    peak: MemoryPeak,
+) -> LaunchLine {
+    let observation = measurement.observation;
+    let unified = matches!(observation.gpu.memory, VramGpuMemory::Unified { .. });
+    // Development launches read the workload's own host memory only on unified memory.
+    let host_method = if unified && identity.workload_host_memory() == WorkloadHostMemory::Container
+    {
+        HostMemoryMethod::CgroupChargedLessPageCache
+    } else {
+        HostMemoryMethod::Unavailable
+    };
+    // A started context is read only once the engine is ready.
+    let startup = (measurement.started_context.is_some() || measurement.engine_figures.is_some())
+        .then(|| Startup {
+            outcome: if measurement.started_context.is_some() {
+                StartupOutcome::Ready
+            } else {
+                StartupOutcome::Unspecified
+            }
+            .into(),
+            started_context: measurement.started_context.map(|started| StartedContext {
+                total_context_tokens: started.total_context_tokens,
+                context_tokens_per_request: started.context_tokens_per_request,
+            }),
+            engine_figures: measurement.engine_figures,
+            ..Startup::default()
+        });
+    // The measurement starts after the engine did, so the engine's start time stays unknown, and
+    // the catalog that declared the model may be the master catalog or a development one.
+    LaunchLine {
+        started_at_unix_ms: None,
+        eligibility: Some(Eligibility {
+            source: LaunchSource::Development.into(),
+            catalog_origin: CatalogOrigin::Unspecified.into(),
+            simulated: false,
         }),
         inputs: Some(identity.launch_inputs.clone()),
-        node: Some(WorkloadResourceNode {
-            node_id: host_name,
-            host_total_memory_bytes: host_total,
-            host_available_memory_bytes: host_available,
-            devices: vec![WorkloadResourceDevice {
-                device_id: observation.gpu.uuid.clone(),
-                model: observation.gpu.name.clone(),
-                driver_version: observation.gpu.driver_version.clone(),
-                memory_architecture: architecture.into(),
-                total_memory_bytes: device_total,
-                attributed_memory_bytes: observation.observed_max_bytes,
-                unattributed_peak_memory_bytes: Some(observation.unattributed_max_bytes),
-            }],
+        machine: Some(machine(host, observation)),
+        memory_method: Some(MemoryMethod {
+            host: host_method.into(),
+            gpu_scope: AttributedScope::Accelerator.into(),
         }),
-        observation: Some(WorkloadResourceObservation {
-            kind: WorkloadResourceObservationKind::Measurement.into(),
-            since_ready: None,
-            attributed_memory_bytes: observation.observed_max_bytes,
-            started_context,
-            attributed_scope: AttributedMemoryScope::Accelerator.into(),
-            total_memory_use_bytes: observation.total_memory_use_max_bytes,
-            host_used_increase_bytes: observation
-                .host_used_max_bytes
-                .zip(identity.host_used_before_launch_bytes)
-                .map(|(peak, before)| peak.saturating_sub(before)),
-            engine_facts,
+        startup,
+        development: Some(DevelopmentRun {
+            observation: DevelopmentObservation::PeakUnderLoad.into(),
+            peak: Some(peak),
+            load: None,
         }),
-        ..crate::telemetry::new_workload_resource_record(
-            WorkloadResourceSource::Development,
-            recorded_at,
-        )
+        ..LaunchLine::default()
+    }
+}
+
+fn machine(host: &HostFacts, observation: &VramObservation) -> Machine {
+    let platform = ExecutionPlatform::normalize(std::env::consts::OS, std::env::consts::ARCH).ok();
+    let gpu = &observation.gpu;
+    let (architecture, memory_bytes, host_memory_bytes) = match gpu.memory {
+        VramGpuMemory::Dedicated { total_bytes } => {
+            (MemoryArchitecture::Dedicated, Some(total_bytes), None)
+        }
+        VramGpuMemory::Unified {
+            host_total_bytes, ..
+        } => (MemoryArchitecture::Unified, None, Some(host_total_bytes)),
+    };
+    Machine {
+        node_id: host.host_name.clone(),
+        os: platform.as_ref().map_or_else(String::new, |platform| {
+            platform.operating_system().to_owned()
+        }),
+        architecture: platform
+            .as_ref()
+            .map_or_else(String::new, |platform| platform.architecture().to_owned()),
+        os_version: host.os_version.clone(),
+        kernel_version: host.kernel_version.clone(),
+        host_memory_bytes,
+        gpus: vec![Gpu {
+            device_id: gpu.uuid.clone(),
+            model: gpu.name.clone(),
+            memory_architecture: architecture.into(),
+            memory_bytes,
+            driver_version: gpu.driver_version.clone(),
+            cuda_driver_version: cuda_driver_version(gpu.cuda_driver_version),
+            working_set_limit_bytes: None,
+        }],
+    }
+}
+
+/// The measurement's highest readings: each value is its own maximum over the window.
+fn reading(
+    identity: &DevelopmentWorkloadProcessIdentity,
+    observation: &VramObservation,
+) -> MemoryReading {
+    MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: observation.observed_max_bytes,
+            others_bytes: Some(observation.unattributed_max_bytes),
+            device_used_bytes: None,
+        }],
+        host_bytes: None,
+        total_bytes: observation.total_memory_use_max_bytes,
+        host_used_increase_bytes: observation
+            .host_used_max_bytes
+            .zip(identity.host_used_before_launch_bytes)
+            .map(|(peak, before)| peak.saturating_sub(before)),
+        others_host_bytes: None,
+    }
+}
+
+/// The CUDA version the driver supports, as major and minor; empty when it reports none.
+fn cuda_driver_version(version: i32) -> String {
+    // NVML encodes it as 1000 times the major version plus 10 times the minor.
+    if version > 0 {
+        format!("{}.{}", version / 1000, version % 1000 / 10)
+    } else {
+        String::new()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
-    use dotcore_node_hardware::vram::{VramGpuIdentity, VramOtherProcess};
-    use dotcore_proto::dotcore::{
-        model::v1::{DeploymentMemoryMode, FullGpuMemoryMode, deployment_memory_mode::Mode},
-        telemetry::v1::{VllmStartupFacts, WorkloadResourceInputs},
-    };
+    use dotcore_node_hardware::vram::{VramGpuIdentity, VramOtherProcess, VramSample};
+    use dotcore_proto::dotcore::telemetry::record::v1::{LaunchInputs, MemoryMode, VllmFigures};
     use dotcore_runtime::WorkloadId;
 
     use super::*;
 
     #[test]
-    fn measurement_records_keep_only_the_vllm_figures_their_format_holds() {
-        let vllm =
-            EngineFigures::Vllm(dotcore_proto::dotcore::telemetry::record::v1::VllmFigures {
-                extractor_version: 2,
-                kv_cache_token_capacity: Some(172_480),
-                model_loading_bytes: Some(22_913_486_684),
-                compile_cache_hit: Some(false),
-                compile_ms: Some(33_330),
-                ..Default::default()
-            });
-        let llama_cpp = EngineFigures::LlamaCpp(
-            dotcore_proto::dotcore::telemetry::record::v1::LlamaCppFigures {
-                extractor_version: 1,
-                layers_on_gpu: Some(49),
-                layer_count: Some(49),
-            },
-        );
-
-        assert_eq!(
-            (record_engine_facts(vllm), record_engine_facts(llama_cpp)),
-            (
-                Some(EngineFacts::Vllm(VllmStartupFacts {
-                    extractor_version: 1,
-                    kv_cache_token_capacity: Some(172_480),
-                    model_loading_bytes: Some(22_913_486_684),
-                    ..VllmStartupFacts::default()
-                })),
-                None,
-            )
-        );
-    }
-
-    #[test]
-    fn unified_measurement_records_host_memory_the_started_context_and_engine_facts() {
+    fn first_unified_measurement_is_the_launch_line_with_its_peak_context_and_figures() {
         let identity = identity();
-        let started = StartedContext {
-            total_context_tokens: Some(172_480),
-            context_tokens_per_request: Some(43_120),
-            overcommit: None,
-        };
-        let facts = EngineFacts::Vllm(VllmStartupFacts {
-            extractor_version: 1,
+        let figures = EngineFigures::Vllm(VllmFigures {
+            extractor_version: 2,
             kv_cache_token_capacity: Some(172_480),
-            ..VllmStartupFacts::default()
+            ..VllmFigures::default()
         });
 
-        let record = host_measurement_record(
-            "spark".to_owned(),
+        let line = host_measurement_line(
+            &host(),
             &identity,
-            &observation(VramGpuMemory::Unified {
-                host_total_bytes: 130_000_000_000,
-                host_available_bytes: 90_000_000_000,
-            }),
-            Some(started),
-            Some(facts),
-            UNIX_EPOCH + Duration::from_secs(10),
+            Measurement {
+                observation: &observation(VramGpuMemory::Unified {
+                    host_total_bytes: 130_000_000_000,
+                    host_available_bytes: 90_000_000_000,
+                }),
+                started_context: Some(ModelStartedContext {
+                    total_context_tokens: Some(172_480),
+                    context_tokens_per_request: Some(43_120),
+                    overcommit: None,
+                }),
+                engine_figures: Some(figures),
+            },
+            false,
         );
 
-        assert_eq!(record.source, WorkloadResourceSource::Development as i32);
+        assert_eq!(line.record_id.len(), 32);
         assert_eq!(
-            record.realization,
-            Some(WorkloadRealizationKey {
-                owner_id: "runner-owner".to_owned(),
-                generation: 7,
+            line.key,
+            Some(LaunchKey {
+                deployment_id: "runner-owner".to_owned(),
+                lifecycle_generation: 7,
+                engine_start: 1,
             })
         );
-        assert_eq!(record.inputs, Some(identity.launch_inputs));
         assert_eq!(
-            record.node,
-            Some(WorkloadResourceNode {
-                node_id: "spark".to_owned(),
-                host_total_memory_bytes: Some(130_000_000_000),
-                host_available_memory_bytes: Some(90_000_000_000),
-                devices: vec![WorkloadResourceDevice {
-                    device_id: "GPU-1".to_owned(),
-                    model: "NVIDIA GB10".to_owned(),
-                    driver_version: "580.95".to_owned(),
-                    memory_architecture: AcceleratorMemoryArchitecture::Unified.into(),
-                    total_memory_bytes: None,
-                    attributed_memory_bytes: 30_000,
-                    unattributed_peak_memory_bytes: Some(4_000),
+            line.line,
+            Some(Line::Launch(LaunchLine {
+                started_at_unix_ms: None,
+                eligibility: Some(Eligibility {
+                    source: LaunchSource::Development.into(),
+                    catalog_origin: CatalogOrigin::Unspecified.into(),
+                    simulated: false,
+                }),
+                inputs: Some(identity.launch_inputs.clone()),
+                machine: Some(Machine {
+                    node_id: "spark".to_owned(),
+                    os: "linux".to_owned(),
+                    architecture: ExecutionPlatform::normalize("linux", std::env::consts::ARCH)
+                        .map(|platform| platform.architecture().to_owned())
+                        .unwrap_or_default(),
+                    os_version: "Linux 24.04".to_owned(),
+                    kernel_version: "6.11.0".to_owned(),
+                    host_memory_bytes: Some(130_000_000_000),
+                    gpus: vec![Gpu {
+                        device_id: "GPU-1".to_owned(),
+                        model: "NVIDIA GB10".to_owned(),
+                        memory_architecture: MemoryArchitecture::Unified.into(),
+                        memory_bytes: None,
+                        driver_version: "580.95".to_owned(),
+                        cuda_driver_version: "13.0".to_owned(),
+                        working_set_limit_bytes: None,
+                    }],
+                }),
+                memory_method: Some(MemoryMethod {
+                    host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+                    gpu_scope: AttributedScope::Accelerator.into(),
+                }),
+                startup: Some(Startup {
+                    outcome: StartupOutcome::Ready.into(),
+                    started_context: Some(StartedContext {
+                        total_context_tokens: Some(172_480),
+                        context_tokens_per_request: Some(43_120),
+                    }),
+                    engine_figures: Some(figures),
+                    ..Startup::default()
+                }),
+                development: Some(DevelopmentRun {
+                    observation: DevelopmentObservation::PeakUnderLoad.into(),
+                    peak: Some(MemoryPeak {
+                        highest: Some(MemoryReading {
+                            gpus: vec![GpuReading {
+                                bytes: 30_000,
+                                others_bytes: Some(4_000),
+                                device_used_bytes: None,
+                            }],
+                            host_bytes: None,
+                            total_bytes: Some(45_000),
+                            host_used_increase_bytes: Some(40_000),
+                            others_host_bytes: None,
+                        }),
+                        highest_total_offset_ms: 0,
+                        reading_count: 2,
+                        interval_ms: 25,
+                    }),
+                    load: None,
+                }),
+                ..LaunchLine::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn a_later_measurement_of_the_launch_is_a_memory_line() {
+        let line = host_measurement_line(
+            &host(),
+            &identity(),
+            Measurement {
+                observation: &observation(VramGpuMemory::Dedicated {
+                    total_bytes: 32_000,
+                }),
+                started_context: None,
+                engine_figures: None,
+            },
+            true,
+        );
+
+        assert_eq!(line.key, Some(launch_key(&identity())));
+        let Some(Line::Memory(memory)) = line.line else {
+            panic!("expected a memory line, got {:?}", line.line);
+        };
+        assert_eq!(memory.hour_since_ready, 0);
+        assert_eq!(memory.stop, None);
+        let highest = memory.peak.and_then(|peak| peak.highest);
+        assert_eq!(
+            highest,
+            Some(MemoryReading {
+                gpus: vec![GpuReading {
+                    bytes: 30_000,
+                    others_bytes: Some(4_000),
+                    device_used_bytes: None,
                 }],
-            })
-        );
-        assert_eq!(
-            record.observation,
-            Some(WorkloadResourceObservation {
-                kind: WorkloadResourceObservationKind::Measurement.into(),
-                since_ready: None,
-                attributed_memory_bytes: 30_000,
-                started_context: Some(started),
-                attributed_scope: AttributedMemoryScope::Accelerator.into(),
-                total_memory_use_bytes: Some(45_000),
-                host_used_increase_bytes: Some(40_000),
-                engine_facts: Some(facts),
+                ..MemoryReading::default()
             })
         );
     }
 
     #[test]
-    fn unified_measurement_without_a_baseline_records_no_host_increase() {
+    fn dedicated_measurement_without_a_start_or_baseline_holds_no_host_facts() {
         let identity = DevelopmentWorkloadProcessIdentity {
             host_used_before_launch_bytes: None,
             ..identity()
         };
 
-        let record = host_measurement_record(
-            "spark".to_owned(),
+        let line = host_measurement_line(
+            &host(),
             &identity,
-            &observation(VramGpuMemory::Unified {
-                host_total_bytes: 130_000_000_000,
-                host_available_bytes: 90_000_000_000,
-            }),
-            None,
-            None,
-            UNIX_EPOCH,
+            Measurement {
+                observation: &observation(VramGpuMemory::Dedicated {
+                    total_bytes: 32_000,
+                }),
+                started_context: None,
+                engine_figures: None,
+            },
+            false,
         );
 
-        let observation = record.observation.expect("observation");
-        assert_eq!(observation.total_memory_use_bytes, Some(45_000));
-        assert_eq!(observation.host_used_increase_bytes, None);
+        let Some(Line::Launch(launch)) = line.line else {
+            panic!("expected a launch line, got {:?}", line.line);
+        };
+        assert_eq!(launch.startup, None);
+        assert_eq!(
+            launch.memory_method.map(|method| method.host()),
+            Some(HostMemoryMethod::Unavailable)
+        );
+        let machine = launch.machine.expect("machine");
+        assert_eq!(machine.host_memory_bytes, None);
+        assert_eq!(machine.gpus[0].memory_bytes, Some(32_000));
+        let highest = launch
+            .development
+            .and_then(|run| run.peak)
+            .and_then(|peak| peak.highest)
+            .expect("peak reading");
+        assert_eq!(highest.total_bytes, None);
+        assert_eq!(highest.host_used_increase_bytes, None);
     }
 
-    #[test]
-    fn dedicated_measurement_records_device_total() {
-        let record = host_measurement_record(
-            "gpu1".to_owned(),
-            &identity(),
-            &observation(VramGpuMemory::Dedicated {
-                total_bytes: 32_000,
-            }),
-            None,
-            None,
-            UNIX_EPOCH,
-        );
-
-        let node = record.node.expect("node");
-        assert_eq!(node.host_total_memory_bytes, None);
-        assert_eq!(node.devices[0].total_memory_bytes, Some(32_000));
-        assert_eq!(
-            node.devices[0].memory_architecture,
-            AcceleratorMemoryArchitecture::Dedicated as i32
-        );
-        let observation = record.observation.expect("observation");
-        assert_eq!(observation.engine_facts, None);
-        assert_eq!(observation.total_memory_use_bytes, None);
-        assert_eq!(observation.host_used_increase_bytes, None);
+    fn host() -> HostFacts {
+        HostFacts {
+            host_name: "spark".to_owned(),
+            os_version: "Linux 24.04".to_owned(),
+            kernel_version: "6.11.0".to_owned(),
+        }
     }
 
     fn identity() -> DevelopmentWorkloadProcessIdentity {
         DevelopmentWorkloadProcessIdentity {
             runtime_scope: "development-scope".to_owned(),
-            runtime_backend_id: "runtime/docker".to_owned(),
+            runtime_backend_id: dotcore_runtime_backends::registry::DOCKER_RUNTIME_BACKEND_ID
+                .to_owned(),
             owner_id: "runner-owner".to_owned(),
             generation: 7,
             launch_fingerprint: "a".repeat(64),
             workload_id: WorkloadId("workload".to_owned()),
             runtime_process_id: "container".to_owned(),
             process_id: 42,
-            launch_inputs: WorkloadResourceInputs {
+            launch_inputs: LaunchInputs {
                 model_id: "qwen3-8-27b".to_owned(),
                 engine_release_id: "vllm".to_owned(),
-                memory_mode: Some(DeploymentMemoryMode {
-                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
-                }),
-                ..WorkloadResourceInputs::default()
+                memory_mode: MemoryMode::FullGpu.into(),
+                ..LaunchInputs::default()
             },
             host_used_before_launch_bytes: Some(20_000),
         }
@@ -319,10 +445,17 @@ mod tests {
 
     fn observation(memory: VramGpuMemory) -> VramObservation {
         let unified = matches!(memory, VramGpuMemory::Unified { .. });
+        let sample = VramSample {
+            elapsed_millis: 0,
+            used_bytes: 30_000,
+            unattributed_bytes: 4_000,
+            host_used_bytes: None,
+            total_memory_use_bytes: None,
+        };
         VramObservation {
             process_id: 42,
             process_start_token: 1,
-            started_unix_millis: 0,
+            started_unix_millis: 5_000,
             duration_millis: 1_000,
             interval_millis: 25,
             gpu: VramGpuIdentity {
@@ -334,7 +467,7 @@ mod tests {
                 memory,
             },
             isolated: false,
-            samples: Vec::new(),
+            samples: vec![sample.clone(), sample],
             observed_max_bytes: 30_000,
             unattributed_max_bytes: 4_000,
             host_used_max_bytes: unified.then_some(60_000),

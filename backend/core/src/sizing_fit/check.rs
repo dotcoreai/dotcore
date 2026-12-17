@@ -1,4 +1,4 @@
-//! Checks a binding's stored sizing constants against workload resource records, fitting nothing.
+//! Checks a binding's stored sizing constants against telemetry records, fitting nothing.
 //!
 //! Each record's residual is measured against the estimate's equation, the measured footprint, and
 //! its headroom against the whole estimate, equation plus allowance. Keeping them apart stops an
@@ -15,16 +15,17 @@ use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, HOST_MEMORY_RESOURCE, SizingFitEquation, SizingFitModel,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::ModelEngineConfiguration, observation::v1::AcceleratorMemoryArchitecture,
-    telemetry::v1::WorkloadResourceRecord,
+    catalog::v1::ModelEngineConfiguration, telemetry::record::v1::RecordLine,
 };
 use serde::Serialize;
 
 use super::{
     CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, ObservedQuantity,
-    ResidualSummary, SeriesReport, SkippedRecord, TotalMemoryUseReading, admit, defaulted_options,
-    fact_values, fit_target, groups::ContextRange, point_identity, record_inputs, select,
-    signed_difference, total_context, total_memory_use,
+    ResidualSummary, SeriesReport, SkippedRecord, admit, defaulted_options, fact_values,
+    fit_target,
+    groups::ContextRange,
+    readings::{LaunchReading, TotalMemoryUseReading, launch_readings},
+    record_inputs, select, signed_difference, total_context,
 };
 
 /// Stored constants compared with every matching record.
@@ -102,12 +103,13 @@ pub struct CheckGroupReport {
     pub minimum_headroom: i64,
 }
 
-/// Evaluates the request's catalog estimate with its stored constants for every matching record.
-/// The request must name a catalog estimate and no parameter, since nothing is fitted.
+/// Evaluates the request's catalog estimate with its stored constants for every matching reading of
+/// the launch and memory lines. The request must name a catalog estimate and no parameter, since
+/// nothing is fitted.
 pub fn check(
     catalog: &Catalog,
     request: &FitRequest,
-    records: &[WorkloadResourceRecord],
+    lines: &[RecordLine],
 ) -> Result<CheckReport, FitError> {
     let FitEquation::Estimate(resource) = &request.equation else {
         return Err(FitError::CheckRequiresStoredEstimate);
@@ -115,12 +117,13 @@ pub fn check(
     if !request.parameters.is_empty() {
         return Err(FitError::CheckRequiresStoredEstimate);
     }
+    let readings = launch_readings(lines);
     let selection = select(
         catalog,
         request,
         SizingFitEquation::Stored(resource),
         &[],
-        records,
+        &readings,
     )?;
     let model = &selection.target.model;
     let configuration = &selection.target.configuration;
@@ -150,24 +153,24 @@ pub fn check(
     let mut points = Vec::new();
     let mut unread_total_memory_use = Vec::new();
     let mut skipped = selection.other_releases.clone();
-    for record in selection.matching.iter().copied() {
-        let judged = if summed && unified(record) {
-            total_memory_use(record).map(|reading| Judged::Summed {
-                reading,
+    for reading in selection.matching.iter().copied() {
+        let judged = if summed && reading.unified() {
+            reading.total_memory_use().map(|total| Judged::Summed {
+                reading: total,
                 host: host.as_ref(),
             })
         } else {
             Some(Judged::Alone(&request.observed))
         };
-        let checked = admit(record, selection.grows_after_ready).and_then(|()| match judged {
-            Some(judged) => check_point(model, configuration, judged, record).map(Some),
+        let checked = admit(reading, &selection).and_then(|()| match judged {
+            Some(judged) => check_point(model, configuration, judged, reading).map(Some),
             None => Ok(None),
         });
         match checked {
             Ok(Some(point)) => points.push(point),
-            Ok(None) => unread_total_memory_use.push(record.record_id.clone()),
+            Ok(None) => unread_total_memory_use.push(reading.record_id.to_owned()),
             Err(reason) => skipped.push(SkippedRecord {
-                record_id: record.record_id.clone(),
+                record_id: reading.record_id.to_owned(),
                 reason,
             }),
         }
@@ -231,11 +234,11 @@ fn check_point(
     model: &SizingFitModel,
     configuration: &ModelEngineConfiguration,
     judged: Judged<'_>,
-    record: &WorkloadResourceRecord,
+    launch: &LaunchReading<'_>,
 ) -> Result<CheckPointReport, String> {
     let describe = |error| format!("{:#}", anyhow::Error::new(error));
-    let (engine_values, option_values) = record_inputs(configuration, record);
-    let facts = fact_values(record);
+    let (engine_values, option_values) = record_inputs(configuration, launch);
+    let facts = fact_values(launch);
     if model
         .point(&engine_values, &option_values, &facts)
         .map_err(describe)?
@@ -253,7 +256,7 @@ fn check_point(
         Judged::Alone(observed) => (
             observed.name(),
             observed
-                .value(record)
+                .value(launch)
                 .ok_or_else(|| format!("record has no {}", observed.name()))?,
             None,
         ),
@@ -279,16 +282,16 @@ fn check_point(
         }
     };
     let host_bytes = host_estimate.unwrap_or(0);
-    let identity = point_identity(record);
+    let (owner_id, generation) = launch.realization();
     Ok(CheckPointReport {
-        record_id: record.record_id.clone(),
-        owner_id: identity.owner_id,
-        generation: identity.generation,
-        node_id: identity.node_id,
-        accelerator: identity.accelerator,
-        kind: identity.kind,
+        record_id: launch.record_id.to_owned(),
+        owner_id,
+        generation,
+        node_id: launch.node_id(),
+        accelerator: launch.accelerator(),
+        kind: launch.kind.name(),
         choices: model.group(&option_values).map_err(describe)?,
-        total_context: total_context(record),
+        total_context: total_context(launch),
         reading,
         observed: value,
         equation,
@@ -301,15 +304,6 @@ fn check_point(
                 .saturating_add(host_bytes),
             value,
         ),
-    })
-}
-
-/// Whether a record's workload ran on a unified device.
-fn unified(record: &WorkloadResourceRecord) -> bool {
-    record.node.as_ref().is_some_and(|node| {
-        node.devices
-            .iter()
-            .any(|device| device.memory_architecture() == AcceleratorMemoryArchitecture::Unified)
     })
 }
 

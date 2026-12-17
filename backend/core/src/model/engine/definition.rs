@@ -107,6 +107,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
+    /// Whether the engine grows its context into free memory after it is ready in full GPU.
+    /// For such engines, the ready reading cannot establish what the full context needs.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
+        false
+    }
+
     /// Whether an engine with these settings picks each request's context limit in full GPU.
     /// Otherwise a deployment without a limit uses the release default, capped by maximum context.
     fn sizes_context_per_request(&self, _settings: EngineSettings<'_>) -> bool {

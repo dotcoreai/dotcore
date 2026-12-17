@@ -71,6 +71,12 @@ impl EngineContext {
         })
     }
 
+    /// Whether this engine grows its context after readiness in full GPU.
+    /// Sizing excludes these launches because their initial allocation can grow under load.
+    pub(crate) fn full_gpu_grows_after_ready(kind: i32) -> bool {
+        definition::definition(kind).is_some_and(|engine| engine.grows_after_ready_in_full_gpu())
+    }
+
     /// Whether a by-context launch on the engine needs the catalog's sizing.
     pub(crate) fn by_context_needs_sizing(&self) -> bool {
         definition::definition(self.kind).is_some_and(|engine| engine.by_context_needs_sizing())

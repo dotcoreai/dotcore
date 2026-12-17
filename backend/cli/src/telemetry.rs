@@ -1,6 +1,6 @@
-//! Workload resource telemetry commands, exposed as `dotc dev telemetry`.
+//! Telemetry record commands, exposed as `dotc dev telemetry`.
 //!
-//! `fit` reads the records of one or more telemetry directories, for example one copied from each
+//! `fit` reads the launch and memory lines of one or more telemetry directories, for example one copied from each
 //! host, and fits a model binding's sizing equation on one hardware class: one joint solution,
 //! one fit per group of option choices, and the constants proposed for the binding with their
 //! margin and a block ready to paste. `check` compares the stored constants with the same records.
@@ -11,10 +11,14 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use dotcore::{
-    sizing_fit::{FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit},
-    telemetry::WorkloadResourceRecords,
+    sizing_fit::{
+        FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit,
+        memory_lines_without_launch,
+    },
+    telemetry::{MalformedTelemetryLine, RecordLines},
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
+use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use serde_json::json;
 
 use crate::RootPathArgs;
@@ -30,10 +34,10 @@ pub(crate) struct TelemetryCommand {
 
 #[derive(Debug, Subcommand)]
 enum TelemetryAction {
-    /// Fit a model binding's sizing constants from recorded workload resources
+    /// Fit a model binding's sizing constants from recorded launch and memory lines
     Fit(FitArgs),
 
-    /// Check a model binding's sizing constants against recorded workload resources
+    /// Check a model binding's sizing constants against recorded launch and memory lines
     ///
     /// Fails when a record reads above the estimate, a unified memory record has no total memory use
     /// reading, or no record is checked.
@@ -117,7 +121,7 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
     };
     let request = request(&args.selection, equation, args.parameters)?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
-    let report = fit(&catalog, &request, &records.records).context("fit sizing constants")?;
+    let report = fit(&catalog, &request, &records.lines).context("fit sizing constants")?;
     print_envelope("fit", "success", &records, json!(report));
     Ok(())
 }
@@ -127,7 +131,7 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     let request = request(&args.selection, equation, Vec::new())?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
     let report =
-        check(&catalog, &request, &records.records).context("check stored sizing constants")?;
+        check(&catalog, &request, &records.lines).context("check stored sizing constants")?;
     let failure = report.failure();
     let result = if failure.is_some() {
         "failure"
@@ -159,11 +163,14 @@ fn request(
     })
 }
 
-/// Loads the catalog and reads the telemetry records, reporting malformed lines on stderr.
-fn read_inputs(
-    paths: &RootPathArgs,
-    selection: &SelectionArgs,
-) -> Result<(Catalog, WorkloadResourceRecords)> {
+/// Launch and memory lines a fit or check reads, and the lines that couldn't be read.
+struct ReadLines {
+    lines: Vec<RecordLine>,
+    malformed: Vec<MalformedTelemetryLine>,
+}
+
+/// Loads the catalog and reads the launch and memory lines, reporting malformed lines on stderr.
+fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catalog, ReadLines)> {
     let master_catalog = paths.master_catalog()?;
     let catalog = dotcore::composition::load_catalog(
         &master_catalog,
@@ -181,8 +188,16 @@ fn read_inputs(
             .context("select the engine release for the telemetry read")?,
         None => catalog,
     };
-    let records = WorkloadResourceRecords::read(&selection.telemetry_dirs)
+    let read = RecordLines::read_launches_and_memory(&selection.telemetry_dirs)
         .context("read telemetry records")?;
+    let records = ReadLines {
+        lines: read
+            .lines
+            .into_iter()
+            .map(|recorded| recorded.line)
+            .collect(),
+        malformed: read.malformed,
+    };
     for malformed in &records.malformed {
         eprintln!(
             "skipped malformed telemetry line {}:{}: {}",
@@ -194,16 +209,13 @@ fn read_inputs(
     Ok((catalog, records))
 }
 
-/// Prints the envelope with its result, the report under the operation's name.
-fn print_envelope(
-    operation: &str,
-    result: &str,
-    records: &WorkloadResourceRecords,
-    report: serde_json::Value,
-) {
+/// Prints the envelope with its result, the report under the operation's name. Memory lines whose
+/// launch line wasn't read can't be matched to a binding, so they are counted apart.
+fn print_envelope(operation: &str, result: &str, records: &ReadLines, report: serde_json::Value) {
     let mut payload = json!({
-        "record_count": records.records.len(),
+        "record_count": records.lines.len(),
         "malformed_line_count": records.malformed.len(),
+        "memory_lines_without_launch": memory_lines_without_launch(&records.lines),
     });
     payload[operation] = report;
     println!(
