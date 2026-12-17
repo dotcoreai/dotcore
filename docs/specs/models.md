@@ -119,6 +119,9 @@ keeps the result as the deployment's snapshot.
   whose memory limit comes from sizing by context and from the whole-pool claim in full GPU. The
   rejection points to full GPU. Derived values aren't verified hardware fit.
 - Expert launch arguments don't stop derived launch values from applying. Their fit is your risk.
+- Dotcore doesn't restrict what expert launch arguments ask of the engine, which runs with its own
+  authority on its machine. The console and `dotc` warn where you set them that this is your risk,
+  and only someone who manages the site can set them.
 
 ### Memory modes
 
@@ -399,6 +402,8 @@ never redefine it.
 
 - Keeps a template snapshot and an endpoint configuration, a base URL or a tailcat address, whose
   credentials stay private. It never keeps the local port a tunnel uses.
+- A saved credential goes only to the endpoint it was saved for. Changing the endpoint's scheme,
+  host or port needs the credential again; a change of path alone keeps it.
 - Has no local model artifact, engine, runtime workload or exact placement. Dotcore never invents
   local hardware, engine or placement data for it.
 - Local and upstream are the only kinds of serving source.
