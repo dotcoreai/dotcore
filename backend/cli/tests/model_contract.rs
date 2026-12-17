@@ -7,7 +7,7 @@ use dotcore_proto::{
         catalog::v1::{
             BooleanParameterSchema, EngineParameterSchema, ParameterDefinition, ParameterValue,
             ParameterValues, ParameterVisibility, ParameterVisibilityOverride,
-            SecretParameterSchema, UnsignedIntegerParameterSchema,
+            SecretParameterSchema, UnsignedIntegerParameterSchema, UpstreamModelBoundary,
             parameter_definition::ParameterType, parameter_value::Value,
         },
         model::v1::{
@@ -16,8 +16,9 @@ use dotcore_proto::{
             DeploymentLogSourceEvent, DeploymentLogSourceState, DeploymentMemoryMode,
             FollowDeploymentLogsResponse, FullGpuMemoryMode, ModelDeployment,
             ModelDeploymentDesiredState, ModelDeploymentFailure, ModelDeploymentProgress,
-            ModelDeploymentSnapshot, ModelDeploymentStatus, ReadDeploymentLogsResponse,
-            ResolvedSizing, StartedContext, StartedContextAdvisory,
+            ModelDeploymentSnapshot, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
+            ReadDeploymentLogsResponse, ResolvedSizing, SharedModelState, SharingSiteConnection,
+            SharingSiteObservation, StartedContext, StartedContextAdvisory,
             UpstreamModelDesiredConfiguration, deployment_memory_mode,
             follow_deployment_logs_response::Event, model_deployment_snapshot::Source,
         },
@@ -1100,6 +1101,68 @@ fn show_prints_the_upstream_api_key_masked_unless_revealed() {
     assert!(!masked.contains("sk-remote"), "{masked}");
     assert_eq!(support::parameter_rows(&masked), ["API key ********"]);
     assert_eq!(support::parameter_rows(&revealed), ["API key sk-remote"]);
+}
+
+#[test]
+fn show_presents_a_friends_model_as_its_sharing_site_shows_it_with_its_credentials_masked() {
+    let mut friend = local_model_deployment("model-9", "Friend", Ready, Present);
+    friend.intent = None;
+    friend.snapshot = Some(ModelDeploymentSnapshot {
+        source: Some(Source::Upstream(Default::default())),
+    });
+    friend.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
+        upstream_model_id: "gemma".to_owned(),
+        api_key: "share-token-secret".to_owned(),
+        endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+            tailcat_address: "tailcat-address-secret".to_owned(),
+            ..Default::default()
+        }),
+        boundary: Some(UpstreamModelBoundary {
+            trust_domain: "home".to_owned(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    friend.state.as_mut().expect("seeded state").sharing_site = Some(SharingSiteObservation {
+        connection: SharingSiteConnection::Connected as i32,
+        shared_model_state: SharedModelState::Sleeping as i32,
+        context_per_request: Some(32_768),
+        image_input: true,
+    });
+    let mut revoked = friend.clone();
+    revoked.model_deployment_id = "model-10".to_owned();
+    revoked.model_deployment_name = "Revoked".to_owned();
+    let state = revoked.state.as_mut().expect("seeded state");
+    state.status = ModelDeploymentStatus::Unavailable as i32;
+    state.status_message = "The share was revoked".to_owned();
+    state.sharing_site = Some(SharingSiteObservation {
+        connection: SharingSiteConnection::Revoked as i32,
+        ..Default::default()
+    });
+    let manager = FakeManager::start(FakeState::with_models(vec![friend, revoked]));
+
+    let shown = text(&run(&manager, &["show", "Friend"]).stdout);
+    let shown_revoked = text(&run(&manager, &["show", "Revoked"]).stdout);
+    let yaml = text(&run(&manager, &["--yaml", "show", "Friend"]).stdout);
+
+    assert_eq!(
+        shown,
+        "Model deployment Friend\n  name                 Friend\n  id                   model-9\n  state                Ready\n  desired              Present\n  model                Upstream model\n  context per request  32768\n  shared by            home\n  on the sharing site  sleeping\n  image input          yes\n\nParameters\n  API key  ********\n"
+    );
+    assert_eq!(
+        shown_revoked,
+        "Model deployment Revoked\n  name                 Revoked\n  id                   model-10\n  state                Unavailable\n  desired              Present\n  model                Upstream model\n  message              The share was revoked\n  shared by            home\n  on the sharing site  share revoked\n\nParameters\n  API key  ********\n"
+    );
+    let document = &support::yaml_documents(&yaml)[0];
+    assert_eq!(
+        document["upstreamDesiredConfiguration"]["endpoint"]["tailcatAddress"],
+        "********"
+    );
+    assert_eq!(
+        document["upstreamDesiredConfiguration"]["apiKey"],
+        "********"
+    );
+    assert!(!yaml.contains("secret"), "{yaml}");
 }
 
 #[test]

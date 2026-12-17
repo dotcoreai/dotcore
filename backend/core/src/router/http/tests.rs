@@ -24,7 +24,8 @@ use super::{
         selection_response, stream_attempt_end, write_response,
     },
     errors::OpenAiWriteError,
-    request::parse_openai_request_head,
+    policy::RequestHeadPolicy,
+    request::{OpenAiRequestHead, parse_openai_request_head},
     response::{ResponseWrite, openai_response_bytes, write_openai_response_cancellable},
     stream::{StreamWriteOutcome, write_openai_stream, write_responses_stream},
 };
@@ -131,6 +132,115 @@ fn request_parser_retains_bounded_body_validation() {
     let head = parse_openai_request_head(bytes, header_end).expect("request head");
     assert_eq!(head.method, "POST");
     assert_eq!(head.path, "/v1/chat/completions");
+}
+
+#[test]
+fn request_head_debug_redacts_the_authorization_value() {
+    let bytes =
+        b"POST /v1/models HTTP/1.1\r\nauthorization: Bearer plaintext-token\r\n\r\n".to_vec();
+    let header_end = bytes.len() - 4;
+    let head = parse_openai_request_head(bytes, header_end).expect("request head");
+
+    assert_eq!(
+        head.authorization().map(|value| value.expose()),
+        Some("Bearer plaintext-token")
+    );
+    let debug = format!("{head:?}");
+    assert!(debug.contains("SecretValue(<redacted>)"), "{debug}");
+    assert!(!debug.contains("plaintext-token"), "{debug}");
+}
+
+#[tokio::test]
+async fn a_chat_streams_over_a_duplex_stream() {
+    let router = MeteredRouter::start().await;
+    let (mut client, handler) = router
+        .serve_over_duplex(chat_request(true), &super::PublicListenerPolicy)
+        .await;
+    let mut upstream = router.next_upstream_call().await;
+
+    upstream.start_stream("Hi").await;
+    let mut received = Vec::new();
+    read_duplex_until(&mut client, &mut received, "\"content\":\"Hi\"").await;
+    upstream.finish_stream().await;
+    tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
+        .await
+        .expect("response deadline")
+        .expect("response bytes");
+    tokio::time::timeout(WAIT_DEADLINE, handler)
+        .await
+        .expect("connection deadline")
+        .expect("connection task")
+        .expect("connection");
+
+    let received = String::from_utf8(received).expect("UTF-8 response");
+    assert!(
+        received.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"),
+        "{received}"
+    );
+    assert!(received.ends_with("data: [DONE]\n\n"), "{received}");
+}
+
+#[tokio::test]
+async fn a_duplicate_authorization_share_version_or_content_length_is_answered_with_400() {
+    let router = MeteredRouter::start().await;
+    let cases = [
+        (
+            "Authorization: Bearer a\r\nauthorization: Bearer b\r\nContent-Length: 2\r\n",
+            "Request has more than one Authorization header.",
+        ),
+        (
+            "Content-Length: 2\r\ncontent-length: 2\r\n",
+            "Request has more than one Content-Length header.",
+        ),
+        (
+            "dotcore-share-version: 1\r\nDotcore-Share-Version: 1\r\nContent-Length: 2\r\n",
+            "Request has more than one share version header.",
+        ),
+    ];
+
+    for (headers, message) in cases {
+        let request = format!("POST /v1/models HTTP/1.1\r\n{headers}\r\n{{}}");
+        let (mut client, handler) = router
+            .serve_over_duplex(request, &super::PublicListenerPolicy)
+            .await;
+        let mut received = Vec::new();
+        tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
+            .await
+            .expect("response deadline")
+            .expect("response bytes");
+        tokio::time::timeout(WAIT_DEADLINE, handler)
+            .await
+            .expect("connection deadline")
+            .expect("connection task")
+            .expect("connection");
+
+        let received = String::from_utf8(received).expect("UTF-8 response");
+        assert!(received.starts_with("HTTP/1.1 400 "), "{received}");
+        assert!(received.contains(message), "{received}");
+    }
+}
+
+#[tokio::test]
+async fn a_policy_refusal_is_answered_before_the_body_is_read() {
+    let router = MeteredRouter::start().await;
+    // The declared body never arrives: a handler that read it first would wait for it.
+    let request = "POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1000\r\n\r\n".to_owned();
+    let (mut client, handler) = router.serve_over_duplex(request, &DenyAll).await;
+    let mut received = Vec::new();
+
+    tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
+        .await
+        .expect("response deadline")
+        .expect("response bytes");
+    tokio::time::timeout(WAIT_DEADLINE, handler)
+        .await
+        .expect("connection deadline")
+        .expect("connection task")
+        .expect("connection");
+
+    let received = String::from_utf8(received).expect("UTF-8 response");
+    assert!(received.starts_with("HTTP/1.1 403 "), "{received}");
+    assert!(received.contains("Denied by test policy."), "{received}");
 }
 
 #[test]
@@ -2083,6 +2193,40 @@ impl MeteredRouter {
         self.send_to("/v1/chat/completions", &body).await
     }
 
+    /// Serves one raw HTTP `request` over an in-memory duplex stream under `policy`.
+    async fn serve_over_duplex(
+        &self,
+        request: String,
+        policy: &'static dyn RequestHeadPolicy,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<Result<(), super::ConnectionError>>,
+    ) {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let router = self.router.clone();
+        let handler = tokio::spawn(async move {
+            let permit = Arc::new(tokio::sync::Semaphore::new(1))
+                .acquire_owned()
+                .await
+                .expect("request permit");
+            let (reader, writer) = tokio::io::split(server);
+            super::handle_inference_connection(
+                reader,
+                writer,
+                router,
+                permit,
+                Duration::from_secs(3600),
+                policy,
+            )
+            .await
+        });
+        client
+            .write_all(request.as_bytes())
+            .await
+            .expect("duplex request");
+        (client, handler)
+    }
+
     /// Sends one request `body` to `path` through the router's connection handling.
     async fn send_to(&self, path: &str, body: &str) -> RouterClient {
         let address = self.router_listener.local_addr().expect("router address");
@@ -2100,8 +2244,16 @@ impl MeteredRouter {
                 .acquire_owned()
                 .await
                 .expect("request permit");
-            super::handle_inference_connection(server, router, permit, Duration::from_secs(3600))
-                .await
+            let (reader, writer) = server.into_split();
+            super::handle_inference_connection(
+                reader,
+                writer,
+                router,
+                permit,
+                Duration::from_secs(3600),
+                &super::PublicListenerPolicy,
+            )
+            .await
         });
         client
             .write_all(
@@ -2249,6 +2401,55 @@ impl RouterClient {
             .expect("router response deadline")
             .expect("router response");
     }
+}
+
+/// A policy that refuses every request with a 403.
+struct DenyAll;
+
+impl RequestHeadPolicy for DenyAll {
+    fn header_deadline(&self) -> Option<Duration> {
+        None
+    }
+
+    fn check(
+        &self,
+        _head: &OpenAiRequestHead,
+    ) -> Result<super::policy::RequestAccess, crate::router::openai::OpenAiResponse> {
+        Err(crate::router::openai::error(
+            403,
+            "invalid_request_error",
+            "Denied by test policy.",
+        ))
+    }
+}
+
+/// A chat request to the `chat` route as raw HTTP.
+fn chat_request(stream: bool) -> String {
+    let body = format!(
+        r#"{{"model":"chat","messages":[{{"role":"user","content":"Hello"}}],"stream":{stream}}}"#
+    );
+    format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Reads from `client` into `received` until it contains `text`.
+async fn read_duplex_until(
+    client: &mut tokio::io::DuplexStream,
+    received: &mut Vec<u8>,
+    text: &str,
+) {
+    tokio::time::timeout(WAIT_DEADLINE, async {
+        while !String::from_utf8_lossy(received).contains(text) {
+            let mut buffer = [0; 1024];
+            let read = client.read(&mut buffer).await.expect("duplex response");
+            assert!(read > 0, "response ended before {text:?}");
+            received.extend_from_slice(&buffer[..read]);
+        }
+    })
+    .await
+    .expect("duplex response deadline");
 }
 
 /// One request the fake upstream received, answered as the test drives it.

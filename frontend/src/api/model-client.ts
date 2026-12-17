@@ -44,6 +44,7 @@ export type CatalogClient = Pick<
 >;
 type GeneratedModelDeploymentServiceClient = Pick<
   Client<typeof ModelDeploymentService>,
+  | "checkSharedModel"
   | "listCatalogSupport"
   | "listModelDeployments"
   | "listModelRecommendations"
@@ -110,6 +111,7 @@ export function createModelClient(baseUrl = modelServerUrl): ModelClient {
   return {
     catalog: createClient(CatalogService, transport),
     model: {
+      checkSharedModel: model.checkSharedModel,
       listCatalogSupport: model.listCatalogSupport,
       listModelDeployments: model.listModelDeployments,
       listModelRecommendations: model.listModelRecommendations,

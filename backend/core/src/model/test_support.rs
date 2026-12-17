@@ -411,6 +411,17 @@ impl ModelRealizationResults for TestDesired {
 }
 
 impl ModelDeclarationRepository for TestDesired {
+    fn route_names(&self) -> Result<std::collections::BTreeSet<String>, ModelDeclarationError> {
+        Ok(self
+            .state
+            .lock()
+            .expect("desired state")
+            .inference_routes
+            .iter()
+            .map(|route| route.name.clone())
+            .collect())
+    }
+
     fn with_declared_deployment_ids(
         &self,
         read: &mut crate::model::repository::DeclaredDeploymentIds<'_>,
@@ -455,17 +466,29 @@ impl ModelDeclarationRepository for TestDesired {
         )
     }
 
+    /// Declares the upstream deployment as given; exposure and name are not kept.
     fn accept_upstream(
         &self,
-        _deployment_id: String,
-        _snapshot: ModelDeploymentSnapshot,
-        _configuration: Option<&UpstreamModelDesiredConfiguration>,
+        deployment_id: String,
+        snapshot: ModelDeploymentSnapshot,
+        configuration: Option<&UpstreamModelDesiredConfiguration>,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        Err(ModelDeclarationError::InvalidState(
-            "Upstream model declarations are unavailable",
-        ))
+        let deployment = ModelDeploymentDeclaration {
+            model_deployment_id: deployment_id,
+            snapshot: Some(snapshot),
+            desired_state: ModelDeploymentDesiredState::Present as i32,
+            upstream_desired_configuration: configuration.cloned(),
+            lifecycle_generation: 1,
+            ..Default::default()
+        };
+        self.state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(deployment.clone());
+        Ok(deployment)
     }
 
     fn update_metadata(
@@ -876,6 +899,7 @@ pub(super) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration 
             endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                 base_url: "https://upstream.test/v1".to_owned(),
                 allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,
@@ -1213,6 +1237,7 @@ pub(super) fn upstream_request(host: &str) -> CreateUpstreamModelDeploymentReque
             endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                 base_url: format!("https://{host}/v1"),
                 allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

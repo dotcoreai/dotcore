@@ -24,6 +24,8 @@ Code: `backend/core/src/model/` (inference controller, resolution, engine adapte
 - Inspect a deployment's identity, configuration, lifecycle, readiness, progress, failures and
   diagnostics. See its derived values apart from the values you supplied, before deploying too.
 - Add upstream models through one generic OpenAI-compatible template, beside local deployments.
+- Add a model a friend's Dotcore site shares with you, from the share string they send, and see its
+  state on their site ([adding a friend's model](#adding-a-friends-model)).
 
 ## Architecture
 
@@ -237,6 +239,46 @@ flowchart LR
   verification boundary, outside runtime and any node's realization.
 - Running in the site manager process never turns an upstream endpoint into a local workload.
   Endpoint failure affects that deployment only, never healthy local targets.
+- An upstream endpoint is a base URL, or another Dotcore site's tailcat address for a friend's
+  model. Both use the same template, verification, readiness and dispatch. Only how the endpoint is
+  reached differs.
+
+### Adding a friend's model
+
+```mermaid
+sequenceDiagram
+  actor OP as You
+  participant IC as Inference controller
+  participant SHE as Sharing site's share entry point
+  OP->>IC: Share string, route name
+  IC->>SHE: Model discovery with the share token, over tailcat
+  SHE->>IC: The shared model and its state
+  IC->>IC: Save the upstream deployment
+  loop Every health check
+    IC->>SHE: Model discovery with the share token
+    SHE->>IC: State, context per request, image input
+  end
+```
+
+A friend's model is an upstream deployment added from a model share's string
+([access](access.md#sharing-a-model)). Its endpoint is the sharing site's tailcat address and its
+credential is the share token.
+
+- Adding one reads the share string, checks with the share token that the share works, then saves
+  the deployment under a route name you pick, the shared name by default. A share that doesn't work
+  saves nothing.
+- It is external, and its trust domain is the sharing site.
+- Its state on the sharing site (ready, sleeping, starting or unavailable), its context per request
+  and whether it takes image input are observed on every health check, never copied when you add
+  it, so later changes on the sharing site reach you without ending requests in flight. They are
+  the sharing site's claims, never trusted as configuration.
+- Its readiness says why it isn't ready: still connecting, the sharing site is offline, the two
+  sites' Dotcore versions can't share, or the share was revoked. A revoked share withdraws readiness
+  at the next health check and stays revoked. A version mismatch clears at the first health check
+  after the older side updates.
+- The share string, address included, is a credential. It is never logged, shown or put in
+  diagnostics or errors.
+- The receiving site keeps one tunnel per sharing site, however many of its models it adds.
 
 ### Advisory reads
 
@@ -346,7 +388,8 @@ never redefine it.
 
 ### Upstream deployment
 
-- Keeps a template snapshot and an endpoint configuration whose credentials stay private.
+- Keeps a template snapshot and an endpoint configuration, a base URL or a tailcat address, whose
+  credentials stay private. It never keeps the local port a tunnel uses.
 - Has no local model artifact, engine, runtime workload or exact placement. Dotcore never invents
   local hardware, engine or placement data for it.
 - Local and upstream are the only kinds of serving source.

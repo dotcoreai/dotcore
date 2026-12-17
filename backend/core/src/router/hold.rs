@@ -16,7 +16,9 @@ use tracing::{debug, info};
 use super::{
     cancellation::RequestCancellationReason,
     metrics::{HoldOutcome, RequestMeter},
-    selection::{InferenceRouter, InferenceTargetLease, RouterWakes, TargetSelectionError},
+    selection::{
+        InferenceRouter, InferenceTargetLease, RouteSelector, RouterWakes, TargetSelectionError,
+    },
 };
 use crate::{
     inference::InferenceRequest, route_manager::CompiledRouteSnapshot, serving_state::wake::WakeEnd,
@@ -40,12 +42,14 @@ pub(crate) enum Admission {
 impl InferenceRouter {
     /// Admits one of a resolved route's ready members, holding the request while a sleeping
     /// member wakes when none is ready, or when the route waits for a sleeping member of a group
-    /// before the ready one. The hold is measured on `meter` and ends early on `cancellation`.
+    /// before the ready one. A hold resolves the route again through `selector`, the one that
+    /// resolved it. The hold is measured on `meter` and ends early on `cancellation`.
     pub(crate) async fn admit_or_hold(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
+        selector: RouteSelector<'_>,
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
         meter: &mut RequestMeter,
     ) -> Admission {
@@ -81,7 +85,7 @@ impl InferenceRouter {
         );
         let held_for = waited.map(|member| member.deployment_id);
         let (admission, outcome, wake_end) = self
-            .hold_until_admitted(wakes, candidates, held_for, request, cancellation)
+            .hold_until_admitted(wakes, candidates, held_for, request, selector, cancellation)
             .await;
         meter.hold_ended(outcome);
         info!(
@@ -98,15 +102,16 @@ impl InferenceRouter {
     /// Holds a request on a wake of `candidates` until it is admitted, refused or cancelled, or
     /// the wake ends, and returns the admission, its hold outcome and how the wake ended.
     /// `held_for` is the member a waiting route holds for. Every target or route change retries
-    /// admission against the current route: a deleted or disabled one stops admitting, one that
-    /// stops waiting admits from every group, and one that now waits for another member signals
-    /// a wake of it.
+    /// admission against the route `selector` picks now: a deleted or disabled one stops
+    /// admitting, one that stops waiting admits from every group, and one that now waits for
+    /// another member signals a wake of it.
     async fn hold_until_admitted(
         &self,
         wakes: &RouterWakes,
         candidates: Vec<ModelDeploymentId>,
         mut held_for: Option<String>,
         request: &InferenceRequest,
+        selector: RouteSelector<'_>,
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
     ) -> (Admission, HoldOutcome, Option<WakeEnd>) {
         let mut target_changes = wakes.target_changes.clone();
@@ -117,7 +122,7 @@ impl InferenceRouter {
             target_changes.mark_unchanged();
             route_changes.mark_unchanged();
 
-            let (routes, route) = match self.resolve_route(request) {
+            let (routes, route) = match self.resolve_route(request, selector) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     return (
@@ -857,11 +862,14 @@ mod tests {
             &'a mut self,
             router: &'a InferenceRouter,
         ) -> impl Future<Output = Admission> + 'a {
-            let (routes, route) = router.resolve_route(&self.request).expect("route");
+            let (routes, route) = router
+                .resolve_route(&self.request, RouteSelector::Named)
+                .expect("route");
             router.admit_or_hold(
                 routes,
                 route,
                 &self.request,
+                RouteSelector::Named,
                 &mut self.cancellation,
                 &mut self.meter,
             )

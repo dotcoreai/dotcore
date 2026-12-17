@@ -8,29 +8,36 @@ use std::{
 };
 
 use dotcore_domain::{
+    deployment::secret::SecretValue,
     real_time,
-    timing::{Backoff, ModelTiming},
+    timing::{ModelTiming, RetrySchedule},
+};
+use dotcore_proto::dotcore::model::v1::{
+    SharedModelState, SharingSiteConnection, SharingSiteObservation,
+    UpstreamModelDesiredConfiguration,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+use crate::{
+    access::{ListedModelState, SharedModelListing, is_version_mismatch},
+    upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+};
 
 /// Longest one verification of an upstream endpoint may take.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const MAX_PROBE_BODY_BYTES: usize = 64 * 1024;
 
-/// The expected semantic response for one verification request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VerificationExpectation {
-    Health,
-}
-
-/// A controller-requested HTTP verification operation.
+/// A controller-requested HTTP verification operation: one model discovery request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerificationRequest {
     pub(crate) url: url::Url,
-    pub(crate) authorization: String,
-    pub(crate) expectation: VerificationExpectation,
-    pub(crate) expected_model_id: Option<String>,
+
+    /// The `Authorization` value the request carries, if any; a credential.
+    pub(crate) authorization: Option<SecretValue>,
+
+    /// Other headers the endpoint needs, such as the share entry point version.
+    pub(crate) headers: Vec<(&'static str, String)>,
 }
 
 /// The bounded HTTP evidence returned by the verification boundary.
@@ -119,16 +126,18 @@ impl VerificationHttp for ReqwestVerificationHttp {
         >,
     > {
         Box::pin(async move {
-            let authorization = request.authorization;
-            let mut request = self.client.get(request.url);
-            if !authorization.is_empty() {
-                request = request.header("authorization", authorization);
+            let mut outbound = self.client.get(request.url);
+            if let Some(authorization) = &request.authorization {
+                outbound = outbound.header("authorization", authorization.expose());
+            }
+            for (name, value) in request.headers {
+                outbound = outbound.header(name, value);
             }
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => Err(VerificationTransportError::Cancelled),
                 result = real_time::bound(PROBE_TIMEOUT, async {
-                    let response = request.send().await.map_err(classify_reqwest_error)?;
+                    let response = outbound.send().await.map_err(classify_reqwest_error)?;
                     let status = response.status().as_u16();
                     let minimum_retry = minimum_retry_delay(response.headers(), real_time::wall_now());
                     let mut body = Vec::new();
@@ -212,30 +221,6 @@ impl HealthState {
     }
 }
 
-/// Deterministic retry delay calculation. Jitter is applied by the scheduler.
-#[derive(Clone, Debug)]
-pub(crate) struct RetrySchedule {
-    backoff: Backoff,
-    delay: Duration,
-}
-
-impl RetrySchedule {
-    pub(crate) fn new(backoff: Backoff) -> Self {
-        Self {
-            backoff,
-            delay: backoff.initial,
-        }
-    }
-    pub(crate) fn next(&mut self, minimum: Option<Duration>) -> Duration {
-        let delay = self.delay.max(minimum.unwrap_or_default());
-        self.delay = self.delay.saturating_mul(2).min(self.backoff.max);
-        delay
-    }
-    pub(crate) fn reset(&mut self) {
-        self.delay = self.backoff.initial;
-    }
-}
-
 /// Injected stable per-target healthy-probe jitter source.
 pub(crate) trait HealthJitter: Send + Sync {
     fn fraction(&self, deployment_id: &str) -> f64;
@@ -255,6 +240,10 @@ impl HealthJitter for StableHealthJitter {
 /// Controller-owned injectable health boundary dependencies.
 pub(crate) struct HealthDependencies {
     pub(crate) verification_http: std::sync::Arc<dyn VerificationHttp>,
+
+    /// Reaches each endpoint, directly or through a tunnel to another site.
+    pub(crate) transport: std::sync::Arc<dyn UpstreamTransport>,
+
     pub(crate) jitter: std::sync::Arc<dyn HealthJitter>,
 }
 
@@ -269,12 +258,18 @@ pub(crate) struct HealthSchedule {
 }
 
 impl HealthSchedule {
-    /// Starts a target's schedule at `now`, pacing its verifications by `timing`.
-    pub(crate) fn new(now: Instant, timing: ModelTiming) -> Self {
+    /// Starts a target's schedule at `now`, pacing its verifications by `timing`. A `friend`'s
+    /// model, reached through a share, never waits longer than the friend retry limit after a
+    /// failure.
+    pub(crate) fn new(now: Instant, timing: ModelTiming, friend: bool) -> Self {
+        let mut backoff = timing.upstream_retry;
+        if friend {
+            backoff.max = backoff.max.min(timing.friend_retry_max);
+        }
         Self {
             health: HealthState::new(),
             timing,
-            retry: RetrySchedule::new(timing.upstream_retry),
+            retry: RetrySchedule::new(backoff),
             last_success_at: None,
             next_probe_at: now,
         }
@@ -310,6 +305,14 @@ impl HealthSchedule {
         }
         changed
     }
+    /// Applies at monotonic time `now` one failure that lasts until something changes at the
+    /// endpoint, such as a version mismatch: it withdraws the target and probes again at the
+    /// healthy pace rather than backing off.
+    pub(crate) fn record_lasting_failure(&mut self, now: Instant, jitter_fraction: f64) {
+        self.health.record(ProbeClassification::ImmediateWithdrawal);
+        self.next_probe_at =
+            now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
+    }
     /// Withdraws an otherwise eligible target once no successful evidence remains fresh.
     pub(crate) fn withdraw_if_stale(&mut self, now: Instant) -> bool {
         let stale = self.last_success_at.is_some_and(|success| {
@@ -330,87 +333,170 @@ fn healthy_delay(interval: Duration, jitter_fraction: f64) -> Duration {
     interval.mul_f64((1.0 + jitter_fraction).clamp(0.8, 1.2))
 }
 
-/// Builds the generic endpoint availability request for a deployment.
-pub(crate) fn verification_requests(
-    deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-) -> Result<Vec<VerificationRequest>, &'static str> {
-    use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
-    let snapshot = deployment
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref());
-    let Some(Source::Upstream(_)) = snapshot else {
-        return Err("deployment is not upstream");
-    };
-    let desired = deployment
-        .upstream_desired_configuration
-        .as_ref()
-        .ok_or("upstream deployment has no desired configuration")?;
-    let endpoint = desired
-        .endpoint
-        .as_ref()
-        .ok_or("upstream deployment has no endpoint configuration")?;
-    let base =
-        url::Url::parse(&endpoint.base_url).map_err(|_| "upstream verification URL is invalid")?;
-    let authorization = if desired.api_key.is_empty() {
-        String::new()
-    } else {
-        format!("Bearer {}", desired.api_key)
-    };
-    Ok(vec![verification_request_at(
-        &base,
-        &["models"],
-        authorization,
-        VerificationExpectation::Health,
-        None,
-    )?])
+/// What verifying one upstream deployment asks of its endpoint: model discovery with its
+/// credential, and for a friend's model, its sharing site's listing of the shared model.
+pub(crate) struct VerificationTarget {
+    endpoint: UpstreamEndpoint,
+    authorization: Option<SecretValue>,
+    model_id: String,
 }
 
-fn verification_request_at(
-    base: &url::Url,
-    segments: &[&str],
-    authorization: String,
-    expectation: VerificationExpectation,
-    expected_model_id: Option<String>,
-) -> Result<VerificationRequest, &'static str> {
-    let mut url = base.clone();
-    append_verification_segments(&mut url, segments.iter().copied())?;
-    Ok(VerificationRequest {
-        url,
-        authorization,
-        expectation,
-        expected_model_id,
+impl VerificationTarget {
+    /// The verification target of an upstream `deployment`.
+    pub(crate) fn of_deployment(
+        deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    ) -> Result<Self, &'static str> {
+        use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
+        let snapshot = deployment
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.source.as_ref());
+        let Some(Source::Upstream(_)) = snapshot else {
+            return Err("deployment is not upstream");
+        };
+        let desired = deployment
+            .upstream_desired_configuration
+            .as_ref()
+            .ok_or("upstream deployment has no desired configuration")?;
+        Self::of_configuration(desired)
+    }
+
+    /// The verification target of an upstream `configuration`.
+    pub(crate) fn of_configuration(
+        configuration: &UpstreamModelDesiredConfiguration,
+    ) -> Result<Self, &'static str> {
+        let endpoint = configuration
+            .endpoint
+            .as_ref()
+            .ok_or("upstream deployment has no endpoint configuration")?;
+        let endpoint = UpstreamEndpoint::from_configuration(endpoint)
+            .map_err(|_| "upstream verification endpoint is invalid")?;
+        let authorization = (!configuration.api_key.is_empty())
+            .then(|| SecretValue::new(format!("Bearer {}", configuration.api_key)));
+        Ok(Self {
+            endpoint,
+            authorization,
+            model_id: configuration.upstream_model_id.clone(),
+        })
+    }
+
+    /// The endpoint the transport reaches.
+    pub(crate) fn endpoint(&self) -> &UpstreamEndpoint {
+        &self.endpoint
+    }
+
+    /// The model discovery request to the endpoint, reached at `base`.
+    pub(crate) fn request(&self, base: &url::Url) -> Result<VerificationRequest, &'static str> {
+        let mut url = base.clone();
+        url.path_segments_mut()
+            .map_err(|_| "upstream verification URL cannot accept a model path")?
+            .pop_if_empty()
+            .push("models");
+        Ok(VerificationRequest {
+            url,
+            authorization: self.authorization.clone(),
+            headers: self.endpoint.request_headers(),
+        })
+    }
+
+    /// Classifies one verification's `result`. For a friend's model it also says what the
+    /// sharing site showed: why it can't be used, or the shared model's state and facts.
+    pub(crate) fn classify(
+        &self,
+        result: Result<VerificationObservation, VerificationTransportError>,
+    ) -> (ProbeClassification, Option<SharingSiteObservation>) {
+        if !self.endpoint.is_share() {
+            return (classify_observation(result), None);
+        }
+        if let Ok(observation) = &result
+            && (200..300).contains(&observation.status)
+        {
+            return match shared_model_listing(&observation.body, &self.model_id) {
+                Some(observation) => (ProbeClassification::Success, Some(observation)),
+                None => (
+                    ProbeClassification::ImmediateWithdrawal,
+                    Some(sharing_site(SharingSiteConnection::Failed)),
+                ),
+            };
+        }
+        let (classification, connection) = match &result {
+            Ok(observation) if observation.status == 401 => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Revoked,
+            ),
+            Ok(observation)
+                if observation.status == 400 && is_version_mismatch(&observation.body) =>
+            {
+                (
+                    ProbeClassification::ImmediateWithdrawal,
+                    SharingSiteConnection::VersionMismatch,
+                )
+            }
+            // A sharing site at its request limits is busy, not broken; its Retry-After paces the
+            // next probe.
+            Ok(observation) if matches!(observation.status, 429 | 503) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
+            Ok(_) => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Failed,
+            ),
+            // A tunnel that can't carry a request yet, or a sharing site turning connections
+            // away, closes the connection without an answer.
+            Err(VerificationTransportError::InvalidResponse) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
+            Err(VerificationTransportError::BodyTooLarge | VerificationTransportError::Tls(_)) => (
+                ProbeClassification::ImmediateWithdrawal,
+                SharingSiteConnection::Failed,
+            ),
+            Err(_) => (
+                ProbeClassification::TransientFailure,
+                SharingSiteConnection::Offline,
+            ),
+        };
+        (classification, Some(sharing_site(connection)))
+    }
+}
+
+/// What a friend's model's sharing site shows when the transport can't reach it; never ends
+/// readiness at once, since a tunnel reconnects.
+pub(crate) fn unreachable_sharing_site(error: EndpointUnreachable) -> SharingSiteObservation {
+    sharing_site(match error {
+        EndpointUnreachable::Connecting => SharingSiteConnection::Connecting,
+        EndpointUnreachable::Offline => SharingSiteConnection::Offline,
+        EndpointUnreachable::InvalidAddress => SharingSiteConnection::Failed,
     })
 }
 
-fn append_verification_segments<'a>(
-    url: &mut url::Url,
-    segments: impl IntoIterator<Item = &'a str>,
-) -> Result<(), &'static str> {
-    let mut path = url
-        .path_segments_mut()
-        .map_err(|_| "upstream verification URL cannot accept a model path")?;
-    for segment in segments {
-        path.push(segment);
+/// What a friend's model shows while its sharing site can't serve it: why, in the operator's
+/// words. None when the sharing site serves the model or hasn't answered yet.
+pub(crate) fn sharing_site_message(observation: &SharingSiteObservation) -> Option<&'static str> {
+    match observation.connection() {
+        SharingSiteConnection::Connecting => Some("Connecting to the sharing site"),
+        SharingSiteConnection::Offline => Some("The sharing site is offline or busy"),
+        SharingSiteConnection::Revoked => Some("The share was revoked"),
+        SharingSiteConnection::VersionMismatch => {
+            Some("The sharing site runs a Dotcore version this site can't share with")
+        }
+        SharingSiteConnection::Failed => Some("The sharing site answered with an error"),
+        SharingSiteConnection::Connected
+            if observation.shared_model_state() == SharedModelState::Unavailable =>
+        {
+            Some("The model is unavailable on the sharing site")
+        }
+        SharingSiteConnection::Connected | SharingSiteConnection::Unspecified => None,
     }
-    Ok(())
 }
 
+/// Classifies one verification result of a generic upstream endpoint.
 pub(crate) fn classify_observation(
     result: Result<VerificationObservation, VerificationTransportError>,
-    expectation: VerificationExpectation,
-    expected_model_id: Option<&str>,
 ) -> ProbeClassification {
     match result {
-        Ok(observation)
-            if (200..300).contains(&observation.status)
-                && response_matches(&observation.body, expectation, expected_model_id) =>
-        {
-            ProbeClassification::Success
-        }
-        Ok(observation) if matches!(observation.status, 401 | 403 | 404) => {
-            ProbeClassification::ImmediateWithdrawal
-        }
+        Ok(observation) if (200..300).contains(&observation.status) => ProbeClassification::Success,
         Ok(_) => ProbeClassification::ImmediateWithdrawal,
         Err(
             VerificationTransportError::BodyTooLarge
@@ -421,12 +507,30 @@ pub(crate) fn classify_observation(
     }
 }
 
-fn response_matches(
-    _body: &[u8],
-    _expectation: VerificationExpectation,
-    _expected_model_id: Option<&str>,
-) -> bool {
-    true
+fn sharing_site(connection: SharingSiteConnection) -> SharingSiteObservation {
+    SharingSiteObservation {
+        connection: connection as i32,
+        ..Default::default()
+    }
+}
+
+/// The shared model `shared_name` as a sharing site's model listing shows it, or none when the
+/// listing doesn't parse or doesn't list it.
+fn shared_model_listing(body: &[u8], shared_name: &str) -> Option<SharingSiteObservation> {
+    let model = SharedModelListing::decode(body)?.into_model(shared_name)?;
+    let state = match model.dotcore.state {
+        ListedModelState::Ready => SharedModelState::Ready,
+        ListedModelState::Sleeping => SharedModelState::Sleeping,
+        ListedModelState::Starting => SharedModelState::Starting,
+        ListedModelState::Unavailable => SharedModelState::Unavailable,
+        ListedModelState::Unknown => SharedModelState::Unspecified,
+    };
+    Some(SharingSiteObservation {
+        connection: SharingSiteConnection::Connected as i32,
+        shared_model_state: state as i32,
+        context_per_request: model.context_length,
+        image_input: model.dotcore.image_input,
+    })
 }
 
 fn minimum_retry_delay(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<Duration> {
@@ -650,9 +754,8 @@ mod tests {
             http.verify(
                 VerificationRequest {
                     url: format!("http://{address}").parse().expect("probe URL"),
-                    authorization: "Bearer test".to_owned(),
-                    expectation: VerificationExpectation::Health,
-                    expected_model_id: None,
+                    authorization: Some(SecretValue::new("Bearer test")),
+                    headers: Vec::new(),
                 },
                 CancellationToken::new(),
             )
@@ -740,6 +843,34 @@ mod tests {
         );
     }
     #[test]
+    fn a_friends_model_retries_within_its_cap_while_a_provider_keeps_backing_off() {
+        let timing = Timing::production().model;
+        let start = Instant::now();
+        let mut friend = HealthSchedule::new(start, timing, true);
+        let mut provider = HealthSchedule::new(start, timing, false);
+        let mut now = start;
+        let mut friend_delays = Vec::new();
+        let mut provider_delays = Vec::new();
+
+        for _ in 0..12 {
+            friend.record(now, ProbeClassification::TransientFailure, None, 0.0);
+            friend_delays.push(friend.next_probe_at() - now);
+            provider.record(now, ProbeClassification::TransientFailure, None, 0.0);
+            provider_delays.push(provider.next_probe_at() - now);
+            now = friend.next_probe_at();
+        }
+
+        let secs = |delays: &[Duration]| delays.iter().map(Duration::as_secs).collect::<Vec<_>>();
+        assert_eq!(
+            secs(&friend_delays),
+            [10, 20, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+        );
+        assert_eq!(
+            secs(&provider_delays),
+            [10, 20, 40, 80, 160, 320, 640, 900, 900, 900, 900, 900]
+        );
+    }
+    #[test]
     fn retry_after_accepts_delta_http_date_and_provider_reset_guidance() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         assert_eq!(parse_retry_after("10", now), Some(Duration::from_secs(10)));
@@ -763,7 +894,7 @@ mod tests {
     #[test]
     fn health_schedule_uses_exact_injected_retry_deadline() {
         let start = Instant::now();
-        let mut schedule = HealthSchedule::new(start, Timing::production().model);
+        let mut schedule = HealthSchedule::new(start, Timing::production().model, false);
         schedule.record(start, ProbeClassification::TransientFailure, None, 0.0);
         assert_eq!(schedule.next_probe_at(), start + Duration::from_secs(10));
         assert!(!schedule.due(start + Duration::from_secs(9)));
@@ -776,15 +907,132 @@ mod tests {
     }
 
     #[test]
+    fn a_share_answer_says_why_the_sharing_site_cant_serve_the_model() {
+        let configuration = UpstreamModelDesiredConfiguration {
+            upstream_model_id: "gemma".to_owned(),
+            api_key: "share-token".to_owned(),
+            endpoint: Some(
+                dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration {
+                    tailcat_address: "address".to_owned(),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        };
+        let target = VerificationTarget::of_configuration(&configuration).expect("share target");
+        let answer = |status: u16, body: &str| {
+            target.classify(Ok(VerificationObservation {
+                status,
+                minimum_retry: None,
+                body: body.as_bytes().to_vec(),
+            }))
+        };
+        let site = |connection: SharingSiteConnection| {
+            Some(SharingSiteObservation {
+                connection: connection as i32,
+                ..Default::default()
+            })
+        };
+
+        assert_eq!(
+            answer(
+                200,
+                r#"{"data":[{"id":"other"},{"id":"gemma","dotcore":{"state":"starting"}}]}"#
+            ),
+            (
+                ProbeClassification::Success,
+                Some(SharingSiteObservation {
+                    connection: SharingSiteConnection::Connected as i32,
+                    shared_model_state: SharedModelState::Starting as i32,
+                    context_per_request: None,
+                    image_input: false,
+                })
+            )
+        );
+        assert_eq!(
+            answer(200, r#"{"data":[{"id":"other"}]}"#),
+            (
+                ProbeClassification::ImmediateWithdrawal,
+                site(SharingSiteConnection::Failed)
+            )
+        );
+        assert_eq!(
+            answer(401, r#"{"error":{"code":"invalid_share_token"}}"#),
+            (
+                ProbeClassification::ImmediateWithdrawal,
+                site(SharingSiteConnection::Revoked)
+            )
+        );
+        assert_eq!(
+            answer(400, r#"{"error":{"code":"share_version_mismatch"}}"#),
+            (
+                ProbeClassification::ImmediateWithdrawal,
+                site(SharingSiteConnection::VersionMismatch)
+            )
+        );
+        assert_eq!(
+            target.classify(Err(VerificationTransportError::Network)),
+            (
+                ProbeClassification::TransientFailure,
+                site(SharingSiteConnection::Offline)
+            )
+        );
+        let busy = (
+            ProbeClassification::TransientFailure,
+            site(SharingSiteConnection::Offline),
+        );
+        assert_eq!(answer(429, ""), busy);
+        assert_eq!(answer(503, ""), busy);
+        assert_eq!(
+            target.classify(Err(VerificationTransportError::InvalidResponse)),
+            busy
+        );
+        assert_eq!(
+            answer(500, ""),
+            (
+                ProbeClassification::ImmediateWithdrawal,
+                site(SharingSiteConnection::Failed)
+            )
+        );
+        // A plain base URL keeps treating these as failures that end readiness.
+        let plain = VerificationTarget::of_configuration(&UpstreamModelDesiredConfiguration {
+            endpoint: Some(
+                dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration {
+                    base_url: "https://upstream.test/v1".to_owned(),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        })
+        .expect("plain target");
+        for result in [
+            Ok(VerificationObservation {
+                status: 429,
+                minimum_retry: None,
+                body: Vec::new(),
+            }),
+            Err(VerificationTransportError::InvalidResponse),
+        ] {
+            assert_eq!(
+                plain.classify(result),
+                (ProbeClassification::ImmediateWithdrawal, None)
+            );
+        }
+        assert_eq!(
+            unreachable_sharing_site(EndpointUnreachable::Connecting),
+            SharingSiteObservation {
+                connection: SharingSiteConnection::Connecting as i32,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
     fn certificate_identity_failure_withdraws_immediately() {
         assert_eq!(
-            classify_observation(
-                Err(VerificationTransportError::Tls(
-                    TlsFailure::CertificateIdentity
-                )),
-                VerificationExpectation::Health,
-                None
-            ),
+            classify_observation(Err(VerificationTransportError::Tls(
+                TlsFailure::CertificateIdentity
+            ))),
             ProbeClassification::ImmediateWithdrawal
         );
     }

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
-/** How far a step of the add machine flow has come. */
+/** How far a step of a flow has come. */
 export type StepStatus = "active" | "done" | "todo" | "warning";
 
 /** The numbered steps of a flow, joined by a connector line. */

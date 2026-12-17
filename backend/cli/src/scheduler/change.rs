@@ -26,9 +26,9 @@ use crate::{
     management::{
         DeploymentGroup, Manager, ManagerArgs, call_failed, list_deployments, single_line,
     },
-    output::{OutputFormat, present, require_consent, write_yaml},
+    output::{OutputFormat, confirm, present, require_consent, write_yaml},
     reference::{ReferenceKind, resolve},
-    terminal::{ConfirmPrompt, Message, PromptError, open_terminal},
+    terminal::Message,
 };
 
 /// What kind of rule to create.
@@ -332,13 +332,4 @@ async fn resolve_targets(manager: &Manager, references: &[String]) -> anyhow::Re
         }
     }
     Ok(ids)
-}
-
-/// Asks the operator on the terminal to confirm a deletion, cancelling by default.
-fn confirm(question: String) -> anyhow::Result<()> {
-    if open_terminal().confirm(&ConfirmPrompt::new(question, false))? {
-        Ok(())
-    } else {
-        Err(PromptError::Cancelled.into())
-    }
 }

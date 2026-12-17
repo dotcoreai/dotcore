@@ -28,6 +28,7 @@ mod recommendation;
 pub(crate) mod repository;
 pub mod resolution;
 pub(crate) mod service;
+mod shared_model;
 pub mod sizing_scenario;
 #[cfg(test)]
 pub(crate) mod test_support;

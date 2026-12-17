@@ -1,6 +1,11 @@
 //! Establishes the manager's private machine identity when a site is created.
 //! Worker enrollment reuses this custody to issue one worker identity without
 //! replacing the manager certificate or its site-local signing authority.
+//!
+//! The trust folder also holds the tunnel identities of the site's model sharing: the sharing
+//! side's and the receiving side's tailcat identity files, which the core crate creates and
+//! reads. They belong to the site's trust state, so a site reset removes them with the rest of
+//! the site root and a new site gets new tunnel identities, and with them a new share address.
 
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 

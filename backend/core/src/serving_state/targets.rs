@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::inference::{EngineBinding, EngineBindingIdentity, ResolvedModelImageInputCapacity};
+use crate::upstream_transport::UpstreamEndpoint;
 
 const BINDING_TOKEN_DOMAIN: &[u8] = b"dotcore.model-binding-token.v1\0";
 
@@ -35,6 +36,10 @@ const BINDING_TOKEN_DOMAIN: &[u8] = b"dotcore.model-binding-token.v1\0";
 /// the router reads node and upstream targets, and a node's private serving reads its local ones.
 pub(crate) trait PublishedServingTarget: Clone + PartialEq + Send + Sync + 'static {
     fn deployment_id(&self) -> &ModelDeploymentId;
+
+    /// Whether requests admitted to `previous` stay valid once this target replaces it: it
+    /// dispatches the same way, so only facts observed about the target may differ.
+    fn keeps_leases_of(&self, previous: &Self) -> bool;
 }
 
 /// A cloneable private reader of one serving-target view.
@@ -162,6 +167,13 @@ impl PublishedServingTarget for ServingTarget {
     fn deployment_id(&self) -> &ModelDeploymentId {
         ServingTarget::deployment_id(self)
     }
+
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        match (self, previous) {
+            (Self::Upstream(target), Self::Upstream(previous)) => target.keeps_leases_of(previous),
+            _ => self == previous,
+        }
+    }
 }
 
 /// Source-neutral eligibility and capability evidence for a serving target.
@@ -257,6 +269,10 @@ impl Eq for LocalServingTarget {}
 impl PublishedServingTarget for LocalServingTarget {
     fn deployment_id(&self) -> &ModelDeploymentId {
         &self.deployment_id
+    }
+
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        self == previous
     }
 }
 
@@ -374,6 +390,10 @@ pub(crate) struct UpstreamServingTarget {
     pub(crate) wire_protocol: UpstreamWireProtocol,
     pub(crate) supports_text: bool,
     pub(crate) supports_image: bool,
+
+    /// Context per request the endpoint reports for the model, when it reports one.
+    pub(crate) context_per_request: Option<u64>,
+
     pub(crate) boundary: UpstreamModelBoundary,
     pub(crate) dispatch: UpstreamDispatch,
 }
@@ -391,6 +411,7 @@ impl fmt::Debug for UpstreamServingTarget {
             .field("wire_protocol", &self.wire_protocol)
             .field("supports_text", &self.supports_text)
             .field("supports_image", &self.supports_image)
+            .field("context_per_request", &self.context_per_request)
             .field("boundary", &self.boundary)
             .finish_non_exhaustive()
     }
@@ -399,7 +420,7 @@ impl fmt::Debug for UpstreamServingTarget {
 /// Router-private dispatch configuration for an eligible upstream target.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct UpstreamDispatch {
-    pub(crate) base_url: url::Url,
+    pub(crate) endpoint: UpstreamEndpoint,
     pub(crate) upstream_model_id: String,
     pub(crate) api_key: String,
 }
@@ -414,6 +435,18 @@ impl UpstreamServingTarget {
     /// Returns the dispatch view to the router adapter after target selection.
     pub(crate) fn dispatch(&self) -> &UpstreamDispatch {
         &self.dispatch
+    }
+
+    /// Whether this target differs from `previous` at most in what probes observe of the
+    /// endpoint, image input and context per request, which change as a sharing site's model
+    /// sleeps and wakes and never change how a request in flight is dispatched.
+    fn keeps_leases_of(&self, previous: &Self) -> bool {
+        *self
+            == Self {
+                supports_image: self.supports_image,
+                context_per_request: self.context_per_request,
+                ..previous.clone()
+            }
     }
 }
 
@@ -598,10 +631,9 @@ impl TargetLeaseRegistry {
     fn replace<T: PublishedServingTarget>(&mut self, previous: &[T], replacement: &[T]) {
         for target in previous {
             let id = target.deployment_id();
-            if !replacement
-                .iter()
-                .any(|candidate| candidate.deployment_id() == id && candidate == target)
-                && let Some(lease) = self.leases.remove(&id.0)
+            if !replacement.iter().any(|candidate| {
+                candidate.deployment_id() == id && candidate.keeps_leases_of(target)
+            }) && let Some(lease) = self.leases.remove(&id.0)
             {
                 lease
                     .revocation
@@ -986,7 +1018,7 @@ pub(super) mod test_support {
 
     use super::{
         LocalServingTarget, NodeDispatch, NodeServingTarget, NodeTransport, UpstreamDispatch,
-        UpstreamServingTarget,
+        UpstreamEndpoint, UpstreamServingTarget,
     };
     use crate::inference::{
         EngineBindingIdentity, NativeInferenceProvider as _, ResolvedModelImageInputCapacity,
@@ -1015,13 +1047,14 @@ pub(super) mod test_support {
             wire_protocol: UpstreamWireProtocol::OpenaiCompatible,
             supports_text: true,
             supports_image: false,
+            context_per_request: None,
             boundary: UpstreamModelBoundary {
                 locality: 1,
                 trust_domain: "test.example".to_owned(),
                 data_egress_class: 1,
             },
             dispatch: UpstreamDispatch {
-                base_url: base_url.parse().expect("test upstream URL"),
+                endpoint: UpstreamEndpoint::BaseUrl(base_url.parse().expect("test upstream URL")),
                 upstream_model_id: upstream_model_id.to_owned(),
                 api_key: api_key.to_owned(),
             },

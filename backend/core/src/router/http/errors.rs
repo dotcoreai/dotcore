@@ -40,6 +40,9 @@ pub enum OpenAiBodyReadError {
 
     #[error("OpenAI request body exceeds the size limit")]
     TooLarge,
+
+    #[error("OpenAI request is malformed: {0}")]
+    BadRequest(&'static str),
 }
 
 impl OpenAiBodyReadError {

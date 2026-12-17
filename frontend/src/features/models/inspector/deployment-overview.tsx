@@ -34,6 +34,7 @@ import {
 import { DeploymentParametersSection } from "@/features/models/runtime/engine-parameters";
 import { deploymentKvCachePrecisionLabel } from "@/features/models/runtime/kv-cache-precision";
 import { memoryModeLabel } from "@/features/models/runtime/memory-mode";
+import { SharesSection, type ShareSummary } from "@/features/models/sharing/shares-section";
 import { type Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import {
   type ModelDeployment,
@@ -71,8 +72,10 @@ export function DeploymentOverview({
   schedulingRules,
   onOpenConfiguration,
   onOpenLogs,
+  onShare,
   placementMachine,
   placementMachineHref,
+  shares,
   showLogs,
 }: {
   catalogModel?: Model;
@@ -87,8 +90,12 @@ export function DeploymentOverview({
   schedulingRules?: readonly RuleMention[];
   onOpenConfiguration?: () => void;
   onOpenLogs?: () => void;
+  /** Opens the share dialog; the section's Share action is hidden without it. */
+  onShare?: () => void;
   placementMachine?: Machine;
   placementMachineHref?: string;
+  /** The deployment's active shares; the Shares section is hidden when undefined. */
+  shares?: readonly ShareSummary[];
   showLogs: boolean;
 }) {
   const model = localModelSnapshot(deployment.snapshot);
@@ -268,6 +275,7 @@ export function DeploymentOverview({
         {memory}
       </section>
       {schedulingRules?.length ? <SchedulingSection rules={schedulingRules} /> : null}
+      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
       {requests}
     </>
   );

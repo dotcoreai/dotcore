@@ -11,7 +11,9 @@ use std::{
 };
 
 use anyhow::Context;
+use dotcore_proto::google::protobuf::Timestamp;
 use serde::Serialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::terminal::{
     ConfirmPrompt, CountdownPrompt, FormAnswer, FormPrompt, FormSession, InputPrompt, LiveBlock,
@@ -102,6 +104,23 @@ impl Terminal for LazyTerminal {
         // The block follows stderr, so the controlling terminal stays unopened.
         open_live_block(title)
     }
+}
+
+/// Asks the operator on the terminal to confirm an action, cancelling by default.
+pub(crate) fn confirm(question: String) -> anyhow::Result<()> {
+    if open_terminal().confirm(&ConfirmPrompt::new(question, false))? {
+        Ok(())
+    } else {
+        Err(PromptError::Cancelled.into())
+    }
+}
+
+/// A time as UTC RFC 3339, or `None` when it can't be represented.
+pub(crate) fn rfc3339(at: &Timestamp) -> Option<String> {
+    OffsetDateTime::from_unix_timestamp(at.seconds)
+        .ok()?
+        .format(&Rfc3339)
+        .ok()
 }
 
 /// Fails before anything changes when the operator passed no `--yes` and no question can be asked:

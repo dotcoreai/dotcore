@@ -18,6 +18,7 @@ import { CatalogModelInspector } from "@/features/models/inspector/catalog-model
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
 import { catalogModelDeployments } from "@/features/models/profiles/model-row";
 import { sameSizingScenario } from "@/features/models/profiles/sizing-scenario";
+import { FriendModelDialog } from "@/features/models/upstream/friend-model-dialog";
 import { UpstreamDeployDialog } from "@/features/models/upstream/upstream-deploy-dialog";
 import { type HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { UpstreamModelTemplate } from "@/gen/dotcore/catalog/v1/upstream_model_template_pb";
@@ -35,6 +36,7 @@ import {
   useWatchedRoutes,
 } from "@/resource-watch/resource-watch";
 
+import { AddFriendModelAction } from "./add-friend-model-action";
 import { catalogViewCodec } from "./catalog-view-state";
 import { ConnectUpstreamModelAction } from "./connect-upstream-model-action";
 import { modelDeployRequests, useCatalogDeploy } from "./use-catalog-deploy";
@@ -195,14 +197,15 @@ export function ModelCatalogPage() {
           <PageHeaderHeading icon={CatalogSectionIcon} ref={headingRef} tabIndex={-1}>
             Catalog
           </PageHeaderHeading>
-          {upstreamTemplates?.length ? (
-            <PageActions>
+          <PageActions>
+            <AddFriendModelAction onClick={deploy.friendAdd.openDialog} />
+            {upstreamTemplates?.length ? (
               <ConnectUpstreamModelAction
                 onSelect={deploy.selectUpstreamTemplate}
                 templates={upstreamTemplates}
               />
-            </PageActions>
-          ) : null}
+            ) : null}
+          </PageActions>
         </PageHeader>
 
         {loadingFeedbackVisible && !pollingError ? <Status>Loading models…</Status> : null}
@@ -352,6 +355,17 @@ export function ModelCatalogPage() {
             openerRef={deployDialogOpenerRef}
             open
             pending={deployPending(deployModel.modelId)}
+          />
+        ) : null}
+        {deploy.friendAdd.open ? (
+          <FriendModelDialog
+            add={deploy.friendAdd.add}
+            check={deploy.friendAdd.check}
+            existingRouteNames={routeViews.flatMap((view) => (view.route ? [view.route.name] : []))}
+            onOpenChange={(open) => {
+              if (!open) deploy.friendAdd.closeDialog();
+            }}
+            onOpenModel={deploy.friendAdd.openAdded}
           />
         ) : null}
         {deployTemplate ? (

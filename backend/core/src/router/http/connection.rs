@@ -6,11 +6,16 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use dotcore_domain::real_time;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{OwnedSemaphorePermit, watch},
+};
 use tracing::{Instrument, Span, debug, field, info, warn};
 
 use super::{
     errors::{ConnectionError, OpenAiBodyReadError},
+    policy::{RequestHeadPolicy, RouteScope},
     request::{path_component, read_openai_request_body, read_openai_request_head},
     response::{
         ResponseWrite, cancellation_answer, write_cancelled_before_headers, write_openai_response,
@@ -24,113 +29,167 @@ use crate::{
         ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
         InferenceResponse,
     },
-    router::{hold::Admission, metrics::RequestOutcome},
+    router::{
+        cancellation::RequestCancellationReason,
+        hold::Admission,
+        metrics::{RequestMeter, RequestOutcome},
+        openai::{self, OpenAiRequest, OpenAiResponse},
+    },
 };
 
-/// Serves one inference connection: reads its request, routes it and writes the answer, each
-/// phase bounded by `timeout` as the module describes.
-pub(crate) async fn handle_inference_connection(
-    stream: tokio::net::TcpStream,
+/// Serves one inference connection over its read and write halves: reads its request, routes it
+/// and writes the answer, each phase bounded by `timeout` as the module describes.
+///
+/// `policy` bounds how long the head may take and judges it before the body is read: a refusal
+/// is answered and the body is never read, and an admitted request reaches only what the policy
+/// allows. The response ends on close, so the caller closes the halves afterwards.
+pub(crate) async fn handle_inference_connection<R, W>(
+    mut reader: R,
+    mut writer: W,
     router: crate::router::selection::InferenceRouter,
     _request_permit: OwnedSemaphorePermit,
     timeout: Duration,
-) -> Result<(), ConnectionError> {
-    let (mut reader, mut writer) = stream.into_split();
+    policy: &dyn RequestHeadPolicy,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
     let mut watchers = RequestWatchers::new();
     let mut cancellation = watchers.subscribe();
     watchers.start_timeout(timeout);
-    let head = match read_openai_request_head(&mut reader, &mut cancellation).await {
+    let head = read_openai_request_head(&mut reader, &mut cancellation);
+    let head =
+        match policy.header_deadline() {
+            Some(deadline) => real_time::bound(deadline, head).await.unwrap_or(Err(
+                OpenAiBodyReadError::Cancelled(RequestCancellationReason::RequestTimedOut),
+            )),
+            None => head.await,
+        };
+    let head = match head {
         Ok(head) => head,
-        Err(error @ OpenAiBodyReadError::Io(_)) => return Err(ConnectionError::Request(error)),
-        Err(OpenAiBodyReadError::Cancelled(reason)) => {
-            return watchers
-                .finish_write(write_cancelled_before_headers(&mut writer, reason).await);
-        }
-        Err(OpenAiBodyReadError::TooLarge) => {
-            return watchers.finish_write(
-                write_openai_response(&mut writer, crate::router::openai::body_too_large()).await,
-            );
+        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
+    };
+    let access = match policy.check(&head) {
+        Ok(access) => access,
+        Err(response) => {
+            return watchers.finish_write(write_openai_response(&mut writer, response).await);
         }
     };
     let body = match read_openai_request_body(&mut reader, &head, &mut cancellation).await {
         Ok(body) => body,
-        Err(error @ OpenAiBodyReadError::Io(_)) => return Err(ConnectionError::Request(error)),
-        Err(OpenAiBodyReadError::Cancelled(reason)) => {
-            return watchers
-                .finish_write(write_cancelled_before_headers(&mut writer, reason).await);
-        }
-        Err(OpenAiBodyReadError::TooLarge) => {
-            return watchers.finish_write(
-                write_openai_response(&mut writer, crate::router::openai::body_too_large()).await,
-            );
-        }
+        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
     watchers.start_client(reader);
     let path = path_component(&head.path).to_owned();
     let span = tracing::info_span!("inference_request", operation = "inference_request", method = %head.method, route = %path, route_classification = route_classification(&path), model_id = field::Empty, status = field::Empty, outcome = field::Empty, cancellation_reason = field::Empty, error_kind = field::Empty);
-    let response = match span.in_scope(|| crate::router::openai::decode(&head.method, &path, &body))
-    {
-        Ok(crate::router::openai::OpenAiRequest::Models) => {
-            crate::router::openai::models(router.available_models())
+    let decoded = span.in_scope(|| openai::decode(&head.method, &path, &body));
+    let tool_namespaces;
+    let (route, request) = match decoded {
+        Ok(OpenAiRequest::Models) => {
+            let response = access.models(&router);
+            return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
-        Ok(crate::router::openai::OpenAiRequest::Chat(request)) => {
-            return serve_route(
-                OpenAiRoute::Chat(ChatRoute::Completions),
-                &mut writer,
-                &router,
+        Ok(OpenAiRequest::Chat(request)) => (
+            OpenAiRoute::Chat(ChatRoute::Completions),
+            InferenceRequest::Chat(request),
+        ),
+        Ok(OpenAiRequest::Responses(request, namespaces)) => {
+            tool_namespaces = namespaces;
+            (
+                OpenAiRoute::Chat(ChatRoute::Responses(&tool_namespaces)),
                 InferenceRequest::Chat(request),
-                cancellation,
-                &span,
-                &mut watchers,
             )
-            .await;
         }
-        Ok(crate::router::openai::OpenAiRequest::Responses(request, namespaces)) => {
-            return serve_route(
-                OpenAiRoute::Chat(ChatRoute::Responses(&namespaces)),
-                &mut writer,
-                &router,
-                InferenceRequest::Chat(request),
-                cancellation,
-                &span,
-                &mut watchers,
-            )
-            .await;
-        }
-        Ok(crate::router::openai::OpenAiRequest::SystemOne(request)) => {
-            return serve_route(
-                OpenAiRoute::Decision(DecisionRoute::SystemOne),
-                &mut writer,
-                &router,
-                InferenceRequest::Decision(request),
-                cancellation,
-                &span,
-                &mut watchers,
-            )
-            .await;
-        }
+        Ok(OpenAiRequest::SystemOne(request)) => (
+            OpenAiRoute::Decision(DecisionRoute::SystemOne),
+            InferenceRequest::Decision(request),
+        ),
         Err(response) => {
             log_request_rejected(&span, &response);
-            response
+            return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
     };
+    let scope = match access.scope(route, &request) {
+        Ok(scope) => scope,
+        Err(response) => {
+            log_request_rejected(&span, &response);
+            return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
+        }
+    };
+    serve_route(
+        RoutedRequest {
+            route,
+            request,
+            scope,
+        },
+        &mut writer,
+        &router,
+        cancellation,
+        &span,
+        &mut watchers,
+    )
+    .await
+}
+
+/// Answers a request with `response` before any route was involved.
+async fn answer_unrouted<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: OpenAiResponse,
+    cancellation: watch::Receiver<Option<RequestCancellationReason>>,
+    span: &Span,
+    watchers: &RequestWatchers,
+) -> Result<(), ConnectionError> {
     let (_, route) = watch::channel(None);
     let cancellation = crate::router::cancellation::RequestCancellation::new(cancellation, route);
-    let (result, _) = write_response(&mut writer, response, None, cancellation, &span).await;
+    let (result, _) = write_response(writer, response, None, cancellation, span).await;
     watchers.finish_write(result)
 }
 
-async fn serve_route(
-    route: OpenAiRoute<'_>,
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    router: &crate::router::selection::InferenceRouter,
+/// Answers a request that failed while being read: transport failures end the connection
+/// unanswered, the others get their HTTP answer.
+async fn answer_read_failure<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    watchers: &RequestWatchers,
+    error: OpenAiBodyReadError,
+) -> Result<(), ConnectionError> {
+    match error {
+        error @ OpenAiBodyReadError::Io(_) => Err(ConnectionError::Request(error)),
+        OpenAiBodyReadError::Cancelled(reason) => {
+            watchers.finish_write(write_cancelled_before_headers(writer, reason).await)
+        }
+        OpenAiBodyReadError::TooLarge => {
+            watchers.finish_write(write_openai_response(writer, openai::body_too_large()).await)
+        }
+        OpenAiBodyReadError::BadRequest(message) => watchers.finish_write(
+            write_openai_response(writer, openai::error(400, "invalid_request_error", message))
+                .await,
+        ),
+    }
+}
+
+/// One admitted request on the route it arrived on, within the routes it may reach.
+struct RoutedRequest<'a> {
+    route: OpenAiRoute<'a>,
     request: InferenceRequest,
-    mut cancellation: watch::Receiver<
-        Option<crate::router::cancellation::RequestCancellationReason>,
-    >,
+    scope: RouteScope<'a>,
+}
+
+/// Serves one request on its route and writes the answer, kept to its scope through holds and
+/// fallback and answered under the name its scope gives.
+async fn serve_route<W: AsyncWrite + Unpin>(
+    routed: RoutedRequest<'_>,
+    writer: &mut W,
+    router: &crate::router::selection::InferenceRouter,
+    mut cancellation: watch::Receiver<Option<RequestCancellationReason>>,
     span: &Span,
     watchers: &mut RequestWatchers,
 ) -> Result<(), ConnectionError> {
+    let RoutedRequest {
+        route,
+        request,
+        scope,
+    } = routed;
     span.record("model_id", request.model_id());
     // Engines always report streamed usage; only a client that asked for it receives it.
     let include_usage = match &request {
@@ -138,17 +197,29 @@ async fn serve_route(
         InferenceRequest::Decision(_) => false,
     };
     let mut meter = router.meter(request.kind());
-    let admission = match span.in_scope(|| router.resolve_route(&request)) {
+    let selector = scope.selector();
+    let admission = match span.in_scope(|| router.resolve_route(&request, selector)) {
         Ok((routes, resolved)) => {
             meter.resolved(&resolved.inference_route_id);
             router
-                .admit_or_hold(routes, resolved, &request, &mut cancellation, &mut meter)
+                .admit_or_hold(
+                    routes,
+                    resolved,
+                    &request,
+                    selector,
+                    &mut cancellation,
+                    &mut meter,
+                )
                 .instrument(span.clone())
                 .await
         }
         Err(error) => Admission::Refused(error),
     };
     let mut lease = match admission {
+        Admission::Admitted(lease) if !scope.admits(&lease, span) => {
+            let response = openai::route_unavailable();
+            return reject(writer, watchers, meter, response).await;
+        }
         Admission::Admitted(lease) => *lease,
         Admission::Refused(error) => {
             warn!(
@@ -158,9 +229,7 @@ async fn serve_route(
                 error_kind = selection_error_kind(&error),
                 "inference request admission rejected",
             );
-            let result = write_openai_response(writer, selection_response(error)).await;
-            meter.finish(RequestOutcome::Rejected);
-            return watchers.finish_write(result);
+            return reject(writer, watchers, meter, scope.refusal(error)).await;
         }
         Admission::NotReady(end) => {
             warn!(
@@ -171,9 +240,7 @@ async fn serve_route(
                 wake_end = end.as_str(),
                 "inference request admission rejected after its hold",
             );
-            let result =
-                write_openai_response(writer, crate::router::openai::not_ready_after_hold(end))
-                    .await;
+            let result = write_openai_response(writer, openai::not_ready_after_hold(end)).await;
             meter.finish(match end {
                 crate::serving_state::wake::WakeEnd::WaitLimit => RequestOutcome::TimedOutWaiting,
                 _ => RequestOutcome::Rejected,
@@ -197,6 +264,7 @@ async fn serve_route(
         let route_snapshot = lease.route_snapshot();
         let admitted_route = lease.route();
         let admitted_route_name = admitted_route.name.clone();
+        let answer_name = scope.answer_name(&admitted_route_name);
         let fallback_group_index = lease.fallback_group_index();
         let attempt_index = attempted_deployments.len();
         let deployment_id = lease.deployment_id().to_owned();
@@ -217,14 +285,15 @@ async fn serve_route(
             request.clone(),
             target_cancellation.clone(),
             router.peer_client(),
+            router.upstream_transport(),
         )
         .instrument(span.clone())
         .await;
         // A decision answer is encoded once, for both its attempt outcome and its response.
         let decision = match &attempt {
-            Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => Some(
-                decision_response(route, &request, result, &admitted_route_name),
-            ),
+            Ok(InferenceResponse::Decision(DecisionResponse::Complete(result))) => {
+                Some(decision_response(route, &request, result, answer_name))
+            }
             _ => None,
         };
         end_answered_attempt(&mut meter, route, decision.as_ref(), &attempt);
@@ -238,6 +307,9 @@ async fn serve_route(
                     &attempted_deployments,
                 )
             }) {
+                Ok(next) if !scope.admits(&next, span) => {
+                    break (openai::route_unavailable(), target_cancellation, None);
+                }
                 Ok(next) => {
                     log_fallback_selected(span, &admitted_route_name, &next);
                     meter.fallback();
@@ -284,7 +356,7 @@ async fn serve_route(
                 }
                 break (
                     cancellation_response(target_cancellation.reason())
-                        .unwrap_or_else(|| chat_route.completion(result, &admitted_route_name)),
+                        .unwrap_or_else(|| chat_route.completion(result, answer_name)),
                     target_cancellation,
                     None,
                 );
@@ -308,7 +380,7 @@ async fn serve_route(
                         writer,
                         events,
                         target_cancellation.clone(),
-                        admitted_route_name.clone(),
+                        answer_name.to_owned(),
                         include_usage,
                         &mut |event| meter.observe(event),
                     )
@@ -366,13 +438,8 @@ async fn serve_route(
                 | InferenceResponse::Decision(DecisionResponse::Passthrough(response)),
             ) => {
                 break (
-                    cancellation_response(target_cancellation.reason()).unwrap_or_else(|| {
-                        crate::router::openai::upstream(
-                            response.status,
-                            response.headers,
-                            response.body,
-                        )
-                    }),
+                    cancellation_response(target_cancellation.reason())
+                        .unwrap_or_else(|| scope.engine_refusal(response)),
                     target_cancellation,
                     None,
                 );
@@ -398,7 +465,7 @@ async fn serve_route(
             }
             Err(InferenceError::UnsupportedCapability) => {
                 break (
-                    crate::router::openai::image_unsupported_capability(),
+                    openai::image_unsupported_capability(),
                     target_cancellation,
                     None,
                 );
@@ -413,9 +480,9 @@ async fn serve_route(
                     if streamed_responses
                         && error.category == crate::inference::InvalidRequestCategory::ContextLength
                     {
-                        crate::router::openai::responses::context_length_stream_response()
+                        openai::responses::context_length_stream_response()
                     } else {
-                        crate::router::openai::request_error(error)
+                        openai::request_error(error)
                     },
                     target_cancellation,
                     None,
@@ -432,6 +499,18 @@ async fn serve_route(
     )
     .await;
     meter.finish(outcome);
+    watchers.finish_write(result)
+}
+
+/// Refuses an admitted request with `response`, ending its meter as rejected.
+async fn reject<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    watchers: &RequestWatchers,
+    meter: RequestMeter,
+    response: OpenAiResponse,
+) -> Result<(), ConnectionError> {
+    let result = write_openai_response(writer, response).await;
+    meter.finish(RequestOutcome::Rejected);
     watchers.finish_write(result)
 }
 
@@ -507,9 +586,9 @@ pub(super) fn answered_attempt_end(
 ///
 /// `known` is a cancellation the response already answers that the local state may not hold,
 /// such as one a node reported for its attempt.
-pub(super) async fn write_response(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    response: crate::router::openai::OpenAiResponse,
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: openai::OpenAiResponse,
     known: Option<crate::router::cancellation::RequestCancellationReason>,
     cancellation: crate::router::cancellation::RequestCancellation,
     span: &Span,
@@ -579,7 +658,7 @@ pub(super) enum ChatRoute<'a> {
     Completions,
 
     /// The Responses route, with the request's namespaced tools its function calls go back under.
-    Responses(&'a crate::router::openai::ToolNamespaces),
+    Responses(&'a openai::ToolNamespaces),
 }
 
 impl ChatRoute<'_> {
@@ -587,20 +666,18 @@ impl ChatRoute<'_> {
         self,
         result: dotcore_proto::dotcore::inference::v1::ChatCompletionResult,
         admitted_route_name: &str,
-    ) -> crate::router::openai::OpenAiResponse {
+    ) -> openai::OpenAiResponse {
         match self {
-            Self::Completions => crate::router::openai::completion(result, admitted_route_name),
-            Self::Responses(namespaces) => crate::router::openai::responses::completion(
-                result,
-                admitted_route_name,
-                namespaces,
-            ),
+            Self::Completions => openai::completion(result, admitted_route_name),
+            Self::Responses(namespaces) => {
+                openai::responses::completion(result, admitted_route_name, namespaces)
+            }
         }
     }
 
-    async fn write_stream(
+    async fn write_stream<W: AsyncWrite + Unpin>(
         self,
-        writer: &mut tokio::net::tcp::OwnedWriteHalf,
+        writer: &mut W,
         events: tokio::sync::mpsc::Receiver<
             Result<dotcore_proto::dotcore::inference::v1::ChatStreamEvent, InferenceError>,
         >,
@@ -637,7 +714,7 @@ impl ChatRoute<'_> {
 }
 
 /// A decision answer's public response, or the failure stage when its route cannot answer it.
-pub(super) type DecisionEncoding = Result<crate::router::openai::OpenAiResponse, &'static str>;
+pub(super) type DecisionEncoding = Result<openai::OpenAiResponse, &'static str>;
 
 /// Encodes a decision result for the route, or names the failure stage when the route cannot
 /// answer it: only decision routes answer decisions, and only results fitting the request's
@@ -651,7 +728,7 @@ fn decision_response(
     match (route, request) {
         (OpenAiRoute::Decision(DecisionRoute::SystemOne), InferenceRequest::Decision(request)) => {
             crate::inference::systemone::encode_result(request, result, admitted_route_name)
-                .map(|body| crate::router::openai::OpenAiResponse {
+                .map(|body| openai::OpenAiResponse {
                     status: 200,
                     content_type: "application/json".to_owned(),
                     body,
@@ -667,7 +744,7 @@ fn decision_response(
 ///
 /// The error names only recognized fields and fixed messages, never request values, so it is
 /// safe to log whole.
-fn log_request_rejected(span: &Span, response: &crate::router::openai::OpenAiResponse) {
+fn log_request_rejected(span: &Span, response: &openai::OpenAiResponse) {
     let body = serde_json::from_slice::<serde_json::Value>(&response.body).ok();
     let error_field = |name: &str| {
         body.as_ref()
@@ -749,25 +826,21 @@ pub(super) fn log_fallback_exhausted(
 
 pub(super) fn selection_response(
     error: crate::router::selection::TargetSelectionError,
-) -> crate::router::openai::OpenAiResponse {
+) -> openai::OpenAiResponse {
     match error {
-        crate::router::selection::TargetSelectionError::NotFound => {
-            crate::router::openai::route_not_found()
-        }
-        crate::router::selection::TargetSelectionError::Unavailable => {
-            crate::router::openai::no_ready_target()
-        }
+        crate::router::selection::TargetSelectionError::NotFound => openai::route_not_found(),
+        crate::router::selection::TargetSelectionError::Unavailable => openai::no_ready_target(),
         crate::router::selection::TargetSelectionError::InvalidImage(cause) => {
-            crate::router::openai::image_error(&cause)
+            openai::image_error(&cause)
         }
         crate::router::selection::TargetSelectionError::InvalidRequest(error) => {
-            crate::router::openai::request_error(error)
+            openai::request_error(error)
         }
         crate::router::selection::TargetSelectionError::RequestKindNotServed => {
-            crate::router::openai::request_kind_not_served()
+            openai::request_kind_not_served()
         }
         crate::router::selection::TargetSelectionError::ImageInputNotServed => {
-            crate::router::openai::image_input_not_served()
+            openai::image_input_not_served()
         }
     }
 }
@@ -776,11 +849,9 @@ pub(super) fn selection_response(
 /// ready members, so it is temporarily unavailable rather than without ready targets.
 pub(super) fn fallback_exhausted_response(
     error: crate::router::selection::TargetSelectionError,
-) -> crate::router::openai::OpenAiResponse {
+) -> openai::OpenAiResponse {
     match error {
-        crate::router::selection::TargetSelectionError::Unavailable => {
-            crate::router::openai::route_unavailable()
-        }
+        crate::router::selection::TargetSelectionError::Unavailable => openai::route_unavailable(),
         error => selection_response(error),
     }
 }
@@ -802,7 +873,7 @@ fn selection_error_kind(error: &crate::router::selection::TargetSelectionError) 
 
 fn cancellation_response(
     reason: Option<crate::router::cancellation::RequestCancellationReason>,
-) -> Option<crate::router::openai::OpenAiResponse> {
+) -> Option<openai::OpenAiResponse> {
     reason.map(cancellation_answer)
 }
 

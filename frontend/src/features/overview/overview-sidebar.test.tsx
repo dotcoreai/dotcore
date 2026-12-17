@@ -51,7 +51,7 @@ describe("OverviewSidebar deployments", () => {
 
     expect(onOverview).toEqual(onModels);
     expect(onOverview.sections).toEqual(["Status", "Configuration", "Deployment", "Requests"]);
-    expect(onOverview.actions.menu).toEqual(["Edit", "Pause", "Teardown…"]);
+    expect(onOverview.actions.menu).toEqual(["Edit", "Share (disabled)", "Pause", "Teardown…"]);
   });
 
   it("opens an upstream deployment with the sections and actions of the models page", async () => {
@@ -167,12 +167,12 @@ describe("OverviewSidebar routes and machines", () => {
       within(sidebar)
         .getAllByRole("region")
         .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
-    ).toEqual(["Routing", "Requests", "Details"]);
+    ).toEqual(["Routing", "Requests", "Shares", "Details"]);
     const actions = await inspectorActionList(
       user,
       within(sidebar).getByTestId("inspector-footer"),
     );
-    expect(actions.menu).toEqual(["Edit", "Disable", "Delete…"]);
+    expect(actions.menu).toEqual(["Edit", "Share", "Disable", "Delete…"]);
 
     await user.click(within(sidebar).getByRole("button", { name: "Close inspector" }));
     await waitFor(() => expect(currentLocation(router)).toBe("/overview"));

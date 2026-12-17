@@ -20,7 +20,7 @@ Include what you found, how to reproduce it, and the Dotcore revision you tested
 These are planned work, not vulnerabilities to report:
 
 - **No login or access control.** Anyone who can reach a site can use its models and apps and change its configuration.
-- **Open ports.** The console and the inference endpoint listen on the address chosen during setup, with no authentication.
+- **Open ports.** The console and the inference endpoint listen on the address chosen during setup, with no authentication. Sharing a model with a friend opens no inbound port: a site that shares a model or uses a friend's model keeps an outgoing encrypted connection, direct or through public relays. A share reaches only its one model, and you can revoke it at any time.
 - **No isolation between users or apps.** Every user and app on a site can reach every model and app on it.
 
 Run Dotcore only on a network you trust. [Install and set up](docs/install.md#security) explains which address to choose.

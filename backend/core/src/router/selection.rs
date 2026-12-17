@@ -27,6 +27,7 @@ use crate::{
         activity::{ActivityClaim, ActivityTracker},
         wake::{WakeSignals, WakeableDeployments},
     },
+    upstream_transport::UpstreamTransport,
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -44,6 +45,7 @@ pub(crate) struct InferenceRouter {
     source: ServingTargetsSource,
     routes: RouteManager,
     peers: PeerInferenceClient,
+    upstream_transport: Arc<dyn UpstreamTransport>,
     counters: Arc<Mutex<RouteCounters>>,
     metrics: RouterMetrics,
     activity: ActivityTracker,
@@ -67,6 +69,9 @@ pub(crate) struct RouterDependencies {
 
     /// Forwards node-hosted targets over the manager's private peer channels.
     pub(crate) peers: PeerInferenceClient,
+
+    /// Reaches upstream targets' endpoints, directly or through a tunnel to another site.
+    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
 
     /// Receives every request's metrics.
     pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
@@ -101,6 +106,7 @@ impl RouterDependencies {
             activity,
             wakes,
             peers: PeerInferenceClient::for_test(),
+            upstream_transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
             clock,
         }
@@ -201,6 +207,7 @@ impl InferenceRouter {
             activity,
             wakes,
             peers,
+            upstream_transport,
             recorder,
             clock,
         } = dependencies;
@@ -211,6 +218,7 @@ impl InferenceRouter {
             source: serving_targets,
             routes,
             peers,
+            upstream_transport,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics,
             activity,
@@ -230,6 +238,11 @@ impl InferenceRouter {
     /// Returns the private peer client used to reach node-hosted targets.
     pub(crate) fn peer_client(&self) -> &PeerInferenceClient {
         &self.peers
+    }
+
+    /// Returns the transport that reaches upstream targets' endpoints.
+    pub(crate) fn upstream_transport(&self) -> &dyn UpstreamTransport {
+        self.upstream_transport.as_ref()
     }
 
     #[cfg(test)]
@@ -271,6 +284,55 @@ impl InferenceRouter {
         AvailableModels { models }
     }
 
+    /// What model discovery through a share shows of the route `inference_route_id`: its state,
+    /// its context per request and whether it takes image input. A route that no longer exists,
+    /// or is disabled, is unavailable.
+    pub(crate) fn route_status(&self, inference_route_id: &str) -> RouteStatus {
+        let snapshot = self.routes.snapshot();
+        let Some(route) = snapshot
+            .routes()
+            .iter()
+            .find(|route| route.inference_route_id == inference_route_id)
+        else {
+            return RouteStatus {
+                state: RouteState::Unavailable,
+                context_per_request: None,
+                image_input: false,
+            };
+        };
+        let mut targets = self.router_targets();
+        let admission = self.activity.admission();
+        targets.retain(|target| admission.admits(&target.deployment_id));
+        drop(admission);
+        let members = || {
+            route
+                .fallback_groups
+                .iter()
+                .flat_map(|group| &group.model_deployment_ids)
+        };
+        let state = if !route.enabled {
+            RouteState::Unavailable
+        } else if route_has_eligible_text_target(route, &targets) {
+            RouteState::Ready
+        } else if members().any(|member| {
+            self.wakes
+                .signals
+                .is_waking(&ModelDeploymentId(member.clone()))
+        }) {
+            RouteState::Starting
+        } else if route_has_wakeable_chat_member(&snapshot, route, &self.wakes.wakeable.current()) {
+            RouteState::Sleeping
+        } else {
+            RouteState::Unavailable
+        };
+        RouteStatus {
+            state,
+            context_per_request: route_context_per_request(&snapshot, route, &targets),
+            image_input: members()
+                .any(|member| snapshot.member_declares(member, InferenceRequestKind::Chat, true)),
+        }
+    }
+
     /// Validates the canonical request, then resolves its route and atomically admits one of
     /// the route's eligible deployment targets. An invalid request never reaches a target.
     #[cfg(test)]
@@ -278,23 +340,25 @@ impl InferenceRouter {
         &self,
         request: &InferenceRequest,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
-        let (routes, route) = self.resolve_route(request)?;
+        let (routes, route) = self.resolve_route(request, RouteSelector::Named)?;
         self.admit_route(routes, route, request)
     }
 
-    /// Validates the canonical request and resolves the enabled route it names, with the route
-    /// snapshot it was read from. A request whose kind, or image input, no route member declares
-    /// is invalid, whether or not any member is ready.
+    /// Validates the canonical request and resolves the enabled route `selector` picks, with the
+    /// route snapshot it was read from. A request whose kind no route member declares is invalid,
+    /// whether or not any member is ready; so is one with image input that no member declares
+    /// and no ready member serves.
     pub(crate) fn resolve_route(
         &self,
         request: &InferenceRequest,
+        selector: RouteSelector<'_>,
     ) -> Result<(Arc<CompiledRouteSnapshot>, Arc<InferenceRoute>), TargetSelectionError> {
         validate_request(request).map_err(TargetSelectionError::InvalidRequest)?;
         let routes = self.routes.snapshot();
         let route = routes
             .routes()
             .iter()
-            .find(|route| route.name == request.model_id() && route.enabled)
+            .find(|route| selector.picks(route, request) && route.enabled)
             .cloned()
             .ok_or(TargetSelectionError::NotFound)?;
         if !routes
@@ -303,13 +367,8 @@ impl InferenceRouter {
         {
             return Err(TargetSelectionError::RequestKindNotServed);
         }
-        let kind = request.kind();
         if request_requires_image(request)
-            && !route
-                .fallback_groups
-                .iter()
-                .flat_map(|group| &group.model_deployment_ids)
-                .any(|deployment_id| routes.member_declares(deployment_id, kind, true))
+            && !self.route_takes_image(&routes, &route, request.kind())
         {
             return Err(TargetSelectionError::ImageInputNotServed);
         }
@@ -568,6 +627,27 @@ impl InferenceRouter {
             .map(router_target)
             .collect()
     }
+
+    /// Whether a member of `route` declares `kind` with image input, or serves it with image input
+    /// now. A friend's model declares none: it serves image input once its sharing site shows it.
+    fn route_takes_image(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        kind: InferenceRequestKind,
+    ) -> bool {
+        let targets = self.router_targets();
+        route
+            .fallback_groups
+            .iter()
+            .flat_map(|group| &group.model_deployment_ids)
+            .any(|deployment_id| {
+                routes.member_declares(deployment_id, kind, true)
+                    || unique_ready_target(&targets, deployment_id).is_some_and(|target| {
+                        target.request_kinds.contains(&kind) && target_supports_images(target)
+                    })
+            })
+    }
 }
 
 /// Validates the platform-owned shape of a canonical request of any kind, as every entry point
@@ -586,6 +666,55 @@ impl SelectedInferenceTarget {
             Self::Upstream(target) => &target.deployment_id.0,
         }
     }
+}
+
+/// How a request picks the route it is for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RouteSelector<'a> {
+    /// The route the request's model names.
+    Named,
+
+    /// The route with this identity, whatever the request's model names, so a rename or a reused
+    /// name never moves the request to another route.
+    Identity(&'a str),
+}
+
+impl RouteSelector<'_> {
+    fn picks(self, route: &InferenceRoute, request: &InferenceRequest) -> bool {
+        match self {
+            Self::Named => route.name == request.model_id(),
+            Self::Identity(inference_route_id) => route.inference_route_id == inference_route_id,
+        }
+    }
+}
+
+/// What model discovery through a share shows of one route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RouteStatus {
+    pub(crate) state: RouteState,
+
+    /// The route's context per request, as discovery lists it.
+    pub(crate) context_per_request: Option<u64>,
+
+    /// Whether a member of the route declares chat with image input.
+    pub(crate) image_input: bool,
+}
+
+/// One route's state as a whole: the first that holds of ready, starting and sleeping, else
+/// unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteState {
+    /// A member is open to requests now.
+    Ready,
+
+    /// No member is open to requests, and one is waking.
+    Starting,
+
+    /// No member is open to requests, and a request wakes one.
+    Sleeping,
+
+    /// No member is open to requests or wakes on one, or the route is disabled or gone.
+    Unavailable,
 }
 
 /// A request cannot select a route or exactly one private READY target.
@@ -619,7 +748,8 @@ struct RouterTarget {
     image_admission: ImageAdmission,
     request_kinds: BTreeSet<InferenceRequestKind>,
 
-    /// Context per request the engine reported once it started; none for upstream targets.
+    /// Context per request the engine reported once it started, or the one an upstream endpoint
+    /// reports, such as a friend's model's sharing site.
     started_context_per_request: Option<u64>,
 }
 
@@ -654,7 +784,7 @@ fn router_target(target: ServingTarget) -> RouterTarget {
                 supports_image: target.supports_image,
             },
             request_kinds,
-            started_context_per_request: None,
+            started_context_per_request: target.context_per_request,
             lease_target: ServingTarget::Upstream(target.clone()),
             target: SelectedInferenceTarget::Upstream(target),
         },
@@ -1081,6 +1211,7 @@ mod tests {
             request.clone(),
             cancellation,
             router.peer_client(),
+            router.upstream_transport(),
         )
         .await;
 
@@ -1374,6 +1505,7 @@ mod tests {
                 request.clone(),
                 cancellation,
                 router.peer_client(),
+                router.upstream_transport(),
             )
             .await;
 
@@ -1830,7 +1962,7 @@ mod tests {
 /// Routing fixtures shared by the router's admission tests: a router over a site's routes, and
 /// the groups and requests they declare.
 #[cfg(test)]
-pub(super) mod test_support {
+pub(crate) mod test_support {
     use std::sync::Arc;
 
     use dotcore_proto::dotcore::{
@@ -1861,6 +1993,9 @@ pub(super) mod test_support {
         pub(crate) routes: RouteManager,
         pub(crate) publisher: ServingTargetsPublisher,
         pub(crate) activity: ActivityTracker,
+
+        /// The site the routes are declared in, for a test that changes it through another owner.
+        pub(crate) site: dotcore_site::repository::SiteRepository,
         _directory: tempfile::TempDir,
     }
 
@@ -1935,7 +2070,7 @@ pub(super) mod test_support {
             .expect("site");
             let (publisher, source) = ServingTargetsPublisher::new();
             let manager = RouteManager::new(
-                RouteDeclarationRepository::new(site),
+                RouteDeclarationRepository::new(site.clone()),
                 RouteAvailabilityTargetsSource::new(source.clone()),
             )
             .expect("route manager");
@@ -1961,6 +2096,7 @@ pub(super) mod test_support {
                 routes: manager,
                 publisher,
                 activity,
+                site,
                 _directory: directory,
             }
         }

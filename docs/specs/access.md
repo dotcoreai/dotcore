@@ -9,6 +9,8 @@ Code: node identity and enrollment in `backend/site/`, listeners in `backend/cor
 ## Capabilities
 
 - Keep management access, inference consumption and app access separate.
+- Share one model with a friend's Dotcore site, with no port forwarding or account on either side,
+  see when it was used, and revoke it ([sharing a model](#sharing-a-model)).
 - See entitlement and usage, with where each number comes from and what enforces it.
 - Join a machine to a site with your approval, and remove it.
 - Re-scan an existing machine and replace its complete target set with your approval, keeping its
@@ -23,7 +25,8 @@ flowchart LR
   MC["Management client"] --> MA["Management API"]
   IC["Inference client"] --> IA["Inference API"]
   AU["App user"] --> PX["App proxy"]
-  IAM["Identity and access manager"] -.->|"authentication, authorization decisions"| MA & IA & PX
+  RS["Receiving site"] -->|"share token"| SHE["Share entry point"]
+  IAM["Identity and access manager"] -.->|"authentication, authorization decisions"| MA & IA & PX & SHE
   ME["Metering and entitlement manager"] -.->|"entitlement decisions"| SE["Serving and enforcement"]
   N["Joining node"] -->|"join token, own key"| SM["Site manager"]
   SM -->|"site-issued node identity"| N
@@ -37,6 +40,8 @@ flowchart LR
 - The cloud connector provides controlled remote-management connectivity to Dotcore's services. It
   owns no product state and never overrides local owners.
 - The site manager issues a joining node's identity ([sites](sites.md)).
+- Another Dotcore site calls the one route a model share grants it through the share entry point
+  ([sharing a model](#sharing-a-model)).
 
 ### Joining a node
 
@@ -206,6 +211,79 @@ flowchart TB
 - Site reset rotates trust, so previously issued worker credentials can't authenticate with the new
   site manager.
 
+### Sharing a model
+
+```mermaid
+sequenceDiagram
+  actor OP as You
+  participant API as Management API
+  participant IAM as Identity and access manager
+  actor F as Friend
+  participant RS as Receiving site
+  participant SHE as Share entry point
+  participant R as Inference router
+  OP->>API: Share a route, for whom
+  API->>IAM: Create the model share
+  IAM->>OP: Share string, shown once
+  OP->>F: Send the share string
+  F->>RS: Add a model from the share string
+  RS->>SHE: Request with the share token, over tailcat
+  SHE->>IAM: Which route does this token allow?
+  IAM->>SHE: One route identity, or none
+  SHE->>R: Request for that route identity
+  R->>RS: Answer streams back
+```
+
+You create a model share for one of your routes and send its share string to a friend. Their site,
+the receiving site, adds it as a friend's model ([models](models.md#adding-a-friends-model)).
+Neither site trusts the other's machines or runs workloads there.
+
+- A model share grants one route, held by its identity, so it follows the route's members, renames
+  and scheduling rules. The name the receiving site calls it by is fixed when you create the share,
+  and is the route's own name unless you pick another. The share also names who it's for.
+- Only a route whose members all run on your own machines can be shared. While a route has an
+  active share, the site refuses to delete it or add an upstream member to it, and names the share:
+  you revoke the share first. A share's requests never reach an upstream endpoint.
+- The share string holds everything the receiving site needs: your site's tailcat address, the
+  share token, the shared name and who it's from. It's a bearer secret: anyone who holds it can use
+  the share until you revoke it. You see it once, when you create the share.
+- The share token is an inference client credential. The identity and access manager owns model
+  shares and answers one decision for the share entry point: the one route identity a token allows,
+  or none. The share entry point checks the token before it reads a request's body.
+- Revoking is terminal and applies from the next request.
+- The share entry point serves only what the inference page allows through a share
+  ([serving a shared route](inference.md#serving-a-shared-route)). It never reaches the
+  management API, the console, app access, private node interfaces or any route the token doesn't
+  allow. Every other name or path gets the same not-found answer, so a share reveals nothing else
+  the site runs.
+- The share entry point has its own connections and limits, apart from the public inference API.
+  A request whose token is checked counts against its share's limits; over one, it is told to
+  retry later. Model discovery has its own limit, so a busy share never fails the receiving site's
+  health check.
+- Before its token is checked, a connection counts against its connecting site's limit, or is
+  closed over it. A site is known once it has presented the token of an active share, until that
+  share is revoked. Sites not yet known share one small limit, so tunnel keys made for free never
+  take a known site's places.
+- You see whether your friend has added each share, and its first use, last use and request
+  count, never request content.
+- A share string and the share entry point carry a version. A mismatch tells the person on the
+  older side to update Dotcore.
+
+Sites reach each other for sharing over tailcat: an account-less WireGuard tunnel that connects
+directly when the networks allow it and through a relay otherwise, with no port forwarding.
+
+- The tailcat address only makes the share entry point reachable. The share token is the access
+  control, so a revoked holder still reaches the entry point and is refused.
+- The share entry point listens only on the site's tailcat address, never on a host network
+  interface. The site manager node hosts it.
+- Tailcat starts only when the site has an active share, or a model added from one, and stops when
+  none remain. On the sharing side it stops only after a grace long enough for each receiving
+  site's next health check, so revoking the last share reads as revoked, not offline. Nothing
+  contacts a relay before sharing is used, and a site's start never waits on tailcat.
+- A site's tailcat identity is its own, separate from node identities, and stays the same across
+  restarts, so a share string keeps working.
+- Public relays are the default. A site may name its own.
+
 ## Resources
 
 ### Identities and policy
@@ -227,6 +305,14 @@ flowchart TB
 - Verification and serving each receive only the credential capability they need.
 - Private provider credentials stay apart from inference client credentials and public connection
   information.
+- A site's tailcat identity is kept with its trust state, readable only by the site.
+
+### Model share
+
+- Has an identity, the identity of the one route it grants, the name the receiving site calls it
+  by, who it's for, and when it was created, first used and revoked.
+- Keeps only what verifies its token, never the token itself.
+- Never changes what it grants. A revoked share never becomes active again.
 
 ### Entitlement and usage
 
@@ -241,6 +327,7 @@ flowchart TB
 
 - Own identities, roles, permissions, sessions, API keys, identity provider configuration and access
   policy.
+- Own model shares, and decide for the share entry point which route a share token allows.
 - Supply authentication and authorization decisions to the components that enforce them.
 
 #### Boundaries
@@ -288,6 +375,8 @@ flowchart TB
   identity.
 - Team and identity operations, with visibility into team capacity and consumption.
 - Customer-approved remote-access boundaries.
+- Binding a model share to the first receiving site that uses it.
+- Sharing an app with a friend's site, through the app proxy.
 
 ## Open decisions
 

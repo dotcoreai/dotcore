@@ -2,10 +2,10 @@ import type { ReactNode } from "react";
 
 import { DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-import { StepList } from "./join-steps";
+import { StepList } from "./steps";
 
 /**
- * The frame of a machine dialog: its title, an optional status next to the close button, the
+ * The frame of a step-by-step dialog: its title, an optional status next to the close button, the
  * numbered steps and the actions.
  */
 export function FlowLayout({
@@ -27,7 +27,7 @@ export function FlowLayout({
         </DialogTitle>
         {status}
       </DialogHeader>
-      <div className="overflow-y-auto px-[1.6rem] py-6">
+      <div className="overflow-y-auto px-[1.6rem] py-6 max-sm:px-5">
         <StepList>{children}</StepList>
       </div>
       {footer ? <DialogFooter className="m-0 px-[1.6rem] py-4">{footer}</DialogFooter> : null}

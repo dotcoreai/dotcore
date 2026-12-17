@@ -24,6 +24,9 @@ import {
   selectionForMemberCount,
 } from "@/domain/route-projection";
 import { routeChatTarget } from "@/features/chat/chattable-route";
+import { activeShareSummaries } from "@/features/models/sharing/active-shares";
+import { createModelShare } from "@/features/models/sharing/create-model-share";
+import { ModelShareDialog } from "@/features/models/sharing/model-share-dialog";
 import {
   type FallbackGroup,
   type InferenceRouteView,
@@ -44,6 +47,7 @@ import {
 } from "@/panels/panel-stack";
 import { panelTitle } from "@/panels/panel-titles";
 import { usePublishPanelTitles } from "@/panels/panel-titles-context";
+import { useWatchedModelShares } from "@/resource-watch/resource-watch";
 
 import { deploymentOptions } from "./deployment-options";
 import {
@@ -105,9 +109,10 @@ export function useRouteSidebarHost({
   openerRef,
   returnFocusRef,
 }: RouteSidebarHostProps): RouteSidebarHostState {
-  const { metricsClient, routeClient: client } = useClients();
+  const { metricsClient, modelShareClient, routeClient: client } = useClients();
   const location = useLocation();
   const panelNavigation = usePanelNavigation();
+  const [sharingRoute, setSharingRoute] = useState<{ id: string; name: string }>();
   const [editor, setEditor] = useState<RouteEditorState>();
   const [editorDirty, setEditorDirty] = useState(false);
   const [mutationPending, setMutationPending] = useState(false);
@@ -138,6 +143,7 @@ export function useRouteSidebarHost({
   );
   const selectedRoute = routes?.find((view) => view.route?.inferenceRouteId === routeId);
   const loadingVisible = useDelayedLoading(routes === undefined);
+  const watchedShares = useWatchedModelShares({ enabled: Boolean(selectedRoute) });
   const isConnect = entry?.page === "routes" && entry.screen === "connect";
   const isRoute = entry?.page === "routes" && entry.screen === "route";
 
@@ -189,6 +195,9 @@ export function useRouteSidebarHost({
   const popInspector = useCallback(() => {
     panelNavigation.back();
   }, [panelNavigation]);
+
+  const shareRoute = (view: InferenceRouteView) =>
+    setSharingRoute({ id: view.route!.inferenceRouteId, name: view.route!.name });
 
   const select = (view: InferenceRouteView, opener: HTMLElement) => {
     const id = view.route?.inferenceRouteId;
@@ -438,6 +447,17 @@ export function useRouteSidebarHost({
               deploymentMentions={deploymentMentions}
               initialRange={initialRange}
               metricsClient={metricsClient}
+              onShare={() => shareRoute(selectedRoute)}
+              shares={activeShareSummaries(
+                watchedShares?.value?.shares,
+                new Set([selectedRoute.route!.inferenceRouteId]),
+                (shareId) =>
+                  appendPanelHref(location, {
+                    page: "shares",
+                    resourceId: shareId,
+                    screen: "share",
+                  }),
+              )}
               view={selectedRoute}
             />
           ) : null
@@ -463,6 +483,7 @@ export function useRouteSidebarHost({
                   appendPanelLocation(location, editEntry(selectedRoute.route!.inferenceRouteId)),
                 )
               }
+              onShare={() => shareRoute(selectedRoute)}
               onToggleEnabled={() => void toggleEnabled()}
               pending={mutationPending}
               togglePending={togglePending}
@@ -479,7 +500,7 @@ export function useRouteSidebarHost({
           if (!next) closeInspector();
         }}
         open={open}
-        suspendDismissal={Boolean(deleteRequest)}
+        suspendDismissal={Boolean(deleteRequest) || Boolean(sharingRoute)}
         openerRef={openerRef}
         status={
           (isRoute || isEdit) && selectedRoute ? (
@@ -534,6 +555,24 @@ export function useRouteSidebarHost({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {sharingRoute ? (
+        <ModelShareDialog
+          models={[
+            {
+              id: sharingRoute.id,
+              name: sharingRoute.name,
+              routes: [{ inferenceRouteId: sharingRoute.id, name: sharingRoute.name }],
+            },
+          ]}
+          onCreate={(routeId, sharedWith) =>
+            createModelShare(modelShareClient, routeId, sharedWith)
+          }
+          onOpenChange={(next) => {
+            if (!next) setSharingRoute(undefined);
+          }}
+          open
+        />
+      ) : null}
     </>
   );
 

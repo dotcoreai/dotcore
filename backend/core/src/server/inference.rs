@@ -16,8 +16,8 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 // Time past both request timeouts for a timed-out request to write its timeout answer before the
-// connection is cut.
-const TIMEOUT_ANSWER_GRACE: Duration = Duration::from_secs(30);
+// connection is cut; the share listener's connections get it too.
+pub(super) const TIMEOUT_ANSWER_GRACE: Duration = Duration::from_secs(30);
 
 // Hard bound on one connection: both request timeouts, then the grace to answer.
 const CONNECTION_BOUND: Duration = REQUEST_TIMEOUT
@@ -90,9 +90,18 @@ where
                     connections.spawn(async move {
                         let result = real_time::bound_until(
                             deadline,
-                            crate::router::http::handle_inference_connection(
-                                stream, router, permit, REQUEST_TIMEOUT,
-                            ),
+                            async {
+                                let (reader, writer) = stream.into_split();
+                                crate::router::http::handle_inference_connection(
+                                    reader,
+                                    writer,
+                                    router,
+                                    permit,
+                                    REQUEST_TIMEOUT,
+                                    &crate::router::http::PublicListenerPolicy,
+                                )
+                                .await
+                            },
                         )
                         .await;
                         record_connection_result(result);

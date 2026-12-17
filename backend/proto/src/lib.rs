@@ -19,6 +19,13 @@ pub mod google {
 }
 
 pub mod dotcore {
+    pub mod access {
+        pub mod v1 {
+            tonic::include_proto!("dotcore.access.v1");
+            include!(concat!(env!("OUT_DIR"), "/dotcore.access.v1.serde.rs"));
+        }
+    }
+
     pub mod application {
         pub mod private {
             pub mod v1 {

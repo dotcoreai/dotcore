@@ -39,6 +39,10 @@ serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng.workspace = true
 hex.workspace = true
 sha2.workspace = true
+subtle.workspace = true
+# CHECK(https://github.com/spullara/tailcat-rs): idle TCP streams no longer cut at 60 s and no fixed
+# 2 ms tick, upstream or in a fork -> move off this pin
+tailcat = { git = "https://github.com/spullara/tailcat-rs", rev = "b24e19b9624049c269e689edeacee4e871884d81" }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 sysinfo.workspace = true
 thiserror.workspace = true

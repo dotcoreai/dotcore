@@ -16,6 +16,8 @@ use tokio::sync::Mutex as AsyncMutex;
 
 #[cfg(test)]
 use crate::serving_state::ServingTargetsSource;
+#[cfg(test)]
+use crate::upstream_transport::FakeTailcatTransport;
 use crate::{
     SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
@@ -28,6 +30,7 @@ use crate::{
         repository::ModelDeclarationRepository,
     },
     serving_state::ServingTargetsPublisher,
+    upstream_transport::UpstreamTransport,
 };
 
 pub(super) mod logs;
@@ -129,6 +132,9 @@ pub(crate) struct ModelOwnerDependencies {
     /// Publishes the serving targets the inference router and the route manager read.
     pub(crate) serving_targets: ServingTargetsPublisher,
 
+    /// Reaches upstream endpoints for verification, as the router does for dispatch.
+    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
+
     /// What every lane's deployments hold of each node's memory, so estimates name application
     /// deployments in their previews instead of counting their memory as other use.
     pub(crate) site_workloads: Arc<dyn SiteWorkloadSource>,
@@ -154,7 +160,7 @@ impl InferenceController {
                 },
             )?,
         );
-        Self::new_with_health(projection, dependencies, health(verification_http))
+        Self::new_with_health(projection, dependencies, verification_http)
     }
 
     /// The owner over the fixture catalog's planner, the test secret generator and a coordinator
@@ -176,6 +182,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
+                upstream_transport: Arc::new(FakeTailcatTransport::default()),
                 site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing,
                 clock,
@@ -189,27 +196,66 @@ impl InferenceController {
         state: impl CurrentStateRepository + 'static,
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
-        let projection = crate::model::test_support::test_projection(desired, state);
+        Self::for_upstream_test(
+            crate::model::test_support::test_projection(desired, state),
+            crate::model::test_support::test_planner(),
+            verification_http,
+            Arc::new(FakeTailcatTransport::default()),
+            Arc::new(SystemClock),
+        )
+    }
+
+    /// The owner over test fixtures and a catalog holding the upstream template, verifying
+    /// upstream endpoints through `verification_http`, reaching them through `transport` and
+    /// scheduling probes on `clock`.
+    #[cfg(test)]
+    pub(crate) fn new_with_upstream(
+        desired: impl ModelDeclarationRepository + 'static,
+        state: impl CurrentStateRepository + 'static,
+        verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
+        transport: Arc<dyn UpstreamTransport>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ModelLifecycleError> {
+        Self::for_upstream_test(
+            crate::model::test_support::test_projection(desired, state),
+            ModelPlanner::new(Arc::new(
+                crate::model::test_support::fixture_catalog_with_upstream_template(),
+            )),
+            verification_http,
+            transport,
+            clock,
+        )
+    }
+
+    #[cfg(test)]
+    fn for_upstream_test(
+        projection: DeploymentProjection,
+        planner: ModelPlanner,
+        verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
+        transport: Arc<dyn UpstreamTransport>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ModelLifecycleError> {
         Self::new_with_health(
             projection.clone(),
             ModelOwnerDependencies {
                 target_capabilities: crate::model::test_support::test_target_capability_source(),
-                planner: crate::model::test_support::test_planner(),
+                planner,
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
+                upstream_transport: transport,
                 site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing: Timing::test().model,
-                clock: Arc::new(SystemClock),
+                clock,
             },
-            health(verification_http),
+            verification_http,
         )
     }
 
     fn new_with_health(
         projection: DeploymentProjection,
         dependencies: ModelOwnerDependencies,
-        health: crate::model::upstream_verification::HealthDependencies,
+        verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
     ) -> Result<Self, ModelLifecycleError> {
         let ModelOwnerDependencies {
             target_capabilities,
@@ -217,6 +263,7 @@ impl InferenceController {
             secrets,
             node_logs,
             serving_targets: serving_targets_publisher,
+            upstream_transport,
             site_workloads,
             timing,
             clock,
@@ -238,7 +285,7 @@ impl InferenceController {
             Arc::clone(&state),
             Arc::clone(&operation),
             serving_targets_publisher.clone(),
-            health,
+            health(verification_http, upstream_transport),
             timing,
             Arc::clone(&clock),
         )?;
@@ -263,12 +310,15 @@ impl InferenceController {
     }
 }
 
-/// Upstream health dependencies over `verification_http`, with stable per-deployment jitter.
+/// Upstream health dependencies over `verification_http` and `transport`, with stable
+/// per-deployment jitter.
 fn health(
     verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
+    transport: Arc<dyn UpstreamTransport>,
 ) -> crate::model::upstream_verification::HealthDependencies {
     crate::model::upstream_verification::HealthDependencies {
         verification_http,
+        transport,
         jitter: Arc::new(crate::model::upstream_verification::StableHealthJitter),
     }
 }

@@ -9,15 +9,19 @@
 //! upstream reconciler is woken for upstream deployments. It also gathers the
 //! inputs of the planning reads the model service runs.
 
+use std::time::Duration;
+
 use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::model::v1::{
     CreateUpstreamModelDeploymentRequest, CurrentModelDeployment, ModelDeployment,
     ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentState,
-    ModelDeploymentStatus, ModelWorkloadProcess, UpstreamModelDesiredConfiguration,
+    ModelDeploymentStatus, ModelWorkloadProcess, SharingSiteConnection, SharingSiteObservation,
+    UpstreamModelDesiredConfiguration,
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
     repository::{ModelSiteSnapshot, SiteRepositoryError},
+    validation::EndpointProblem,
 };
 use futures_util::future::BoxFuture;
 use tracing::{Instrument, Span, debug_span, error, field, info, info_span, warn};
@@ -35,7 +39,13 @@ use crate::model::lifecycle::{
 use crate::model::memory_evidence::ProjectedDeployment;
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
+use crate::model::upstream_verification::{
+    ProbeClassification, VerificationTarget, sharing_site_message,
+};
+use crate::upstream_transport::{EndpointUnreachable, InvalidEndpoint, UpstreamEndpoint};
 use dotcore_domain::deployment::ModelDeploymentId;
+
+use crate::access::{SHARE_INTENT_ADD, SHARE_INTENT_HEADER};
 
 impl ModelLifecycleController for crate::model::owner::InferenceController {
     fn list_deployments(&self) -> BoxFuture<'_, Result<Vec<ModelDeployment>, ModelLifecycleError>> {
@@ -132,6 +142,32 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
                 if let Ok(deployment) = &result {
                     operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
                 }
+                record_upstream_operation_result(&operation_span, &result);
+                result
+            }
+            .instrument(span),
+        )
+    }
+
+    fn check_upstream_model(
+        &self,
+        request: CreateUpstreamModelDeploymentRequest,
+        route_name: String,
+    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+        let inner = self.inner.clone();
+        let span = info_span!(
+            "model_check_upstream",
+            operation = "model_check_upstream",
+            template_id = %request.upstream_model_template_id,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+            request_url = field::Empty,
+            http_status = field::Empty,
+        );
+        let operation_span = span.clone();
+        Box::pin(
+            async move {
+                let result = execute_check_upstream(&inner, &request, &route_name).await;
                 record_upstream_operation_result(&operation_span, &result);
                 result
             }
@@ -468,7 +504,7 @@ async fn execute_load_upstream(
         .desired_configuration
         .as_ref()
         .ok_or(ModelLifecycleError::InvalidArgument)?;
-    preflight_upstream_candidate(inner, configuration).await?;
+    preflight_upstream_candidate(inner, configuration, Intent::Add).await?;
     let _operation = inner.operation.lock().await;
     // An unknown template fails before an ID is reserved.
     let created = inner
@@ -498,6 +534,24 @@ async fn execute_load_upstream(
     };
     let state = record_load_intent(inner, &desired)?;
     inner.project_deployment(&desired, state)
+}
+
+async fn execute_check_upstream(
+    inner: &ModelOwner,
+    request: &CreateUpstreamModelDeploymentRequest,
+    route_name: &str,
+) -> Result<String, ModelLifecycleError> {
+    validate_id(&request.upstream_model_template_id)?;
+    let configuration = request
+        .desired_configuration
+        .as_ref()
+        .ok_or(ModelLifecycleError::InvalidArgument)?;
+    preflight_upstream_candidate(inner, configuration, Intent::Check).await?;
+    let taken = inner
+        .desired
+        .route_names()
+        .map_err(ModelLifecycleError::from_declaration)?;
+    Ok(free_route_name(route_name, &taken))
 }
 
 async fn execute_update_metadata(
@@ -551,7 +605,7 @@ async fn execute_update_upstream(
             candidate.upstream_model_id = current.upstream_model_id.clone();
         }
     }
-    preflight_upstream_candidate(inner, &candidate).await?;
+    preflight_upstream_candidate(inner, &candidate, Intent::Check).await?;
     let desired = match inner
         .desired
         .update_upstream_model(deployment_id, replacement)
@@ -578,77 +632,110 @@ async fn execute_update_upstream(
     inner.project_deployment(&desired, state)
 }
 
+/// Why an upstream endpoint is checked: to add its model, which a sharing site learns from the
+/// request, or only to see whether it could be added.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Add,
+    Check,
+}
+
+/// `name`, or the first of `name-2`, `name-3`, ... not in `taken`, kept within the route name
+/// length.
+fn free_route_name(name: &str, taken: &std::collections::BTreeSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_owned();
+    }
+    (2_u32..)
+        .map(|number| {
+            let suffix = format!("-{number}");
+            let base_len = name.len().min(63 - suffix.len());
+            format!("{}{suffix}", &name[..base_len])
+        })
+        .find(|candidate| !taken.contains(candidate))
+        .expect("an unbounded sequence has a free name")
+}
+
+/// Checks that an upstream configuration's endpoint answers model discovery with its credential.
+/// For a friend's model it first waits for the tunnel to the sharing site, and an add tells the
+/// sharing site through its request.
 async fn preflight_upstream_candidate(
     inner: &ModelOwner,
     configuration: &UpstreamModelDesiredConfiguration,
+    intent: Intent,
 ) -> Result<(), ModelLifecycleError> {
     let endpoint = configuration.endpoint.as_ref().ok_or_else(|| {
         invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
     })?;
-    let mut models = url::Url::parse(&endpoint.base_url).map_err(|error| {
-        invalid_preflight_error_with_source(
-            &endpoint.base_url,
-            "The upstream endpoint URL is invalid.",
-            anyhow::Error::new(error).context("Upstream endpoint URL parsing failed"),
-        )
-    })?;
-    if !models.path().ends_with('/') {
-        let path = format!("{}/", models.path());
-        models.set_path(&path);
-    }
-    let models = models.join("models").map_err(|error| {
-        invalid_preflight_error_with_source(
-            &endpoint.base_url,
-            "The upstream endpoint URL cannot accept the /models path.",
-            anyhow::Error::new(error).context("Upstream endpoint URL join failed"),
-        )
-    })?;
-    if !matches!(models.scheme(), "https" | "http")
-        || models.host().is_none()
-        || !models.username().is_empty()
-        || models.password().is_some()
-        || models.query().is_some()
-        || models.fragment().is_some()
-        || (models.scheme() == "http" && !endpoint.allow_insecure_http)
-        || (models.scheme() == "https" && endpoint.allow_insecure_http)
-    {
-        return Err(invalid_preflight_error(
-            &endpoint.base_url,
-            "The upstream endpoint URL or transport security configuration is invalid.",
-        ));
-    }
+    let target = VerificationTarget::of_configuration(configuration)
+        .map_err(|_| invalid_endpoint_preflight_error(endpoint))?;
+    let share = target.endpoint().is_share();
+    // A tailcat address is a credential, so errors name the sharing site instead.
+    let request_label = match target.endpoint() {
+        UpstreamEndpoint::Tailcat(_) => SHARE_REQUEST_LABEL.to_owned(),
+        UpstreamEndpoint::BaseUrl(base) => target
+            .request(base)
+            .map_err(|cause| {
+                invalid_preflight_error_with_source(
+                    &endpoint.base_url,
+                    "The upstream endpoint URL cannot accept the /models path.",
+                    anyhow::anyhow!(cause),
+                )
+            })?
+            .url
+            .to_string(),
+    };
     let boundary = configuration.boundary.as_ref().ok_or_else(|| {
         invalid_preflight_error(
-            &endpoint.base_url,
+            &request_label,
             "The upstream endpoint configuration has no trust boundary.",
         )
     })?;
     if boundary.trust_domain.trim().is_empty() {
         return Err(invalid_preflight_error(
-            &endpoint.base_url,
+            &request_label,
             "The upstream endpoint trust domain is blank.",
         ));
     }
-    let authorization = if configuration.api_key.is_empty() {
-        String::new()
+    let connect_within = if share {
+        inner.timing.upstream_connect_wait
     } else {
-        format!("Bearer {}", configuration.api_key)
+        Duration::ZERO
     };
-    let result = inner
+    let base = inner
         .upstream
-        .verify(crate::model::upstream_verification::VerificationRequest {
-            url: models.clone(),
-            authorization,
-            expectation: crate::model::upstream_verification::VerificationExpectation::Health,
-            expected_model_id: None,
-        })
-        .await;
+        .reach(target.endpoint(), connect_within)
+        .await
+        .map_err(|unreachable| unreachable_preflight_error(unreachable, &request_label))?;
+    let mut request = target.request(&base).map_err(|_| {
+        invalid_preflight_error(
+            &request_label,
+            "The upstream endpoint URL cannot accept the /models path.",
+        )
+    })?;
+    if share && intent == Intent::Add {
+        request
+            .headers
+            .push((SHARE_INTENT_HEADER, SHARE_INTENT_ADD.to_owned()));
+    }
+    let result = inner.upstream.verify(request).await;
+    let (classification, sharing_site) = target.classify(result.clone());
     match result {
-        Ok(observation) if (200..300).contains(&observation.status) => Ok(()),
+        Ok(_) if classification == ProbeClassification::Success => Ok(()),
+        Ok(observation) if (200..300).contains(&observation.status) => {
+            Err(ModelLifecycleError::upstream_preflight(
+                "The sharing site does not list the shared model",
+                "shared model missing from the model list",
+                request_label,
+                Some(u32::from(observation.status)),
+                None,
+                None,
+            ))
+        }
         Ok(observation) => Err(ModelLifecycleError::upstream_preflight(
-            "The endpoint rejected the verification request",
+            rejection_summary(sharing_site.as_ref()),
             "HTTP response received",
-            models.as_str(),
+            request_label,
             Some(u32::from(observation.status)),
             Some(observation.body.into_boxed_slice()),
             None,
@@ -660,7 +747,7 @@ async fn preflight_upstream_candidate(
             Err(ModelLifecycleError::upstream_preflight(
                 summary,
                 primary_cause,
-                models.as_str(),
+                request_label,
                 None,
                 None,
                 Some(source),
@@ -669,27 +756,91 @@ async fn preflight_upstream_candidate(
     }
 }
 
-fn invalid_preflight_error(request_url: &str, cause: &'static str) -> ModelLifecycleError {
-    invalid_preflight_error_with_optional_source(request_url, cause, None)
+/// What errors call a friend's model's model discovery request, in place of its address.
+const SHARE_REQUEST_LABEL: &str = "the sharing site's model list";
+
+/// The preflight error of an endpoint configuration that names no single valid endpoint.
+fn invalid_endpoint_preflight_error(
+    endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
+) -> ModelLifecycleError {
+    let cause = match UpstreamEndpoint::from_configuration(endpoint) {
+        Err(InvalidEndpoint(EndpointProblem::BothAddresses)) => {
+            "The upstream endpoint names both a tailcat address and a base URL."
+        }
+        Err(InvalidEndpoint(EndpointProblem::TailcatAddress)) => {
+            "The upstream endpoint tailcat address is invalid."
+        }
+        Err(InvalidEndpoint(EndpointProblem::InsecureHttp)) => {
+            "The upstream endpoint URL or transport security configuration is invalid."
+        }
+        _ => "The upstream endpoint URL is invalid.",
+    };
+    let source = url::Url::parse(&endpoint.base_url)
+        .err()
+        .map(|error| anyhow::Error::new(error).context("Upstream endpoint URL parsing failed"));
+    invalid_preflight_error_with_optional_source(&endpoint.base_url, cause, source)
+}
+
+/// The preflight error of an endpoint the transport can't reach.
+fn unreachable_preflight_error(
+    unreachable: EndpointUnreachable,
+    request_label: &str,
+) -> ModelLifecycleError {
+    let (summary, primary_cause) = match unreachable {
+        EndpointUnreachable::Connecting => (
+            "The tunnel to the sharing site did not connect in time",
+            "tunnel still connecting",
+        ),
+        EndpointUnreachable::Offline => ("The sharing site is offline", "sharing site offline"),
+        EndpointUnreachable::InvalidAddress => (
+            "The share's tailcat address is invalid",
+            "invalid tailcat address",
+        ),
+    };
+    ModelLifecycleError::upstream_preflight(
+        summary,
+        primary_cause,
+        request_label,
+        None,
+        None,
+        Some(anyhow::Error::new(unreachable)),
+    )
+}
+
+/// The summary of an endpoint's refusal: why a sharing site refused, else a generic rejection.
+fn rejection_summary(sharing_site: Option<&SharingSiteObservation>) -> &'static str {
+    sharing_site
+        .filter(|observation| {
+            matches!(
+                observation.connection(),
+                SharingSiteConnection::Revoked | SharingSiteConnection::VersionMismatch
+            )
+        })
+        .and_then(sharing_site_message)
+        .unwrap_or("The endpoint rejected the verification request")
+}
+
+fn invalid_preflight_error(request_label: &str, cause: &'static str) -> ModelLifecycleError {
+    invalid_preflight_error_with_optional_source(request_label, cause, None)
 }
 
 fn invalid_preflight_error_with_source(
-    request_url: &str,
+    request_label: &str,
     cause: &'static str,
     source: anyhow::Error,
 ) -> ModelLifecycleError {
-    invalid_preflight_error_with_optional_source(request_url, cause, Some(source))
+    invalid_preflight_error_with_optional_source(request_label, cause, Some(source))
 }
 
 fn invalid_preflight_error_with_optional_source(
-    request_url: &str,
+    request_label: &str,
     cause: &'static str,
     source: Option<anyhow::Error>,
 ) -> ModelLifecycleError {
     ModelLifecycleError::upstream_preflight(
         "The endpoint configuration is invalid",
         cause,
-        request_url,
+        request_label,
         None,
         None,
         source,
@@ -1155,6 +1306,8 @@ impl ModelOwner {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use super::free_route_name;
+
     use dotcore_catalog::CatalogModelId;
     use dotcore_domain::{
         clock::SystemClock,
@@ -1177,7 +1330,10 @@ mod tests {
     use crate::model::{
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
-        owner::test_support::upstream_desired_deployment,
+        owner::test_support::{
+            FRIEND_ADDRESS, FRIEND_TOKEN, friend_configuration, share_listing,
+            upstream_desired_deployment,
+        },
         test_support::{
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
             test_placement,
@@ -1187,6 +1343,7 @@ mod tests {
         },
     };
     use crate::serving_state::{ServingTarget, node_target_for_test};
+    use crate::upstream_transport::{FakeTailcatTransport, FakeTunnel};
 
     #[test]
     fn an_estimate_counts_every_lane_from_the_site_workloads() {
@@ -1542,6 +1699,231 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adding_a_friends_model_waits_for_its_tunnel_and_keeps_none_of_its_listing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        let transport = FakeTailcatTransport::default();
+        transport.set(FRIEND_ADDRESS, FakeTunnel::Connecting);
+        let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
+            VerificationObservation {
+                status: 200,
+                minimum_retry: None,
+                body: share_listing("sleeping"),
+            },
+        )]));
+        let controller = InferenceController::new_with_upstream(
+            desired.clone(),
+            TestCurrent::new(calls),
+            verification.clone(),
+            Arc::new(transport.clone()),
+            Arc::new(SystemClock),
+        )
+        .expect("controller");
+
+        let (added, ()) = tokio::join!(
+            controller.load_upstream_model(
+                friend_request(),
+                ModelDeploymentExposureIntent::Direct {
+                    route_name: "gemma".to_owned(),
+                },
+                None,
+            ),
+            async {
+                // The add is waiting on the tunnel by now; connecting it lets the add go on.
+                tokio::task::yield_now().await;
+                transport.set(
+                    FRIEND_ADDRESS,
+                    FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+                );
+            },
+        );
+
+        let added = added.expect("friend's model added");
+        assert_eq!(
+            added.upstream_desired_configuration,
+            Some(friend_configuration())
+        );
+        assert_eq!(
+            verification
+                .requests()
+                .iter()
+                .map(|request| (request.url.to_string(), request.headers.clone()))
+                .collect::<Vec<_>>(),
+            [(
+                "http://127.0.0.1:9/v1/models".to_owned(),
+                vec![
+                    ("dotcore-share-version", "1".to_owned()),
+                    ("dotcore-share-intent", "add".to_owned())
+                ]
+            )]
+        );
+        assert_eq!(desired.model_deployments().expect("declared").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn checking_a_friends_model_stores_nothing_and_keeps_the_add_marker_off_its_request() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desired = TestDesired::new(calls.clone());
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .inference_routes = ["gemma", "gemma-2"]
+            .map(
+                |name| dotcore_proto::dotcore::inference::v1::InferenceRoute {
+                    name: name.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .to_vec();
+        let transport = FakeTailcatTransport::default();
+        transport.set(
+            FRIEND_ADDRESS,
+            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+        );
+        let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
+            VerificationObservation {
+                status: 200,
+                minimum_retry: None,
+                body: share_listing("ready"),
+            },
+        )]));
+        let controller = InferenceController::new_with_upstream(
+            desired.clone(),
+            TestCurrent::new(calls),
+            verification.clone(),
+            Arc::new(transport),
+            Arc::new(SystemClock),
+        )
+        .expect("controller");
+
+        let proposed = controller
+            .check_upstream_model(friend_request(), "gemma".to_owned())
+            .await
+            .expect("checked");
+
+        assert_eq!(proposed, "gemma-3");
+        assert_eq!(
+            verification
+                .requests()
+                .iter()
+                .map(|request| request.headers.clone())
+                .collect::<Vec<_>>(),
+            [vec![("dotcore-share-version", "1".to_owned())]]
+        );
+        assert_eq!(desired.model_deployments().expect("declared"), []);
+    }
+
+    #[test]
+    fn a_taken_route_name_gets_the_first_free_suffix_within_the_name_length() {
+        let taken = |names: &[&str]| -> std::collections::BTreeSet<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let long = "a".repeat(63);
+
+        assert_eq!(free_route_name("gemma", &taken(&[])), "gemma");
+        assert_eq!(free_route_name("gemma", &taken(&["gemma"])), "gemma-2");
+        assert_eq!(
+            free_route_name("gemma", &taken(&["gemma", "gemma-2", "gemma-4"])),
+            "gemma-3"
+        );
+        assert_eq!(
+            free_route_name(&long, &taken(&[&long])),
+            format!("{}-2", "a".repeat(61))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_friends_model_that_cant_be_added_saves_nothing_and_never_shows_its_credentials() {
+        let version_refusal = r#"{"error":{"message":"The sharing site runs an older version of Dotcore; ask its owner to update Dotcore.","code":"share_version_mismatch"}}"#;
+        let refusal = |status: u16, body: &str| {
+            Ok(VerificationObservation {
+                status,
+                minimum_retry: None,
+                body: body.as_bytes().to_vec(),
+            })
+        };
+        let cases: [(FakeTunnel, _, &str); 5] = [
+            (
+                FakeTunnel::Offline,
+                None,
+                "Upstream endpoint preflight failed: The sharing site is offline; request URL: \
+                 the sharing site's model list; cause: sharing site offline",
+            ),
+            (
+                FakeTunnel::Connecting,
+                None,
+                "Upstream endpoint preflight failed: The tunnel to the sharing site did not \
+                 connect in time; request URL: the sharing site's model list; cause: tunnel \
+                 still connecting",
+            ),
+            (
+                FakeTunnel::Invalid,
+                None,
+                "Upstream endpoint preflight failed: The share's tailcat address is invalid; \
+                 request URL: the sharing site's model list; cause: invalid tailcat address",
+            ),
+            (
+                FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+                Some(refusal(
+                    401,
+                    r#"{"error":{"message":"The share token is not valid.","code":"invalid_share_token"}}"#,
+                )),
+                "Upstream endpoint preflight failed: The share was revoked; request URL: the \
+                 sharing site's model list; HTTP status: 401; response: {\"error\":{\"message\":\"The share token is not \
+                 valid.\",\"code\":\"invalid_share_token\"}}",
+            ),
+            (
+                FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+                Some(refusal(400, version_refusal)),
+                "Upstream endpoint preflight failed: The sharing site runs a Dotcore version \
+                 this site can't share with; request URL: the sharing site's model list; HTTP \
+                 status: 400; response: {\"error\":{\"message\":\"The sharing site runs an \
+                 older version of Dotcore; ask its owner to update Dotcore.\",\"code\":\
+                 \"share_version_mismatch\"}}",
+            ),
+        ];
+
+        for (tunnel, answer, message) in cases {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desired = TestDesired::new(calls.clone());
+            let fake = FakeTailcatTransport::default();
+            fake.set(FRIEND_ADDRESS, tunnel);
+            let transport: Arc<dyn crate::upstream_transport::UpstreamTransport> = Arc::new(fake);
+            let controller = InferenceController::new_with_upstream(
+                desired.clone(),
+                TestCurrent::new(calls),
+                Arc::new(ScriptedVerificationHttp::new(answer)),
+                transport,
+                Arc::new(SystemClock),
+            )
+            .expect("controller");
+
+            let (result, records, _) = capture_records_async(|| {
+                controller.load_upstream_model(
+                    friend_request(),
+                    ModelDeploymentExposureIntent::Direct {
+                        route_name: "gemma".to_owned(),
+                    },
+                    None,
+                )
+            })
+            .await;
+
+            let error = result.expect_err("refused add");
+            assert_eq!(
+                error.upstream_preflight_message().as_deref(),
+                Some(message),
+                "{message}"
+            );
+            let shown = format!("{error:?} {records:?}");
+            assert!(!shown.contains(FRIEND_ADDRESS), "{shown}");
+            assert!(!shown.contains(FRIEND_TOKEN), "{shown}");
+            assert_eq!(desired.model_deployments().expect("declared"), []);
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_upstream_endpoint_retains_its_url_parse_error() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
@@ -1591,58 +1973,6 @@ mod tests {
             source
                 .source()
                 .expect("URL parse leaf")
-                .is::<url::ParseError>()
-        );
-    }
-
-    #[tokio::test]
-    async fn upstream_endpoint_join_failure_retains_its_url_parse_error() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
-        let current = TestCurrent::new(calls);
-        let controller = InferenceController::new_with_verification(
-            desired,
-            current,
-            Arc::new(ScriptedVerificationHttp::new([])),
-        )
-        .expect("controller");
-        let mut configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
-        configuration.endpoint.as_mut().expect("endpoint").base_url =
-            "mailto:ops@example.test".to_owned();
-
-        let result = controller
-            .load_upstream_model(
-                CreateUpstreamModelDeploymentRequest {
-                    upstream_model_template_id: "openai-compatible".to_owned(),
-                    desired_configuration: Some(configuration),
-                },
-                ModelDeploymentExposureIntent::Direct {
-                    route_name: "external".to_owned(),
-                },
-                None,
-            )
-            .await;
-
-        let Err(ModelLifecycleError::UpstreamPreflight {
-            primary_cause,
-            source,
-            ..
-        }) = result
-        else {
-            panic!("endpoint without a hierarchical base must fail preflight")
-        };
-        assert_eq!(
-            primary_cause,
-            "The upstream endpoint URL cannot accept the /models path."
-        );
-        let source = source.expect("URL join source");
-        assert_eq!(source.to_string(), "Upstream endpoint URL join failed");
-        assert!(
-            source
-                .source()
-                .expect("URL join leaf")
                 .is::<url::ParseError>()
         );
     }
@@ -2808,5 +3138,13 @@ mod tests {
             unloaded.state.expect("unload state").status,
             dotcore_proto::dotcore::model::v1::ModelDeploymentStatus::Unloading as i32
         );
+    }
+
+    /// The upstream request of the friend's model fixture.
+    fn friend_request() -> CreateUpstreamModelDeploymentRequest {
+        CreateUpstreamModelDeploymentRequest {
+            upstream_model_template_id: "openai-compatible".to_owned(),
+            desired_configuration: Some(friend_configuration()),
+        }
     }
 }

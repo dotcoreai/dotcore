@@ -14,16 +14,18 @@ use crate::{
         InferenceResponse,
     },
     serving_state::LocalServingTarget,
+    upstream_transport::UpstreamTransport,
 };
 
 /// Runs the adapter selected by the private route target; node-hosted targets go through the
 /// manager's peer client, in process for the manager's own node and over the private listener
-/// for any other node.
+/// for any other node, and upstream targets through the upstream transport.
 pub(crate) async fn invoke(
     target: SelectedInferenceTarget,
     request: InferenceRequest,
     cancellation: RequestCancellation,
     peers: &peer::PeerInferenceClient,
+    upstream_transport: &dyn UpstreamTransport,
 ) -> InferenceAttempt {
     let model_id = request.model_id().to_owned();
     let (backend_id, deployment_id) = target_context(&target);
@@ -47,7 +49,7 @@ pub(crate) async fn invoke(
             }
             SelectedInferenceTarget::Upstream(target) => match request {
                 InferenceRequest::Chat(request) => {
-                    openai_compatible::invoke(target, request, cancellation)
+                    openai_compatible::invoke(target, request, cancellation, upstream_transport)
                         .await
                         .map(InferenceResponse::Chat)
                 }
@@ -1166,7 +1168,14 @@ mod tests {
         );
         let chat_only_engine = invoke_local_binding(chat_only, decision(), uncancelled());
         let peers = peer::PeerInferenceClient::for_test();
-        let upstream = super::invoke(upstream_target(9, false), decision(), uncancelled(), &peers);
+        let transport = crate::upstream_transport::FakeTailcatTransport::default();
+        let upstream = super::invoke(
+            upstream_target(9, false),
+            decision(),
+            uncancelled(),
+            &peers,
+            &transport,
+        );
 
         for attempt in [chat_only_engine.await, upstream.await] {
             assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
@@ -1175,6 +1184,53 @@ mod tests {
             };
             assert!(matches!(error, InferenceError::UnsupportedRequestKind));
             assert_eq!(error.stage(), "unsupported_request_kind");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_sharing_site_is_unavailable_and_falls_back_without_naming_it() {
+        let SelectedInferenceTarget::Upstream(mut target) = upstream_target(9, false) else {
+            unreachable!("an upstream fixture");
+        };
+        target.dispatch.endpoint = crate::upstream_transport::UpstreamEndpoint::Tailcat(
+            dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+        );
+        let offline = crate::upstream_transport::FakeTailcatTransport::default();
+        offline.set(
+            "tailcat-address-secret",
+            crate::upstream_transport::FakeTunnel::Offline,
+        );
+        let connecting = crate::upstream_transport::FakeTailcatTransport::default();
+        connecting.set(
+            "tailcat-address-secret",
+            crate::upstream_transport::FakeTunnel::Connecting,
+        );
+        let transports: [&dyn crate::upstream_transport::UpstreamTransport; 2] =
+            [&connecting, &offline];
+
+        for transport in transports {
+            let attempt = super::invoke(
+                SelectedInferenceTarget::Upstream(target.clone()),
+                InferenceRequest::Chat(ChatRequest {
+                    model_id: "fixture-route".to_owned(),
+                    ..Default::default()
+                }),
+                uncancelled(),
+                &peer::PeerInferenceClient::for_test(),
+                transport,
+            )
+            .await;
+
+            assert!(attempt.as_ref().is_err_and(InferenceError::allows_fallback));
+            let Err(InferenceError::Unavailable(source)) = attempt else {
+                panic!("an unreachable sharing site is unavailable");
+            };
+            let shown = format!("{source:?}");
+            assert!(
+                shown.starts_with("upstream endpoint is unreachable"),
+                "{shown}"
+            );
+            assert!(!shown.contains("tailcat-address-secret"), "{shown}");
         }
     }
 
@@ -1216,6 +1272,7 @@ mod tests {
             InferenceRequest::Chat(request),
             cancellation,
             &peer::PeerInferenceClient::for_test(),
+            &crate::upstream_transport::FakeTailcatTransport::default(),
         )
         .await
     }

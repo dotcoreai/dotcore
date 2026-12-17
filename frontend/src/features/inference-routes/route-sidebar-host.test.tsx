@@ -42,13 +42,13 @@ describe("RouteSidebarHost", () => {
       within(panel)
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent),
-    ).toEqual(["chat", "Routing", "Requests", "Details"]);
+    ).toEqual(["chat", "Routing", "Requests", "Shares", "Details"]);
     expect(
       within(panel).getByRole("listitem", { name: "Local model, Not reported" }),
     ).toBeVisible();
     expect(await within(panel).findByRole("radio", { name: "6h" })).toBeChecked();
     expect(within(panel).getByRole("button", { name: "Connect" })).toBeVisible();
-    expect(await moreActionNames(user)).toEqual(["Edit", "Disable", "Delete…"]);
+    expect(await moreActionNames(user)).toEqual(["Edit", "Share", "Disable", "Delete…"]);
     await user.keyboard("{Escape}");
 
     await user.click(within(panel).getByRole("button", { name: "Connect" }));

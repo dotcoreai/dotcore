@@ -1,4 +1,4 @@
-import { Ban, CircleCheck, Code, Pencil, Trash2 } from "lucide-react";
+import { Ban, CircleCheck, Code, Pencil, Share2, Trash2 } from "lucide-react";
 import type { RefObject } from "react";
 
 import { consoleInferenceOrigin } from "@/api/inference-origin";
@@ -21,6 +21,7 @@ import {
 import type { ChatTarget } from "@/features/chat/chattable-route";
 import { useChatAction } from "@/features/chat/use-chat-action";
 import { PanelMention } from "@/features/deployments/panel-mention";
+import { SharesSection, type ShareSummary } from "@/features/models/sharing/shares-section";
 import {
   type FallbackGroup,
   type FallbackGroupAvailability,
@@ -51,6 +52,7 @@ export function RouteInspectorActions({
   onConnect,
   onDelete,
   onEdit,
+  onShare,
   onToggleEnabled,
   pending = false,
   togglePending = false,
@@ -62,6 +64,7 @@ export function RouteInspectorActions({
   onConnect: () => void;
   onDelete: () => void;
   onEdit: () => void;
+  onShare: () => void;
   onToggleEnabled: () => void;
   pending?: boolean;
   togglePending?: boolean;
@@ -72,6 +75,7 @@ export function RouteInspectorActions({
     <InspectorActions
       more={[
         { disabled: pending, icon: Pencil, label: "Edit", onSelect: onEdit },
+        { disabled: pending, icon: Share2, label: "Share", onSelect: onShare },
         {
           disabled: pending && !togglePending,
           error,
@@ -120,12 +124,18 @@ export function RouteDetails({
   deploymentMentions,
   initialRange,
   metricsClient,
+  onShare,
+  shares,
   view,
 }: {
   deploymentMentions: ReadonlyMap<string, RouteMemberMention>;
   /** The range label the requests section starts at. */
   initialRange?: string;
   metricsClient?: MetricsClient;
+  /** Opens the share dialog for the route. */
+  onShare?: () => void;
+  /** The route's active shares; the Shares section is hidden when undefined. */
+  shares?: readonly ShareSummary[];
   view: InferenceRouteView;
 }) {
   const route = view.route!;
@@ -177,6 +187,7 @@ export function RouteDetails({
           routeId={route.inferenceRouteId}
         />
       ) : null}
+      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
       <section aria-labelledby="route-details-heading">
         <InspectorSectionHeader headingId="route-details-heading" title="Details" />
         <DetailList>

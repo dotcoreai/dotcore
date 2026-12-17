@@ -24,13 +24,14 @@ use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
-    CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
-    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
-    PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+    CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+    CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
+    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
+    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
+    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
+    ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
+    PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
@@ -43,6 +44,7 @@ use futures_util::Stream;
 use tonic::{Request, Response, Status};
 use tracing::{Instrument, Span, debug_span, error, field, info_span, warn};
 
+use super::shared_model::shared_model_request;
 use super::{
     ModelTeardownApplicationRouteBlocker,
     domain::ModelDeploymentExposureIntent,
@@ -55,6 +57,7 @@ use super::{
     planner::{EstimateTarget, ModelPlanner},
     sizing_scenario::{InvalidSizingScenario, SizingScenario},
 };
+use crate::access::ShareString;
 
 /// Translates model service requests to the owning inference controller, and runs the planning
 /// reads on the planner over the inputs the controller gathers.
@@ -147,6 +150,9 @@ impl ModelDeploymentService {
                         "cannot remove model deployment while inference routes shared with other deployments reference it: {}",
                         names.join(", ")
                     ))
+                }
+                ModelLifecycleError::ModelShareConflict(conflict) => {
+                    Status::failed_precondition(conflict.to_string())
                 }
                 _ => Status::failed_precondition(
                     "model lifecycle operation is not valid for the current state",
@@ -288,6 +294,26 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         .await;
         record_model_result(&span, &result, "model_lifecycle");
         result
+    }
+
+    async fn check_shared_model(
+        &self,
+        request: Request<CheckSharedModelRequest>,
+    ) -> Result<Response<CheckSharedModelResponse>, Status> {
+        let share = ShareString::parse(&request.into_inner().share_string)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        let shared_name = share.shared_name.clone();
+        let shared_by = share.shared_by.clone();
+        let proposed_route_name = self
+            .lifecycle
+            .check_upstream_model(shared_model_request(share), shared_name.clone())
+            .await
+            .map_err(Self::translate_controller_error)?;
+        Ok(Response::new(CheckSharedModelResponse {
+            shared_name,
+            shared_by,
+            proposed_route_name,
+        }))
     }
 
     async fn preview_local_model_deployment(
@@ -456,12 +482,12 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         request: Request<CreateModelDeploymentRequest>,
     ) -> Result<Response<CreateModelDeploymentResponse>, Status> {
         let request = request.into_inner();
-        let exposure = parse_exposure(request.exposure)?;
         let source = request.source.ok_or_else(|| {
             Status::invalid_argument("Model deployment creation requires one source")
         })?;
         let result = match source {
             CreateModelDeploymentSource::Local(local) => {
+                let exposure = parse_exposure(request.exposure)?;
                 let (model_id, profile_id, placement, configuration) =
                     parse_local_selection(local)?;
                 self.lifecycle
@@ -476,8 +502,26 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                     .await
             }
             CreateModelDeploymentSource::Upstream(upstream) => {
+                let exposure = parse_exposure(request.exposure)?;
                 self.lifecycle
                     .load_upstream_model(upstream, exposure, request.model_deployment_name)
+                    .await
+            }
+            CreateModelDeploymentSource::Shared(shared) => {
+                let share = ShareString::parse(&shared.share_string)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                let exposure = match request.exposure {
+                    Some(exposure) => parse_exposure(Some(exposure))?,
+                    None => ModelDeploymentExposureIntent::Direct {
+                        route_name: share.shared_name.clone(),
+                    },
+                };
+                // Unnamed, a friend's model goes by the name its sharing site shares it as.
+                let name = request
+                    .model_deployment_name
+                    .or_else(|| Some(share.shared_name.clone()));
+                self.lifecycle
+                    .load_upstream_model(shared_model_request(share), exposure, name)
                     .await
             }
         };
@@ -1147,12 +1191,16 @@ mod tests {
     };
 
     use dotcore_domain::test_support::tracing::{Record, capture_records_async};
+    use dotcore_proto::dotcore::catalog::v1::{
+        UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality,
+    };
     use dotcore_proto::dotcore::model::v1::{
         CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
-        CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
-        EstimateLocalModelResourcesRequest, ModelDeployment, ModelDeploymentExposure,
-        ModelDeploymentMetadata, UpdateModelDeploymentMetadataRequest,
-        UpstreamModelDesiredConfiguration,
+        CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
+        DirectRouteExposure, EstimateLocalModelResourcesRequest, ModelDeployment,
+        ModelDeploymentExposure, ModelDeploymentMetadata, OpenAiCompatibleEndpointConfiguration,
+        UpdateModelDeploymentMetadataRequest, UpstreamModelDesiredConfiguration,
+        UpstreamModelInputCapabilities,
         create_model_deployment_request::Source as CreateModelDeploymentSource,
         model_deployment_exposure::Kind as ModelDeploymentExposureKind,
     };
@@ -1233,6 +1281,32 @@ mod tests {
             "cannot remove model deployment while inference routes shared with other deployments reference it: chat, coding"
         );
         assert_eq!(status.details(), b"");
+    }
+
+    #[test]
+    fn a_teardown_removing_a_shared_route_is_refused_naming_the_model_share() {
+        use dotcore_site::validation::{ModelShareConflict, ModelShareConflictKind};
+
+        let status = ModelDeploymentService::translate_controller_error(
+            ModelLifecycleError::from_declaration(
+                crate::model::declaration_error::ModelDeclarationError::Site(
+                    dotcore_site::repository::SiteRepositoryError::ModelShareConflict(
+                        ModelShareConflict {
+                            model_share_id: "share-1".to_owned(),
+                            inference_route_id: "route-1".to_owned(),
+                            kind: ModelShareConflictKind::RouteRemoved,
+                        },
+                    ),
+                ),
+            ),
+        );
+
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            status.message(),
+            "inference route \"route-1\" is shared through model share \"share-1\", so it can't be \
+             removed; revoke the share first"
+        );
     }
 
     #[test]
@@ -1671,7 +1745,173 @@ mod tests {
         .expect("upstream creation");
         assert_eq!(
             response.into_inner().deployment,
-            Some(ModelDeployment::default())
+            Some(ModelDeployment {
+                model_deployment_name: "route-one".to_owned(),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn create_handler_turns_a_share_string_into_a_friends_model_named_after_its_share() {
+        let service = test_service(TestController::accepted());
+        let share_string = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode();
+        let create = |share_string: &str, exposure: Option<ModelDeploymentExposure>| {
+            ModelDeploymentServiceContract::create_model_deployment(
+                &service,
+                Request::new(CreateModelDeploymentRequest {
+                    source: Some(CreateModelDeploymentSource::Shared(
+                        CreateSharedModelDeploymentRequest {
+                            share_string: share_string.to_owned(),
+                        },
+                    )),
+                    exposure,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let added = create(share_string.expose(), None)
+            .await
+            .expect("friend's model")
+            .into_inner()
+            .deployment
+            .expect("deployment");
+        let renamed = create(
+            share_string.expose(),
+            Some(ModelDeploymentExposure {
+                kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
+                    route_name: "friend-gemma".to_owned(),
+                })),
+            }),
+        )
+        .await
+        .expect("friend's model under another route")
+        .into_inner()
+        .deployment
+        .expect("deployment");
+
+        // The deployment goes by the shared name whatever route it is exposed under.
+        assert_eq!(added.model_deployment_name, "gemma");
+        assert_eq!(renamed.model_deployment_name, "gemma");
+        assert_eq!(
+            added.upstream_desired_configuration,
+            Some(UpstreamModelDesiredConfiguration {
+                upstream_model_id: "gemma".to_owned(),
+                api_key: "share-1.token-secret".to_owned(),
+                input_capabilities: Some(UpstreamModelInputCapabilities {
+                    supports_text: true,
+                    supports_image: false,
+                }),
+                endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                    base_url: String::new(),
+                    allow_insecure_http: false,
+                    tailcat_address: "tailcat-address-secret".to_owned(),
+                }),
+                boundary: Some(UpstreamModelBoundary {
+                    locality: UpstreamModelLocality::PublicExternal as i32,
+                    trust_domain: "home".to_owned(),
+                    data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+                }),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn create_handler_refuses_a_bad_share_string_without_quoting_it() {
+        let service = test_service(TestController::accepted());
+        let newer = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode()
+        .expose()
+        .replacen("dcshare1", "dcshare2", 1);
+
+        for (share_string, message) in [
+            (
+                "dcjoin1.secret-join-token",
+                "this is not a Dotcore share string; copy the whole string",
+            ),
+            (
+                "dcshare1.truncated-secret",
+                "share string is damaged or truncated; copy the whole string again",
+            ),
+            (
+                newer.as_str(),
+                "share string version \"2\" is not supported by this Dotcore (supported: 1); \
+                 update Dotcore on the older side",
+            ),
+        ] {
+            let status = ModelDeploymentServiceContract::create_model_deployment(
+                &service,
+                Request::new(CreateModelDeploymentRequest {
+                    source: Some(CreateModelDeploymentSource::Shared(
+                        CreateSharedModelDeploymentRequest {
+                            share_string: share_string.to_owned(),
+                        },
+                    )),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect_err("refused share string");
+
+            assert_eq!(status.code(), tonic::Code::InvalidArgument);
+            assert_eq!(status.message(), message);
+
+            let checked = ModelDeploymentServiceContract::check_shared_model(
+                &service,
+                Request::new(CheckSharedModelRequest {
+                    share_string: share_string.to_owned(),
+                }),
+            )
+            .await
+            .expect_err("refused share string");
+
+            assert_eq!(
+                (checked.code(), checked.message()),
+                (status.code(), status.message())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn check_handler_names_what_a_share_string_offers() {
+        let service = test_service(TestController::accepted());
+        let share_string = ShareString {
+            address: dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
+            token: dotcore_domain::deployment::secret::SecretValue::new("share-1.token-secret"),
+            shared_name: "gemma".to_owned(),
+            shared_by: "home".to_owned(),
+        }
+        .encode();
+
+        let checked = ModelDeploymentServiceContract::check_shared_model(
+            &service,
+            Request::new(CheckSharedModelRequest {
+                share_string: share_string.expose().to_owned(),
+            }),
+        )
+        .await
+        .expect("checked share string")
+        .into_inner();
+
+        assert_eq!(
+            checked,
+            CheckSharedModelResponse {
+                shared_name: "gemma".to_owned(),
+                shared_by: "home".to_owned(),
+                proposed_route_name: "gemma".to_owned(),
+            }
         );
     }
 
@@ -2420,13 +2660,30 @@ mod tests {
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             Box::pin(ready(Ok(ModelDeployment::default())))
         }
+        /// Echoes the upstream configuration it was asked for, named after the route it exposes.
         fn load_upstream_model(
             &self,
-            _request: CreateUpstreamModelDeploymentRequest,
-            _exposure: ModelDeploymentExposureIntent,
-            _name: Option<String>,
+            request: CreateUpstreamModelDeploymentRequest,
+            exposure: ModelDeploymentExposureIntent,
+            name: Option<String>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
-            Box::pin(ready(Ok(ModelDeployment::default())))
+            let route_name = match exposure {
+                ModelDeploymentExposureIntent::Direct { route_name } => route_name,
+                ModelDeploymentExposureIntent::Hidden => String::new(),
+            };
+            Box::pin(ready(Ok(ModelDeployment {
+                model_deployment_name: name.unwrap_or(route_name),
+                upstream_desired_configuration: request.desired_configuration,
+                ..Default::default()
+            })))
+        }
+        /// Proposes the requested route name as it is.
+        fn check_upstream_model(
+            &self,
+            _request: CreateUpstreamModelDeploymentRequest,
+            route_name: String,
+        ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+            Box::pin(ready(Ok(route_name)))
         }
         fn update_metadata(
             &self,

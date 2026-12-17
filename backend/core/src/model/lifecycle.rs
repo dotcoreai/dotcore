@@ -38,6 +38,15 @@ pub trait ModelLifecycleController: Send + Sync {
         name: Option<String>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
+    /// Runs the check `load_upstream_model` makes before accepting `request`, storing nothing
+    /// and not marking the sharing site's share as added. Returns `route_name`, suffixed when
+    /// the site already has an inference route by that name.
+    fn check_upstream_model(
+        &self,
+        request: CreateUpstreamModelDeploymentRequest,
+        route_name: String,
+    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>>;
+
     fn update_metadata(
         &self,
         deployment_id: ModelDeploymentId,
@@ -209,6 +218,11 @@ pub enum ModelLifecycleError {
         "Application deployments use inference routes that would be removed with the model deployment: {0:?}"
     )]
     ApplicationRouteReferences(Vec<ModelTeardownApplicationRouteBlocker>),
+
+    /// The teardown would remove a route an active model share grants; the message is safe to
+    /// show operators.
+    #[error(transparent)]
+    ModelShareConflict(dotcore_site::validation::ModelShareConflict),
 }
 
 /// Exhaustive transport-neutral lifecycle categories for service and controller boundaries.
@@ -311,9 +325,8 @@ impl ModelLifecycleError {
             | Self::TargetIncompatible(_)
             | Self::TargetCapability(_)
             | Self::SharedRouteReferences(_)
-            | Self::ApplicationRouteReferences(_) => {
-                ModelLifecycleErrorCategory::FailedPrecondition
-            }
+            | Self::ApplicationRouteReferences(_)
+            | Self::ModelShareConflict(_) => ModelLifecycleErrorCategory::FailedPrecondition,
         }
     }
 
@@ -346,6 +359,9 @@ impl ModelLifecycleError {
             ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::NameAlreadyExists(name),
             ) => Self::RouteNameTaken(name),
+            ModelDeclarationError::Site(SiteRepositoryError::ModelShareConflict(conflict)) => {
+                Self::ModelShareConflict(conflict)
+            }
             ModelDeclarationError::ExposureConflict(_)
             | ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::IdCollision(_)

@@ -10,17 +10,11 @@ This guide takes you from your first model to a site spread over several machine
 
 Or run `dotc model deploy` from a terminal.
 
-To pick an engine and a memory mode, see [Engines](engines.md).
-
-## Schedule models
-
-Pause models you aren't using and wake them when a request comes in, so they share memory. See [Scheduling](scheduling.md).
+[Models](models.md) says more about the catalog, and [Engines](engines.md) about picking an engine and a memory mode.
 
 ## Use it from your tools
 
-Any tool that speaks the OpenAI API can use your models. It asks for a model by its route: the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
-
-A route can list fallback models: when the first one can't answer, the next one does. [Scheduling](scheduling.md#using-both-and-routes) says what happens when the first one is asleep.
+Any tool that speaks the OpenAI API can use your models. It asks for a model by its [route](models.md#routes): the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
 
 For coding, `dotc code` starts a coding agent already set up with your models. Install the agent first.
 
@@ -29,6 +23,12 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 | [OpenCode](https://opencode.ai)           | Full            |
 | [Pi](https://github.com/earendil-works/pi) | Full            |
 | [Codex](https://github.com/openai/codex)  | Some limits     |
+
+## Do more with models
+
+- **Share with friends:** let a friend's Dotcore site use one of your models, and use theirs. See [Share models with friends](models.md#share-models-with-friends).
+- **Connect other services:** use models from any OpenAI-compatible service next to your own. See [Upstream models](models.md#upstream-models).
+- **Save memory:** pause models you aren't using and wake them when a request comes in. See [Scheduling](scheduling.md).
 
 ## Add apps
 
@@ -72,4 +72,4 @@ Models, engines and images add up fast. To get space back:
 
 ---
 
-Next: [Engines](engines.md).
+Next: [Models](models.md).

@@ -14,6 +14,9 @@ backend/
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
+│   ├── src/access/         identity and access: model shares, share tokens and strings, the share access decision
+│   ├── src/upstream_transport.rs   how upstream endpoints are reached: base URLs and other sites' tailcat addresses
+│   ├── src/tailcat/        tailcat tunnels between sites: the sharing site's server, the receiving site's tunnels, their stored identities
 │   ├── src/router/         inference request handling
 │   ├── src/dispatch/       controller runtime actions under site lifecycle fencing
 │   ├── src/inference/      engine-neutral inference contracts: requests, invocation and responses, engine bindings, wire codecs, transport errors, request controls

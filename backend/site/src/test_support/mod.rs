@@ -91,6 +91,60 @@ pub fn identity_allocator() -> dotcore_proto::dotcore::site::v1::DeploymentIdent
     }
 }
 
+/// An upstream model deployment declaration behind a public OpenAI-compatible endpoint.
+pub fn upstream_model_deployment(
+    id: &str,
+) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+    use dotcore_proto::dotcore::{
+        catalog::v1::{
+            UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality,
+            UpstreamModelTemplate, UpstreamWireProtocol,
+        },
+        model::v1::{
+            ModelDeploymentDeclaration, ModelDeploymentDesiredState,
+            ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
+            OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
+            UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
+            model_deployment_snapshot::Source,
+        },
+    };
+
+    ModelDeploymentDeclaration {
+        model_deployment_id: id.to_owned(),
+        snapshot: Some(ModelDeploymentSnapshot {
+            source: Some(Source::Upstream(UpstreamModelDeploymentSnapshot {
+                upstream_model_template: Some(UpstreamModelTemplate {
+                    upstream_model_template_id: "openai-compatible".to_owned(),
+                    display_name: "OpenAI-compatible".to_owned(),
+                    wire_protocol: UpstreamWireProtocol::OpenaiCompatible as i32,
+                }),
+            })),
+        }),
+        desired_state: ModelDeploymentDesiredState::Present as i32,
+        upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+            upstream_model_id: "remote".to_owned(),
+            api_key: "key".to_owned(),
+            input_capabilities: Some(UpstreamModelInputCapabilities {
+                supports_text: true,
+                supports_image: false,
+            }),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                base_url: "https://endpoint.example/v1".to_owned(),
+                allow_insecure_http: false,
+                tailcat_address: String::new(),
+            }),
+            boundary: Some(UpstreamModelBoundary {
+                locality: UpstreamModelLocality::PublicExternal as i32,
+                trust_domain: "endpoint.example".to_owned(),
+                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+            }),
+        }),
+        lifecycle_generation: 1,
+        lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
+        ..Default::default()
+    }
+}
+
 /// Initial site inputs for a simulated inference and application site.
 #[cfg(test)]
 pub fn initial_site_inputs() -> crate::initial::inputs::InitialSiteInputs {

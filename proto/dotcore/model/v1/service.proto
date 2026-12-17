@@ -21,6 +21,8 @@ service ModelDeploymentService {
 
   rpc CreateModelDeployment(CreateModelDeploymentRequest) returns (CreateModelDeploymentResponse);
 
+  rpc CheckSharedModel(CheckSharedModelRequest) returns (CheckSharedModelResponse);
+
   rpc PreviewLocalModelDeployment(PreviewLocalModelDeploymentRequest) returns (PreviewLocalModelDeploymentResponse);
 
   rpc EstimateLocalModelResources(EstimateLocalModelResourcesRequest) returns (EstimateLocalModelResourcesResponse);
@@ -63,9 +65,13 @@ message CreateModelDeploymentRequest {
 
     // Source-specific request for an upstream model deployment.
     CreateUpstreamModelDeploymentRequest upstream = 2;
+
+    // A friend's model: an upstream deployment reaching another site through its share string.
+    CreateSharedModelDeploymentRequest shared = 5;
   }
 
-  // Required caller-selected public exposure accepted with the deployment.
+  // Caller-selected public exposure accepted with the deployment; required, except for a friend's
+  // model, where it defaults to a route named after the shared name.
   ModelDeploymentExposure exposure = 3;
 
   // Optional user-facing name for the deployment.
@@ -116,6 +122,33 @@ message CreateUpstreamModelDeploymentRequest {
 
   // Generation-scoped private target configuration.
   UpstreamModelDesiredConfiguration desired_configuration = 2;
+}
+
+// Requests a friend's model from the share string the sharing site's operator sent. Creation
+// waits for the tunnel to the sharing site and checks the share works before saving anything.
+message CreateSharedModelDeploymentRequest {
+  // The share string; a credential, never echoed in errors.
+  string share_string = 1;
+}
+
+// Requests a check of a share string without adding the friend's model: the same decoding and
+// sharing site check the add runs, storing nothing and not telling the sharing site it was added.
+message CheckSharedModelRequest {
+  // The share string; a credential, never echoed in errors.
+  string share_string = 1;
+}
+
+// Returns what a share string offers, when the sharing site accepts it. A share string that
+// can't be added is refused with the same errors the add gives.
+message CheckSharedModelResponse {
+  // The name the sharing site shares the model as.
+  string shared_name = 1;
+
+  // Who shared the model, as named in the share string.
+  string shared_by = 2;
+
+  // An inference route name free on this site: the shared name, suffixed when it is taken.
+  string proposed_route_name = 3;
 }
 
 // Selects the public exposure created with one model deployment.

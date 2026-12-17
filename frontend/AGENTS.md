@@ -14,7 +14,7 @@ frontend/src/
 │   ├── applications/deploy/  the application deploy dialog and its steps
 │   ├── chat/decisions/  the console chat's decision draft, controls and answers
 │   ├── deployments/  the shared deploy wizard and what deployment dialogs and editors share
-│   ├── machines/add-machine/  the add machine dialog, its steps, the fingerprint pattern and the flow pieces the re-scan dialog shares
+│   ├── machines/add-machine/  the add machine dialog, its steps and the fingerprint pattern
 │   ├── metrics/inference/  the inference request metrics section and its cards
 │   ├── models/       model deployment errors and exposure shared by the subfolders below
 │   │   ├── polling/     the shared view of catalog models and live deployments
@@ -23,7 +23,8 @@ frontend/src/
 │   │   ├── inspector/   the catalog model and model deployment panels and their sections
 │   │   ├── catalog/     the model catalog page and its table
 │   │   ├── deploy/      the deploy dialog and its steps; memory/ holds its memory preview
-│   │   ├── upstream/    upstream model deployments
+│   │   ├── sharing/     model shares: the share dialog, the Shares page and its table
+│   │   ├── upstream/    upstream model deployments, including friend's models and their add dialog
 │   │   └── deployed/    the models page and a deployment's sidebar and metrics
 │   └── scheduling/   the scheduling page: scheduling rules, their panel and editor
 ├── components/

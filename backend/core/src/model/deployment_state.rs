@@ -973,6 +973,7 @@ fn deployment_status_state_at(
             .into_iter()
             .collect(),
         steps: None,
+        sharing_site: None,
     }
 }
 
@@ -2035,6 +2036,7 @@ mod tests {
     fn pausing_state_preserves_existing_details_while_changing_lifecycle() {
         let previous = ModelDeploymentState {
             steps: None,
+            sharing_site: None,
             status: ModelDeploymentStatus::Failed as i32,
             activation: None,
             status_message: "loading failed".to_owned(),

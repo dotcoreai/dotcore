@@ -280,7 +280,13 @@ describe("ConsoleLayout", () => {
       expect(document.activeElement).toHaveAttribute("aria-expanded", "true");
 
       // Keyboard focus peeks the collapsed rail open, so the open group's children stay reachable.
-      for (const path of ["/models", "/models/catalog", "/models/scheduling", "/routes"]) {
+      for (const path of [
+        "/models",
+        "/models/catalog",
+        "/models/scheduling",
+        "/models/shares",
+        "/routes",
+      ]) {
         await user.tab();
         expect(document.activeElement).toHaveAttribute("href", path);
         expect(document.activeElement).not.toHaveAttribute("aria-expanded");

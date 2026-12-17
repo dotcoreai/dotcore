@@ -588,6 +588,7 @@ pub(super) enum BackendLifecycleHandles {
         _nodes: ManagerNodeControlCoordinator,
         _node_targets: crate::model::owner::NodeTargetProjectorTask,
         _scheduler: crate::scheduler::SchedulerTask,
+        _sharing: crate::tailcat::SharingTask,
         _node: super::node::NodeLifecycle,
     },
     Worker {
@@ -731,6 +732,14 @@ pub struct BackendTestOverrides {
     /// Receives the site manager's metric recorder, so a test records metrics into the served
     /// history as in-process writers do.
     pub metric_recorder: Option<MetricRecorderSlot>,
+
+    /// Upstream transport reaching tailcat addresses through tunnels the test controls, instead
+    /// of a site without tailcat.
+    pub upstream_transport: Option<crate::upstream_transport::FakeTailcatTransport>,
+
+    /// Relays the site's tailcat tunnels meet through, such as a local test relay, instead of the
+    /// public tailcat relays.
+    pub relays: Option<crate::tailcat::Relays>,
 }
 
 #[cfg(feature = "test-support")]
@@ -810,6 +819,28 @@ impl BackendSettings {
         return self.overrides.docker_factory.clone();
         #[cfg(not(feature = "test-support"))]
         None
+    }
+
+    /// The relays the site's tailcat tunnels meet through: the public ones unless a test names
+    /// others.
+    pub(super) fn relays(&self) -> crate::tailcat::Relays {
+        #[cfg(feature = "test-support")]
+        if let Some(relays) = &self.overrides.relays {
+            return relays.clone();
+        }
+        crate::tailcat::Relays::public()
+    }
+
+    /// How the site manager reaches upstream endpoints: a test's fake tunnels, else `tailcat`.
+    pub(super) fn upstream_transport(
+        &self,
+        tailcat: crate::tailcat::TailcatClients,
+    ) -> Arc<dyn crate::upstream_transport::UpstreamTransport> {
+        #[cfg(feature = "test-support")]
+        if let Some(transport) = &self.overrides.upstream_transport {
+            return Arc::new(transport.clone());
+        }
+        Arc::new(tailcat)
     }
 
     /// Store paths by engine package a node pins instead of evaluating its development source;

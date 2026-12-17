@@ -18,6 +18,7 @@ import { deploymentScheduleSummary } from "@/domain/scheduling-rules";
 import { upstreamLocalityLabel } from "@/domain/upstream-presentation";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
+import { FRIEND_MODEL_NAME, isFriendModel } from "@/features/models/upstream/friend-model";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
@@ -44,12 +45,12 @@ export interface ModelDeploymentRow {
   /** The row's name for assistive technology, with the deployment id when the name is ambiguous. */
   accessibleName: string;
   deploymentId: string;
-  /** The model and its weight quantization, or the upstream origin. */
+  /** The model and its weight quantization, or the upstream origin ("Friend's model" for a friend's). */
   detail?: string;
   displayName: string;
   /** The machine's SiteNode ID, absent without a placement or for an upstream deployment. */
   machineId?: string;
-  /** The machine's name, or "Upstream" for an upstream deployment. */
+  /** The machine's name, "Friend" for a friend's model, or "Upstream" for another upstream deployment. */
   machineName?: string;
   /** What scheduling does to the deployment: its next event or its rules' names. */
   scheduling?: string;
@@ -237,7 +238,9 @@ export function modelDeploymentRows(
       displayName,
       machineId: siteNodeId,
       machineName: upstream
-        ? "Upstream"
+        ? isFriendModel(deployment)
+          ? "Friend"
+          : "Upstream"
         : siteNodeId
           ? placementMachineName(siteNodeId, placementMachine(machines, siteNodeId))
           : undefined,
@@ -258,10 +261,12 @@ function localDetail(deployment: ModelDeployment): string | undefined {
 }
 
 /**
- * An upstream deployment names what it is: an external model, the provider serving it, and where
- * that provider runs.
+ * An upstream deployment names what it is: a friend's model, or an external model with the provider
+ * serving it and where that provider runs.
  */
 function upstreamDetail(deployment: ModelDeployment): string {
+  if (isFriendModel(deployment)) return FRIEND_MODEL_NAME;
+
   const boundary = deployment.upstreamDesiredConfiguration?.boundary;
   const locality = boundary ? upstreamLocalityLabel(boundary.locality) : undefined;
   return ["External", boundary?.trustDomain, locality].filter(Boolean).join(" · ");

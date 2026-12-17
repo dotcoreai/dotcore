@@ -451,25 +451,29 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
             ManagerSession::generate().expect("manager session"),
         ),
     );
-    let composed = model_owner_for(
-        projection.clone(),
-        ModelOwnerDependencies {
-            target_capabilities: Arc::new(StaticTargetCapabilitySource::new(
-                dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
-            )),
-            planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
-            secrets: Arc::new(crate::RandomSecretGenerator),
-            node_logs: crate::test_support::disconnected_node_logs(),
-            serving_targets: ServingTargetsPublisher::new().0,
-            site_workloads: Arc::new(controllers::ControllerWorkloads::new(projection, || {
-                Ok(Vec::new())
-            })),
-            timing: Timing::test().model,
-            clock: Arc::new(SystemClock),
-        },
-        crate::management_logs::ManagementLogAdmission::new(),
-    )
-    .expect("model owner composition");
+    let composed =
+        model_owner_for(
+            projection.clone(),
+            ModelOwnerDependencies {
+                target_capabilities: Arc::new(StaticTargetCapabilitySource::new(
+                    dotcore_site::node::target_inventory::TargetCapabilityInventory::empty_now(),
+                )),
+                planner: crate::model::planner::ModelPlanner::new(Arc::clone(&inputs.catalog)),
+                secrets: Arc::new(crate::RandomSecretGenerator),
+                node_logs: crate::test_support::disconnected_node_logs(),
+                serving_targets: ServingTargetsPublisher::new().0,
+                upstream_transport: Arc::new(
+                    crate::upstream_transport::FakeTailcatTransport::default(),
+                ),
+                site_workloads: Arc::new(controllers::ControllerWorkloads::new(projection, || {
+                    Ok(Vec::new())
+                })),
+                timing: Timing::test().model,
+                clock: Arc::new(SystemClock),
+            },
+            crate::management_logs::ManagementLogAdmission::new(),
+        )
+        .expect("model owner composition");
 
     assert_eq!(site_load_count(&configuration.site_paths), loads_before);
     drop(composed);
@@ -560,6 +564,7 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
             endpoint: Some(OpenAiCompatibleEndpointConfiguration {
                 base_url: "https://example.test/v1".to_owned(),
                 allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

@@ -1482,6 +1482,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
         [
             ("local", 1),
             ("upstream", 2),
+            ("shared", 5),
             ("exposure", 3),
             ("model_deployment_name", 4),
         ]
@@ -2276,6 +2277,11 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
                 "CreateModelDeploymentResponse",
             ),
             (
+                "CheckSharedModel",
+                "CheckSharedModelRequest",
+                "CheckSharedModelResponse",
+            ),
+            (
                 "PreviewLocalModelDeployment",
                 "PreviewLocalModelDeploymentRequest",
                 "PreviewLocalModelDeploymentResponse",
@@ -2347,6 +2353,7 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
         [
             ("local", 1),
             ("upstream", 2),
+            ("shared", 5),
             ("exposure", 3),
             ("model_deployment_name", 4),
         ]

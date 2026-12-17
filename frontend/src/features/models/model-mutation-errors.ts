@@ -7,7 +7,7 @@ import {
 
 import { parseRouteNameConflict, type RouteNameConflict } from "./deployment-exposure";
 
-export type MutationAction = "Deploy" | "Teardown" | "Pause" | "Resume" | "Update metadata";
+export type MutationAction = "Add" | "Deploy" | "Teardown" | "Pause" | "Resume" | "Update metadata";
 
 export function describeMutationError(
   action: MutationAction | "Update endpoint",
@@ -21,7 +21,9 @@ export function describeMutationError(
   // Deploys start on the Catalog page, so their hint names the page that lists running models.
   return describeSharedMutationError(action, error, (sharedAction) => {
     const running =
-      sharedAction === "Deploy" ? "Running on the Models page" : "the Running section";
+      sharedAction === "Deploy" || sharedAction === "Add"
+        ? "Running on the Models page"
+        : "the Running section";
     return `Check ${running} and service logs before retrying.`;
   });
 }

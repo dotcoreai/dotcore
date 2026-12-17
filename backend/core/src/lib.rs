@@ -27,6 +27,7 @@ pub mod telemetry;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+pub(crate) mod access;
 pub(crate) mod capacity;
 pub(crate) mod deployment_logs;
 pub(crate) mod diagnostic;
@@ -40,6 +41,8 @@ pub(crate) mod router;
 pub(crate) mod scheduler;
 mod secret_generator;
 pub(crate) mod serving_state;
+pub(crate) mod tailcat;
+pub(crate) mod upstream_transport;
 pub(crate) mod workload_metrics;
 pub(crate) mod workload_storage;
 

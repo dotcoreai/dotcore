@@ -1,8 +1,12 @@
 //! Owned reqwest transport for OpenAI-compatible upstream model targets.
 //!
 //! Each request makes exactly one provider call with no redirects or retries, under the
-//! provider's private model id and credentials. It always asks the provider not to store the
-//! request, since Dotcore itself stores none.
+//! provider's private model id and credentials, at the address the upstream transport reaches the
+//! endpoint at. It always asks the provider not to store the request, since Dotcore itself stores
+//! none. A response counts only when it ends as its framing says, so a connection cut mid-answer
+//! is an error, never a shorter answer.
+
+use std::time::Duration;
 
 use dotcore_proto::dotcore::inference::v1::{
     ChatRequest, ChatStreamCompleted, ChatStreamEvent, chat_stream_event::Event,
@@ -15,21 +19,33 @@ use crate::inference::{
 };
 use crate::{
     inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
-    serving_state::UpstreamServingTarget,
+    serving_state::UpstreamServingTarget, upstream_transport::UpstreamTransport,
 };
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_SSE_FRAME_BYTES: usize = 1024 * 1024;
 
-/// Dispatches exactly one OpenAI-compatible Chat request for an eligible target.
+/// Dispatches exactly one OpenAI-compatible Chat request for an eligible target, reaching its
+/// endpoint through `transport`.
 pub(crate) async fn invoke(
     target: UpstreamServingTarget,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
+    transport: &dyn UpstreamTransport,
 ) -> Result<ChatResponse, InferenceError> {
     validate_capabilities(&target, &request)?;
     let body = request_body(&target, &request)?;
-    let url = chat_completions_url(target.dispatch().base_url.clone())?;
+    let endpoint = &target.dispatch().endpoint;
+    // Nothing reached the endpoint, so the route may fall back to its next member.
+    let base_url = transport
+        .reach(endpoint, Duration::ZERO)
+        .await
+        .map_err(|unreachable| {
+            InferenceError::Unavailable(
+                anyhow::Error::new(unreachable).context("upstream endpoint is unreachable"),
+            )
+        })?;
+    let url = chat_completions_url(base_url)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -41,6 +57,9 @@ pub(crate) async fn invoke(
             "authorization",
             format!("Bearer {}", target.dispatch().api_key),
         );
+    }
+    for (name, value) in endpoint.request_headers() {
+        outbound = outbound.header(name, value);
     }
     let outbound = outbound
         .header("content-type", "application/json")

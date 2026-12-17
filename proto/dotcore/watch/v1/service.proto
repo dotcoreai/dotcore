@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package dotcore.watch.v1;
 
+import "dotcore/access/v1/model_shares.proto";
 import "dotcore/application/v1/service.proto";
 import "dotcore/capacity/v1/service.proto";
 import "dotcore/inference/v1/routes.proto";
@@ -81,6 +82,9 @@ message ResourceSubscription {
 
     // Scheduling rules with live member status, as ListSchedulingRules answers.
     dotcore.scheduling.v1.ListSchedulingRulesRequest scheduling_rules = 10;
+
+    // Model shares with their usage, as ListModelShares answers.
+    dotcore.access.v1.ListModelSharesRequest model_shares = 11;
   }
 }
 
@@ -118,5 +122,8 @@ message KeyedResource {
 
     // Scheduling rules with live member status.
     dotcore.scheduling.v1.ListSchedulingRulesResponse scheduling_rules = 10;
+
+    // Model shares with their usage.
+    dotcore.access.v1.ListModelSharesResponse model_shares = 11;
   }
 }

@@ -19,6 +19,7 @@ pub(crate) mod payload;
 mod projection;
 mod release;
 mod selection;
+mod share;
 mod show;
 mod site;
 mod view;
@@ -110,6 +111,10 @@ enum ModelSubcommand {
     /// first.
     #[command(mut_arg("reference", |argument| argument.help("Name or ID of the model deployment")))]
     Wait(WaitArgs),
+
+    /// Share models with friends' Dotcore sites, and add the models friends share with you
+    #[command(alias = "shares")]
+    Share(share::ShareCommand),
 }
 
 impl ModelCommand {
@@ -153,6 +158,7 @@ impl ModelCommand {
             Some(ModelSubcommand::Wait(arguments)) => {
                 deployment_wait::<ModelDeployment>(arguments, format).await
             }
+            Some(ModelSubcommand::Share(command)) => command.dispatch(format).await,
             None => anyhow::bail!("model command requires an action"),
         }
     }

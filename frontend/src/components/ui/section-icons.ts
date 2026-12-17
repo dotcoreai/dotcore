@@ -16,4 +16,5 @@ export {
   Route as RoutesSectionIcon,
   CalendarClock as SchedulingSectionIcon,
   Settings as SettingsSectionIcon,
+  Share2 as SharesSectionIcon,
 } from "lucide-react";

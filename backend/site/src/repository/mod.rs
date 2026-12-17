@@ -12,6 +12,7 @@ use dotcore_domain::inference_route::{RouteUnloadPlan, classify_unload};
 use dotcore_domain::scheduling_rule::remove_deployments;
 use dotcore_proto::{
     dotcore::{
+        access::v1::ModelShare,
         application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
         inference::v1::InferenceRoute,
         model::v1::{
@@ -339,6 +340,31 @@ impl SiteRepository {
             allocator: candidate
                 .scheduling_rule_identity_allocator
                 .get_or_insert(SchedulingRuleIdentityAllocator { next_sequence: 1 }),
+        };
+        let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let contents = yaml::to_string(&candidate)
+            .map_err(SiteRepositoryError::SerializeYaml)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        self.persist_mutation(&mut current, candidate, &contents)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        Ok(result)
+    }
+
+    /// Runs an identity-and-access-manager-defined model share mutation through the shared
+    /// transaction seam. The operation sees the routes and deployments read-only, so what it checks
+    /// holds until the change is written.
+    pub fn mutate_model_shares<T, E: std::error::Error + 'static>(
+        &self,
+        operation: impl FnOnce(&mut ModelShareSiteTransaction<'_>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
+        let mut candidate = current.site.clone();
+        let mut transaction = ModelShareSiteTransaction {
+            site_id: &candidate.site_id,
+            routes: &candidate.inference_routes,
+            deployments: &candidate.model_deployments,
+            shares: &mut candidate.model_shares,
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
@@ -785,6 +811,11 @@ pub enum SiteRepositoryError {
     )]
     DeploymentIdentitiesExhausted,
 
+    /// The change would remove a route an active model share grants, or give it an upstream
+    /// member.
+    #[error(transparent)]
+    ModelShareConflict(#[from] crate::validation::ModelShareConflict),
+
     #[error("desired site is unavailable")]
     Unavailable,
 
@@ -1052,6 +1083,15 @@ impl SchedulingSiteTransaction<'_> {
         self.allocator.next_sequence = sequence.saturating_add(1);
         format!("rule-{sequence}")
     }
+}
+
+/// Mutable identity-and-access-manager section plus the routes and deployments a model share may
+/// grant, for one atomic transaction.
+pub struct ModelShareSiteTransaction<'a> {
+    pub site_id: &'a str,
+    pub routes: &'a [InferenceRoute],
+    pub deployments: &'a [ModelDeploymentDeclaration],
+    pub shares: &'a mut Vec<ModelShare>,
 }
 
 /// Mutable membership section: the declared nodes and their execution targets, plus the

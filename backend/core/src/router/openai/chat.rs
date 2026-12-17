@@ -14,6 +14,7 @@ use dotcore_proto::dotcore::inference::v1::{
     chat_content_part, chat_message, chat_stream_event::Event, chat_text_delta,
 };
 use dotcore_proto::google::protobuf::NullValue;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::ToolNamespaces;
@@ -267,6 +268,30 @@ pub(crate) fn stream_error_frame() -> Vec<u8> {
 
 pub(crate) fn error(status: u16, kind: &str, message: &str) -> OpenAiResponse {
     error_response(status, kind, message, None, None)
+}
+
+/// An OpenAI error answer, with the request field it names and its machine-readable code.
+pub(crate) fn error_response(
+    status: u16,
+    kind: &str,
+    message: &str,
+    param: Option<&str>,
+    code: Option<&str>,
+) -> OpenAiResponse {
+    json_response(
+        status,
+        json!({"error":{"message":message,"type":kind,"param":param,"code":code}}),
+    )
+}
+
+/// A JSON answer with `value` as its body.
+pub(crate) fn json_response(status: u16, value: impl Serialize) -> OpenAiResponse {
+    OpenAiResponse {
+        status,
+        content_type: "application/json".to_owned(),
+        body: serde_json::to_vec(&value).expect("JSON response"),
+        passthrough_headers: Vec::new(),
+    }
 }
 
 /// Projects an invalid canonical request as a safe client error naming a recognized field.
@@ -986,27 +1011,6 @@ fn stream_event_json(event: ChatStreamEvent) -> Option<Value> {
     }
 }
 
-fn error_response(
-    status: u16,
-    kind: &str,
-    message: &str,
-    param: Option<&str>,
-    code: Option<&str>,
-) -> OpenAiResponse {
-    json_response(
-        status,
-        json!({"error":{"message":message,"type":kind,"param":param,"code":code}}),
-    )
-}
-
-fn json_response(status: u16, value: Value) -> OpenAiResponse {
-    OpenAiResponse {
-        status,
-        content_type: "application/json".to_owned(),
-        body: serde_json::to_vec(&value).expect("JSON response"),
-        passthrough_headers: Vec::new(),
-    }
-}
 fn required<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a Value, OpenAiResponse> {
     object.get(name).ok_or_else(|| {
         error(

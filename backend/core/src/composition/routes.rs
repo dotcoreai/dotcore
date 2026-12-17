@@ -59,8 +59,10 @@ pub(super) fn assemble(
         catalog_service,
         route_service,
         scheduling_rule_service,
+        model_share_service,
         scheduler_task,
         inference_router,
+        sharing,
         site_service,
         diagnostic_service,
         metrics_service,
@@ -81,6 +83,7 @@ pub(super) fn assemble(
         _nodes: node_lifecycle,
         _node_targets: node_targets,
         _scheduler: scheduler_task,
+        _sharing: sharing,
         _node: node,
     };
 
@@ -120,6 +123,7 @@ pub(super) fn assemble(
         ),
     )
     .add_service(scheduling_rule_service.into_server())
+    .add_service(model_share_service.into_server())
     .add_service(
         dotcore_proto::dotcore::site::v1::site_service_server::SiteServiceServer::from_arc(site_service),
     )

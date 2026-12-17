@@ -30,6 +30,7 @@ import {
   ModelDeploymentSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
+  CheckSharedModelResponseSchema,
   type CreateModelDeploymentResponse,
   CreateModelDeploymentResponseSchema,
   ListModelDeploymentsResponseSchema,
@@ -174,6 +175,49 @@ describe("ModelCatalogPage Connect upstream", () => {
       case: "upstream",
       value: { upstreamModelTemplateId: "anthropic" },
     });
+  });
+});
+
+describe("ModelCatalogPage Add from a friend", () => {
+  it("offers the action without any UpstreamModelTemplate, adds the checked share and opens it", async () => {
+    const user = setupUser();
+    const { client, router } = renderModelsSection({ initialEntry: "/models/catalog" });
+    vi.mocked(client.model.checkSharedModel).mockResolvedValue(
+      create(CheckSharedModelResponseSchema, {
+        proposedRouteName: "gemma",
+        sharedBy: "sam",
+        sharedName: "gemma",
+      }),
+    );
+    vi.mocked(client.model.createModelDeployment).mockResolvedValue(
+      create(CreateModelDeploymentResponseSchema, {
+        deployment: upstreamDeployment(upstreamTemplate(), ModelDeploymentStatus.QUEUED),
+      }),
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Add a model from a friend" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a model from a friend" });
+    await user.click(within(dialog).getByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+    expect(await within(dialog).findByLabelText("Name")).toHaveValue("gemma");
+    await user.click(within(dialog).getByRole("button", { name: "Add model" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Open model" }));
+
+    expect(vi.mocked(client.model.checkSharedModel)).toHaveBeenCalledExactlyOnceWith({
+      shareString: "dcshare1.abc",
+    });
+    const request = vi.mocked(client.model.createModelDeployment).mock.calls[0][0];
+    expect(request.source).toMatchObject({
+      case: "shared",
+      value: { shareString: "dcshare1.abc" },
+    });
+    expect(request.exposure).toMatchObject({
+      kind: { case: "direct", value: { routeName: "gemma" } },
+    });
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe("/models?panel=models%2Fdeployment%3Aupstream-new"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
 

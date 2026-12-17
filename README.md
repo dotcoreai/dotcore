@@ -11,6 +11,7 @@ Dotcore runs AI on hardware you own. It loads models, fits them to your machines
 - **Fit the model to your hardware.** See how much memory a model needs and the largest context that fits each machine.
 - **One endpoint in front of everything.** Call every model through one OpenAI-compatible API. If a deployment is down, requests move to another one.
 - **Many machines, working as one.** Start on one machine, then add more.
+- **Share models with friends.** Let a friend's Dotcore use one of your models, and use theirs. No account or open port needed. [How it works](docs/models.md#share-models-with-friends).
 - **Apps next to your models.** Run apps on the same machines, for example Open WebUI for chat or ComfyUI for images.
 
 > [!IMPORTANT]
@@ -38,7 +39,6 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 ## Roadmap
 
 - **Authentication** Sign in and control who can reach your site.
-- **Share models with friends** Use a friend's models, and let them use yours, without setting anything up by hand.
 - **Better sizing from real use** Opt in to share how models perform and how much memory they use, so everyone gets better estimates.
 - **Memory budget** Set how much GPU memory a model may use, and it fits itself in that.
 - **Models across GPUs and machines** Split one model over several GPUs, or several machines.
@@ -57,6 +57,7 @@ Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](ht
 
 - [Installing Dotcore](docs/install.md)
 - [Using Dotcore](docs/usage.md)
+- [Models](docs/models.md)
 - [Engines](docs/engines.md)
 - [Scheduling](docs/scheduling.md)
 - [Apps](docs/apps.md)

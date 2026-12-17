@@ -1057,6 +1057,40 @@ describe("generic upstream endpoint UI", () => {
     expect(within(inspector).getByLabelText("API key")).toHaveAttribute("type", "password");
   });
 
+  it("edits only the name of a friend's model, leaving its share string out of the form", () => {
+    const friend = create(ModelDeploymentSchema, {
+      ...upstreamDeployment(),
+      modelDeploymentName: "gemma",
+      upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
+        apiKey: "share-token-credential",
+        endpoint: create(OpenAiCompatibleEndpointConfigurationSchema, {
+          tailcatAddress: "address-credential",
+        }),
+        upstreamModelId: "gemma",
+      }),
+    });
+    render(
+      <MemoryRouter>
+        <UpstreamEditInspector
+          metadata={{ displayName: "gemma" }}
+          onSaveMetadata={() => Promise.resolve({ displayName: "gemma" })}
+          deployment={friend}
+          onBack={vi.fn()}
+          onOpenChange={vi.fn()}
+          open
+          openerRef={createRef()}
+        />
+      </MemoryRouter>,
+    );
+
+    const inspector = screen.getByRole("complementary", { name: "gemma · Edit" });
+    expect(
+      Array.from(inspector.querySelectorAll("label"), (label) => label.textContent?.trim()),
+    ).toEqual(["Deployment name"]);
+    expect(within(inspector).queryByRole("heading", { name: "Endpoint" })).not.toBeInTheDocument();
+    expect(inspector).not.toHaveTextContent("credential");
+  });
+
   it("validates blank Base URL before model ID, focuses it, and skips the endpoint RPC", async () => {
     const user = setupUser();
     const onSaveEndpoint = vi.fn();

@@ -21,6 +21,7 @@ import {
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import { InspectorShell } from "@/components/ui/inspector-shell";
 import { ResourceMarker, ResourceTitle } from "@/components/ui/resource-marker";
+import { modelDeploymentPresentationName } from "@/domain/model-projection";
 import { UPSTREAM_MODEL_NAME } from "@/domain/upstream-presentation";
 import type { ChatTarget, ConnectTarget } from "@/features/chat/chattable-route";
 import { useChatAction } from "@/features/chat/use-chat-action";
@@ -29,7 +30,10 @@ import { deploymentRequestCards } from "@/features/metrics/request-card-specs";
 import { RequestCards } from "@/features/metrics/request-cards";
 import { deploymentConnectAction } from "@/features/models/deployment-connect-action";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
+import { FriendModelSource } from "@/features/models/upstream/friend-model-source";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+
+import { isFriendModel } from "./friend-model";
 
 /**
  * Shows an upstream model deployment: its routes, its upstream source and its request metrics,
@@ -82,7 +86,7 @@ export function UpstreamInspector({
   const cancelTeardownRef = useRef<HTMLButtonElement>(null);
   const teardownButtonRef = useRef<HTMLElement>(null);
   const config = deployment.upstreamDesiredConfiguration;
-  const presentationName = deployment.modelDeploymentName || UPSTREAM_MODEL_NAME;
+  const presentationName = modelDeploymentPresentationName(deployment);
   const chat = useChatAction(chatTarget);
   const connect = deploymentConnectAction(connectTarget, onConnect, pending);
 
@@ -98,18 +102,22 @@ export function UpstreamInspector({
                 <Detail label="Routes" value={<RouteMentions routes={containingRoutes} />} />
               </DetailList>
             </section>
-            <section aria-labelledby="upstream-source-heading">
-              <InspectorSectionHeader
-                action={<Badge variant="info">External</Badge>}
-                headingId="upstream-source-heading"
-                title="Source"
-              />
-              <DetailList>
-                <Detail label="Source" value={UPSTREAM_MODEL_NAME} />
-                <Detail label="Upstream model ID" value={config?.upstreamModelId ?? "Unknown"} />
-                <Detail label="Base URL" value={config?.endpoint?.baseUrl ?? "Unknown"} />
-              </DetailList>
-            </section>
+            {isFriendModel(deployment) ? (
+              <FriendModelSource deployment={deployment} />
+            ) : (
+              <section aria-labelledby="upstream-source-heading">
+                <InspectorSectionHeader
+                  action={<Badge variant="info">External</Badge>}
+                  headingId="upstream-source-heading"
+                  title="Source"
+                />
+                <DetailList>
+                  <Detail label="Source" value={UPSTREAM_MODEL_NAME} />
+                  <Detail label="Upstream model ID" value={config?.upstreamModelId ?? "Unknown"} />
+                  <Detail label="Base URL" value={config?.endpoint?.baseUrl ?? "Unknown"} />
+                </DetailList>
+              </section>
+            )}
             <RequestCards
               client={metricsClient}
               headingId="upstream-requests-heading"
@@ -146,12 +154,7 @@ export function UpstreamInspector({
             ? "An inspector operation is pending. Inspector navigation is unavailable."
             : undefined
         }
-        title={
-          <ResourceTitle
-            colorKey={deployment.modelDeploymentId}
-            name={deployment.modelDeploymentName || UPSTREAM_MODEL_NAME}
-          />
-        }
+        title={<ResourceTitle colorKey={deployment.modelDeploymentId} name={presentationName} />}
         open={open}
         onBack={onBack}
         onOpenChange={onOpenChange}

@@ -2,21 +2,48 @@
 
 use std::io;
 
-use tokio::{io::AsyncReadExt, sync::watch};
+use dotcore_domain::deployment::secret::SecretValue;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::watch,
+};
 
 use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation};
 use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
+/// A parsed inference request head: the request line, the declared body length, the
+/// `Authorization` value, which prints redacted, and the share entry point version and intent a
+/// receiving site names.
 #[derive(Debug)]
-pub(super) struct OpenAiRequestHead {
+pub(crate) struct OpenAiRequestHead {
     pub(super) method: String,
     pub(super) path: String,
+    authorization: Option<SecretValue>,
+    share_version: Option<String>,
+    share_intent: Option<String>,
     content_length: usize,
     buffered_body: Vec<u8>,
 }
 
-pub(super) async fn read_openai_request_head(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+impl OpenAiRequestHead {
+    /// The `Authorization` header value, when the request carried one.
+    pub(crate) fn authorization(&self) -> Option<&SecretValue> {
+        self.authorization.as_ref()
+    }
+
+    /// The share entry point version the request names, when it names one.
+    pub(crate) fn share_version(&self) -> Option<&str> {
+        self.share_version.as_deref()
+    }
+
+    /// The intent the request names for a share's listing, when it names one.
+    pub(crate) fn share_intent(&self) -> Option<&str> {
+        self.share_intent.as_deref()
+    }
+}
+
+pub(super) async fn read_openai_request_head<R: AsyncRead + Unpin>(
+    reader: &mut R,
     cancellation: &mut watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
     >,
@@ -50,8 +77,8 @@ pub(super) async fn read_openai_request_head(
     parse_openai_request_head(bytes, header_end)
 }
 
-pub(super) async fn read_openai_request_body(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+pub(super) async fn read_openai_request_body<R: AsyncRead + Unpin>(
+    reader: &mut R,
     head: &OpenAiRequestHead,
     cancellation: &mut watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
@@ -113,19 +140,42 @@ pub(super) fn parse_openai_request_head(
             "OpenAI request line is invalid",
         )));
     }
-    let content_length = lines
-        .find_map(|line| {
-            line.split_once(':')
-                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .map(|(_, value)| value.trim())
-        })
-        .map(|value| {
-            value.parse::<usize>().map_err(|error| {
+    let mut content_length = None;
+    let mut authorization = None;
+    let mut share_version = None;
+    let mut share_intent = None;
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            let parsed = value.parse::<usize>().map_err(|error| {
                 OpenAiBodyReadError::source("OpenAI content length is invalid", error)
-            })
-        })
-        .transpose()?
-        .unwrap_or(0);
+            })?;
+            set_once(
+                &mut content_length,
+                parsed,
+                "Request has more than one Content-Length header.",
+            )?;
+        } else if name.eq_ignore_ascii_case("authorization") {
+            set_once(
+                &mut authorization,
+                SecretValue::new(value),
+                "Request has more than one Authorization header.",
+            )?;
+        } else if name.eq_ignore_ascii_case(crate::access::SHARE_VERSION_HEADER) {
+            set_once(
+                &mut share_version,
+                value.to_owned(),
+                "Request has more than one share version header.",
+            )?;
+        } else if name.eq_ignore_ascii_case(crate::access::SHARE_INTENT_HEADER) {
+            set_once(
+                &mut share_intent,
+                value.to_owned(),
+                "Request has more than one share intent header.",
+            )?;
+        }
+    }
+    let content_length = content_length.unwrap_or(0);
     if content_length > MAX_OPENAI_REQUEST_BODY_BYTES {
         return Err(OpenAiBodyReadError::TooLarge);
     }
@@ -142,7 +192,24 @@ pub(super) fn parse_openai_request_head(
     Ok(OpenAiRequestHead {
         method,
         path,
+        authorization,
+        share_version,
+        share_intent,
         content_length,
         buffered_body: bytes[body_start..].to_vec(),
     })
+}
+
+/// Stores a header's value, refusing the request when the header already appeared.
+fn set_once<T>(
+    slot: &mut Option<T>,
+    value: T,
+    duplicate: &'static str,
+) -> Result<(), OpenAiBodyReadError> {
+    if slot.is_some() {
+        return Err(OpenAiBodyReadError::BadRequest(duplicate));
+    }
+    *slot = Some(value);
+
+    Ok(())
 }

@@ -387,6 +387,7 @@ function clients(
       ),
     },
     model: {
+      checkSharedModel: vi.fn(),
       listCatalogSupport: vi.fn(),
       listModelRecommendations: vi.fn(),
       listModelDeployments: vi.fn(() =>
@@ -1480,7 +1481,7 @@ describe("RoutesPage", () => {
       sleepingMemberPolicy: SleepingMemberPolicy.WAIT_FOR_WAKE,
     });
     expect(await within(panel).findByText("Disabled")).toHaveAttribute("data-slot", "badge");
-    expect(await moreActionNames(user, panel)).toEqual(["Edit", "Enable", "Delete…"]);
+    expect(await moreActionNames(user, panel)).toEqual(["Edit", "Share", "Enable", "Delete…"]);
     await user.click(screen.getByRole("menuitem", { name: "Enable" }));
     expect(route.route.replaceRoute).toHaveBeenLastCalledWith({
       inferenceRouteId: "route-chat",
@@ -2226,11 +2227,13 @@ describe("RoutesPage", () => {
       expect(router.state.location.search).toBe("?panel=routes%2Froute%3Aroute-reconciled"),
     );
     expect(route.route.createRoute).toHaveBeenCalledOnce();
-    expect(route.route.listRoutes).toHaveBeenCalledTimes(2);
     expect(screen.getAllByRole("row", { name: "reconciled" })).toHaveLength(1);
     const panel = await screen.findByRole("complementary", { name: "reconciled" });
     await waitForInspectorFocus(panel, "reconciled");
     expect(within(panel).getByRole("heading", { name: "reconciled" })).toHaveFocus();
+    // The second read reconciles the create; the third is the stream reopening for the shares the
+    // opened sidebar lists, which lands after the sidebar opens.
+    await waitFor(() => expect(route.route.listRoutes).toHaveBeenCalledTimes(3));
   });
 
   it("retains an uncertain Create draft when reconciliation has no exact match", async () => {
@@ -2390,6 +2393,7 @@ describe("RoutesPage", () => {
     const confirmation = screen.getByRole("dialog", { name: "Delete route?" });
     const cancel = within(confirmation).getByRole("button", { name: "Cancel" });
     const confirm = within(confirmation).getByRole("button", { name: "Delete" });
+    const listedBeforeDelete = vi.mocked(route.route.listRoutes).mock.calls.length;
     await user.click(confirm);
     await user.click(confirm);
     await user.keyboard("{Escape}");
@@ -2399,7 +2403,7 @@ describe("RoutesPage", () => {
     expect(confirm).toBeDisabled();
     expect(screen.getByRole("dialog", { name: "Delete route?" })).toBeVisible();
     expect(routeRowNames()).toEqual(["to-delete"]);
-    expect(route.route.listRoutes).toHaveBeenCalledOnce();
+    expect(route.route.listRoutes).toHaveBeenCalledTimes(listedBeforeDelete);
 
     resolveDelete();
     await waitFor(() => expect(screen.queryByTestId("route-delete")).not.toBeInTheDocument());

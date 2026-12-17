@@ -101,6 +101,7 @@ fn generic_endpoint_wire_bytes_preserve_optional_key_and_operator_boundary() {
         endpoint: Some(OpenAiCompatibleEndpointConfiguration {
             base_url: "https://endpoint.example/v1".to_owned(),
             allow_insecure_http: false,
+            tailcat_address: String::new(),
         }),
         boundary: Some(UpstreamModelBoundary {
             locality: UpstreamModelLocality::Private as i32,
@@ -182,6 +183,7 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
         [
             ("base_url", 1, "TYPE_STRING"),
             ("allow_insecure_http", 2, "TYPE_BOOL"),
+            ("tailcat_address", 3, "TYPE_STRING"),
         ]
     );
     assert_eq!(
@@ -233,6 +235,11 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 "CreateModelDeployment",
                 "CreateModelDeploymentRequest",
                 "CreateModelDeploymentResponse",
+            ),
+            (
+                "CheckSharedModel",
+                "CheckSharedModelRequest",
+                "CheckSharedModelResponse",
             ),
             (
                 "PreviewLocalModelDeployment",

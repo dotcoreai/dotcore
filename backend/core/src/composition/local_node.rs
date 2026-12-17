@@ -879,7 +879,14 @@ impl LocalNodeHarness {
             SelectedInferenceTarget::Peer(peer)
                 if peer.dispatch().transport == NodeTransport::InProcess
         ));
-        crate::router::adapters::invoke(target, request, cancellation, router.peer_client()).await
+        crate::router::adapters::invoke(
+            target,
+            request,
+            cancellation,
+            router.peer_client(),
+            router.upstream_transport(),
+        )
+        .await
     }
 }
 

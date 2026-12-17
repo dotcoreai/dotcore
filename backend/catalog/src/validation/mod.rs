@@ -33,7 +33,9 @@ pub use model::{
     validate_supplied_parameter_values,
 };
 pub(super) use sensitive_literal::validate_sensitive_literals;
-pub use upstream_model_template::validate_upstream_model_template;
+pub use upstream_model_template::{
+    OPENAI_COMPATIBLE_TEMPLATE_ID, validate_upstream_model_template,
+};
 
 mod application;
 mod common;

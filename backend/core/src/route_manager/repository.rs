@@ -12,8 +12,11 @@ use dotcore_proto::dotcore::{
     model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
     site::v1::Site,
 };
-use dotcore_site::repository::{
-    RouteSiteTransaction, ScopedSiteMutationError, SiteRepository, SiteRepositoryError,
+use dotcore_site::{
+    repository::{
+        RouteSiteTransaction, ScopedSiteMutationError, SiteRepository, SiteRepositoryError,
+    },
+    validation::ModelShareConflict,
 };
 
 use super::CompiledRouteSnapshot;
@@ -233,6 +236,11 @@ pub enum RouteRepositoryError {
     #[error("Application deployments reference the inference route: {0:?}")]
     ApplicationReferences(Vec<String>),
 
+    /// The change would remove a route an active model share grants, or give it an upstream
+    /// member.
+    #[error(transparent)]
+    ModelShareConflict(ModelShareConflict),
+
     #[error("Inference route precondition failed: {0}")]
     FailedPrecondition(String),
 
@@ -340,6 +348,9 @@ fn site_error(error: SiteRepositoryError) -> RouteRepositoryError {
             RouteRepositoryError::Persistence(SiteRepositoryError::Storage(error))
         }
         SiteRepositoryError::Unavailable => RouteRepositoryError::Unavailable,
+        SiteRepositoryError::ModelShareConflict(conflict) => {
+            RouteRepositoryError::ModelShareConflict(conflict)
+        }
         error => RouteRepositoryError::Repository(error),
     }
 }
@@ -350,6 +361,7 @@ mod tests {
 
     use anyhow::anyhow;
     use dotcore_proto::dotcore::{
+        access::v1::ModelShare,
         application::v1::{
             ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
             ResolvedApplicationDeploymentSnapshot,
@@ -471,6 +483,37 @@ mod tests {
             std::fs::read(&path).expect("Site after rejected route deletion"),
             persisted_before_route_deletion
         );
+    }
+
+    #[test]
+    fn an_active_model_share_refuses_deleting_its_route_naming_the_share() {
+        let directory = crate::test_support::canonical_tempdir().expect("Site directory");
+        let path = directory.path().join("site.yaml");
+        let mut original = routed_site();
+        original.model_shares = vec![ModelShare {
+            model_share_id: "share-1".to_owned(),
+            inference_route_id: "route-one".to_owned(),
+            shared_name: "shared-model".to_owned(),
+            shared_with: "A friend".to_owned(),
+            token_sha256: "0".repeat(64),
+            created_at: Some(Default::default()),
+            ..Default::default()
+        }];
+        std::fs::write(
+            &path,
+            dotcore_proto::yaml::to_string(&original).expect("desired site YAML"),
+        )
+        .expect("desired site fixture");
+        let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+            .expect("desired site");
+
+        let deletion = super::RouteDeclarationRepository::new(site.clone()).delete("route-one", 1);
+
+        let Err(RouteRepositoryError::ModelShareConflict(conflict)) = deletion else {
+            panic!("model share conflict, got {deletion:?}");
+        };
+        assert_eq!(conflict.model_share_id, "share-1");
+        assert_eq!(site.snapshot().expect("site after refusal"), original);
     }
 
     /// A site with one model deployment on a simulated target, the sole-member route serving it,

@@ -175,10 +175,11 @@ in the same change that adds, removes or renames a folder it lists.
 - Docs fall in four categories, each for its own reader. Put content in the one whose reader needs
   it:
   - User docs, for people installing and running Dotcore: the root `README.md`, `docs/install.md`,
-    `docs/usage.md`, `docs/engines.md`, `docs/apps.md`, `docs/scheduling.md` and `SECURITY.md`. They
-    say what you can do and where: which console screen or `dotc` command. The console and `dotc`
-    guide each task, so these docs don't describe what the screen or command already shows. Write to
-    the reader as "you", in the words the console uses, never component, crate or code names.
+    `docs/usage.md`, `docs/models.md`, `docs/engines.md`, `docs/apps.md`, `docs/scheduling.md` and
+    `SECURITY.md`. They say what you can do and where: which console screen or `dotc` command. The
+    console and `dotc` guide each task, so these docs don't describe what the screen or command
+    already shows. Write to the reader as "you", in the words the console uses, never component,
+    crate or code names.
   - Development docs, for people changing Dotcore: `docs/development/`, `CONTRIBUTING.md` and the
     folder READMEs, such as `apps/` and `engines/`. They say how to set up, build, test and change
     each area, and what a folder holds and how it fits. Write them as steps and facts a newcomer can
@@ -309,6 +310,10 @@ in the same change that adds, removes or renames a folder it lists.
   observed state. An **upstream model deployment** points at a configured upstream endpoint
   instead of a local workload.
 - **inference route**: the `model` name callers use; its members are model deployments.
+- **model share**: a site's revocable grant letting one other Dotcore site, the **receiving site**,
+  call one of its inference routes, held by the route's identity. The receiving site adds it as an
+  upstream model deployment, a **friend's model**. Not federation: neither site runs workloads on
+  the other's machines.
 - **inference request kind**: chat or decision. A **decision request** answers typed questions with
   per-option probabilities from one model pass, not generated text.
 - **scheduling rule**: an operator's policy that pauses and wakes the model deployments it targets

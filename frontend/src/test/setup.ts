@@ -24,6 +24,7 @@ const testTiming: Timing = Object.freeze({
   sidebarPeekLeaveMs: 0,
   scenarioInputMs: 0,
   commandPreviewInputMs: 0,
+  shareCheckInputMs: 0,
   tooltipOpenMs: 0,
   copyFeedbackMs: 0,
   pollRetryMs: Object.freeze([10]),

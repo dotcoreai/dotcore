@@ -1,7 +1,10 @@
 //! Inference request timeout and client-disconnect watchers.
 
 use dotcore_domain::real_time;
-use tokio::{io::AsyncReadExt, sync::watch};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::watch,
+};
 use tracing::{Instrument, Span};
 
 use super::errors::{ConnectionError, OpenAiWriteError};
@@ -38,7 +41,7 @@ impl RequestWatchers {
         }
     }
 
-    pub(super) fn start_client(&mut self, reader: tokio::net::tcp::OwnedReadHalf) {
+    pub(super) fn start_client<R: AsyncRead + Unpin + Send + 'static>(&mut self, reader: R) {
         let sender = self.sender.clone();
         self.client = Some(tokio::spawn(
             async move {

@@ -648,6 +648,58 @@ describe("model inspectors", () => {
     ]);
   });
 
+  it("places the Shares section after Scheduling and before Requests", () => {
+    render(
+      <DeploymentModelInspector
+        containingRoutes={[{ href: "/routes", inferenceRouteId: "route-1", name: "chat" }]}
+        deployment={readyDeployment}
+        onOpenChange={vi.fn()}
+        onShare={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+        requests={
+          <section aria-labelledby="requests-heading">
+            <h2 id="requests-heading">Requests</h2>
+          </section>
+        }
+        schedulingRules={[
+          { behavior: ["Wakes on request"], href: "/rule", name: "Night saver", ruleId: "rule-1" },
+        ]}
+        shares={[]}
+      />,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Test Model" });
+    expect(
+      within(panel)
+        .getAllByRole("region")
+        .map((section) => within(section).getByRole("heading", { level: 2 }).textContent)
+        .slice(-3),
+    ).toEqual(["Scheduling", "Shares", "Requests"]);
+    expect(within(panel).getByText("Not shared")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Share" })).toBeInTheDocument();
+  });
+
+  it("hides the Shares section when the deployment has no route", () => {
+    render(
+      <DeploymentModelInspector
+        deployment={readyDeployment}
+        onOpenChange={vi.fn()}
+        onShare={vi.fn()}
+        onUnload={vi.fn()}
+        open
+        openerRef={createRef<HTMLElement>()}
+        pending={false}
+        shares={[]}
+      />,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Test Model" });
+    expect(within(panel).queryByRole("heading", { name: "Shares" })).not.toBeInTheDocument();
+  });
+
   it("places the Scheduling section after Deployment and before Requests", () => {
     render(
       <DeploymentModelInspector

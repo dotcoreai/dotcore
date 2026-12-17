@@ -1,6 +1,7 @@
 //! OpenAI chat and Responses API SSE stream framing.
 
 use dotcore_proto::dotcore::inference::v1::ChatStreamEvent;
+use tokio::io::AsyncWrite;
 
 use super::{
     errors::OpenAiWriteError,
@@ -26,8 +27,8 @@ pub(super) enum StreamWriteOutcome {
     },
 }
 
-pub(super) async fn write_openai_stream(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+pub(super) async fn write_openai_stream<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     mut events: EventReceiver,
     mut cancellation: crate::router::cancellation::RequestCancellation,
     admitted_route_name: String,
@@ -78,8 +79,8 @@ pub(super) async fn write_openai_stream(
     }
 }
 
-pub(super) async fn write_responses_stream(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+pub(super) async fn write_responses_stream<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     mut events: EventReceiver,
     mut cancellation: crate::router::cancellation::RequestCancellation,
     admitted_route_name: String,
@@ -256,8 +257,8 @@ pub(super) fn engine_failure_response(
     }
 }
 
-async fn write_stream_failure(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+async fn write_stream_failure<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     failure: StreamFailure,
     cancellation: &mut crate::router::cancellation::RequestCancellation,
     committed: bool,
@@ -293,8 +294,8 @@ async fn write_stream_failure(
     )
 }
 
-async fn write_stream_start(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+async fn write_stream_start<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     frame: &[u8],
     cancellation: &mut crate::router::cancellation::RequestCancellation,
 ) -> Result<Option<StreamWriteOutcome>, OpenAiWriteError> {
@@ -311,8 +312,8 @@ async fn write_stream_start(
     }
 }
 
-async fn write_stream_bytes(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+async fn write_stream_bytes<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     bytes: &[u8],
     cancellation: &mut crate::router::cancellation::RequestCancellation,
 ) -> Result<StreamWriteOutcome, OpenAiWriteError> {

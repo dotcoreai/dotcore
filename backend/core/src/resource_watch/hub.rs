@@ -48,6 +48,8 @@ pub(crate) enum ResourceKind {
 
     SchedulingRules,
 
+    ModelShares,
+
     ExecutionTargets,
 
     NodeMemory,
@@ -65,6 +67,7 @@ impl ResourceKind {
             Self::ApplicationDeployments => "application deployments",
             Self::Routes => "routes",
             Self::SchedulingRules => "scheduling rules",
+            Self::ModelShares => "model shares",
             Self::ExecutionTargets => "execution targets",
             Self::NodeMemory => "node memory",
             Self::ConsoleSettings => "console settings",
@@ -109,6 +112,8 @@ pub(crate) struct ResourceReads {
 
     pub(crate) scheduling_rules: Arc<dyn ResourceRead>,
 
+    pub(crate) model_shares: Arc<dyn ResourceRead>,
+
     pub(crate) execution_targets: Arc<dyn ResourceRead>,
 
     pub(crate) node_memory: Arc<dyn ResourceRead>,
@@ -125,6 +130,7 @@ impl ResourceReads {
             ResourceKind::ApplicationDeployments => &self.application_deployments,
             ResourceKind::Routes => &self.routes,
             ResourceKind::SchedulingRules => &self.scheduling_rules,
+            ResourceKind::ModelShares => &self.model_shares,
             ResourceKind::ExecutionTargets => &self.execution_targets,
             ResourceKind::NodeMemory => &self.node_memory,
             ResourceKind::ConsoleSettings => &self.console_settings,
@@ -944,6 +950,7 @@ pub(super) mod test_support {
         timing::WatchTiming,
     };
     use dotcore_proto::dotcore::{
+        access::v1::ListModelSharesResponse,
         application::v1::ListApplicationDeploymentsResponse,
         capacity::v1::ListNodeMemoryResponse,
         inference::v1::ListRoutesResponse,
@@ -969,13 +976,14 @@ pub(super) mod test_support {
     /// Real-time bound for progress the test waits on; never reached when the hub works.
     const PROGRESS_DEADLINE: Duration = Duration::from_secs(10);
 
-    pub(crate) const ALL_KINDS: [ResourceKind; 9] = [
+    pub(crate) const ALL_KINDS: [ResourceKind; 10] = [
         ResourceKind::Machines,
         ResourceKind::HardwareSnapshots,
         ResourceKind::ModelDeployments,
         ResourceKind::ApplicationDeployments,
         ResourceKind::Routes,
         ResourceKind::SchedulingRules,
+        ResourceKind::ModelShares,
         ResourceKind::ExecutionTargets,
         ResourceKind::NodeMemory,
         ResourceKind::ConsoleSettings,
@@ -1031,6 +1039,7 @@ pub(super) mod test_support {
                 application_deployments: read(ResourceKind::ApplicationDeployments),
                 routes: read(ResourceKind::Routes),
                 scheduling_rules: read(ResourceKind::SchedulingRules),
+                model_shares: read(ResourceKind::ModelShares),
                 execution_targets: read(ResourceKind::ExecutionTargets),
                 node_memory: read(ResourceKind::NodeMemory),
                 console_settings: read(ResourceKind::ConsoleSettings),
@@ -1161,6 +1170,9 @@ pub(super) mod test_support {
                     rules: vec![Default::default(); version],
                 })
             }
+            ResourceKind::ModelShares => Payload::ModelShares(ListModelSharesResponse {
+                shares: vec![Default::default(); version],
+            }),
             ResourceKind::ExecutionTargets => {
                 Payload::ExecutionTargets(ListConfiguredExecutionTargetsResponse {
                     execution_targets: vec![Default::default(); version],
@@ -1188,6 +1200,7 @@ pub(super) mod test_support {
             Payload::ExecutionTargets(response) => response.execution_targets.len(),
             Payload::NodeMemory(response) => response.nodes.len(),
             Payload::SchedulingRules(response) => response.rules.len(),
+            Payload::ModelShares(response) => response.shares.len(),
             Payload::ConsoleSettings(response) => usize::from(
                 response
                     .settings

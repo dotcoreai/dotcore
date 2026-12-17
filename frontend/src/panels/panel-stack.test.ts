@@ -180,6 +180,24 @@ describe("panel stack", () => {
     expect(closePanelLocation(linked)).toEqual({ pathname: "/models", search: "" });
   });
 
+  it("links a route to one of its shares on the Shares page and closes back to Routes", () => {
+    const share: PanelEntry = { page: "shares", resourceId: "share-1", screen: "share" };
+    const linked = appendPanelLocation(
+      { pathname: "/routes", search: "?panel=routes%2Froute%3Aroute-1" },
+      share,
+    );
+
+    expect(serializePanelEntry(share)).toBe("shares/share:share-1");
+    expect(linked).toEqual({
+      pathname: "/models/shares",
+      search: "?panel=routes%2Froute%3Aroute-1&panel=shares%2Fshare%3Ashare-1",
+    });
+    expect(popPanelLocation(linked.pathname, linked.search)).toEqual({
+      pathname: "/routes",
+      search: "?panel=routes%2Froute%3Aroute-1",
+    });
+  });
+
   it("accepts a route's connect page directly above a model deployment", () => {
     expect(
       parsePanelStack("panel=models%2Fdeployment%3Adeployment-1&panel=routes%2Fconnect%3Aroute-1"),

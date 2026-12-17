@@ -416,14 +416,17 @@ message UpstreamModelInputCapabilities {
   bool supports_image = 2;
 }
 
-// Generation-scoped URL and transport settings for an OpenAI-compatible
-// upstream model.
+// Generation-scoped address and transport settings for an OpenAI-compatible
+// upstream model: exactly one of a base URL and a tailcat address.
 message OpenAiCompatibleEndpointConfiguration {
-  // Absolute HTTP(S) base URL for this endpoint.
+  // Absolute HTTP(S) base URL for this endpoint; empty for a tailcat address.
   string base_url = 1;
 
   // Explicit opt-in required when the base URL uses insecure HTTP.
   bool allow_insecure_http = 2;
+
+  // Another Dotcore site's tailcat address, for a friend's model; a credential, empty for a base URL.
+  string tailcat_address = 3;
 }
 
 // Manager-accepted lifecycle transition represented by one declaration generation.

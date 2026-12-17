@@ -7,7 +7,7 @@
 
 use dotcore_proto::dotcore::model::v1::{
     ModelDeployment, ModelDeploymentDesiredState, ModelDeploymentProgress, ModelDeploymentState,
-    ModelDeploymentStatus, ModelDeploymentStep, model_deployment_snapshot,
+    ModelDeploymentStatus, ModelDeploymentStep, SharingSiteConnection, model_deployment_snapshot,
 };
 
 use crate::{
@@ -86,8 +86,8 @@ pub(crate) fn desired_state_label(desired: ModelDeploymentDesiredState) -> &'sta
 }
 
 /// What a wait shows of the deployment and where it stands: ready once its status is, failed when
-/// it failed, ended by a requested pause or teardown, and starting otherwise, including while
-/// unavailable or paused by the scheduler.
+/// it failed or its sharing site refused the share, ended by a requested pause or teardown, and
+/// starting otherwise, including while unavailable or paused by the scheduler.
 pub(crate) fn wait_view(deployment: &ModelDeployment) -> WaitView {
     let state = deployment.state.as_ref();
     let status = effective_status(deployment);
@@ -109,7 +109,10 @@ pub(crate) fn wait_view(deployment: &ModelDeployment) -> WaitView {
                     },
                 ))
             }
-            _ => WaitState::Starting,
+            _ => match share_refusal(state) {
+                Some(reason) => WaitState::Failed(DeploymentFailure::new("", &reason, &[])),
+                None => WaitState::Starting,
+            },
         },
     };
 
@@ -121,6 +124,26 @@ pub(crate) fn wait_view(deployment: &ModelDeployment) -> WaitView {
         elapsed: state
             .and_then(|state| elapsed(state.started_at.as_ref(), state.updated_at.as_ref())),
     }
+}
+
+/// Why a friend's model's sharing site refused the share, the manager's message when it gave one.
+/// A revoked share stays revoked and a version mismatch lasts until one of the sites updates
+/// Dotcore, so waiting doesn't end either.
+fn share_refusal(state: Option<&ModelDeploymentState>) -> Option<String> {
+    let state = state?;
+    let refusal = match state.sharing_site?.connection() {
+        SharingSiteConnection::Revoked => "the share was revoked",
+        SharingSiteConnection::VersionMismatch => {
+            "the sharing site's Dotcore version can't share with this site"
+        }
+        _ => return None,
+    };
+
+    Some(if state.status_message.is_empty() {
+        refusal.to_owned()
+    } else {
+        state.status_message.clone()
+    })
 }
 
 /// The deployment's name, else its catalog model's display name, else `Upstream model`.
@@ -261,7 +284,8 @@ mod tests {
     use dotcore_proto::{
         dotcore::model::v1::{
             ModelDeploymentProgressUnit, ModelDeploymentSnapshot, ModelDeploymentSteps,
-            ResolvedLocalModelDeploymentSnapshot, UpstreamModelDeploymentSnapshot,
+            ResolvedLocalModelDeploymentSnapshot, SharingSiteObservation,
+            UpstreamModelDeploymentSnapshot,
         },
         google::protobuf::Timestamp,
     };
@@ -574,6 +598,40 @@ mod tests {
                 state: WaitState::Ready,
                 elapsed: Some(std::time::Duration::from_secs(252)),
             }
+        );
+    }
+
+    #[test]
+    fn a_refused_share_fails_the_wait_and_an_offline_one_keeps_waiting() {
+        let unavailable = |connection: SharingSiteConnection, message: &str| ModelDeployment {
+            state: Some(ModelDeploymentState {
+                status: ModelDeploymentStatus::Unavailable as i32,
+                status_message: message.to_owned(),
+                sharing_site: Some(SharingSiteObservation {
+                    connection: connection as i32,
+                    ..SharingSiteObservation::default()
+                }),
+                ..ModelDeploymentState::default()
+            }),
+            ..ModelDeployment::default()
+        };
+        let failed = |message: &str| WaitState::Failed(DeploymentFailure::new("", message, &[]));
+
+        assert_eq!(
+            wait_view(&unavailable(
+                SharingSiteConnection::Revoked,
+                "Share revoked"
+            ))
+            .state,
+            failed("Share revoked")
+        );
+        assert_eq!(
+            wait_view(&unavailable(SharingSiteConnection::VersionMismatch, "")).state,
+            failed("the sharing site's Dotcore version can't share with this site")
+        );
+        assert_eq!(
+            wait_view(&unavailable(SharingSiteConnection::Offline, "Offline")).state,
+            WaitState::Starting
         );
     }
 }

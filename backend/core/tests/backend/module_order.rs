@@ -32,6 +32,8 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "workload_metrics",
     ],
     &["inference"],
+    &["access"],
+    &["upstream_transport"],
     &["capacity"],
     &["hardware", "dispatch", "deployment_logs", "telemetry"],
     &["serving_state"],
@@ -45,6 +47,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "sizing_fit",
     ],
     &["resource_watch", "server"],
+    &["tailcat"],
     &["composition", "development", "testing", "test_support"],
 ];
 
@@ -71,6 +74,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["realizer"],
     &["repository"],
     &["owner"],
+    &["shared_model"],
     &["service", "test_support"],
 ];
 

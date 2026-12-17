@@ -1,0 +1,490 @@
+//! The share entry point's request policy: what another site may reach through a model share.
+//!
+//! A request names the share entry point version it speaks and presents a share token; the
+//! identity and access manager decides the one route the token allows. Only model discovery and
+//! chat for the shared name get through, each share within its own limits, and answers carry the
+//! shared name. Every other name or path gets the same not-found answer, so a share reveals
+//! nothing else the site runs. Until that check, a connection holds a place of its own site's
+//! while the site is known to an active share, and of one small pool every unknown site shares
+//! otherwise, so tunnel keys made for free never take a known site's places.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use dotcore_domain::timing::SharingTiming;
+use tokio::sync::OwnedSemaphorePermit;
+use tracing::{Span, debug, error};
+
+use super::{
+    policy::{RequestAccess, RequestHeadPolicy},
+    request::{OpenAiRequestHead, path_component},
+};
+use crate::{
+    access::{
+        AccessManager, ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant,
+        SharedModelEntry, SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
+    },
+    inference::InferencePassthroughResponse,
+    router::{
+        openai::{self, OpenAiResponse, error_response, json_response},
+        selection::{
+            InferenceRouter, InferenceTargetLease, RouteSelector, RouteState,
+            SelectedInferenceTarget,
+        },
+    },
+};
+
+/// The share entry point's policy: a connection waits for its share check within its site's
+/// places, and its request then reaches the one route its share token allows, within that
+/// share's limits. Clones share one count of places.
+#[derive(Clone)]
+pub(crate) struct SharePolicy {
+    access: AccessManager,
+    timing: SharingTiming,
+    unchecked: UncheckedConnections,
+}
+
+impl SharePolicy {
+    /// A policy deciding through `access`, with the deadlines and limits of `timing`.
+    pub(crate) fn new(access: AccessManager, timing: SharingTiming) -> Self {
+        Self {
+            access,
+            timing,
+            unchecked: UncheckedConnections::new(timing),
+        }
+    }
+
+    /// The policy for one connection from `peer`, holding one of the places before the share
+    /// check: its own site's while `peer` is known to an active share, the pool every unknown
+    /// site shares otherwise. None while those places are all held.
+    pub(crate) fn admit(&self, peer: TunnelPeer) -> Option<ShareConnectionPolicy> {
+        let known = self.access.knows(peer);
+        let place = self.unchecked.take(peer, known);
+        if place.is_none() {
+            debug!(
+                event_kind = "share_connection_refused",
+                reason = if known {
+                    "peer_limit"
+                } else {
+                    "unknown_peer_limit"
+                },
+                "share connection refused: its places before the share check are all held"
+            );
+        }
+        Some(ShareConnectionPolicy {
+            policy: self.clone(),
+            peer,
+            place: Mutex::new(Some(place?)),
+        })
+    }
+
+    /// Judges one request from `peer` by its version, token, endpoint and share slots.
+    fn check(
+        &self,
+        head: &OpenAiRequestHead,
+        peer: TunnelPeer,
+    ) -> Result<RequestAccess, OpenAiResponse> {
+        if let Some(response) = version_refusal(head.share_version()) {
+            debug!(
+                event_kind = "share_request_refused",
+                reason = "version",
+                "share request refused"
+            );
+            return Err(response);
+        }
+        let Some(grant) = head
+            .authorization()
+            .and_then(|value| bearer_token(value.expose()))
+            .and_then(|token| self.access.authorize(token, peer))
+        else {
+            debug!(
+                event_kind = "share_request_refused",
+                reason = "token",
+                "share request refused"
+            );
+            return Err(invalid_token());
+        };
+        let endpoint = match (head.method.as_str(), path_component(&head.path)) {
+            ("GET", "/v1/models") => Endpoint::Models,
+            ("POST", "/v1/chat/completions") => Endpoint::Chat,
+            _ => {
+                debug!(
+                    event_kind = "share_request_refused",
+                    model_share_id = grant.model_share_id(),
+                    reason = "endpoint",
+                    "share request refused"
+                );
+                return Err(not_found());
+            }
+        };
+        let slot = match endpoint {
+            Endpoint::Chat => grant.take_chat_slot(),
+            Endpoint::Models => grant.take_listing_slot(),
+        };
+        let Some(slot) = slot else {
+            debug!(
+                event_kind = "share_request_refused",
+                model_share_id = grant.model_share_id(),
+                endpoint = endpoint.as_str(),
+                reason = "busy",
+                "share request refused"
+            );
+            return Err(busy(self.timing.retry_after));
+        };
+        debug!(
+            event_kind = "share_request_admitted",
+            model_share_id = grant.model_share_id(),
+            endpoint = endpoint.as_str(),
+            "share request admitted"
+        );
+        Ok(RequestAccess::SharedRoute(SharedRouteAccess {
+            grant,
+            access: self.access.clone(),
+            adds: head.share_intent() == Some(SHARE_INTENT_ADD),
+            _slot: slot,
+        }))
+    }
+}
+
+/// The share policy for one connection: it holds the connection's place until its request has
+/// been judged, when the request's share slot takes over.
+pub(crate) struct ShareConnectionPolicy {
+    policy: SharePolicy,
+    peer: TunnelPeer,
+    place: Mutex<Option<UncheckedPlace>>,
+}
+
+impl RequestHeadPolicy for ShareConnectionPolicy {
+    fn header_deadline(&self) -> Option<Duration> {
+        Some(self.policy.timing.header_deadline)
+    }
+
+    fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
+        let access = self.policy.check(head, self.peer);
+        self.place
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .take();
+        access
+    }
+}
+
+/// One admitted request's access through its share, holding one of the share's slots until the
+/// request ends.
+pub(crate) struct SharedRouteAccess {
+    grant: ShareGrant,
+    access: AccessManager,
+
+    /// Whether the request names the add as its intent.
+    adds: bool,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl SharedRouteAccess {
+    /// Model discovery through the share: exactly the shared route under its shared name, with
+    /// its state, context per request and image input, whatever its state. A listing that names
+    /// the add as its intent also marks the share as added.
+    pub(super) fn models(&self, router: &InferenceRouter) -> OpenAiResponse {
+        if self.adds {
+            self.access.record_acceptance(&self.grant);
+        }
+        let status = router.route_status(self.grant.inference_route_id());
+        let model = SharedModelEntry::new(
+            self.grant.shared_name(),
+            status.context_per_request,
+            SharedModelFacts {
+                state: listed_state(status.state),
+                image_input: status.image_input,
+            },
+        );
+        json_response(200, SharedModelListing::of(model))
+    }
+
+    /// The shared route a chat request naming `requested_model` reaches, counting the request in
+    /// the share's usage; the not-found answer for any other name.
+    pub(super) fn admit_chat(
+        &self,
+        requested_model: &str,
+    ) -> Result<SharedRoute<'_>, OpenAiResponse> {
+        let inference_route_id = self
+            .grant
+            .route_for(requested_model)
+            .ok_or_else(not_found)?;
+        self.access.record_chat_request(&self.grant);
+        Ok(SharedRoute {
+            model_share_id: self.grant.model_share_id(),
+            inference_route_id,
+            shared_name: self.grant.shared_name(),
+        })
+    }
+}
+
+/// The one route a shared request is kept to from resolution to dispatch, and the name its answer
+/// carries.
+#[derive(Clone, Copy)]
+pub(super) struct SharedRoute<'a> {
+    model_share_id: &'a str,
+    inference_route_id: &'a str,
+    shared_name: &'a str,
+}
+
+impl<'a> SharedRoute<'a> {
+    /// Resolves the route by its identity, so a rename or a reused name never moves the request.
+    pub(super) fn selector(self) -> RouteSelector<'a> {
+        RouteSelector::Identity(self.inference_route_id)
+    }
+
+    /// The name the request's answer carries.
+    pub(super) fn name(self) -> &'a str {
+        self.shared_name
+    }
+
+    /// Answers an engine's unsuccessful response to the friend. A client error describes the
+    /// friend's own request, so it passes through; any other status can carry the owner's host
+    /// details, so it is replaced by a fixed message with the same public status.
+    pub(super) fn engine_refusal(self, response: InferencePassthroughResponse) -> OpenAiResponse {
+        if (400..500).contains(&response.status) {
+            openai::upstream(response.status, response.headers, response.body)
+        } else {
+            openai::upstream(response.status, Vec::new(), Vec::new())
+        }
+    }
+
+    /// Whether `lease` may serve the request: a member of the shared route running on this site's
+    /// own machines. Site rules already keep upstream members out of a shared route, so a refusal
+    /// is logged as an error.
+    pub(super) fn admits(self, lease: &InferenceTargetLease, span: &Span) -> bool {
+        let admitted = lease.route().inference_route_id == self.inference_route_id
+            && matches!(lease.target(), SelectedInferenceTarget::Peer(_));
+        if !admitted {
+            error!(
+                parent: span,
+                event_kind = "share_target_refused",
+                model_share_id = self.model_share_id,
+                inference_route_id = %lease.route().inference_route_id,
+                deployment_id = lease.deployment_id(),
+                "share request admitted a target outside its shared route's own machines",
+            );
+        }
+        admitted
+    }
+}
+
+/// The one answer to any name or path a share doesn't allow.
+pub(super) fn not_found() -> OpenAiResponse {
+    openai::error(
+        404,
+        "invalid_request_error",
+        "The requested model or endpoint does not exist.",
+    )
+}
+
+/// The endpoints a share serves, each with its own slots.
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Models,
+    Chat,
+}
+
+impl Endpoint {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Models => "models",
+            Self::Chat => "chat",
+        }
+    }
+}
+
+/// The connections still before their share check: each known site within its own limit, and
+/// every unknown site together within one small pool.
+#[derive(Clone)]
+struct UncheckedConnections {
+    held: Arc<Mutex<UncheckedCounts>>,
+    per_known_peer: usize,
+    unknown: usize,
+}
+
+#[derive(Default)]
+struct UncheckedCounts {
+    known: HashMap<TunnelPeer, usize>,
+    unknown: usize,
+}
+
+impl UncheckedConnections {
+    fn new(timing: SharingTiming) -> Self {
+        Self {
+            held: Arc::default(),
+            per_known_peer: timing.connections_per_peer,
+            unknown: timing.unknown_peer_connections,
+        }
+    }
+
+    /// A place for one more connection of `peer` among the known site's or the unknown pool's,
+    /// or none while they are all held.
+    fn take(&self, peer: TunnelPeer, known: bool) -> Option<UncheckedPlace> {
+        let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
+        let (count, limit) = if known {
+            (held.known.entry(peer).or_default(), self.per_known_peer)
+        } else {
+            (&mut held.unknown, self.unknown)
+        };
+        if *count >= limit {
+            return None;
+        }
+        *count += 1;
+        Some(UncheckedPlace {
+            connections: self.clone(),
+            known: known.then_some(peer),
+        })
+    }
+}
+
+/// One connection's place before its share check; dropping it frees the place.
+struct UncheckedPlace {
+    connections: UncheckedConnections,
+
+    /// The known site holding the place; none for the unknown pool.
+    known: Option<TunnelPeer>,
+}
+
+impl Drop for UncheckedPlace {
+    fn drop(&mut self) {
+        let mut held = self
+            .connections
+            .held
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        match self.known {
+            Some(peer) => {
+                if let Some(count) = held.known.get_mut(&peer) {
+                    *count -= 1;
+                    if *count == 0 {
+                        held.known.remove(&peer);
+                    }
+                }
+            }
+            None => held.unknown -= 1,
+        }
+    }
+}
+
+/// The answer to a request naming a share entry point version this build doesn't speak, telling
+/// which side to update; none when it names this build's version.
+fn version_refusal(named: Option<&str>) -> Option<OpenAiResponse> {
+    let message = match named.map(str::parse::<u32>) {
+        Some(Ok(version)) if version == SHARE_VERSION => return None,
+        Some(Ok(version)) if version > SHARE_VERSION => {
+            "The sharing site runs an older version of Dotcore; ask its owner to update Dotcore."
+        }
+        _ => {
+            "The receiving site runs an older version of Dotcore; update Dotcore to use this share."
+        }
+    };
+    Some(error_response(
+        400,
+        "invalid_request_error",
+        message,
+        None,
+        Some(VERSION_MISMATCH_CODE),
+    ))
+}
+
+/// The token of a `Bearer` authorization value.
+fn bearer_token(authorization: &str) -> Option<&str> {
+    let (scheme, token) = authorization.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// The answer to a missing, unknown or revoked share token.
+fn invalid_token() -> OpenAiResponse {
+    error_response(
+        401,
+        "authentication_error",
+        "The share token is not valid; the share may have been revoked.",
+        None,
+        Some("invalid_share_token"),
+    )
+}
+
+/// The answer to a request over its share's limit, saying when to try again.
+fn busy(retry_after: Duration) -> OpenAiResponse {
+    let mut response = error_response(
+        429,
+        "rate_limit_error",
+        "Too many requests through this share at once. Try again shortly.",
+        None,
+        Some("share_busy"),
+    );
+    // Rounded up to whole seconds.
+    let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+    response
+        .passthrough_headers
+        .push(("retry-after".to_owned(), seconds.to_string()));
+    response
+}
+
+/// A route's state as the share listing shows it.
+fn listed_state(state: RouteState) -> ListedModelState {
+    match state {
+        RouteState::Ready => ListedModelState::Ready,
+        RouteState::Starting => ListedModelState::Starting,
+        RouteState::Sleeping => ListedModelState::Sleeping,
+        RouteState::Unavailable => ListedModelState::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SharedRoute;
+    use crate::{
+        router::selection::test_support::{RoutingFixture, request},
+        serving_state::{ServingTarget, node_target_for_test, upstream_target_for_test},
+    };
+
+    #[tokio::test]
+    async fn only_a_local_member_of_the_shared_route_serves_a_shared_request() {
+        let routing = RoutingFixture::kinds();
+        let route_id = |name: &str| {
+            routing
+                .routes
+                .snapshot()
+                .routes()
+                .iter()
+                .find(|route| route.name == name)
+                .expect("route")
+                .inference_route_id
+                .clone()
+        };
+        let (chat_only, mixed) = (route_id("chat-only"), route_id("mixed"));
+        let shared = |inference_route_id| SharedRoute {
+            model_share_id: "share-1",
+            inference_route_id,
+            shared_name: "friend-chat",
+        };
+        let span = tracing::Span::none();
+
+        routing
+            .publisher
+            .replace_node_targets(vec![node_target_for_test("chat-model", &"b".repeat(64))]);
+        let local = routing
+            .router
+            .admit(&request("chat-only"))
+            .expect("local lease");
+        routing
+            .publisher
+            .publish(vec![ServingTarget::Upstream(upstream_target_for_test(
+                "chat-model",
+            ))]);
+        let upstream = routing
+            .router
+            .admit(&request("chat-only"))
+            .expect("upstream lease");
+
+        assert!(shared(&chat_only).admits(&local, &span));
+        assert!(!shared(&mixed).admits(&local, &span));
+        assert!(!shared(&chat_only).admits(&upstream, &span));
+    }
+}

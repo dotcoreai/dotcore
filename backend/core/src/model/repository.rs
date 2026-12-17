@@ -43,6 +43,9 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
         read: &mut DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError>;
 
+    /// The names of the site's inference routes.
+    fn route_names(&self) -> Result<BTreeSet<String>, ModelDeclarationError>;
+
     /// Reserves a new deployment ID named after the first of `names` that gives one; a
     /// reserved ID is never reused, even when the creation then fails.
     fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError>;
@@ -225,6 +228,18 @@ impl SiteModelDeclarationRepository {
 }
 
 impl ModelDeclarationRepository for SiteModelDeclarationRepository {
+    fn route_names(&self) -> Result<BTreeSet<String>, ModelDeclarationError> {
+        self.site
+            .snapshot()
+            .map(|site| {
+                site.inference_routes
+                    .into_iter()
+                    .map(|route| route.name)
+                    .collect()
+            })
+            .map_err(ModelDeclarationError::Site)
+    }
+
     fn with_declared_deployment_ids(
         &self,
         read: &mut DeclaredDeploymentIds<'_>,

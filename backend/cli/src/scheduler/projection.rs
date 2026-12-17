@@ -17,9 +17,8 @@ use dotcore_proto::{
     google::protobuf::Duration as ProtoDuration,
 };
 use serde::Serialize;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::{management::single_line, reference::Referable};
+use crate::{management::single_line, output::rfc3339, reference::Referable};
 
 /// Model deployment display names by id, so a rule shows its targets by name.
 #[derive(Debug, Default)]
@@ -204,12 +203,7 @@ pub(super) fn pauses_at_label(member: &SchedulingRuleMemberStatus) -> String {
     member
         .pauses_at
         .as_ref()
-        .and_then(|at| {
-            OffsetDateTime::from_unix_timestamp(at.seconds)
-                .ok()?
-                .format(&Rfc3339)
-                .ok()
-        })
+        .and_then(rfc3339)
         .unwrap_or_default()
 }
 

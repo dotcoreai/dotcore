@@ -27,6 +27,7 @@ pub struct Timing {
     pub private: PrivateTiming,
     pub terminal: TerminalTiming,
     pub scheduling: SchedulingTiming,
+    pub sharing: SharingTiming,
 }
 
 impl Timing {
@@ -71,7 +72,9 @@ impl Timing {
                     initial: Duration::from_secs(10),
                     max: Duration::from_secs(15 * 60),
                 },
+                friend_retry_max: Duration::from_secs(30),
                 upstream_success_max_age: Duration::from_secs(5 * 60),
+                upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
             },
             application: ApplicationTiming {
@@ -135,6 +138,23 @@ impl Timing {
                 wait_limit: Duration::from_secs(5 * 60),
                 waiting_requests_per_deployment: 16,
                 waiting_requests_total: 32,
+            },
+            sharing: SharingTiming {
+                header_deadline: Duration::from_secs(10),
+                request_timeout: Duration::from_secs(10 * 60),
+                retry_after: Duration::from_secs(5),
+                connections: 8,
+                chat_requests_per_share: 2,
+                listings_per_share: 2,
+                connections_per_peer: 4,
+                unknown_peer_connections: 2,
+                tunnel_retry: Backoff {
+                    initial: Duration::from_secs(1),
+                    max: Duration::from_secs(30),
+                },
+                tunnel_ping_interval: Duration::from_secs(15),
+                tunnel_idle: Duration::from_secs(20 * 60),
+                revoked_share_grace: Duration::from_secs(3 * 60),
             },
         }
     }
@@ -213,6 +233,43 @@ impl Timing {
         {
             return Err(TimingError::SchedulingWaitingRequests);
         }
+        let sharing = &self.sharing;
+        if sharing.header_deadline.is_zero()
+            || sharing.header_deadline >= sharing.request_timeout
+            || sharing.retry_after.is_zero()
+            || scheduling.wait_limit >= sharing.request_timeout
+        {
+            return Err(TimingError::SharingDeadlines);
+        }
+        let per_share = sharing.chat_requests_per_share + sharing.listings_per_share;
+        if sharing.chat_requests_per_share == 0
+            || sharing.listings_per_share == 0
+            || sharing.connections_per_peer == 0
+            || sharing.unknown_peer_connections == 0
+            || per_share + sharing.unknown_peer_connections > sharing.connections
+            || sharing.connections_per_peer + sharing.unknown_peer_connections > sharing.connections
+        {
+            return Err(TimingError::SharingLimits);
+        }
+        if self.model.friend_retry_max < self.model.upstream_retry.initial {
+            return Err(TimingError::FriendRetry);
+        }
+        if sharing.tunnel_retry.initial.is_zero()
+            || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
+            || sharing.tunnel_retry.max > self.model.friend_retry_max
+            || sharing.tunnel_ping_interval.is_zero()
+            || sharing.tunnel_idle <= self.model.friend_retry_max
+            || sharing.tunnel_idle <= self.model.upstream_healthy_interval
+        {
+            return Err(TimingError::SharingTunnel);
+        }
+        // A ready receiving site probes within twice the healthy interval, jitter included; one
+        // probe that fails on the way runs again after the first retry pause.
+        if sharing.revoked_share_grace
+            < self.model.upstream_healthy_interval * 2 + self.model.upstream_retry.initial
+        {
+            return Err(TimingError::SharingRevokedGrace);
+        }
         Ok(())
     }
 
@@ -261,6 +318,8 @@ impl Timing {
                     initial: Duration::from_millis(200),
                     max: Duration::from_secs(2),
                 },
+                friend_retry_max: Duration::from_secs(1),
+                upstream_connect_wait: Duration::from_millis(500),
                 // Well within the crash window, so a test confirms several stops in one window.
                 engine_stop_confirmation: Duration::from_millis(500),
                 ..production.model
@@ -328,6 +387,19 @@ impl Timing {
                 wait_limit: Duration::from_secs(20),
                 ..production.scheduling
             },
+            // A test client sends its headers at once; one that never does is cut soon.
+            // A tunnel to a relay on the test host connects or fails at once, so it retries and
+            // checks its peer often.
+            sharing: SharingTiming {
+                header_deadline: Duration::from_millis(500),
+                retry_after: Duration::from_secs(1),
+                tunnel_retry: Backoff {
+                    initial: Duration::from_millis(20),
+                    max: Duration::from_millis(200),
+                },
+                tunnel_ping_interval: Duration::from_millis(200),
+                ..production.sharing
+            },
         }
     }
 
@@ -392,6 +464,36 @@ pub enum TimingError {
          deployment than in total"
     )]
     SchedulingWaitingRequests,
+
+    #[error(
+        "the share entry point's header deadline must be nonzero and end before its request \
+         timeout, which must outlast the wait limit, and a retry pause must be nonzero"
+    )]
+    SharingDeadlines,
+
+    #[error(
+        "each share must be able to serve its chat requests and model listings at once, and a \
+         known site must find its places before its share check, while sites not yet known hold \
+         all of theirs"
+    )]
+    SharingLimits,
+
+    #[error(
+        "a tunnel's retry pauses and checks must be nonzero, its longest retry pause no longer \
+         than a friend's model's, and an unused tunnel must stay open longer than the longest pause between two probes of a friend's model"
+    )]
+    SharingTunnel,
+
+    #[error(
+        "the longest pause before a friend's model is checked again must be at least the first retry pause"
+    )]
+    FriendRetry,
+
+    #[error(
+        "a sharing site must keep serving after its last share is revoked until every receiving \
+         site's next health check, and its retry after one failed probe, has heard it"
+    )]
+    SharingRevokedGrace,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -489,9 +591,17 @@ pub struct ModelTiming {
     /// Pauses before a failed upstream verification runs again.
     pub upstream_retry: Backoff,
 
+    /// Longest pause before a failed verification of a friend's model runs again, so it returns
+    /// soon after its sharing site recovers; other upstream endpoints keep the longer
+    /// `upstream_retry` pauses.
+    pub friend_retry_max: Duration,
+
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
     pub upstream_success_max_age: Duration,
+
+    /// Longest wait for the tunnel to another site to connect before adding a model it shares.
+    pub upstream_connect_wait: Duration,
 
     /// How long an engine must keep reporting that it stopped, while its workload runs, before
     /// the node treats the stop as a crash. A shorter report, as a service can give while its
@@ -668,12 +778,93 @@ pub struct SchedulingTiming {
     pub waiting_requests_total: usize,
 }
 
+/// Deadlines and limits of the share entry point, which serves model shares to other sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingTiming {
+    /// Longest a connection may take to send its request headers before it is cut.
+    pub header_deadline: Duration,
+
+    /// Longest reading a request, with any hold while a sleeping model wakes, may take; and again
+    /// generating its answer from admission on.
+    pub request_timeout: Duration,
+
+    /// Pause a request refused over a limit is told to wait before it tries again, rounded up to
+    /// whole seconds.
+    pub retry_after: Duration,
+
+    /// Most connections served at once over every share; well below the requests that may wait
+    /// for one waking deployment, so shared requests never take all of their places.
+    pub connections: usize,
+
+    /// Most chat requests one share serves at once.
+    pub chat_requests_per_share: usize,
+
+    /// Most model listings one share serves at once, apart from its chat requests so a busy share
+    /// still answers the receiving site's health check.
+    pub listings_per_share: usize,
+
+    /// Most connections one known site holds at once before its share check, so a single site
+    /// never takes every place of the share entry point. A site is known once it has presented the
+    /// token of an active share; checked requests count against their share's limits instead.
+    pub connections_per_peer: usize,
+
+    /// Most connections all sites not yet known hold at once before their share check. Tunnel keys
+    /// cost nothing to make, so unknown ones share this one small pool and never take a known
+    /// site's places.
+    pub unknown_peer_connections: usize,
+
+    /// Pauses between attempts to start this site's tunnel, or to connect to another site's,
+    /// while the network or that site can't be reached.
+    pub tunnel_retry: Backoff,
+
+    /// How often a tunnel to another site checks that the site answers; each check also registers
+    /// the tunnel again with a site that restarted.
+    pub tunnel_ping_interval: Duration,
+
+    /// Longest a tunnel to another site stays open while nothing reaches through it.
+    pub tunnel_idle: Duration,
+
+    /// How long this site's tunnel keeps serving after its last active share is revoked, so each
+    /// receiving site's next health check hears the revocation instead of finding the site
+    /// offline.
+    pub revoked_share_grace: Duration,
+}
+
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
 /// doubling after each such attempt up to the longest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Backoff {
     pub initial: Duration,
     pub max: Duration,
+}
+
+/// Deterministic retry delays over a [`Backoff`]: each call to `next` returns the current delay and
+/// doubles it up to the longest. Jitter is applied by the caller.
+#[derive(Clone, Copy, Debug)]
+pub struct RetrySchedule {
+    backoff: Backoff,
+    delay: Duration,
+}
+
+impl RetrySchedule {
+    pub fn new(backoff: Backoff) -> Self {
+        Self {
+            backoff,
+            delay: backoff.initial,
+        }
+    }
+
+    /// The delay before the next attempt, at least `minimum` when given.
+    pub fn next(&mut self, minimum: Option<Duration>) -> Duration {
+        let delay = self.delay.max(minimum.unwrap_or_default());
+        self.delay = self.delay.saturating_mul(2).min(self.backoff.max);
+        delay
+    }
+
+    /// Starts over from the first delay.
+    pub fn reset(&mut self) {
+        self.delay = self.backoff.initial;
+    }
 }
 
 /// When an observer runs its next reconciliation pass: soon and backing off while work is
@@ -903,6 +1094,107 @@ mod tests {
         assert_eq!(
             beyond_total.check(),
             Err(TimingError::SchedulingWaitingRequests)
+        );
+    }
+
+    #[test]
+    fn share_entry_point_deadlines_and_limits_keep_their_relations() {
+        let checked = |change: fn(&mut Timing)| {
+            let mut timing = Timing::test();
+            change(&mut timing);
+            timing.check()
+        };
+        let deadlines = Err(TimingError::SharingDeadlines);
+        let limits = Err(TimingError::SharingLimits);
+
+        assert_eq!(
+            checked(|timing| timing.sharing.header_deadline = Duration::ZERO),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.header_deadline = timing.sharing.request_timeout),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.request_timeout = timing.scheduling.wait_limit),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.retry_after = Duration::ZERO),
+            deadlines
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.chat_requests_per_share = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.listings_per_share = 0),
+            limits
+        );
+        assert_eq!(checked(|timing| timing.sharing.connections = 3), limits);
+        assert_eq!(
+            checked(|timing| timing.sharing.connections_per_peer = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.connections_per_peer = 7),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.unknown_peer_connections = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.unknown_peer_connections = 5),
+            limits
+        );
+
+        let tunnel = Err(TimingError::SharingTunnel);
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_retry.initial = Duration::ZERO),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_retry.max = Duration::from_millis(1)),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| {
+                timing.sharing.tunnel_retry.max = timing.model.friend_retry_max * 2
+            }),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_ping_interval = Duration::ZERO),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_idle = timing.model.friend_retry_max),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.tunnel_idle = timing.model.upstream_healthy_interval),
+            tunnel
+        );
+        assert_eq!(
+            checked(|timing| {
+                timing.sharing.revoked_share_grace = timing.model.upstream_healthy_interval * 2
+            }),
+            Err(TimingError::SharingRevokedGrace)
+        );
+        assert_eq!(
+            checked(
+                |timing| timing.model.friend_retry_max = timing.model.upstream_retry.initial / 2
+            ),
+            Err(TimingError::FriendRetry)
+        );
+        assert_eq!(Timing::production().check(), Ok(()));
+
+        let production = Timing::production();
+        assert!(
+            production.sharing.connections * 2
+                <= production.scheduling.waiting_requests_per_deployment,
+            "shared requests leave most places to wait for a waking deployment to others"
         );
     }
 

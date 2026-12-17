@@ -5,6 +5,7 @@ clean: true
 inputs:
   - directory: .
     types:
+      - dotcore.access.v1.ModelShareService
       - dotcore.console.v1.ConsolePreferences
       - dotcore.catalog.v1.CatalogService
       - dotcore.diagnostic.v1.DiagnosticService
