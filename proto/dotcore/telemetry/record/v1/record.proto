@@ -299,7 +299,8 @@ message MemoryReading {
   // The launch's GPU and host memory summed at one instant; absent when a part is unavailable.
   optional uint64 total_bytes = 3;
 
-  // On unified memory, the host's used memory above its reading before start.
+  // On unified memory, the host's used memory above its reading before start; recorded only by a
+  // development measurement, which runs alone, since it counts every workload's memory.
   optional uint64 host_used_increase_bytes = 4;
 
   // Host memory other workloads used; absent when not read.
@@ -335,6 +336,12 @@ message RequestLoad {
 
   // Requests that failed with another engine error.
   uint32 other_errors = 5;
+
+  // Requests refused as the caller's mistake, such as an invalid request or one too long.
+  uint32 rejected = 11;
+
+  // Requests that waited for a paused deployment to wake past the wait limit.
+  uint32 timed_out_waiting = 12;
 
   // Most requests running at once on the launch.
   uint32 most_at_once = 6;
@@ -679,6 +686,9 @@ enum StartupOutcome {
 
   // Dotcore stopped the engine before it became ready.
   STARTUP_OUTCOME_STOPPED = 3;
+
+  // Another engine of the deployment took its place before its end was seen.
+  STARTUP_OUTCOME_UNKNOWN = 4;
 }
 
 // Typed reason an engine failed to start.
@@ -730,6 +740,9 @@ enum StopReason {
 
   // The engine ended while the backend was down, found when the backend came back.
   STOP_REASON_BACKEND_DOWN = 4;
+
+  // Another engine of the deployment took its place before its end was seen.
+  STOP_REASON_UNKNOWN = 5;
 }
 
 // Clock that timed a request's prefill and decode.
@@ -760,4 +773,10 @@ enum RequestOutcome {
 
   // Another engine error.
   REQUEST_OUTCOME_ENGINE_ERROR = 4;
+
+  // Refused as the caller's mistake, such as an invalid request or one too long.
+  REQUEST_OUTCOME_REJECTED = 5;
+
+  // Waited for a paused deployment to wake past the wait limit.
+  REQUEST_OUTCOME_TIMED_OUT_WAITING = 6;
 }
