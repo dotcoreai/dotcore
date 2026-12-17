@@ -38,8 +38,8 @@
 ## Validate
 
 1. On an NVIDIA host: `just image-load <key>`, then from the root
-   `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0` with a small model
-   running the new release; the workload answers a request.
+   `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0 --engine-release-id <release>`
+   with a small model; the workload answers a request.
 2. From the root, run the gated suites of each platform the release declares. They deploy the
    engine from the workspace's development source through its loader, as a node does:
    * linux/amd64: `just backend::test-nvidia` (text, images and tool calls, including forced calls

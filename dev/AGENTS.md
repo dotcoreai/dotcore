@@ -105,18 +105,21 @@ hosts by themselves, within the [workspace sandbox](#workspace-sandbox).
 
 - Run `just dev::remote::list` first. If no host is usable, stop and report its output; don't retry
   or edit the host configuration.
+- Use several hosts at once: they are independent. Your workspace has one remote workspace per
+  host, and a `run` holds it until it ends, so give each host one owner. The `hardware-runs` skill
+  plans and splits hardware work across hosts.
 - `just dev::remote::run <group>[:<host>] <recipe...>` syncs your workspace and runs a recipe
   there. Exit status 125 means the tool failed, any other status is the recipe's.
 - Let the tool move code. Never rsync, push to `origin`, or touch a host's own checkout or its
   `default` workspace.
 - `exec` runs in the last synced state, so `sync` again after local edits. Use it instead of raw
   `ssh`, and read remote settings with it: a remote workspace derives its own ports and site.
-- For a long run, use `run --detach`, then `wait` or `logs`. Start long-lived services with a recipe
-  that daemonizes them (`dev::up-daemon`, `dev::cluster::up`); otherwise a foreground `run` waits on
-  them.
+- For a long run, use `run <host> --detach <recipe>`, then `wait` or `logs`. Start long-lived
+  services with a recipe that daemonizes them (`dev::up-daemon`, `dev::cluster::up`); otherwise a
+  foreground `run` waits on them.
 - Remove your workspace from a host when done: `DOTCORE_YES=1 just dev::remote::clean <host>`.
-- A run that stalls on an ssh agent prompt means the user is away: stop, don't retry, and tell the
-  user.
+- A host configured without a `key` signs through the user's ssh agent. A run that stalls on its
+  prompt means the user is away: stop, don't retry, and tell the user.
 
 ## Development cluster
 
