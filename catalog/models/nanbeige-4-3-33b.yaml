@@ -72,8 +72,8 @@ configurations:
       - bindingId: "q8-0"
         modelArtifactId: "q8-0"
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes", "baseHostBytes"]
       estimates:
         # The prompt cache lives in host memory. Where the accelerator allocates from the host pool
         # (promptCacheOnAccelerator 1), it counts in accelerator memory instead and the host memory
@@ -88,10 +88,15 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
@@ -103,6 +108,8 @@ configurations:
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           # The binding constants below are measured on this class, so no offset is needed.
           baseOffsetBytes: 0
         bindingSizing:
@@ -127,24 +134,28 @@ configurations:
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 117158
               marginBytes: 100000000
+              baseHostBytes: 0
           - bindingId: "q4-k-m"
             parameters:
               baseAccelBytes: 21321744363
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 116837
               marginBytes: 100000000
+              baseHostBytes: 0
           - bindingId: "q5-k-m"
             parameters:
               baseAccelBytes: 24807210984
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 116196
               marginBytes: 100000000
+              baseHostBytes: 0
           - bindingId: "q6-k"
             parameters:
               baseAccelBytes: 29601300451
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 114296
               marginBytes: 100000000
+              baseHostBytes: 0
           - bindingId: "q8-0"
             evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-30" }
             parameters:
@@ -152,15 +163,22 @@ configurations:
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 0
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-30" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-12-17" }
         # Admits the smallest tier with a small context; the estimates show which tiers fit a device.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "21000000000"
+          minimumMemoryBytesPerDevice: "23250000000"
           minimumSystemMemoryBytes: "32000000000"
-        # The prompt cache shares the unified pool with the model.
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q4-k-m at the defaults (131,072): 2.30 GB; its prompt states outgrow the
+        # cache and are skipped. The slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); each base adds 256
+        # MiB for start-to-start spread and the binding's larger CPU-side token embeddings.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           baseOffsetBytes: 0
         bindingSizing:
           # Measured on a GB10 (unified host pool, linux/arm64), llama.cpp b11723 CUDA 13, one warm request
@@ -179,30 +197,35 @@ configurations:
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 2400000000
           - bindingId: "q4-k-m"
             parameters:
               baseAccelBytes: 20922744832
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 2400000000
           - bindingId: "q5-k-m"
             parameters:
               baseAccelBytes: 24407949312
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 2450000000
           - bindingId: "q6-k"
             parameters:
               baseAccelBytes: 29202300928
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 3050000000
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 34321055744
               accelBytesPerContextToken: 214016
               accelBytesPerContextTokenQ8: 118008
               marginBytes: 100000000
+              baseHostBytes: 3050000000
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

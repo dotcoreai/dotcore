@@ -502,8 +502,8 @@ configurations:
     # margin terms carry over verbatim, and baseAccelBytes excludes the per-slot state (see slotStateBytes). visionBytes = qwen3-6 value + projector file difference (+3,538,560 B).
     # Every tier is sized on every class; Q8_0 needs more than a 32 GB GPU holds at the default context.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "marginBytes", "baseHostBytes"]
       parameters:
         mtpBytesPerContextToken: 2048
         # Per-slot llama.cpp state: Gated DeltaNet recurrent state, the same architecture as
@@ -533,17 +533,28 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-26" }
-        # The prompt cache shares the unified pool with the model.
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-12-17" }
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q4-k-m at the defaults (131,072): 1.42 GB. The slope is the engine's
+        # (Qwen3.8 27B, Qwen3.5 9B); each base adds 256 MiB for start-to-start spread and the binding's
+        # larger CPU-side token embeddings.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           # Measured on a GB10 with llama.cpp b12359 (2026-11-13): the derived base terms read up to
           # 392 MiB low at the profile defaults (Q4_K_M; Q6_K 267 MiB).
           baseOffsetBytes: 469762048
@@ -555,6 +566,7 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 735447040
               marginBytes: 134217728
+              baseHostBytes: 1500000000
           # Derived from qwen3-6 q5-xl (GB10): main-weight difference -1,798,365,728 B.
           - bindingId: "q5-k-m"
             parameters:
@@ -562,6 +574,7 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 807143424
               marginBytes: 134217728
+              baseHostBytes: 1600000000
           # Extrapolated from qwen3-6 q5-xl (GB10): main-weight difference +1,986,655,712 B.
           - bindingId: "q6-k"
             parameters:
@@ -569,6 +582,7 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 883320832
               marginBytes: 134217728
+              baseHostBytes: 1650000000
           # Extrapolated from qwen3-6 q5-xl (GB10): main-weight difference +10,375,642,240 B.
           - bindingId: "q8-0"
             parameters:
@@ -576,11 +590,14 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 1087752192
               marginBytes: 134217728
+              baseHostBytes: 1750000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-10-19", date: "2026-11-26" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           # Measured on an RTX 5090 with llama.cpp b12359 (2026-11-13): the derived base terms read up
           # to 766 MiB low at the profile defaults (Q4_K_M; Q5_K_M 704 MiB, Q6_K 640 MiB).
           baseOffsetBytes: 889192448
@@ -592,29 +609,35 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 735447040
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q5-k-m"
             parameters:
               baseAccelBytes: 24497087238
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 807143424
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q6-k"
             parameters:
               baseAccelBytes: 28282108678
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 883320832
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 36671095206
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 1087752192
               marginBytes: 134217728
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
           baseOffsetBytes: 0
         # Derived from the qwen3-6 apple constants, whose Metal base is 1.05 x (Linux base + 1.1 GB), so each
         # base adds 1.05 x the main-weight difference above. Other terms match qwen3-6 apple verbatim.
@@ -625,24 +648,28 @@ configurations:
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 735447040
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q5-k-m"
             parameters:
               baseAccelBytes: 26893364855
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 807143424
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q6-k"
             parameters:
               baseAccelBytes: 30867637367
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 883320832
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q8-0"
             parameters:
               baseAccelBytes: 39676073221
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 1087752192
               marginBytes: 134217728
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

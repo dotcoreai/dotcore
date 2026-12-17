@@ -49,8 +49,7 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
     covers it and the host estimate stays unavailable, as in `clef-flash`.
   - A memory parameter never shrinks the two estimates' sum there, and a new `FITTED` or
     `VALIDATED` mark there needs `dotc dev telemetry check` to pass on records that read the total
-    memory use. The backend's catalog contract tests list the entries outside this convention: move
-    one in and remove it from the list, never add one.
+    memory use. The backend's catalog contract tests fail on any entry outside this convention.
 
 ## Parameters
 

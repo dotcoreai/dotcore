@@ -264,8 +264,8 @@ configurations:
     # attention layers and one MTP layer, plus the compute buffers llama.cpp reserves per request
     # slot. The measured shared constants come from an RTX 5090 with llama.cpp b12977.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "ngramTableInMemory"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "ngramTableBytes", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "ngramTableInMemory", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "ngramTableBytes", "marginBytes", "baseHostBytes"]
       parameters:
         # Per context token with MTP: the draft layer's KV and indexer cache (2,560 B) and its compute
         # buffers. Measured: the MTP-on over MTP-off slope.
@@ -302,22 +302,33 @@ configurations:
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${ngramTableInMemory} * ${ngramTableBytes}
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
-        # prompt cache and the n-gram table.
+        # prompt cache, the n-gram table and the engine's own host memory.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "43890000000"
-          minimumSystemMemoryBytes: "43890000000"
-        # The prompt cache and the n-gram table share the unified pool with the model, outside the
-        # GPU's own measurement.
+          minimumMemoryBytesPerDevice: "46690000000"
+          minimumSystemMemoryBytes: "46690000000"
+        # The n-gram table shares the unified pool with the model, outside the GPU's own measurement.
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q4-xl at the defaults (131,072): 2.51 GB beside the n-gram table. The
+        # slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); each base adds 256 MiB for start-to-start
+        # spread and the binding's larger CPU-side token embeddings.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           ngramTableInMemory: 1
         # Measured on a GB10 after a warm request, under load from every parallel request: q8 at total
         # contexts 16,384 to 1,048,576, MTP off and 1 draft token, 1 and 4 parallel requests, and
@@ -325,29 +336,32 @@ configurations:
         # largest under-prediction, 30,165,742 B (q8, 16,384).
         bindingSizing:
           - bindingId: "q4-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-17" }
             parameters:
               baseAccelBytes: 23833694208
               accelBytesPerContextToken: 29779
               mtpBaseBytes: 483100672
               ngramTableBytes: 11520258240
               marginBytes: 67108864
+              baseHostBytes: 2600000000
           - bindingId: "q5-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-17" }
             parameters:
               baseAccelBytes: 26720085334
               accelBytesPerContextToken: 29689
               mtpBaseBytes: 596871168
               ngramTableBytes: 15360344256
               marginBytes: 67108864
+              baseHostBytes: 2750000000
           - bindingId: "q8"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-17" }
             parameters:
               baseAccelBytes: 36744788564
               accelBytesPerContextToken: 30031
               mtpBaseBytes: 824119998
               ngramTableBytes: 21760487616
               marginBytes: 67108864
+              baseHostBytes: 2900000000
       - hardwareClassId: "nvidia-dedicated"
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
         hardwareRequirements:
@@ -355,6 +369,8 @@ configurations:
         # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           ngramTableInMemory: 0
         # Measured on an RTX 5090 after a warm request, under load from every parallel request: total
         # contexts 32,768 to the full GPU start's 197,376 (q4-xl) and 115,200 (q5-xl), MTP off and
@@ -369,6 +385,7 @@ configurations:
               mtpBaseBytes: 507993188
               ngramTableBytes: 11520258240
               marginBytes: 67108864
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
             parameters:
@@ -377,6 +394,7 @@ configurations:
               mtpBaseBytes: 620713722
               ngramTableBytes: 15360344256
               marginBytes: 67108864
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
         # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
@@ -386,6 +404,8 @@ configurations:
         # Apple Silicon is always unified memory: the prompt cache and the n-gram table share its pool.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
           ngramTableInMemory: 1
         # Copied, never launched: the only test Mac had 36 GiB. The nvidia-unified (GB10) values with
         # each base 10% and each per-token cost 13% higher for Metal's buffers and the macOS process
@@ -398,6 +418,7 @@ configurations:
               mtpBaseBytes: 483100672
               ngramTableBytes: 11520258240
               marginBytes: 268435456
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 29392093867
@@ -405,6 +426,7 @@ configurations:
               mtpBaseBytes: 596871168
               ngramTableBytes: 15360344256
               marginBytes: 268435456
+              baseHostBytes: 0
           - bindingId: "q8"
             parameters:
               baseAccelBytes: 40419267420
@@ -412,6 +434,7 @@ configurations:
               mtpBaseBytes: 824119998
               ngramTableBytes: 21760487616
               marginBytes: 268435456
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

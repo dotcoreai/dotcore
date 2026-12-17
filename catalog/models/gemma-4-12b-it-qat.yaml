@@ -53,8 +53,8 @@ configurations:
     # parameters once and the binding parameters for every binding. Each constant has exactly one home
     # (shared, class or binding), so shared constants cannot be overridden.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken", "mtpHostBytes"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes", "baseHostBytes"]
       parameters:
         # Per-slot llama.cpp state: sliding-window KV, sized from the google/gemma-4-12B-it-qat-q4_0-unquantized
         # config.json (revision b6ed862): 1024 cells per slot (sliding_window, unified KV) x 40 sliding
@@ -81,20 +81,35 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+            + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpHostBytes}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
+        # Admits the model at its defaults, with the host estimate, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
+          minimumMemoryBytesPerDevice: "19830000000"
           minimumSystemMemoryBytes: "32000000000"
-        # The prompt cache shares the unified pool with the model.
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # prompt cache budget. With vision and MTP off: 5.65 GB at 262,144 and 4.80-5.19 GB at 1,048,576
+        # beside the engine's slope, so the base is flat; it adds 256 MiB for start-to-start spread. MTP
+        # adds 1.30 GB at 1,048,576 against the same launch without it, counted flat. The defaults
+        # (131,072, vision and MTP on) read 4.72 GB.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
+          mtpHostBytes: 1300000000
           baseOffsetBytes: 0
         # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, contexts 4096-131072.
         bindingSizing:
@@ -103,6 +118,7 @@ configurations:
               baseAccelBytes: 5661197489
               accelBytesPerContextToken: 17725
               marginBytes: 84934656
+              baseHostBytes: 5950000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         hardwareRequirements:
@@ -111,22 +127,30 @@ configurations:
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
+          mtpHostBytes: 0
           # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
           # the RTX 5090 host smoke runs of the speculative decoding project (b11429).
           baseOffsetBytes: 419430400
-        # The binding parameters are the nvidia-unified (GB10) values verbatim until measured on
-        # dedicated memory, so a GB10 remeasurement updates both classes.
+        # The accelerator binding parameters are the nvidia-unified (GB10) values verbatim until
+        # measured on dedicated memory, so a GB10 remeasurement updates both classes. The engine's own
+        # host memory is not estimated here.
         bindingSizing:
           - bindingId: "primary"
             parameters:
               baseAccelBytes: 5661197489
               accelBytesPerContextToken: 17725
               marginBytes: 84934656
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
+          mtpHostBytes: 0
           baseOffsetBytes: 0
         # Derived, not measured: the GB10 nvidia-cuda equation adjusted to the macOS process
         # footprint with the gemma-4-e2b Metal calibration.
@@ -136,6 +160,7 @@ configurations:
               baseAccelBytes: 7166366227
               accelBytesPerContextToken: 20029
               marginBytes: 84934656
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
