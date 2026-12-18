@@ -1169,18 +1169,75 @@ configurations:
         off: "off"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
-  # Not sized: deploys in full GPU, where oMLX sizes itself against the whole pool.
   - configurationId: "omlx-oq4e-apple"
     engineLineId: "omlx"
     artifactBindings:
       - bindingId: "mlx-oq4e"
         modelArtifactId: "mlx-oq4e"
+    # The equation of the other oMLX configurations, with a measured per-token slope in place of the
+    # KV cache alone.
+    sizing:
+      bindingParameters: ["baseBytes", "bytesPerContextToken", "guardBytesPerToken", "marginBytes"]
+      parameters:
+        # Gated DeltaNet recurrent state per request, from config.json: 30 linear-attention layers x
+        # (conv 3 x 8192 + state 32 heads x 128 x 128) values, counted at 4 bytes.
+        slotStateBytes: 65863680
+        # Attention scores of one full prefill chunk at the default 32k context per request: oMLX's
+        # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens.
+        prefillBytes: 4294967296
+        # oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves, and the
+        # adapter sets the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the
+        # engine's memory: this adds 0.1263 of the per-request term, guardBytesPerToken that share
+        # of the per-token term, and marginBytes that share of the fixed terms.
+        guardBytesPerRequest: 8319623
+      estimates:
+        # What oMLX holds at full load: weights and runtime, what every request holds per token of
+        # context, their recurrent state and one prefill chunk's attention scores.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseBytes}
+            + ${bytesPerContextToken} * ${total-context}
+            + ${parallel-requests} * ${slotStateBytes}
+            + ${prefillBytes}
+          # The memory guard's headroom, and 0.07 of the prompt cache for the ceiling's overshoot.
+          allowance: >-
+            ${marginBytes}
+            + ${guardBytesPerToken} * ${total-context}
+            + ${parallel-requests} * ${guardBytesPerRequest}
+            + ${prompt-cache-memory-mib} * 72 * KiB
+        # The in-memory prompt cache, which oMLX keeps out of its prompt admission limit.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
-        # A weight floor, not an estimate: the 35.2 GB snapshot, which oMLX loads whole, the n-gram
-        # table included. Sizing replaces it.
+        # No telemetry records: Dotcore's workload recorder reads NVIDIA memory only, so the peaks
+        # below were sampled by hand and the constants fitted from two points.
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
+        # The default 4 x 32k context estimates about 53.1 GB.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "36000000000"
+          minimumSystemMemoryBytes: "54000000000"
+        # Measured on an M5 Ultra (256 GiB, macOS 27) at 4 parallel requests with a 2 GiB prompt
+        # cache: the oMLX process's physical footprint, sampled each second from start through four
+        # concurrent requests of about 29.3k-token prompts and 400 output tokens at 32k context per
+        # request (peak 46.19 GB), and of about 6.9k-token prompts at 8k (peak 40.52 GB); 35.58 GB
+        # at Ready, where oMLX reported 36.98 GB of model memory. Each peak less what the prompt
+        # cache held before its load, at most its size, gives the two points.
+        bindingSizing:
+          - bindingId: "mlx-oq4e"
+            parameters:
+              # Fitted at full load, so below the footprint at Ready, which holds no prefill scores.
+              baseBytes: 33300000000
+              # Fitted: 2.3 times the 20480-byte bfloat16 KV cache from config.json (10
+              # full-attention layers x 2 x 2 KV heads x 256 dimensions x 2 bytes); oMLX also holds a
+              # sparse attention indexer and per-prompt prefill reservations that grow with context.
+              bytesPerContextToken: 47171
+              guardBytesPerToken: 5959
+              # 1 GiB for allocator slack and peaks between samples, plus the guard share of the
+              # base, the prefill scores and that slack.
+              marginBytes: 5958210345
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
       omlx:
