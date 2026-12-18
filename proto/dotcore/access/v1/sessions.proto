@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package dotcore.access.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Sign-in for the management API, called by the console. Sign-in status and sign in are the only
+// public methods of the management API; every other method needs a credential.
+service SessionService {
+  // Reports what the console needs to pick its screen. Public; the session token, if the caller
+  // has one, goes in the usual authorization header and is never part of the request.
+  rpc GetSignInStatus(GetSignInStatusRequest) returns (GetSignInStatusResponse);
+
+  // Signs in with a username and password. Public. A wrong username and a wrong password get the
+  // same refusal; repeated failures from one source address are slowed down for that source only.
+  rpc SignIn(SignInRequest) returns (SignInResponse);
+
+  // Ends the caller's own session, named by the authorization header. Needs a session.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse);
+}
+
+// Asks for the sign-in status of the caller.
+message GetSignInStatusRequest {}
+
+// Returns what the console needs to choose between its sign-in, setup and signed-in screens.
+message GetSignInStatusResponse {
+  // Whether the caller's credential is a live session. Always false when the caller sent none.
+  bool signed_in = 1;
+
+  // Whether the site runs without sign-in for development, so every caller is let in.
+  bool development_no_auth = 2;
+
+  // Whether the site has no administrator yet, so nobody can sign in until one is created on the
+  // site's machine.
+  bool administrator_missing = 3;
+}
+
+// Signs in one administrator.
+message SignInRequest {
+  // The account's username.
+  string username = 1;
+
+  // The account's password; never stored or logged.
+  string password = 2;
+}
+
+// Returns the new session.
+message SignInResponse {
+  // The session token, a bearer secret sent in the authorization header of every later call. Only
+  // returned here.
+  string session_token = 1;
+
+  // When the session ends if unused or at its latest, whichever comes first; use extends the idle
+  // part, never the maximum age.
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+// Ends the caller's session.
+message SignOutRequest {}
+
+// Confirms the session ended. Signing out an already ended session is refused as unauthenticated.
+message SignOutResponse {}
