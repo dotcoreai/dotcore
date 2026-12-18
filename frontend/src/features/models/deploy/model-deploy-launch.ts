@@ -19,6 +19,7 @@ import {
   PARALLEL_REQUESTS_PARAMETER_ID,
   profileStartingValues,
   TOTAL_CONTEXT_PARAMETER_ID,
+  withReleaseDefaults,
 } from "@/features/models/runtime/engine-parameter-values";
 import {
   configurationKvCachePrecision,
@@ -118,7 +119,9 @@ export const launchRejectionField = "launchRejection";
 /**
  * The engine parameter inputs a launch shows and the declared values it submits beneath them. The
  * declared values are the starting values: the backend's read for the dialog's scenario, else its
- * read without a scenario, else the profile's defaults with the release defaults they leave out. A
+ * read without a scenario, else the profile's defaults, each with the release defaults it leaves
+ * out. The read holds the values every configuration of the profile shares, so it lacks a
+ * parameter another configuration excludes; its context values stay as it gives them. A
  * total context the profile hides is left out of both, so resolution derives it from the engine's
  * context behavior. The inputs overlay them with the operator's parameter edits, then the launch's
  * context: each value the operator chose, else the target's starting value, else the scenario's,
@@ -139,7 +142,10 @@ export function useLaunchEngineValues(
   engineDecided: ReadonlySet<string>,
 ) {
   return useMemo(() => {
-    const read = scenarioValues ?? profileStartingValues(engineRelease, profile);
+    // The read leaves out the context values it lets resolution derive.
+    const read = scenarioValues
+      ? withReleaseDefaults(scenarioValues, engineRelease, CONTEXT_PARAMETER_IDS)
+      : profileStartingValues(engineRelease, profile);
     const totalShown = effectiveEngineParameters(engineRelease, profile).some(
       (parameter) => parameter.parameterId === TOTAL_CONTEXT_PARAMETER_ID,
     );
