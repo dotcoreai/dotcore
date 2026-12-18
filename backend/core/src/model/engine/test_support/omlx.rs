@@ -4,8 +4,8 @@
 //! They provide a text-only model with one MLX snapshot, a valid oMLX configuration, its release
 //! with a native darwin/arm64 Nix artifact, and an accepted deployment snapshot whose launch plan
 //! is the canonical plan for the profile: a 32,768-token context per request for 2 parallel
-//! requests, a 65,536-token total context, a 2 GiB prompt cache, and a 10 GB accelerator plus
-//! 2 GiB host estimate.
+//! requests, a 65,536-token total context, a 2 GiB prompt cache, a 2 GiB batch-change reserve, and
+//! a 10 GB accelerator plus 2 GiB host estimate, by context.
 
 use dotcore_catalog::shared_parameters::{
     CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID,
@@ -36,8 +36,13 @@ use dotcore_proto::dotcore::{
     observation::v1::AcceleratorMemoryArchitecture,
 };
 
+use crate::inference::memory_mode::MemoryMode;
+
 /// Engine parameter holding the in-memory prompt cache size, in MiB.
 pub(crate) const PROMPT_CACHE_MIB_PARAMETER_ID: &str = "prompt-cache-memory-mib";
+
+/// Engine parameter holding the batch-change reserve, in bytes, which only sizing supplies.
+pub(crate) const BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID: &str = "batch-change-memory-bytes";
 
 /// Store path the fixture's native Nix artifact is retained at.
 pub(crate) const STORE_PATH: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-omlx-0.8.4";
@@ -47,12 +52,17 @@ pub(crate) const ACCELERATOR_ESTIMATE_BYTES: u64 = 10_000_000_000;
 pub(crate) const HOST_ESTIMATE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Resolved engine parameter values of the profile: the engine's default context per request for
-/// 2 parallel requests, their product as the total context, and a 2 GiB prompt cache.
-const PROFILE_PARAMETERS: [(&str, u64); 4] = [
+/// 2 parallel requests, their product as the total context, a 2 GiB prompt cache, and a 2 GiB
+/// batch-change reserve, as sizing derives 32,768 bytes per token of total context.
+const PROFILE_PARAMETERS: [(&str, u64); 5] = [
     (TOTAL_CONTEXT_PARAMETER_ID, 65_536),
     (CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
     (PARALLEL_REQUESTS_PARAMETER_ID, 2),
     (PROMPT_CACHE_MIB_PARAMETER_ID, 2_048),
+    (
+        BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID,
+        2 * 1024 * 1024 * 1024,
+    ),
 ];
 
 /// Returns an accepted oMLX snapshot for the profile values on an Apple native target, serving
@@ -111,6 +121,7 @@ pub(crate) fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
     local.input_capabilities = Some(selection.input_capabilities);
     local.engine_parameter_schema = release().parameter_schema;
     local.engine_parameter_values = Some(parameter_values(PROFILE_PARAMETERS));
+    local.memory_mode = Some(MemoryMode::ByContext.to_proto());
     local.resolved_options = Vec::new();
     local
         .selected_target
@@ -146,8 +157,9 @@ pub(crate) fn parameter_values<const N: usize>(values: [(&str, u64); N]) -> Para
     }
 }
 
-/// Returns an oMLX engine release with the shared context parameters, their engine defaults and
-/// the prompt cache drawn from host memory, and one native darwin/arm64 Apple artifact.
+/// Returns an oMLX engine release with the shared context parameters, their engine defaults, the
+/// prompt cache drawn from host memory and the batch-change reserve only sizing supplies, and one
+/// native darwin/arm64 Apple artifact.
 pub(crate) fn release() -> EngineRelease {
     EngineRelease {
         engine_release_id: "fixture-omlx".to_owned(),
@@ -187,6 +199,14 @@ pub(crate) fn release() -> EngineRelease {
                     None,
                     Some(MemoryPool::Host as i32),
                 ),
+                (
+                    BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID,
+                    "Batch-change memory",
+                    0,
+                    "bytes",
+                    None,
+                    None,
+                ),
             ]
             .into_iter()
             .map(
@@ -222,7 +242,7 @@ pub(crate) fn release() -> EngineRelease {
                     RequestShareContextPool {},
                 )),
             }),
-            engine_sized_parameter_ids: Vec::new(),
+            engine_sized_parameter_ids: vec![BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID.to_owned()],
         }),
         artifacts: vec![EngineArtifact {
             artifact_id: "darwin-arm64".to_owned(),
@@ -307,6 +327,8 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
             configuration: Some(Configuration::Omlx(OmlxModelConfiguration {
                 fixed_settings: Some(OmlxFixedModelSettings {
                     prompt_cache_mib_parameter_id: PROMPT_CACHE_MIB_PARAMETER_ID.to_owned(),
+                    batch_change_memory_bytes_parameter_id: BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID
+                        .to_owned(),
                 }),
             })),
         }),

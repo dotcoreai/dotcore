@@ -49,8 +49,9 @@ impl MemoryMode {
         }
     }
 
-    /// Parameters the mode leaves to the engine, which a request may not set: in full GPU the
-    /// total context and the parameters the engine release sizes itself, none by context.
+    /// Parameters a request may not set in the mode: in full GPU the total context and the
+    /// parameters only sizing supplies, which the engine or its adapter then decides; none by
+    /// context.
     pub(crate) fn engine_decided(self, schema: &EngineParameterSchema) -> Vec<&str> {
         match self {
             Self::ByContext => Vec::new(),

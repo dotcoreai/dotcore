@@ -4051,7 +4051,7 @@ mod tests {
         assert_eq!(
             message(&engine_sized, &[(PROMPT_CACHE, 512)]),
             Some(
-                "invalid engine parameter values: engine parameter \"prompt-cache-memory-mib\" can't be set in full GPU mode, where the engine sizes it itself"
+                "invalid engine parameter values: engine parameter \"prompt-cache-memory-mib\" can't be set in full GPU mode, which leaves it unset"
                     .to_owned()
             )
         );

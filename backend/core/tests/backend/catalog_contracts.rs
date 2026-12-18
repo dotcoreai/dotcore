@@ -1226,6 +1226,99 @@ fn repository_strata_host_memory_follows_the_expert_host_memory() {
     }
 }
 
+/// Every sized oMLX configuration derives a batch-change reserve in proportion to the total
+/// context, and its estimates hold that reserve exactly once, so the memory ceiling, the estimate
+/// less the reserve, never takes it from the engine's own memory.
+#[test]
+fn repository_omlx_estimates_hold_the_batch_change_reserve() {
+    const RESERVE: &str = "batch-change-memory-bytes";
+    const GIB: u64 = 1 << 30;
+    let catalog = repository_catalog();
+    let mut checked = 0;
+
+    for model in catalog.list_model_releases() {
+        for configuration in model.configurations.iter().filter(|configuration| {
+            configuration
+                .engine_configuration
+                .as_ref()
+                .is_some_and(|engine| engine.engine_kind() == EngineKind::Omlx)
+        }) {
+            for (support, binding) in configuration.hardware_support.iter().flat_map(|support| {
+                configuration
+                    .artifact_bindings
+                    .iter()
+                    .map(move |binding| (support, binding))
+            }) {
+                let selection = (
+                    model.model_id.as_str(),
+                    configuration.configuration_id.as_str(),
+                    support.hardware_class_id.as_str(),
+                    binding.binding_id.as_str(),
+                );
+                if catalog
+                    .sizing_record(selection.0, selection.1, selection.2, selection.3)
+                    .is_none()
+                {
+                    continue;
+                }
+                let label = format!("{selection:?}");
+                let context = |total: u64| {
+                    vec![
+                        ("total-context", total),
+                        ("context-per-request", total / 4),
+                        ("parallel-requests", 4),
+                        ("prompt-cache-memory-mib", 2_048),
+                    ]
+                };
+                let reserve = |total| {
+                    catalog
+                        .derive_local_parameters(
+                            selection.0,
+                            selection.1,
+                            selection.2,
+                            selection.3,
+                            &unsigned_values(&context(total)),
+                            &[],
+                        )
+                        .unwrap_or_else(|error| panic!("{label}: derived parameters: {error}"))
+                        .into_iter()
+                        .find(|(parameter_id, _)| parameter_id == RESERVE)
+                        .map(|(_, bytes)| bytes)
+                        .unwrap_or_else(|| panic!("{label}: no batch-change reserve"))
+                };
+                let estimate = |reserve_bytes| {
+                    let mut values = context(131_072);
+                    values.push((RESERVE, reserve_bytes));
+                    catalog
+                        .evaluate_local_sizing_inputs(
+                            selection.0,
+                            selection.1,
+                            selection.2,
+                            selection.3,
+                            Some(binding.model_artifact_id.as_str()),
+                            &[],
+                            &unsigned_values(&values),
+                            &[],
+                        )
+                        .unwrap_or_else(|error| panic!("{label}: estimates: {error}"))
+                        .iter()
+                        .map(|estimate| estimate.value)
+                        .sum::<u64>()
+                };
+
+                let default = reserve(131_072);
+                assert_eq!(default, 4 * reserve(32_768), "{label}");
+                assert_eq!(estimate(default + GIB) - estimate(default), GIB, "{label}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 0,
+        "no sized oMLX configuration in the repository catalog"
+    );
+}
+
 /// A llama.cpp sizing equation counts each parallel request's own state once per request, so the
 /// estimate moves by exactly that state per request added or removed.
 #[test]
@@ -2790,8 +2883,9 @@ fn vllm_launch_rejects_a_context_per_request_above_the_model_maximum() {
 }
 
 /// An oMLX launch on a Mac holds the context per request for each parallel request: resolution
-/// derives whichever context value is left out, and the plan's memory ceiling is the whole
-/// estimate over oMLX's overshoot. A total context other than their product is refused.
+/// derives whichever context value is left out and the batch-change reserve, and the plan's memory
+/// ceiling is the whole estimate less that reserve. A total context other than their product is
+/// refused.
 #[test]
 fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac() {
     let catalog = omlx_catalog();
@@ -2840,11 +2934,11 @@ fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac(
             .as_ref()
             .map(|sizing| (sizing.accelerator_memory_bytes, sizing.host_memory_bytes)),
         Some((
-            Some(3_000_000_000 + 1_000 * 49_152),
+            Some(3_000_000_000 + 2 * 1_000 * 49_152),
             Some(2_048 * 1_048_576)
         ))
     );
-    // (3,049,152,000 + 2 GiB) / 1.07 = 4.5232 GiB, rounded down.
+    // 3,098,304,000 + 2 GiB less the 49,152,000-byte reserve = 4.8398 GiB, rounded down.
     assert_eq!(
         literals(&derived_total),
         [
@@ -2857,7 +2951,7 @@ fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac(
             "--parallel-requests",
             "3",
             "--memory-ceiling-gb",
-            "4.523",
+            "4.839",
             "--prompt-cache-gb",
             "2",
         ]
@@ -2877,7 +2971,8 @@ fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac(
             "--parallel-requests",
             "2",
             "--memory-ceiling-gb",
-            "2.668",
+            // 3,131,072,000 less the 65,536,000-byte reserve = 2.8550 GiB, rounded down.
+            "2.855",
             "--prompt-cache-gb",
             "0",
         ]
@@ -4346,11 +4441,13 @@ version: "0.8.4"
 releasedOn: "2026-11-01"
 parameterSchema:
   contextBehavior: { requestShares: {} }
+  engineSizedParameterIds: ["batch-change-memory-bytes"]
   parameters:
     - { parameterId: "total-context", summary: "Summary.", displayName: "Total context", visibility: "PARAMETER_VISIBILITY_BASIC", description: "total-context", unsignedInteger: { minimum: "512", unit: "tokens" } }
     - { parameterId: "context-per-request", summary: "Summary.", displayName: "Context per request", visibility: "PARAMETER_VISIBILITY_BASIC", description: "context-per-request", unsignedInteger: { minimum: "512", unit: "tokens", defaultValue: "32768" } }
     - { parameterId: "parallel-requests", summary: "Summary.", displayName: "Parallel requests", visibility: "PARAMETER_VISIBILITY_BASIC", description: "parallel-requests", unsignedInteger: { minimum: "1", unit: "requests", defaultValue: "2" } }
     - { parameterId: "prompt-cache-memory-mib", summary: "Summary.", displayName: "Prompt cache memory", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "prompt-cache-memory-mib", unsignedInteger: { minimum: "0", unit: "MiB", memoryPool: "MEMORY_POOL_HOST" } }
+    - { parameterId: "batch-change-memory-bytes", summary: "Summary.", displayName: "Batch-change memory", visibility: "PARAMETER_VISIBILITY_HIDDEN", description: "batch-change-memory-bytes", unsignedInteger: { minimum: "0", unit: "bytes" } }
 artifacts:
   - artifactId: "metal"
     nix: { flake: "self", package: "engines.omlx.native", executable: "omlx-launcher" }
@@ -4380,10 +4477,13 @@ configurations:
     artifactBindings: [{ bindingId: "fixture-mlx-4bit", modelArtifactId: "fixture-mlx-4bit" }]
     sizing:
       parameters: { baseBytes: 3000000000, bytesPerKvToken: 1000 }
+      derivedParameters:
+        batch-change-memory-bytes: "${bytesPerKvToken} * ${total-context}"
       estimates:
         acceleratorMemory:
           unit: bytes
           equation: "${baseBytes} + ${bytesPerKvToken} * ${total-context}"
+          allowance: "${batch-change-memory-bytes}"
         hostMemory:
           unit: bytes
           equation: "${prompt-cache-memory-mib} * MiB"
@@ -4397,7 +4497,10 @@ configurations:
         bindingSizing: [{ bindingId: "fixture-mlx-4bit" }]
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
-      omlx: { fixedSettings: { promptCacheMibParameterId: "prompt-cache-memory-mib" } }
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
     executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
     inputCapabilities: { supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"] }

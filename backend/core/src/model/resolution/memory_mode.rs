@@ -81,7 +81,7 @@ pub(crate) fn check_supplied(
         );
     }
     anyhow::bail!(
-        "engine parameter {:?} can't be set in full GPU mode, where the engine sizes it itself",
+        "engine parameter {:?} can't be set in full GPU mode, which leaves it unset",
         value.parameter_id
     )
 }
@@ -99,7 +99,7 @@ pub(crate) fn check_available(
 }
 
 /// Rejects complete values that leave out a parameter the mode needs: by context, every
-/// parameter the engine release would size itself, which only sizing then supplies.
+/// parameter the engine release lists as supplied only by sizing.
 pub(crate) fn check_complete(
     mode: MemoryMode,
     schema: &EngineParameterSchema,
@@ -114,16 +114,16 @@ pub(crate) fn check_complete(
         .find(|id| !values.values.iter().any(|value| &value.parameter_id == *id))
     {
         anyhow::bail!(
-            "engine parameter {parameter_id:?} comes from sizing in by-context mode; deploy in full GPU mode, where the engine sizes it itself"
+            "engine parameter {parameter_id:?} comes from sizing in by-context mode; deploy in full GPU mode, which leaves it unset"
         );
     }
     Ok(())
 }
 
 /// The memory modes a configuration offers on the target it was `resolved` on, with why each
-/// other mode isn't offered, the parameters full GPU leaves to the engine, and the offered mode a
-/// request naming none gets there, none when it offers neither. The complete `configuration`
-/// supplies the values the pick reads.
+/// other mode isn't offered, the parameters a request may not set in full GPU, and the offered
+/// mode a request naming none gets there, none when it offers neither. The complete
+/// `configuration` supplies the values the pick reads.
 pub(crate) fn memory_modes(
     configuration: &LocalModelDeploymentConfiguration,
     resolved: &ResolvedLocalModelValues,
