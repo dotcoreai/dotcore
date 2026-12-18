@@ -138,8 +138,8 @@ message CheckSharedModelRequest {
   string share_string = 1;
 }
 
-// Returns what a share string offers, when the sharing site accepts it. A share string that
-// can't be added is refused with the same errors the add gives.
+// Returns what a share string offers, when the sharing site accepts it, or that this site already
+// added it. A share string that can't be added is refused with the same errors the add gives.
 message CheckSharedModelResponse {
   // The name the sharing site shares the model as.
   string shared_name = 1;
@@ -147,8 +147,13 @@ message CheckSharedModelResponse {
   // Who shared the model, as named in the share string.
   string shared_by = 2;
 
-  // An inference route name free on this site: the shared name, suffixed when it is taken.
-  string proposed_route_name = 3;
+  // An inference route name free on this site: the shared name, suffixed when it is taken; unset
+  // when this site already added the share.
+  optional string proposed_route_name = 3;
+
+  // Set when this site already added a friend's model from the same share; adding it again saves
+  // nothing.
+  AlreadyAddedSharedModel already_added = 4;
 }
 
 // Selects the public exposure created with one model deployment.
@@ -173,8 +178,22 @@ message HiddenDeploymentExposure {}
 
 // Returns the accepted controller-owned model deployment.
 message CreateModelDeploymentResponse {
-  // The accepted model deployment.
+  // The accepted model deployment; for a friend's model already added, the one added before.
   ModelDeployment deployment = 1;
+
+  // Set when the friend's model was already added from the same share; nothing was saved, and the
+  // requested exposure was neither applied nor checked.
+  AlreadyAddedSharedModel already_added = 2;
+}
+
+// Names the friend's model a site already added from a share, which an add of the same share
+// answers instead of adding it twice.
+message AlreadyAddedSharedModel {
+  // The friend's model added before.
+  string model_deployment_id = 1;
+
+  // The inference route serving it; unset when no route does.
+  optional string route_name = 2;
 }
 
 // Requests a resolution preview for one local deployment input. A local-development
