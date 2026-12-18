@@ -1,4 +1,4 @@
-import { type FormEvent, type RefObject, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { CommandTerminal } from "@/components/flow/command-terminal";
 import { FlowLayout } from "@/components/flow/flow-layout";
@@ -13,6 +13,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import { fieldError, type FieldMessage } from "@/lib/field-message";
+import { INSTALLER_URL } from "@/lib/installer-url";
 import { useWatchedModelShares } from "@/resource-watch/resource-watch";
 
 import type { CreatedModelShare } from "./create-model-share";
@@ -290,9 +291,39 @@ function ShareForm({
   );
 }
 
-/** The share string to send, as the friend uses it in their console or with the command line. */
+/** The share string to send, as the friend uses it: an install command, their console or the command line. */
 function SendShare({ created }: { created: CreatedShare }) {
-  const [via, setVia] = useState<Via>("console");
+  const [via, setVia] = useState<Via>("install");
+
+  const views: Record<Via, ReactNode> = {
+    cli: (
+      <CommandTerminal
+        command={`dotc model share add ${created.shareString}`}
+        copyLabel="command"
+        title={`on ${created.sharedWith}'s machine`}
+      />
+    ),
+    console: (
+      <>
+        <p className="text-[13.5px]">
+          In their console, under{" "}
+          <span className="font-semibold whitespace-nowrap">Models › Catalog</span>,{" "}
+          <kbd className="rounded-[0.35rem] border border-input bg-muted px-1.5 py-px font-sans text-xs font-semibold">
+            Add from a friend
+          </kbd>{" "}
+          takes this share string.
+        </p>
+        <CopyField label="share string" value={created.shareString} />
+      </>
+    ),
+    install: (
+      <CommandTerminal
+        command={`curl -fsSL ${INSTALLER_URL} | sh -s -- --add-share ${created.shareString}`}
+        copyLabel="command"
+        title={`on ${created.sharedWith}'s machine`}
+      />
+    ),
+  };
 
   return (
     <>
@@ -303,25 +334,7 @@ function SendShare({ created }: { created: CreatedShare }) {
         options={VIA_OPTIONS}
         value={via}
       />
-      {via === "console" ? (
-        <>
-          <p className="text-[13.5px]">
-            In their console, under{" "}
-            <span className="font-semibold whitespace-nowrap">Models › Catalog</span>,{" "}
-            <kbd className="rounded-[0.35rem] border border-input bg-muted px-1.5 py-px font-sans text-xs font-semibold">
-              Add from a friend
-            </kbd>{" "}
-            takes this share string.
-          </p>
-          <CopyField label="share string" value={created.shareString} />
-        </>
-      ) : (
-        <CommandTerminal
-          command={`dotc model share add ${created.shareString}`}
-          copyLabel="command"
-          title={`on ${created.sharedWith}'s machine`}
-        />
-      )}
+      {views[via]}
       <p className="text-[12.5px] text-muted-foreground">
         Shown only once. Send it privately: it works like a password.
       </p>
@@ -329,9 +342,10 @@ function SendShare({ created }: { created: CreatedShare }) {
   );
 }
 
-type Via = "cli" | "console";
+type Via = "cli" | "console" | "install";
 
 const VIA_OPTIONS: readonly SegmentedControlOption<Via>[] = [
+  { label: "New to Dotcore", value: "install" },
   { label: "Console", value: "console" },
   { label: "Command line", value: "cli" },
 ];

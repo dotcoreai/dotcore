@@ -12,25 +12,24 @@ import { Status } from "@/components/ui/status";
 import { Textarea } from "@/components/ui/textarea";
 import { validateRouteName } from "@/features/models/deployment-exposure";
 import { describeMutationError } from "@/features/models/model-mutation-errors";
-import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { CheckSharedModelResponse } from "@/gen/dotcore/model/v1/service_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import { timing } from "@/lib/timing";
 
-import { type ShareRefusal, shareRefusal } from "./friend-model";
-
-/** What the operator entered to add a friend's model. */
-export interface FriendModelValues {
-  /** The route name the apps and clients call it by. */
-  routeName: string;
-  shareString: string;
-}
+import {
+  type AddedFriendModel,
+  type FriendModelValues,
+  type OpenedFriendModel,
+  type ShareRefusal,
+  shareRefusal,
+} from "./friend-model";
 
 /**
  * The dialog that adds a friend's model, step by step: a message asking a friend to share one, the
  * share string they send back, checked as soon as it is pasted, then the name to add it under.
- * Once added, it opens the new model.
+ * Once added, it opens the new model. A share the site already added is reported as such, with a
+ * way to open the model added before.
  */
 export function FriendModelDialog({
   add,
@@ -40,21 +39,38 @@ export function FriendModelDialog({
   onOpenModel,
 }: {
   /** Adds the model; rejects with the reason it failed. */
-  add: (values: FriendModelValues) => Promise<ModelDeployment>;
+  add: (values: FriendModelValues) => Promise<AddedFriendModel>;
   /** Checks a share string without adding it; rejects with the reason it can't be added. */
   check: (shareString: string) => Promise<CheckSharedModelResponse>;
   existingRouteNames?: readonly string[];
   onOpenChange: (open: boolean) => void;
-  onOpenModel: (deployment: ModelDeployment) => void;
+  onOpenModel: (opened: OpenedFriendModel) => void;
 }) {
   const [shareString, setShareString] = useState("");
   const shareCheck = useShareCheck(check);
-  const [added, setAdded] = useState<{ deployment: ModelDeployment; routeName: string }>();
+  const [added, setAdded] = useState<AddedFriendModel & { routeName: string }>();
   const [adding, setAdding] = useState(false);
   const shareStringRef = useRef<HTMLTextAreaElement>(null);
   const openModelRef = useRef<HTMLButtonElement>(null);
   const checking = useDelayedLoading(shareCheck.result.state === "checking");
   const { result } = shareCheck;
+  const alreadyAdded =
+    added?.alreadyAdded ?? (result.state === "checked" ? result.offer.alreadyAdded : undefined);
+  const finished = Boolean(added || alreadyAdded);
+  const finishedTitle = alreadyAdded
+    ? alreadyAdded.routeName === undefined
+      ? "Already added"
+      : `Already added as ${alreadyAdded.routeName}`
+    : added && `Added as ${added.routeName}`;
+  const openModel = () =>
+    onOpenModel(
+      added && !added.alreadyAdded
+        ? { deployment: added.deployment, kind: "added" }
+        : {
+            kind: "existing",
+            modelDeploymentId: (alreadyAdded ?? added?.alreadyAdded)!.modelDeploymentId,
+          },
+    );
 
   const changeShareString = (value: string, pasted: boolean) => {
     setShareString(value);
@@ -71,8 +87,7 @@ export function FriendModelDialog({
   const submit = async (values: FriendModelValues) => {
     setAdding(true);
     try {
-      const deployment = await add(values);
-      setAdded({ deployment, routeName: values.routeName });
+      setAdded({ ...(await add(values)), routeName: values.routeName });
       return undefined;
     } catch (failure) {
       return describeMutationError("Add", failure);
@@ -82,8 +97,8 @@ export function FriendModelDialog({
   };
 
   useEffect(() => {
-    if (added) openModelRef.current?.focus();
-  }, [added]);
+    if (finished) openModelRef.current?.focus();
+  }, [finished]);
 
   return (
     <Dialog
@@ -102,10 +117,10 @@ export function FriendModelDialog({
       >
         <FlowLayout
           footer={
-            added ? (
+            finished ? (
               <>
                 <DialogClose render={<Button variant="outline">Close</Button>} />
-                <Button onClick={() => onOpenModel(added.deployment)} ref={openModelRef}>
+                <Button onClick={openModel} ref={openModelRef}>
                   Open model
                 </Button>
               </>
@@ -157,8 +172,8 @@ export function FriendModelDialog({
               {checking ? <Status>Checking…</Status> : null}
             </Step>
           )}
-          {added ? (
-            <Step number={3} status="done" title={`Added as ${added.routeName}`} />
+          {finishedTitle ? (
+            <Step number={3} status="done" title={finishedTitle} />
           ) : result.state === "checked" ? (
             <AddStep
               existingRouteNames={existingRouteNames}
@@ -196,7 +211,7 @@ function AddStep({
   onSubmit: (routeName: string) => Promise<string | undefined>;
   pending: boolean;
 }) {
-  const [routeName, setRouteName] = useState(offer.proposedRouteName);
+  const [routeName, setRouteName] = useState(offer.proposedRouteName ?? "");
   const [nameError, setNameError] = useState<ReturnType<typeof validateRouteName>>();
   const [error, setError] = useState<string>();
   const dirtyFields = useDirtyFields<"routeName">(true);

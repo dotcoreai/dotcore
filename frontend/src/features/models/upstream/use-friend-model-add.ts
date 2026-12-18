@@ -1,10 +1,9 @@
 import { useState } from "react";
 
 import type { ModelClient } from "@/api/model-client";
-import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 
 import { acceptDeployment, type AcceptedDeploymentHandlers } from "./accepted-deployment";
-import type { FriendModelValues } from "./friend-model-dialog";
+import type { AddedFriendModel, FriendModelValues, OpenedFriendModel } from "./friend-model";
 
 /**
  * The add a friend's model dialog's link to the model service: whether the dialog is open, the
@@ -21,7 +20,7 @@ export function useFriendModelAdd({
 
   const check = (shareString: string) => client.model.checkSharedModel({ shareString });
 
-  const add = async (values: FriendModelValues): Promise<ModelDeployment> => {
+  const add = async (values: FriendModelValues): Promise<AddedFriendModel> => {
     const response = await client.model.createModelDeployment({
       exposure: { kind: { case: "direct", value: { routeName: values.routeName } } },
       source: { case: "shared", value: { shareString: values.shareString } },
@@ -29,12 +28,18 @@ export function useFriendModelAdd({
     if (!response.deployment) {
       throw new Error("Add response protocol error: service returned no deployment.");
     }
-    return response.deployment;
+    return { alreadyAdded: response.alreadyAdded, deployment: response.deployment };
   };
 
-  const openAdded = (deployment: ModelDeployment) => {
+  const openAdded = (opened: OpenedFriendModel) => {
     setOpen(false);
-    acceptDeployment(deployment, {
+    // A model added before is already shown by the live watch, so it gets no "just added" overlay.
+    if (opened.kind === "existing") {
+      openDeployment(opened.modelDeploymentId);
+      return;
+    }
+
+    acceptDeployment(opened.deployment, {
       applyOverlay,
       missingIdMessage: "Add response protocol error: service returned no deployment ID.",
       open: openDeployment,

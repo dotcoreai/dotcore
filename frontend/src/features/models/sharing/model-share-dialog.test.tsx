@@ -101,20 +101,41 @@ describe("ModelShareDialog", () => {
     expect(within(dialog).getByRole("textbox", { name: "Who is it for" })).toHaveFocus();
   });
 
-  it("creates the share for the typed name and shows its string in the console steps", async () => {
+  it("creates the share for the typed name and shows the install command first", async () => {
     const user = setupUser();
     const { props } = renderDialog();
 
-    await createFor(user, "  Alex ");
+    await createFor(user, "Alex");
 
     expect(props.onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Alex");
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByRole("radio", { name: "New to Dotcore" })).toBeChecked();
+    expect(screen.getByText("on Alex's machine")).toBeVisible();
+    expect(
+      screen.getByText(
+        "curl -fsSL https://dotcore.ai/install.sh | sh -s -- --add-share dcshare1.secret",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
+    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
     expect(stepTitles()).toEqual([
       "done: Shared with Alex",
       "active: Send Alex the share",
       "active: Alex adds it",
     ]);
-    expect(screen.getByRole("radio", { name: "Console" })).toBeChecked();
+    expect(
+      screen.getByText("Shown only once. Send it privately: it works like a password."),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
+  });
+
+  it("switches to the share string for the friend's console", async () => {
+    const user = setupUser();
+    renderDialog();
+    await createFor(user, "Alex");
+
+    await user.click(await screen.findByRole("radio", { name: "Console" }));
+
+    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
     expect(screen.getByText(/takes this share string\.$/)).toHaveTextContent(
       "In their console, under Models › Catalog, Add from a friend takes this share string.",
     );
@@ -122,7 +143,6 @@ describe("ModelShareDialog", () => {
     expect(
       screen.getByText("Shown only once. Send it privately: it works like a password."),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
   });
 
   it("switches to the command the friend runs on their machine", async () => {
@@ -145,7 +165,7 @@ describe("ModelShareDialog", () => {
     const user = setupUser();
     const { shares, watch } = renderDialog();
     await createFor(user, "Alex");
-    await screen.findByLabelText("share string");
+    await screen.findByRole("radio", { name: "New to Dotcore" });
     await waitFor(() => expect(watch.watchedKinds()).toContain("modelShares"));
     await act(() => watch.tick());
     expect(stepTitles()).toContain("active: Alex adds it");
@@ -205,11 +225,11 @@ describe("ModelShareDialog", () => {
     const user = setupUser();
     const { props } = renderDialog();
     await createFor(user, "Alex");
-    await screen.findByLabelText("share string");
+    await screen.findByRole("radio", { name: "New to Dotcore" });
 
     await user.keyboard("{Escape}");
     expect(props.onOpenChange).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(screen.getByText(/--add-share dcshare1\.secret$/)).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(props.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);

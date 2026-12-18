@@ -82,6 +82,9 @@ vi.mock("uplot", () => ({
 afterEach(() => {
   vi.useRealTimers();
 });
+/** The install command the share dialog shows, ending on the share string. */
+const INSTALL_COMMAND = /--add-share dcshare1\.secret$/;
+
 describe("ModelsPage data contract", () => {
   it("keeps the catalog model independent from local deployment state", () => {
     const model = create(ModelSchema, {
@@ -757,9 +760,9 @@ describe("ModelsPage sharing", () => {
       inferenceRouteId: "id-chat",
       sharedWith: "Alex",
     });
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByText(INSTALL_COMMAND)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByText(INSTALL_COMMAND)).not.toBeInTheDocument();
   });
 
   it("keeps the share string on screen when the selection goes away", async () => {
@@ -790,13 +793,13 @@ describe("ModelsPage sharing", () => {
     const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
     await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
     await user.click(within(dialog).getByRole("button", { name: "Create share" }));
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByText(INSTALL_COMMAND)).toBeVisible();
 
     await act(() => router.navigate("/models"));
 
-    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(screen.getByText(INSTALL_COMMAND)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByText(INSTALL_COMMAND)).not.toBeInTheDocument();
   });
 
   it("closes an unfinished share dialog when another model is selected", async () => {

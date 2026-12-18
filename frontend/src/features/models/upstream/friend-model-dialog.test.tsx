@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ModelDeploymentSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
+  AlreadyAddedSharedModelSchema,
   type CheckSharedModelResponse,
   CheckSharedModelResponseSchema,
 } from "@/gen/dotcore/model/v1/service_pb";
@@ -24,6 +25,11 @@ const offer = create(CheckSharedModelResponseSchema, {
   sharedName: "gemma",
 });
 
+const alreadyAdded = create(AlreadyAddedSharedModelSchema, {
+  modelDeploymentId: "friend-gemma",
+  routeName: "gemma",
+});
+
 const added = create(ModelDeploymentSchema, { modelDeploymentId: "friend-gemma" });
 
 const revoked = new ConnectError(
@@ -39,7 +45,7 @@ beforeEach(() => {
 
 function renderDialog(props: Partial<Parameters<typeof FriendModelDialog>[0]> = {}) {
   const handlers = {
-    add: vi.fn(() => Promise.resolve(added)),
+    add: vi.fn(() => Promise.resolve({ deployment: added })),
     check: vi.fn(() => Promise.resolve(offer)),
     onOpenModel: vi.fn(),
     ...props,
@@ -118,7 +124,92 @@ describe("FriendModelDialog", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open model" }));
-    expect(onOpenModel).toHaveBeenCalledExactlyOnceWith(added);
+    expect(onOpenModel).toHaveBeenCalledExactlyOnceWith({ deployment: added, kind: "added" });
+  });
+
+  it("ends a share already added on Close and Open model, focused, opening the earlier model", async () => {
+    const user = setupUser();
+    const { add, onOpenModel } = renderDialog({
+      check: vi.fn(() =>
+        Promise.resolve(
+          create(CheckSharedModelResponseSchema, {
+            ...offer,
+            alreadyAdded,
+            proposedRouteName: undefined,
+          }),
+        ),
+      ),
+    });
+
+    await user.click(await screen.findByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+
+    expect(await screen.findByRole("button", { name: "Open model" })).toHaveFocus();
+    expect(steps()).toEqual([
+      ["done", "Ask a friend to share a model"],
+      ["done", "gemma"],
+      ["done", "Already added as gemma"],
+    ]);
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add model" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open model" }));
+    expect(onOpenModel).toHaveBeenCalledExactlyOnceWith({
+      kind: "existing",
+      modelDeploymentId: "friend-gemma",
+    });
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("reports a share already added with no route without a route name", async () => {
+    const user = setupUser();
+    renderDialog({
+      check: vi.fn(() =>
+        Promise.resolve(
+          create(CheckSharedModelResponseSchema, {
+            ...offer,
+            alreadyAdded: create(AlreadyAddedSharedModelSchema, {
+              modelDeploymentId: "friend-gemma",
+            }),
+          }),
+        ),
+      ),
+    });
+
+    await user.click(await screen.findByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+
+    await waitFor(() => expect(steps()[2]).toEqual(["done", "Already added"]));
+  });
+
+  it("reports a share added since the check as already added under its route", async () => {
+    const user = setupUser();
+    const { add, onOpenModel } = renderDialog({
+      add: vi.fn(() => Promise.resolve({ alreadyAdded, deployment: added })),
+    });
+
+    await user.click(await screen.findByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+    await user.click(await screen.findByRole("button", { name: "Add model" }));
+
+    expect(await screen.findByRole("button", { name: "Open model" })).toBeVisible();
+    expect(add).toHaveBeenCalledExactlyOnceWith({
+      routeName: "gemma-2",
+      shareString: "dcshare1.abc",
+    });
+    expect(steps()).toEqual([
+      ["done", "Ask a friend to share a model"],
+      ["done", "gemma"],
+      ["done", "Already added as gemma"],
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Open model" }));
+    expect(onOpenModel).toHaveBeenCalledExactlyOnceWith({
+      kind: "existing",
+      modelDeploymentId: "friend-gemma",
+    });
   });
 
   it("shows Checking… until the latest string's answer, ignoring an earlier one", async () => {
