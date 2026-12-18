@@ -1,4 +1,4 @@
-import { type FormEvent, type RefObject, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { CommandTerminal } from "@/components/flow/command-terminal";
 import { FlowLayout } from "@/components/flow/flow-layout";
@@ -15,7 +15,7 @@ import { writeClipboard } from "@/lib/clipboard";
 import { useWatchedModelShares } from "@/resource-watch/resource-watch";
 
 import type { CreatedModelShare } from "./create-model-share";
-import { shareMessage } from "./share-message";
+import { installShareCommand, shareMessage } from "./share-message";
 
 /** A route the operator can share, by identity and the name callers know it by. */
 export interface ShareableRoute {
@@ -277,55 +277,61 @@ function ShareForm({
 }
 
 /**
- * The share to send: the message a console or a coding agent takes, or the bare share string as
- * the friend uses it in their console or with the command line.
+ * The invitation copied when the share is created. A friend can also receive just the
+ * install command, the share string or the command for an existing installation.
  */
 function SendShare({ created }: { created: CreatedShare }) {
   const [via, setVia] = useState<Via>("message");
+
+  const views: Record<Via, ReactNode> = {
+    cli: (
+      <CommandTerminal
+        command={`dotc model share add ${created.shareString}`}
+        copyLabel="command"
+        title={`on ${created.friend}'s machine`}
+      />
+    ),
+    console: (
+      <>
+        <p className="text-[13.5px]">
+          In their console, under{" "}
+          <span className="font-semibold whitespace-nowrap">Models › Catalog</span>,{" "}
+          <kbd className="rounded-[0.35rem] border border-input bg-muted px-1.5 py-px font-sans text-xs font-semibold">
+            Add from a friend
+          </kbd>{" "}
+          takes this share string.
+        </p>
+        <CopyField label="share string" value={created.shareString} />
+      </>
+    ),
+    install: (
+      <CommandTerminal
+        command={installShareCommand(created.shareString)}
+        copyLabel="command"
+        title={`on ${created.friend}'s machine`}
+      />
+    ),
+    message: (
+      <>
+        <p className="text-[13.5px]">
+          {sentenceStart(created.friend)} pastes it into their console, on any page, or gives it to
+          their coding agent.
+        </p>
+        <CopyField label="message" prose value={shareMessage(created)} />
+      </>
+    ),
+  };
 
   return (
     <>
       <SegmentedControl
         aria-label={`How ${created.friend} adds it`}
-        className="self-start"
+        className="self-start max-sm:grid max-sm:grid-cols-2 max-sm:[&>*]:justify-center"
         onValueChange={setVia}
         options={VIA_OPTIONS}
         value={via}
       />
-      {via === "message" ? (
-        <>
-          <p className="text-[13.5px]">
-            {sentenceStart(created.friend)} pastes it into their console, on any page, or gives it
-            to their coding agent.
-          </p>
-          <CopyField
-            label="message"
-            prose
-            value={shareMessage({
-              modelName: created.modelName,
-              shareString: created.shareString,
-            })}
-          />
-        </>
-      ) : via === "console" ? (
-        <>
-          <p className="text-[13.5px]">
-            In their console, under{" "}
-            <span className="font-semibold whitespace-nowrap">Models › Catalog</span>,{" "}
-            <kbd className="rounded-[0.35rem] border border-input bg-muted px-1.5 py-px font-sans text-xs font-semibold">
-              Add from a friend
-            </kbd>{" "}
-            takes this share string.
-          </p>
-          <CopyField label="share string" value={created.shareString} />
-        </>
-      ) : (
-        <CommandTerminal
-          command={`dotc model share add ${created.shareString}`}
-          copyLabel="command"
-          title={`on ${created.friend}'s machine`}
-        />
-      )}
+      {views[via]}
       <p className="text-[12.5px] text-muted-foreground">
         {created.copied && via === "message" ? "Copied. " : null}
         Shown only once. Send it privately: it works like a password.
@@ -334,10 +340,11 @@ function SendShare({ created }: { created: CreatedShare }) {
   );
 }
 
-type Via = "cli" | "console" | "message";
+type Via = "cli" | "console" | "install" | "message";
 
 const VIA_OPTIONS: readonly SegmentedControlOption<Via>[] = [
   { label: "Message", value: "message" },
+  { label: "New to Dotcore", value: "install" },
   { label: "Console", value: "console" },
   { label: "Command line", value: "cli" },
 ];

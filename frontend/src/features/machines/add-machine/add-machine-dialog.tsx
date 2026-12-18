@@ -15,6 +15,7 @@ import { Notice } from "@/components/ui/notice";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Status } from "@/components/ui/status";
 import type { JoinAttemptOutcome, JoinAwaitingApproval } from "@/gen/dotcore/site/v1/membership_pb";
+import { INSTALLER_URL } from "@/lib/installer-url";
 
 import { ApproveStep } from "./approve-step";
 import { AttemptLog, type AttemptRow } from "./attempt-log";
@@ -350,6 +351,3 @@ const COMMAND_KINDS: readonly SegmentedControlOption<CommandKind>[] = [
   { label: "New machine", value: "install" },
   { label: "Has Dotcore", value: "dotc" },
 ];
-
-/** Where the Dotcore installer is published. */
-const INSTALLER_URL = "https://dotcore.ai/install.sh";
