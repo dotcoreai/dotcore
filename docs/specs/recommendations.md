@@ -57,7 +57,8 @@ case proposes a model, an app or both.
 
 - Only the master catalog declares lists and claims use cases for apps. Site and development
   catalogs can't add or replace them.
-- Lists name only local models.
+- Lists name only local models, and never a deprecated one
+  ([catalog](catalog.md#model)). Validation rejects an entry that names one.
 - An entry's configurations are those of its profile related to its class: supporting the class,
   a wider class containing it, or a narrower class nested in it.
 - An entry may require more memory than its configurations do, so a small and a large machine of

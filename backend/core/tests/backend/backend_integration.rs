@@ -1485,8 +1485,9 @@ async fn paused_model_restart_retains_exact_records_and_recovers_after_catalog_r
     restarted.stop().await;
 }
 
-/// A deployment on a release the operator picked keeps the release and its version across pause, resume and restarts, after the catalog promotes the release and then removes it;
-/// a release the profile can't run is refused before anything is created, and a deployment on a release its sizing doesn't count on says it is not sized.
+/// A deployment on a release the operator picked keeps the release and its version across pause, resume and restarts, after the catalog promotes the release, deprecates the model
+/// on another pinned release and then removes the picked one; a release the profile can't run is refused before anything is created, and a deployment on a release its sizing doesn't
+/// count on says it is not sized.
 #[tokio::test]
 async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
     let root = support::temporary_fast_fixture();
@@ -1592,21 +1593,48 @@ async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
     )
     .await;
 
-    // The catalog promotes the candidate to the default, then removes it, each while the
-    // deployment is paused across a restart.
+    // The catalog promotes the candidate to the default, deprecates the model on another pinned
+    // release, so the deployment runs a line default its model no longer runs, then removes the
+    // candidate, each while the deployment is paused across a restart.
     let promote = || {
         set_line("default: \"fixture-engine-candidate\"\nretired: [\"fixture-engine\"]\n");
         fs::remove_file(catalog.join("engines/fixture.yaml")).expect("retire the old default");
+    };
+    let deprecate = || {
+        fs::write(
+            catalog.join("engines/fixture-pinned.yaml"),
+            default_release.replace("\"fixture-engine\"", "\"fixture-engine-pinned\""),
+        )
+        .expect("pinned engine release fixture");
+        set_line(
+            "default: \"fixture-engine-candidate\"\npinned: [\"fixture-engine-pinned\"]\nretired: [\"fixture-engine\"]\n",
+        );
+        let deprecated = support::SIZED_FIXTURE_MODEL
+            .replacen(
+                "maximumContextTokens:",
+                "deprecated: true\nmaximumContextTokens:",
+                1,
+            )
+            .replacen(
+                "    engineLineId: \"fixture-engine\"\n",
+                "    engineLineId: \"fixture-engine\"\n    pinnedEngineReleaseId: \"fixture-engine-pinned\"\n",
+                1,
+            );
+        assert_ne!(deprecated, support::SIZED_FIXTURE_MODEL);
+        fs::write(catalog.join("models/fixture-model.yaml"), deprecated)
+            .expect("deprecated fixture model");
     };
     let remove = || {
         fs::write(catalog.join("engines/fixture.yaml"), &default_release)
             .expect("restore the default release");
         fs::remove_file(catalog.join("engines/fixture-candidate.yaml"))
             .expect("remove the picked release");
-        set_line("default: \"fixture-engine\"\nretired: [\"fixture-engine-candidate\"]\n");
+        set_line(
+            "default: \"fixture-engine\"\npinned: [\"fixture-engine-pinned\"]\nretired: [\"fixture-engine-candidate\"]\n",
+        );
     };
     let mut backend = backend;
-    for change_catalog in [&promote as &dyn Fn(), &remove] {
+    for change_catalog in [&promote as &dyn Fn(), &deprecate, &remove] {
         let mut client = backend.model_client();
         client
             .pause_model(PauseModelRequest {
@@ -1654,7 +1682,20 @@ async fn a_release_pick_survives_promotion_and_removal_across_restarts() {
         assert_eq!(ready.snapshot, loaded.snapshot);
     }
 
+    // A new deployment of the deprecated model runs its pin alone.
     let mut client = backend.model_client();
+    let refused = client
+        .create_model_deployment(request("fixture-engine"))
+        .await
+        .expect_err("the line default of a deprecated pinned model");
+    assert_eq!(
+        (refused.code(), refused.message()),
+        (
+            tonic::Code::InvalidArgument,
+            "engine release \"fixture-engine\" is not one profile \"fixture-profile\" of model \"fixture-model\" can run: the model is deprecated and stays on its pinned release \"fixture-engine-pinned\"; it runs \"fixture-engine-pinned\""
+        )
+    );
+
     client
         .remove_model_deployment(RemoveModelDeploymentRequest {
             model_deployment_id: loaded.model_deployment_id,
