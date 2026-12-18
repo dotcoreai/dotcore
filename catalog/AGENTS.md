@@ -23,6 +23,15 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   hardware class), list them all in one profile's `configurationIds` instead of a profile per host.
   The [catalog spec](../docs/specs/catalog.md#validating-a-catalog) says what they must share.
 
+- Mark a model `deprecated: true` when a newer catalog model overtakes it at its size. It stays in
+  the catalog and a bump never deletes it. Never add it to a recommendation list or size it.
+- A deprecated model that a candidate engine release breaks pins its configurations on the current
+  default (`pinnedEngineReleaseId`). Say in a plain comment, not a `CHECK`, that the model is
+  deprecated and stays on this release, and keep the release in the line's `pinned` list for as
+  long as the model uses it. Never unpin it. The
+  [catalog spec](../docs/specs/catalog.md#engine-line) says what a pinned deprecated
+  configuration validates and deploys on.
+
 ## Sizing
 
 - Every sized hardware class or binding carries an `evidence` mark; the

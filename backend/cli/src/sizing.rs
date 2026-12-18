@@ -477,4 +477,44 @@ mod tests {
         );
         fs::remove_dir_all(root).expect("catalog fixture cleanup");
     }
+
+    #[test]
+    fn a_deprecated_model_is_listed_only_with_all_and_has_no_step() {
+        let (root, _) = fixture();
+        write_model(&root, "e-deprecated", "", false);
+        let path = root.join("models/e-deprecated.yaml");
+        let model = fs::read_to_string(&path).expect("deprecated fixture model");
+        fs::write(&path, format!("deprecated: true\n{model}")).expect("deprecated marker");
+        let catalog = Catalog::load_with_policy(
+            &root,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .expect("catalog with a deprecated model");
+
+        let ids = |arguments: ListArgs| {
+            work_list(&catalog, &arguments)
+                .rows
+                .into_iter()
+                .map(|row| (row.model_id.clone(), row.next_step()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            ids(arguments()),
+            [
+                ("d-not-sized".to_owned(), SizingWorkStep::Size),
+                ("c-rough".to_owned(), SizingWorkStep::Fit),
+                ("c-rough".to_owned(), SizingWorkStep::Fit),
+            ]
+        );
+        assert!(
+            ids(ListArgs {
+                all: true,
+                ..arguments()
+            })
+            .contains(&("e-deprecated".to_owned(), SizingWorkStep::None))
+        );
+        fs::remove_dir_all(root).expect("catalog fixture cleanup");
+    }
 }

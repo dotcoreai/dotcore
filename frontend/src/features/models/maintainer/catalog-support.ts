@@ -42,6 +42,8 @@ export interface CatalogSupport {
 export interface SupportRow {
   bindingId: string;
   configurationId: string;
+  /** Whether the live catalog model is deprecated. */
+  deprecated: boolean;
   engineLineId: string;
   engineLineName: string;
   engineReleaseId: string;
@@ -114,6 +116,8 @@ export type ReleaseRole = "default" | "candidate" | "pinned";
  */
 export interface ReleaseSetup {
   configurationId: string;
+  /** Whether the live catalog model is deprecated. */
+  deprecated: boolean;
   /** Version, or name once retired, of the release the sizing was established on; absent when not sized. */
   establishedOnVersion?: string;
   hardwareClassId: string;
@@ -298,6 +302,7 @@ function supportRow(
   return {
     bindingId: row.bindingId,
     configurationId: row.configurationId,
+    deprecated: model?.deprecated ?? false,
     engineLineId: row.engineLineId,
     engineLineName: engineKindLabel(row.engineLineId),
     engineReleaseId: row.engineReleaseId,
@@ -472,6 +477,7 @@ function releaseSetup(
 
   return {
     configurationId: setup.configurationId,
+    deprecated: row?.deprecated ?? false,
     establishedOnVersion: establishedOn ? versionOf(establishedOn, versions) : undefined,
     hardwareClassId: setup.hardwareClassId,
     ...classOf(setup.hardwareClassId),

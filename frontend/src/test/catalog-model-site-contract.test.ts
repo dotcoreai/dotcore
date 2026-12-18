@@ -318,6 +318,7 @@ describe("separate catalog and model read contracts", () => {
       "options",
       "intelligence",
       "license",
+      "deprecated",
     ]);
     expect(fieldNames(message(file_dotcore_catalog_v1_model, "IntelligenceScore"))).toEqual([
       "overall",

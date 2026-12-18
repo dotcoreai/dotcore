@@ -29,6 +29,8 @@ export interface DeploymentWizardShellProps {
   persistentContent?: ReactNode;
   primaryDisabled?: boolean;
   primaryLabel: string;
+  /** A badge beside the resource name, such as a lifecycle state. */
+  resourceBadge?: ReactNode;
   resourceColorKey: string;
   resourceName: string;
   /**
@@ -67,6 +69,7 @@ export function DeploymentWizardShell({
   persistentContent,
   primaryDisabled = false,
   primaryLabel,
+  resourceBadge,
   resourceColorKey,
   resourceName,
   stepLabels,
@@ -138,6 +141,7 @@ export function DeploymentWizardShell({
           />
         ) : undefined
       }
+      resourceBadge={resourceBadge}
       resourceColorKey={resourceColorKey}
       resourceName={resourceName}
       submitDisabled={primaryDisabled}

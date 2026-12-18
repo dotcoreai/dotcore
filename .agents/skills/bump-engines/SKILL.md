@@ -34,6 +34,8 @@ Follow [engine integration rules](../../../engines/AGENTS.md) for the adapter, l
    * Use **One launch** in `hardware-runs` for the smallest supported configuration at profile defaults. Add `--engine-release-id <candidate>` and verify `payload.engine_release_id` before counting a result. Reuse an equivalent launch from the engine's checks. Require Ready and two short completions.
    * Run `just dev::catalog-check` and `just backend::test -E 'package(dotcore-catalog) | test(catalog_contracts::)'`, plus the adapter's tests when step 2 changed a flag. The full `just check` runs once, on the finished stack of changes.
 
+Never sample a deprecated model on hardware. When adding the candidate fails catalog validation for one, pin its configurations on the current default as [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says, instead of fixing it.
+
 Stop after smoke. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches, telemetry or refits.
 
 ## Promote
@@ -67,5 +69,5 @@ A launch override selects one process. **The hardware suites load the catalog de
 * On a hold, swap the two values back. Otherwise promote if every configuration moving to the new default is safe and failures are isolated to families that can remain on a known safe release.
    * Keep the tested default and remove the temporary `candidate` field. Link the new default to the old with a `sameSizing` entry dated today. Unpinned models retain their evidence level.
    * Pin each configuration that failed on the candidate, with the others of its feature family, on the previous release (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin once the sample passes on the default"), and list them in the `sameSizing` entry's `except`. The previous release stays in the tree as `pinned`, and the pinned models stay sized on it. Unpin one only after it passes this same sample on the default: a model is sized on the release it runs.
-* A demoted default that a configuration pins moves to `pinned`. Otherwise delete its release file and pin folder and move its name to the line's `retired` list, so old marks and telemetry records still resolve. Running deployments keep the build they pinned.
+* A demoted default that a configuration pins moves to `pinned`, and so does a release a deprecated model is pinned on: it stays through the promotion and is never unpinned. Otherwise delete its release file and pin folder and move its name to the line's `retired` list, so old marks and telemetry records still resolve. Running deployments keep the build they pinned.
 * Apply pending unpins only after their checks pass. Repeat the bump's catalog and affected adapter checks. Report the decision, evidence, pins and sizing follow-ups.

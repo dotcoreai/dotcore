@@ -816,6 +816,8 @@ profiles:
         values:
           - parameterId: "enabled"
             boolean: false
+# Deprecated: a newer catalog model overtakes it at its size.
+deprecated: true
 # Estimated, not benchmarked: the model card's own results, compared with those of similar models
 # that have a score, predict 17-22.
 intelligence:

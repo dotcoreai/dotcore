@@ -172,9 +172,9 @@ impl Catalog {
     /// Returns this catalog with one model running another release of its engine line, for
     /// development launches and sizing fits. Each configuration of the model whose line holds the
     /// release as its default, candidate or a pinned release runs it in place of the release it
-    /// resolves to. The model is checked against the release first, as loading checks it against
-    /// the releases it resolves to; a release no line of the model holds is rejected with the
-    /// reason.
+    /// resolves to, except that a deprecated model's pinned configuration takes only its pin. The
+    /// model is checked against the release first, as loading checks it against the releases it
+    /// resolves to; a release none of its configurations can run is rejected with the reason.
     pub fn with_engine_release(
         &self,
         model_id: &CatalogModelId,
@@ -191,11 +191,7 @@ impl Catalog {
         let configurations = model
             .configurations
             .iter()
-            .filter(|configuration| {
-                engines
-                    .line(configuration)
-                    .is_some_and(|line| validation::holds_release(line, engine_release_id))
-            })
+            .filter(|configuration| engines.runs_in_place(model, configuration, engine_release_id))
             .collect::<Vec<_>>();
         let Some(release) = self
             .engines
@@ -355,14 +351,11 @@ impl Catalog {
                 model_id: model_id.0.clone(),
                 profile_id: profile_id.to_owned(),
                 engine_release_id: engine_release_id.to_owned(),
-                reason: Box::new(
-                    self.release_refusal(
-                        &model_id.0,
-                        configuration
-                            .and_then(|configuration| self.engine_catalog().line(configuration)),
-                        engine_release_id,
-                    ),
-                ),
+                reason: Box::new(self.release_refusal(
+                    &model_id.0,
+                    configuration,
+                    engine_release_id,
+                )),
                 runnable_engine_release_ids: releases
                     .iter()
                     .map(|release| release.engine_release_id.clone())
@@ -990,20 +983,26 @@ impl Catalog {
 
     /// Every release a model configuration can run, the one it runs first: the `picked` one when
     /// the others hold it, then its development override, then the releases it resolves to
-    /// without one, then the other pinned releases of its line the model fits.
+    /// without one, then the other pinned releases of its line the model fits. A deprecated
+    /// model's pinned configuration runs its pin alone. Empty when the catalog doesn't hold the
+    /// model.
     fn configuration_releases(
         &self,
         model_id: &str,
         configuration: &ModelEngineConfiguration,
         picked: &EngineReleasePick,
     ) -> Vec<&EngineRelease> {
+        let Some(model) = self.models.get(model_id) else {
+            return Vec::new();
+        };
         let engines = self.engine_catalog();
-        let mut releases = engines.resolvable_releases(configuration);
-        for release_id in engines
+        let mut releases = engines.resolvable_releases(model, configuration);
+        let other_pins = engines
             .line(configuration)
+            .filter(|_| validation::held_release(model, configuration).is_none())
             .map(|line| line.pinned.as_slice())
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        for release_id in other_pins {
             let fits = self
                 .pinned_release_problems
                 .get(&(model_id.to_owned(), release_id.clone()))
@@ -1035,14 +1034,17 @@ impl Catalog {
         releases
     }
 
-    /// Why a model's configuration on `line` can't run a release it names: the model doesn't fit
-    /// it, the line retired it, another line holds it, or the catalog doesn't.
+    /// Why a model's configuration can't run a release it names: the line retired it, the line
+    /// holds it but the model is deprecated and held on its pin or doesn't fit it, another line
+    /// holds it, or the catalog doesn't.
     fn release_refusal(
         &self,
         model_id: &str,
-        line: Option<&EngineLine>,
+        configuration: Option<&ModelEngineConfiguration>,
         engine_release_id: &str,
     ) -> EngineReleaseRefusal {
+        let line =
+            configuration.and_then(|configuration| self.engine_catalog().line(configuration));
         let retired_by = |line: &&EngineLine| line.retired.iter().any(|id| id == engine_release_id);
         if let Some(line) = line {
             if retired_by(&line) {
@@ -1051,6 +1053,13 @@ impl Catalog {
                 };
             }
             if validation::holds_release(line, engine_release_id) {
+                if let Some(pin) = self.models.get(model_id).zip(configuration).and_then(
+                    |(model, configuration)| validation::held_release(model, configuration),
+                ) {
+                    return EngineReleaseRefusal::Deprecated {
+                        pinned_engine_release_id: pin.to_owned(),
+                    };
+                }
                 return EngineReleaseRefusal::DoesNotFit {
                     problems: self
                         .pinned_release_problems
@@ -1253,6 +1262,10 @@ pub struct EngineReleaseNotRunnable {
 /// Why a profile's configurations can't run a named engine release.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EngineReleaseRefusal {
+    /// The model is deprecated, and its configurations stay on the release they pin.
+    #[error("the model is deprecated and stays on its pinned release {pinned_engine_release_id:?}")]
+    Deprecated { pinned_engine_release_id: String },
+
     /// The release is on their line, but the model fails the checks it would pass to run it.
     #[error("the model doesn't fit it ({})", problems.join("; "))]
     DoesNotFit { problems: Vec<String> },
@@ -2002,6 +2015,87 @@ mod tests {
             )
         );
         assert_eq!(pick(&catalog, "pinned-model", "second"), Ok(false));
+    }
+
+    #[test]
+    fn a_deprecated_pinned_configuration_runs_its_pin_alone() {
+        let choices = |catalog: &Catalog, model_id: &str| {
+            catalog
+                .engine_release_choices(model_id, "local", "nvidia", "default")
+                .into_iter()
+                .map(|choice| choice.engine_release_id)
+                .collect::<Vec<_>>()
+        };
+        let pick = |catalog: &Catalog, model_id: &str, release_id: &str| {
+            catalog
+                .pick_engine_release(&CatalogModelId(model_id.to_owned()), "balanced", release_id)
+                .map(|picked| picked != crate::EngineReleasePick::default())
+                .map_err(|error| error.to_string())
+        };
+        let overridden = |catalog: &Catalog, release_id: &str| {
+            catalog
+                .with_engine_release(
+                    &CatalogModelId("pinned-model".to_owned()),
+                    release_id,
+                    &ACCEPT_ENGINE_DECLARATIONS,
+                )
+                .map_err(|error| error.to_string())
+        };
+        let every_release = ["candidate", "linux", "second", "third"];
+
+        // Not deprecated, the pinned model can run every live release of its line.
+        let current = deprecation_fixture_catalog(false);
+        assert_eq!(choices(&current, "pinned-model"), every_release);
+        assert_eq!(pick(&current, "pinned-model", "linux"), Ok(true));
+
+        // Deprecated, it runs its pin alone: no default, candidate or other pin, and no override
+        // unless it names the pin.
+        let deprecated = deprecation_fixture_catalog(true);
+        assert_eq!(choices(&deprecated, "pinned-model"), ["second"]);
+        assert_eq!(
+            deprecated.configuration_engine_release_id("pinned-model", "local"),
+            Some("second")
+        );
+        assert_eq!(pick(&deprecated, "pinned-model", "second"), Ok(false));
+        for release_id in ["linux", "candidate", "third"] {
+            assert_eq!(
+                pick(&deprecated, "pinned-model", release_id),
+                Err(format!(
+                    "engine release {release_id:?} is not one profile \"balanced\" of model \"pinned-model\" can run: the model is deprecated and stays on its pinned release \"second\"; it runs \"second\""
+                )),
+                "{release_id}"
+            );
+            assert_eq!(
+                overridden(&deprecated, release_id).map(|_| ()),
+                Err(
+                    "Invalid catalog: model \"pinned-model\" is deprecated and stays on its pinned engine release \"second\""
+                        .to_owned()
+                ),
+                "{release_id}"
+            );
+        }
+        // A release the line doesn't hold keeps its more exact reason.
+        assert_eq!(
+            pick(&deprecated, "pinned-model", "retired"),
+            Err(
+                "engine release \"retired\" is not one profile \"balanced\" of model \"pinned-model\" can run: it is retired from engine line \"fixture-line\"; it runs \"second\""
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            pick(&deprecated, "pinned-model", "unknown"),
+            Err(
+                "engine release \"unknown\" is not one profile \"balanced\" of model \"pinned-model\" can run: it is not in the catalog; it runs \"second\""
+                    .to_owned()
+            )
+        );
+        let on_pin = overridden(&deprecated, "second").expect("an override naming the pin");
+        assert_eq!(choices(&on_pin, "pinned-model"), ["second"]);
+
+        // An unpinned deprecated model runs what it runs when current.
+        assert_eq!(choices(&current, "fixture-model"), every_release);
+        assert_eq!(choices(&deprecated, "fixture-model"), every_release);
+        assert_eq!(pick(&deprecated, "fixture-model", "candidate"), Ok(true));
     }
 
     #[test]
@@ -4769,6 +4863,47 @@ profiles:
             .model("models/pinned.yaml", pinned)
             .build()
             .expect("lines with a candidate, a pinned and a retired release")
+    }
+
+    /// A line with default `linux`, a candidate and pinned releases `second` and `third`, run by
+    /// `fixture-model` unpinned, `pinned-model` pinned on `second` and `third-model` pinned on
+    /// `third`; the first two are deprecated when `deprecated` is set.
+    fn deprecation_fixture_catalog(deprecated: bool) -> Catalog {
+        let mut line = fixture_line(&["second", "third"]);
+        line.candidate = Some("candidate".to_owned());
+        line.retired = vec!["retired".to_owned()];
+        let model = |model_id: &str, pin: Option<&str>, deprecated: bool| {
+            let mut model = line_model(pin);
+            model.model_id = model_id.to_owned();
+            model.deprecated = deprecated;
+            model
+        };
+        ["linux", "candidate", "second", "third"]
+            .into_iter()
+            .fold(
+                CatalogBuilder::new()
+                    .engine_validator(&ACCEPT_ENGINE_DECLARATIONS)
+                    .engine_line("engine-lines/fixture.yaml", line),
+                |builder, id| builder.engine_release(format!("engine/{id}"), fixture_release(id)),
+            )
+            .hardware_class(
+                "hardware-classes/nvidia.yaml",
+                super::test_support::vendor_hardware_class("nvidia"),
+            )
+            .model(
+                "models/default.yaml",
+                model("fixture-model", None, deprecated),
+            )
+            .model(
+                "models/pinned.yaml",
+                model("pinned-model", Some("second"), deprecated),
+            )
+            .model(
+                "models/third.yaml",
+                model("third-model", Some("third"), false),
+            )
+            .build()
+            .expect("a line with a candidate and two pinned releases")
     }
 
     /// Builds the resolved snapshot fields sizing evaluation reads for the fixture model's

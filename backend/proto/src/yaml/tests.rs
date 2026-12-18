@@ -423,7 +423,7 @@ fn protojson_errors_preserve_the_typed_serde_json_source() {
     let RestrictedYamlError::ProtoJsonCodecError(source) = &error else {
         panic!("expected ProtoJSON codec error, got {error}");
     };
-    let expected = "unknown field `unknownField`, expected one of `model_id`, `modelId`, `display_name`, `displayName`, `version`, `maximum_context_tokens`, `maximumContextTokens`, `artifacts`, `profiles`, `auxiliary_artifacts`, `auxiliaryArtifacts`, `configurations`, `options`, `intelligence`, `license`";
+    let expected = "unknown field `unknownField`, expected one of `model_id`, `modelId`, `display_name`, `displayName`, `version`, `maximum_context_tokens`, `maximumContextTokens`, `artifacts`, `profiles`, `auxiliary_artifacts`, `auxiliaryArtifacts`, `configurations`, `options`, `intelligence`, `license`, `deprecated`";
     assert_eq!(source.to_string(), expected);
     assert_eq!(error.to_string(), "ProtoJSON codec error");
     assert_eq!(

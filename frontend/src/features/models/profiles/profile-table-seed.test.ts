@@ -96,6 +96,7 @@ function profile(profileId: string, values: Partial<ProfileRow>): ProfileRow {
   return {
     acceleratorRequirements: [],
     configurationId: "config",
+    deprecated: false,
     displayName: profileId,
     engineKinds: [],
     hardwareClassEstimates: [],

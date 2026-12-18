@@ -14,6 +14,7 @@ import {
   catalogRunsOn,
   catalogSizingView,
   hiddenByFitNote,
+  hiddenDeprecatedNote,
 } from "@/features/models/profiles/profile-availability";
 import {
   defaultMemoryBasis,
@@ -233,7 +234,12 @@ export function useCatalogView({
       ...view.state,
       predicates: view.state.predicates.filter((predicate) => predicate.field !== "runsOn"),
     });
-  const hiddenNote = hiddenByFitNote(catalogTable.hiddenByFit);
+  const hiddenNote = [
+    hiddenByFitNote(catalogTable.hiddenByFit),
+    hiddenDeprecatedNote(catalogTable.hiddenDeprecated),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   // One scenario sizes every profile in the catalog, so its sliders cover them all.
   const catalogProfiles = useMemo(() => modelRows.flatMap((row) => row.profiles), [modelRows]);
   const chipSettings = useSizedForChipSettings(

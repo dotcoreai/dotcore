@@ -25,6 +25,8 @@ interface DeploymentDialogFrameProps {
   /** Content fixed between the scrolling body and the footer, such as a live summary. */
   persistentContent?: ReactNode;
   progress?: ReactNode;
+  /** A badge beside the resource name, such as a lifecycle state. */
+  resourceBadge?: ReactNode;
   resourceColorKey: string;
   resourceName: string;
   submitDisabled?: boolean;
@@ -48,6 +50,7 @@ export function DeploymentDialogFrame({
   pending = false,
   persistentContent,
   progress,
+  resourceBadge,
   resourceColorKey,
   resourceName,
   submitDisabled = false,
@@ -91,8 +94,11 @@ export function DeploymentDialogFrame({
             className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 leading-normal"
           >
             <ResourceMarker className="mr-0" colorKey={resourceColorKey} />
-            <span className="truncate text-xs font-semibold tracking-[0.02em] text-muted-foreground uppercase">
-              {resourceName}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-xs font-semibold tracking-[0.02em] text-muted-foreground uppercase">
+                {resourceName}
+              </span>
+              {resourceBadge}
             </span>
             <span className="col-span-2 text-xl leading-tight font-semibold text-foreground">
               {title}

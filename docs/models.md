@@ -13,6 +13,8 @@ A model runs on one of your machines, or is served from somewhere else: a provid
 
 Open **Models**, then **Catalog**, and pick a model. The catalog shows which of your machines it can run on and how much memory it needs. From a terminal, use `dotc model catalog` and `dotc model deploy`.
 
+The catalog hides older, deprecated models by default and says how many it hides. Remove the **Deprecated: No** filter to show them; a deprecated model carries a **Deprecated** badge and still deploys. In a terminal, `dotc model catalog --all` lists them.
+
 When you deploy, you pick an engine and a memory mode. [Engines](engines.md) helps you choose.
 
 The models you deployed are under **Models**. Open one to see its state, change its settings, or pause it to free its memory. To have that happen on its own, see [Scheduling](scheduling.md).

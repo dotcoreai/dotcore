@@ -11,7 +11,7 @@ Do only the tier asked for. Fastest safe path: stop at the lowest tier that answ
 
 ## Identify the work
 
-1. Run `dotc dev sizing list` for the worklist. Use `--all` to include already fitted rows when investigating a discrepancy. Narrow by `--engine-line` or `--hardware-class`. Check the actual class in the result: related classes can match. A fitted row disappears from the normal list even if a later release reads low.
+1. Run `dotc dev sizing list` for the worklist; it omits deprecated models, which are never sized (`catalog/AGENTS.md`). Use `--all` to include already fitted rows when investigating a discrepancy. Narrow by `--engine-line` or `--hardware-class`. Check the actual class in the result: related classes can match. A fitted row disappears from the normal list even if a later release reads low.
 2. In `catalog/models/<model>.yaml`, follow the requested profile's `configurationIds` to the configuration supporting the target class. Note the default binding, engine line, resolved release or pin, option defaults and auxiliary artifacts. Profiles sharing a configuration, binding and class share the sizing work. Check existing evidence, equations, allowances and class overrides before adding a term.
 3. Read [catalog sizing](../../../catalog/AGENTS.md#sizing) and the engine's sizing notes in `engines/<engine>/AGENTS.md`. Use a similar model for the equation shape, not as measured evidence. Work in bytes. Use actual capacity (on NVIDIA, `nvidia-smi`), not marketed size.
 

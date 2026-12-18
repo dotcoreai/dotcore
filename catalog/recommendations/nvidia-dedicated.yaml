@@ -6,6 +6,12 @@ hardwareClassId: "nvidia-dedicated"
 useCases:
   - useCase: "USE_CASE_CODING"
     entries:
+      # Basalt runs on RTX 5090 and RTX PRO 6000 cards only, with part of its experts in host memory.
+      # Leads coding for its agentic benchmark results; Qwen3.8 27B follows. The context is the largest
+      # that starts on an idle RTX 5090 reading with 64 GiB of host memory.
+      - modelId: "qwen4-35b-a3b"
+        profileId: "basalt-nvfp4"
+        contextTokensPerRequest: 883712
       - modelId: "qwen3-8-27b"
         profileId: "ninfer-nvfp4"
         contextTokensPerRequest: 229376
@@ -34,6 +40,9 @@ useCases:
       - modelId: "qwen3-8-27b"
         profileId: "ninfer-nvfp4"
         contextTokensPerRequest: 32768
+      - modelId: "qwen4-35b-a3b"
+        profileId: "basalt-nvfp4"
+        contextTokensPerRequest: 32768
       - modelId: "inkling-2-mini"
         profileId: "nvfp4"
         contextTokensPerRequest: 32768
@@ -44,8 +53,8 @@ useCases:
         contextTokensPerRequest: 32768
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24000000000"
-      - modelId: "muse-glimmer-30b"
-        profileId: "q3-xl"
+      - modelId: "bonsai-2-5-27b"
+        profileId: "q2"
         contextTokensPerRequest: 32768
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "16000000000"

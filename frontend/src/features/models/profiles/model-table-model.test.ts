@@ -246,6 +246,7 @@ describe("sorting", () => {
 function row(modelId: string, displayName: string, profiles: ProfileRow[] = []): ModelRow {
   return {
     colorKey: modelId,
+    deprecated: false,
     displayName,
     modelId,
     profileCount: profiles.length,
@@ -262,6 +263,7 @@ function profile(profileId: string, overrides: Partial<ProfileRow>): ProfileRow 
   return {
     acceleratorRequirements: [],
     configurationId: "config",
+    deprecated: false,
     displayName: profileId,
     engineKinds: ["llama-cpp"],
     hardwareClassEstimates: [],

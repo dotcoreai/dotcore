@@ -5,7 +5,8 @@
 //! configuration it runs there, the sizing of its default binding, the recommendation entries that
 //! reach it, and the next sizing step. Profiles are the only source of rows. Rows that need work
 //! are ranked catalog-wide by step (size, then fit), then by best recommendation position, then by
-//! model intelligence, a model with no score first. The declared recommendation lists come with the
+//! model intelligence, a model with no score first. Deprecated models' rows need no work and are
+//! never ranked. The declared recommendation lists come with the
 //! rows each entry resolves to, and each live engine release with the setups that run it. The
 //! answer reads the catalog alone, so the same catalog always gives the same answer.
 
@@ -98,7 +99,7 @@ impl WorkStep {
 }
 
 /// One profile on one class: its default binding's status on the release the configuration runs,
-/// and where the row is recommended.
+/// and where the row is recommended. A deprecated model's rows need no work.
 fn support_row(
     catalog: &Catalog,
     model: &Model,
@@ -120,7 +121,12 @@ fn support_row(
         binding_id,
         engine_release_id,
     );
-    let step = WorkStep::of(status);
+    // A deprecated model is never worth sizing work, whatever its status.
+    let step = if model.deprecated {
+        WorkStep::None
+    } else {
+        WorkStep::of(status)
+    };
     let record = catalog.sizing_record(model_id, configuration_id, hardware_class_id, binding_id);
 
     let key = RowKey::new(model_id, &profile.profile_id, hardware_class_id);
@@ -518,6 +524,39 @@ mod tests {
                 // defaulting to the fitted binding of a configuration whose other binding isn't
                 // sized; a record naming a retired release.
                 summary("alpha", "balanced", "metal", "apple", None, 0),
+                summary("delta", "balanced", "local", "nvidia", None, 0),
+                summary("gamma", "balanced", "local", "apple", None, 0),
+                summary("gamma", "balanced", "local", "nvidia", None, 0),
+            ]
+        );
+        fs::remove_dir_all(root).expect("catalog fixture cleanup");
+    }
+
+    #[test]
+    fn a_deprecated_models_rows_have_no_step_and_no_rank() {
+        let root = support_fixture();
+        let path = root.join("models/beta.yaml");
+        let model = fs::read_to_string(&path).expect("beta model");
+        fs::write(&path, format!("deprecated: true\n{model}")).expect("deprecated marker");
+        let catalog = load(&root);
+
+        let support = catalog.list_catalog_support();
+
+        use SizingWorkStep::{Fit, None, Size};
+        assert_eq!(
+            support.rows.iter().map(RowSummary::of).collect::<Vec<_>>(),
+            [
+                summary("alpha", "balanced", "local", "nvidia", Size, 1),
+                summary("delta", "fast", "local", "nvidia", Size, 2),
+                summary("epsilon", "balanced", "local", "nvidia", Fit, 3),
+                summary("zeta", "balanced", "local", "nvidia", Fit, 4),
+                summary("eta", "balanced", "local", "apple", Fit, 5),
+                // No work and no rank, though beta is not sized or only rough on these rows.
+                summary("alpha", "balanced", "metal", "apple", None, 0),
+                summary("beta", "balanced", "local", "apple", None, 0),
+                summary("beta", "balanced", "local", "nvidia", None, 0),
+                summary("beta", "long", "local", "apple", None, 0),
+                summary("beta", "long", "local", "nvidia", None, 0),
                 summary("delta", "balanced", "local", "nvidia", None, 0),
                 summary("gamma", "balanced", "local", "apple", None, 0),
                 summary("gamma", "balanced", "local", "nvidia", None, 0),

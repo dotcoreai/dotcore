@@ -22,10 +22,13 @@ const fullView: CatalogViewState = {
 // The generic codec behavior lives in `components/data-table/data-table-view.test.ts`; these tests pin the Catalog's
 // URL keys and values.
 describe("catalog view state", () => {
-  it("shows Model, Intelligence, Memory, Maximum context, and Total context by intelligence with Runs on · This site, writing nothing", () => {
+  it("shows Model, Intelligence, Memory, Maximum context, and Total context by intelligence with Runs on · This site and Deprecated · No, writing nothing", () => {
     expect(defaultView).toEqual({
       columns: ["model", "intelligence", "memory", "maximumContext", "totalContext"],
-      predicates: [{ field: "runsOn", values: ["site"] }],
+      predicates: [
+        { field: "runsOn", values: ["site"] },
+        { field: "deprecated", values: ["no"] },
+      ],
       search: "",
       sort: { column: "intelligence", direction: "desc" },
     });
@@ -33,8 +36,12 @@ describe("catalog view state", () => {
     expect(catalogViewCodec.parse("")).toEqual(defaultView);
   });
 
-  it("records a removed Runs on chip as an empty f, and keeps a machine value", () => {
+  it("records removed default chips in f, and keeps a machine value", () => {
     const removed = { ...defaultView, predicates: [] };
+    const noRunsOn = {
+      ...defaultView,
+      predicates: [{ field: "deprecated" as const, values: ["no"] }],
+    };
     const machine = {
       ...defaultView,
       predicates: [{ field: "runsOn" as const, values: ["node:a"] }],
@@ -42,16 +49,33 @@ describe("catalog view state", () => {
 
     expect(catalogViewCodec.serialize(removed)).toBe("?f=");
     expect(catalogViewCodec.parse("?f=")).toEqual(removed);
+    expect(catalogViewCodec.serialize(noRunsOn)).toBe("?f=deprecated&deprecated=no");
+    expect(catalogViewCodec.parse("?f=deprecated&deprecated=no")).toEqual(noRunsOn);
     expect(catalogViewCodec.serialize(machine)).toBe("?f=runs&runs=node%3Aa");
     expect(catalogViewCodec.parse("?f=runs&runs=node%3Aa")).toEqual(machine);
   });
 
-  it("starts with no chip while Runs on is unknown, still reading its URL values", () => {
-    expect(catalogPlainViewCodec.defaultView.predicates).toEqual([]);
+  it("starts with the Deprecated chip alone while Runs on is unknown, still reading its URL values", () => {
+    expect(catalogPlainViewCodec.defaultView.predicates).toEqual([
+      { field: "deprecated", values: ["no"] },
+    ]);
     expect(catalogPlainViewCodec.defaultView.sort).toEqual(defaultView.sort);
     expect(catalogPlainViewCodec.serialize(catalogPlainViewCodec.defaultView)).toBe("");
     expect(catalogPlainViewCodec.parse("?f=runs&runs=node%3Aa").predicates).toEqual([
       { field: "runsOn", values: ["node:a"] },
+    ]);
+  });
+
+  it("removes the Deprecated chip with an empty f, keeping deprecated models in view", () => {
+    const shown = catalogViewCodec.parse("?f=runs&runs=site");
+
+    expect(shown.predicates).toEqual([{ field: "runsOn", values: ["site"] }]);
+    expect(catalogViewCodec.serialize(shown)).toBe("?f=runs&runs=site");
+    expect(catalogViewCodec.parse("?f=deprecated&deprecated=yes").predicates).toEqual([
+      { field: "deprecated", values: ["yes"] },
+    ]);
+    expect(catalogViewCodec.parse("?f=deprecated&deprecated=bogus").predicates).toEqual([
+      { field: "deprecated", values: [] },
     ]);
   });
 
