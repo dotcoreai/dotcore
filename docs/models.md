@@ -2,12 +2,12 @@
 
 A model runs on one of your machines, or is served from somewhere else: a provider, or a friend's Dotcore site. Your tools call all of them through the same endpoint.
 
-| You want to                                | Start here                                                |
-| ------------------------------------------ | --------------------------------------------------------- |
-| Run a model on your machines               | [Deploy a model](#deploy-a-model)                         |
-| Choose the name your tools call            | [Routes](#routes)                                         |
-| Use a model from a provider or server      | [Upstream models](#upstream-models)                       |
-| Share a model, or use a friend's           | [Share models with friends](#share-models-with-friends)   |
+| You want to                           | Start here                                              |
+| ------------------------------------- | ------------------------------------------------------- |
+| Run a model on your machines          | [Deploy a model](#deploy-a-model)                       |
+| Choose the name your tools call       | [Routes](#routes)                                       |
+| Use a model from a provider or server | [Upstream models](#upstream-models)                     |
+| Share a model, or use a friend's      | [Share models with friends](#share-models-with-friends) |
 
 ## Deploy a model
 
@@ -37,13 +37,14 @@ You can let a friend's Dotcore site use one of your models, and use theirs. Neit
 
 | You want to               | Console                                                                              | Command                                            |
 | ------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Share a model             | **Share a model** on the **Shares** page, or **Share** on a model or route            | `dotc model share create`                          |
+| Share a model             | **Share a model** on the **Shares** page, or **Share** on a model or route           | `dotc model share create`                          |
 | See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                 | `dotc model share list`, `dotc model share revoke` |
 | Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add <share-string>`              |
 
 ### Share a model
 
 - Say who it's for, so you can tell your shares apart.
+- The dialog's **Send them the share** step offers an install command for a friend who is new to Dotcore, the share string for the console, and the `dotc` command.
 - You get a share string, shown once. Copy it and send it to your friend privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
 - A share reaches that one model. Your other models and your console stay out of reach.
 - Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
@@ -53,8 +54,12 @@ A share is **Waiting** until your friend adds it, then **Added**. Open it in **S
 
 ### Use a friend's model
 
+Run the command your friend sent, or add the model yourself:
+
 1. Paste the share string in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
 2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](usage.md#use-it-from-your-tools).
+
+Running your friend's command again is safe: a share you already added is reported with its route, not added twice. If your site already has a route with the shared name, the model gets that name with a suffix.
 
 Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.
 

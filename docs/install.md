@@ -4,11 +4,11 @@ This guide gets Dotcore running on your first machine. It takes a few minutes, p
 
 ## Requirements
 
-|        | Linux (x86_64, arm64)                                                                                                                                        | macOS (Apple Silicon)                                                                                                                                                                    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Nix    | [Nix](https://nixos.org/download/), which builds Dotcore, its engines and apps. The installer offers to install it                                           | Same                                                                                                                                                                                     |
-| Docker | [Docker Engine](https://docs.docker.com/engine/install/)                                                                                                     | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), only for apps. In its Settings > Advanced, allow the default Docker socket                                  |
-| GPU    | NVIDIA, with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)                     | The Mac's GPU, used directly                                                                                                                                                             |
+|        | Linux (x86_64, arm64)                                                                                                                    | macOS (Apple Silicon)                                                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Nix    | [Nix](https://nixos.org/download/), which builds Dotcore, its engines and apps. The installer offers to install it                       | Same                                                                                                                                                     |
+| Docker | [Docker Engine](https://docs.docker.com/engine/install/)                                                                                 | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), only for apps. In its Settings > Advanced, allow the default Docker socket |
+| GPU    | NVIDIA, with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) | The Mac's GPU, used directly                                                                                                                             |
 
 OrbStack and Colima aren't supported yet. Installed Docker later? [Re-scan the machine](usage.md#re-scan-a-machine).
 
@@ -19,6 +19,8 @@ Open a terminal and run the installer. It adds Dotcore to your Nix profile and w
 ```sh
 curl -fsSL https://dotcore.ai/install.sh | sh
 ```
+
+Did a friend send you a command with a shared model? It installs Dotcore if needed and adds the model. See [Use a friend's model](models.md#use-a-friends-model).
 
 You get two commands:
 
