@@ -72,7 +72,7 @@ test("site-reset delegates one exact workspace reset to dotc", async (t) => {
 
   assert.equal(reset.status, 0, reset.stderr);
   assert.equal(reset.stdout, "Site reset\n");
-  assert.equal(await readFile(calls, "utf8"), `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive>\n`);
+  assert.equal(await readFile(calls, "utf8"), `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-administrator>\n`);
 });
 
 test("site-init and site-reset declare Apple inference ephemeral and leave other choices untouched", async (t) => {
@@ -87,9 +87,9 @@ test("site-init and site-reset declare Apple inference ephemeral and leave other
   assert.equal(init.status, 0, init.stderr);
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("reset")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("init")} <--inference> <simulated> <--applications> <docker> <--non-interactive>`,
+    `${prefix("init")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-administrator>`,
+    `${prefix("reset")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-administrator>`,
+    `${prefix("init")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-administrator>`,
     "",
   ].join("\n"));
 });
@@ -102,8 +102,8 @@ test("site-init and site-reset pass simulated hardware to dotc as inference choi
   assert.equal(run("site-reset", "simulated:mac-64g", "none").status, 0);
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <simulated:rtx-5090> <--inference> <simulated:rtx-4090> <--applications> <docker> <--non-interactive>`,
-    `${prefix("reset")} <--inference> <simulated:mac-64g> <--applications> <none> <--non-interactive>`,
+    `${prefix("init")} <--inference> <simulated:rtx-5090> <--inference> <simulated:rtx-4090> <--applications> <docker> <--non-interactive> <--no-administrator>`,
+    `${prefix("reset")} <--inference> <simulated:mac-64g> <--applications> <none> <--non-interactive> <--no-administrator>`,
     "",
   ].join("\n"));
 });
@@ -121,8 +121,8 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <nvidia> <--inference> <apple> <--applications> <docker> <--applications> <simulated> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("reset")} <--inference> <simulated> <--applications> <none> <--non-interactive>`,
+    `${prefix("init")} <--inference> <nvidia> <--inference> <apple> <--applications> <docker> <--applications> <simulated> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-administrator>`,
+    `${prefix("reset")} <--inference> <simulated> <--applications> <none> <--non-interactive> <--no-administrator>`,
     "",
   ].join("\n"));
 });
@@ -137,8 +137,8 @@ test("site-init and site-reset ask for the choices when none are given", async (
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--interactive>`,
-    `${prefix("reset")} <--interactive>`,
+    `${prefix("init")} <--interactive> <--no-administrator>`,
+    `${prefix("reset")} <--interactive> <--no-administrator>`,
     "",
   ].join("\n"));
 });
@@ -160,7 +160,7 @@ test("site-init and site-reset refuse exactly one of the choices before running 
 
 test("site-reset forwards --yes and --skip-runtime-cleanup only for the value 1", async (t) => {
   const { calls, catalog, runWith, site } = await fixture(t);
-  const command = `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive>`;
+  const command = `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-administrator>`;
 
   for (const value of ["1", "0"]) {
     const reset = runWith({ DOTCORE_YES: value, DOTCORE_SKIP_RUNTIME_CLEANUP: value }, "site-reset", "simulated", "docker");
