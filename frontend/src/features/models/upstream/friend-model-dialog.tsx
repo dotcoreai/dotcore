@@ -87,7 +87,6 @@ export function FriendModelDialog({
 
   return (
     <Dialog
-      disablePointerDismissal
       modal
       onOpenChange={(next) => {
         if (!adding) onOpenChange(next);

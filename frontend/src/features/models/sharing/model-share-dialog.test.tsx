@@ -78,6 +78,10 @@ function stepTitles() {
     .map((step) => `${step.dataset.status}: ${step.children[1]?.firstElementChild?.textContent}`);
 }
 
+function clickOutside(user: ReturnType<typeof setupUser>) {
+  return user.click(document.querySelector('[data-slot="dialog-overlay"]')!);
+}
+
 async function createFor(user: ReturnType<typeof setupUser>, name: string) {
   await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), name);
   await user.click(screen.getByRole("button", { name: "Create share" }));
@@ -201,13 +205,48 @@ describe("ModelShareDialog", () => {
     expect(screen.getByRole("textbox", { name: "Who is it for" })).toHaveValue("Alex");
   });
 
-  it("keeps the share string when Escape is pressed until the friend adds it", async () => {
+  it("closes on an outside click before the share is created", async () => {
+    const user = setupUser();
+    const { props } = renderDialog();
+    await screen.findByRole("dialog", { name: "Share Gemma" });
+
+    await clickOutside(user);
+
+    expect(props.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("stays open on an outside click while the share is being created", async () => {
+    const user = setupUser();
+    const { props } = renderDialog({ onCreate: () => new Promise<CreatedModelShare>(() => {}) });
+    await createFor(user, "Alex");
+
+    await clickOutside(user);
+
+    expect(props.onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("closes on an outside click once the friend adds the share", async () => {
+    const user = setupUser();
+    const { props, shares, watch } = renderDialog();
+    await createFor(user, "Alex");
+    await waitFor(() => expect(watch.watchedKinds()).toContain("modelShares"));
+    shares.added = true;
+    await act(() => watch.tick());
+    await waitFor(() => expect(stepTitles()).toContain("done: Alex added it"));
+
+    await clickOutside(user);
+
+    expect(props.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("keeps the share string on Escape or an outside click until the friend adds it", async () => {
     const user = setupUser();
     const { props } = renderDialog();
     await createFor(user, "Alex");
     await screen.findByLabelText("share string");
 
     await user.keyboard("{Escape}");
+    await clickOutside(user);
     expect(props.onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
 
