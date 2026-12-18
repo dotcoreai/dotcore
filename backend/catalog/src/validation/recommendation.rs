@@ -119,6 +119,10 @@ fn validate_entry(
         errors.push(anyhow::anyhow!("{label} references an unknown model"));
         return;
     };
+    if model.deprecated {
+        errors.push(anyhow::anyhow!("{label} names a deprecated model"));
+        return;
+    }
     let Some(profile) = model
         .profiles
         .iter()
@@ -321,4 +325,57 @@ fn validate_entry_minimums(
         requirements.minimum_memory_bytes_per_device,
         lowest_declared(|requirements| requirements.minimum_memory_bytes_per_device),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::{
+        Catalog, OciArtifactPolicy,
+        test_support::{
+            ACCEPT_ENGINE_DECLARATIONS, create_empty_catalog_source, temporary_catalog_root,
+            write_recommendations, write_sizing_engine, write_sizing_model,
+        },
+    };
+
+    const SIZING: &str = "    sizing:\n      estimates:\n        acceleratorMemory:\n          unit: bytes\n          equation: \"${total-context}\"\n";
+
+    #[test]
+    fn an_entry_naming_a_deprecated_model_is_rejected_until_the_marker_is_removed() {
+        let root = temporary_catalog_root();
+        create_empty_catalog_source(&root);
+        write_sizing_engine(&root);
+        write_sizing_model(&root, SIZING);
+        write_recommendations(
+            &root,
+            "nvidia",
+            "hardwareClassId: \"nvidia\"\nuseCases:\n  - useCase: \"USE_CASE_CHAT_ASSISTANT\"\n    entries:\n      - modelId: \"fixture-model\"\n        profileId: \"balanced\"\n",
+        );
+        let load = || {
+            Catalog::load_with_policy(
+                &root,
+                OciArtifactPolicy::Development,
+                &ACCEPT_ENGINE_DECLARATIONS,
+            )
+        };
+        load().expect("a current model validates");
+
+        let path = root.join("models/fixture.yaml");
+        let model = fs::read_to_string(&path).expect("fixture model");
+        fs::write(&path, format!("deprecated: true\n{model}")).expect("deprecated marker");
+
+        let error = load()
+            .expect_err("a deprecated model must reject")
+            .to_string();
+
+        assert_eq!(
+            error,
+            "Catalog diagnostics: recommendations/nvidia.yaml: model recommendations for hardware class \"nvidia\" use case USE_CASE_CHAT_ASSISTANT entry 1 (model \"fixture-model\" profile \"balanced\") names a deprecated model"
+        );
+
+        fs::write(&path, model).expect("marker removed");
+        load().expect("the same entry validates without the marker");
+        fs::remove_dir_all(root).expect("catalog fixture cleanup");
+    }
 }

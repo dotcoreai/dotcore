@@ -57,11 +57,15 @@ case proposes a model, an app or both.
 
 - Only the master catalog declares lists and claims use cases for apps. Site and development
   catalogs can't add or replace them.
-- Lists name only local models.
+- Lists name only local models, and never a deprecated one
+  ([catalog](catalog.md#model)). Validation rejects an entry that names one.
 - An entry's configurations are those of its profile related to its class: supporting the class,
   a wider class containing it, or a narrower class nested in it.
 - An entry may require more memory than its configurations do, so a small and a large machine of
   the same class get different models.
+- An entry may name a profile that keeps part of its weights, such as MoE experts, in host memory.
+  The capacity component judges both pools, and the entry's system memory minimum is its host
+  requirement.
 - An entry may set its own context per request, within its configurations' minimum and maximum
   context. Without one, it starts as a new deployment's does
   ([models](models.md#resolving-a-deployment)).
@@ -194,8 +198,8 @@ with optional memory minimums and an optional context per request.
 
 ## Future direction
 
-- Host memory: recommend models that keep part of their weights, such as MoE experts, in system
-  memory, for machines with a small GPU and a lot of host memory.
+- Small GPU, lots of host memory: recommend models that offload most of their experts to system
+  memory on 16 to 24 GB cards, with offload tuned for them.
 - Speed: weigh measured prompt processing and generation speed on the hardware class, not only the
   curated order.
 - Several GPUs: entries that require a GPU count, for tensor parallel on one machine, then models
@@ -209,5 +213,4 @@ with optional memory minimums and an optional context per request.
 ## Open decisions
 
 - How measured speed, context size and model quality weigh against the curated order.
-- Which hardware facts beyond memory an entry may require: host memory for offloaded weights, GPU
-  count, memory bandwidth.
+- Which hardware facts beyond memory an entry may require: GPU count, memory bandwidth.

@@ -80,6 +80,7 @@ describe("projectModelRows", () => {
       ],
       configurationId: "cuda-llama",
       contextSliderEnds: { minimum: 1024, perRequest: 262144, total: 262144 },
+      deprecated: false,
       description: "Starts quickly.",
       displayName: "Fast",
       engineKinds: ["llama-cpp"],
@@ -160,6 +161,30 @@ describe("projectModelRows", () => {
     });
   });
 
+  it("carries the live model's deprecated marker on the model and each of its profiles", () => {
+    const deprecated = clone(ModelSchema, models[0]);
+    deprecated.deprecated = true;
+    const [alpha, bare] = projectModelRows({
+      deployments: [],
+      engineReleaseIds: resolvedReleaseIds(models),
+      engines,
+      estimates: new Map(),
+      hardwareClasses,
+      models: [deprecated, models[1]],
+    });
+
+    expect(alpha.deprecated).toBe(true);
+    expect(alpha.profiles.map((profile) => profile.deprecated)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(bare.deprecated).toBe(false);
+    expect(bare.profiles.map((profile) => profile.deprecated)).toEqual([false]);
+  });
+
   it("carries both platforms of a configuration with linux/amd64 and linux/arm64 engine artifacts", () => {
     expect(alphaProfile("quality").platforms).toEqual([
       { architecture: "amd64", operatingSystem: "linux" },
@@ -178,6 +203,7 @@ describe("projectModelRows", () => {
         },
       ],
       configurationId: "orphan",
+      deprecated: false,
       description: undefined,
       displayName: "Orphan",
       engineKinds: ["vllm"],
@@ -351,6 +377,7 @@ describe("projectModelRows", () => {
       {
         acceleratorRequirements: [],
         configurationId: "plain",
+        deprecated: false,
         description: undefined,
         displayName: "plain",
         engineKinds: ["vllm"],

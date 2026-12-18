@@ -13,13 +13,14 @@ import type { ProfileTableField } from "./profile-table-model";
 /** The catalog's chips that a profile table of one model starts from, taken when it opens. */
 export type CatalogChips = readonly CatalogPredicate[];
 
-/** The catalog's default chips, "Runs on · this site", for a table opened without the catalog's. */
+/** The catalog's default chips, "Runs on · this site" first, for a table opened without the catalog's. */
 export const defaultCatalogChips: CatalogChips = catalogViewCodec.defaultView.predicates;
 
 /**
  * The chips a profile table of one model starts with and returns to on Reset: the catalog's
  * profile chips and, once the table's read offers the Runs on field, its Runs on chip, leading the
- * others, less the Sizing chip, which only the catalog has. Runs on keeps the scopes the field offers, else falls back to this site. The catalog's
+ * others, less the Sizing and Deprecated chips, which only the catalog has: a deprecated model's own
+ * profiles all show. Runs on keeps the scopes the field offers, else falls back to this site. The catalog's
  * search, sort and columns stay behind, since its search matches models rather than profiles. A
  * chip that would hide the named profile, such as one a dialog opens for, is left out.
  */
@@ -34,7 +35,9 @@ export function profileTableStart(
       ? [{ field: "runsOn" as const, values: offered(runsOn, runsOnChip.values) }]
       : []),
     ...chips.flatMap(({ field, values }) =>
-      field === "runsOn" || field === "sizing" ? [] : [{ field, values: [...values] }],
+      field === "runsOn" || field === "sizing" || field === "deprecated"
+        ? []
+        : [{ field, values: [...values] }],
     ),
   ];
   return named ? start.filter((chip) => chipShows(chip, named, runsOn)) : start;

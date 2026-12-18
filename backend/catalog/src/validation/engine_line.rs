@@ -4,6 +4,8 @@
 //! A configuration names a line and runs the line's default, or the pinned release it names. It is
 //! validated against every release it can resolve to without an override: the default, the
 //! candidate and its own pin; the line's other pins are checked before an operator may pick them.
+//! A deprecated model's pinned configuration is held on its pin: it is validated and runs there
+//! alone, so engine bumps leave it on the release it last ran.
 //! The releases of a line may differ in bounds, defaults and new
 //! parameters, but share their engine kind and each shared parameter's type, unit and memory pool.
 
@@ -44,11 +46,13 @@ impl<'a> EngineCatalog<'a> {
         self.releases.get(release_id)
     }
 
-    /// Every release a configuration can resolve to without an override, the resolved one first:
-    /// its pin or the line's default, then the default when it pins another, then the candidate.
-    /// Empty when its line or its resolved release is unknown.
+    /// Every release a configuration of `model` can resolve to without an override, the resolved
+    /// one first: its pin or the line's default, then the default when it pins another, then the
+    /// candidate. A configuration held on its pin resolves to the pin alone. Empty when its line or
+    /// its resolved release is unknown.
     pub(crate) fn resolvable_releases(
         &self,
+        model: &Model,
         configuration: &ModelEngineConfiguration,
     ) -> Vec<&'a EngineRelease> {
         let (Some(line), Some(resolved)) = (
@@ -58,6 +62,9 @@ impl<'a> EngineCatalog<'a> {
             return Vec::new();
         };
         let mut releases = vec![resolved];
+        if held_release(model, configuration).is_some() {
+            return releases;
+        }
         for release_id in std::iter::once(&line.default).chain(&line.candidate) {
             if let Some(release) = self.releases.get(release_id)
                 && !releases
@@ -69,6 +76,32 @@ impl<'a> EngineCatalog<'a> {
         }
         releases
     }
+
+    /// Whether a configuration of `model` can run `release_id` in place of the release it resolves
+    /// to: its line holds the release, and a held configuration takes its own pin alone.
+    pub(crate) fn runs_in_place(
+        &self,
+        model: &Model,
+        configuration: &ModelEngineConfiguration,
+        release_id: &str,
+    ) -> bool {
+        self.line(configuration)
+            .is_some_and(|line| holds_release(line, release_id))
+            && held_release(model, configuration).is_none_or(|held| held == release_id)
+    }
+}
+
+/// The release a configuration of `model` is held on: its pin, when the model is deprecated. A held
+/// configuration is validated on that release alone and runs nothing else, neither the line's
+/// default, its candidate, another pin nor a development override naming another release.
+pub(crate) fn held_release<'c>(
+    model: &Model,
+    configuration: &'c ModelEngineConfiguration,
+) -> Option<&'c str> {
+    configuration
+        .pinned_engine_release_id
+        .as_deref()
+        .filter(|_| model.deprecated)
 }
 
 /// Validates one line on its own: its identity, that its default, candidate and pinned releases
@@ -267,6 +300,7 @@ pub(super) fn validate_line_configurations<'a>(
 /// pins, then returns the releases it can resolve to, the resolved one first. None when either
 /// check fails.
 pub(super) fn validate_configuration_line<'a>(
+    model: &Model,
     configuration: &ModelEngineConfiguration,
     engines: EngineCatalog<'a>,
     errors: &mut Vec<anyhow::Error>,
@@ -289,7 +323,7 @@ pub(super) fn validate_configuration_line<'a>(
         ));
         return None;
     }
-    let releases = engines.resolvable_releases(configuration);
+    let releases = engines.resolvable_releases(model, configuration);
     (!releases.is_empty()).then_some(releases)
 }
 
@@ -347,13 +381,29 @@ pub(crate) fn values_applying_to(
     }
 }
 
-/// Why a model can't run a release in place of the one it resolves to: no line its configurations
-/// name holds the release as its default, candidate or a pinned release.
+/// Why a model can't run a release in place of the one it resolves to: its configurations on a
+/// line holding the release are held on their pin, or no line its configurations name holds the
+/// release as its default, candidate or a pinned release.
 pub(crate) fn release_outside_model_lines(
     engines: EngineCatalog<'_>,
     model: &Model,
     release_id: &str,
 ) -> anyhow::Error {
+    if let Some(pin) = model
+        .configurations
+        .iter()
+        .filter(|configuration| {
+            engines
+                .line(configuration)
+                .is_some_and(|line| holds_release(line, release_id))
+        })
+        .find_map(|configuration| held_release(model, configuration))
+    {
+        return anyhow::anyhow!(
+            "model {:?} is deprecated and stays on its pinned engine release {pin:?}",
+            model.model_id
+        );
+    }
     let model_lines = model
         .configurations
         .iter()
@@ -644,6 +694,97 @@ mod tests {
     }
 
     #[test]
+    fn a_deprecated_pinned_configuration_validates_on_its_pin_alone() {
+        /// Rejects a configuration on a release that doesn't declare `flash-attention`, as an
+        /// engine validator rejects a launch reading a parameter its release lacks.
+        struct RequireFlashAttention;
+
+        impl EngineDeclarationValidator for RequireFlashAttention {
+            fn validate_engine_release(&self, _engine: &EngineRelease) -> Vec<anyhow::Error> {
+                Vec::new()
+            }
+
+            fn validate_model_configuration(
+                &self,
+                _model: &Model,
+                configuration: &ModelEngineConfiguration,
+                _hardware_classes: &[&HardwareClass],
+                engine: &EngineRelease,
+            ) -> Vec<anyhow::Error> {
+                (!declares(engine, "flash-attention"))
+                    .then(|| {
+                        anyhow::anyhow!(
+                            "configuration {:?} needs flash-attention",
+                            configuration.configuration_id
+                        )
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        }
+
+        static REQUIRE_FLASH_ATTENTION: RequireFlashAttention = RequireFlashAttention;
+
+        let mut pinned = release("pinned-engine");
+        schema(&mut pinned).parameters.push(ParameterDefinition {
+            parameter_id: "flash-attention".to_owned(),
+            display_name: "Flash attention".to_owned(),
+            description: "Uses the fused attention kernel.".to_owned(),
+            summary: "Summary.".to_owned(),
+            visibility: ParameterVisibility::Advanced as i32,
+            parameter_type: Some(ParameterType::Boolean(BooleanParameterSchema {
+                default_value: Some(true),
+            })),
+            ..Default::default()
+        });
+        let validate = |pin: Option<&str>, deprecated: bool| {
+            let mut model = model(pin);
+            model.deprecated = deprecated;
+            let mut parked = model.clone();
+            parked.model_id = "parked-model".to_owned();
+            parked.configurations[0].pinned_engine_release_id = Some("pinned-engine".to_owned());
+            parked.deprecated = true;
+            build_validated_by(
+                &REQUIRE_FLASH_ATTENTION,
+                &[with_candidate(line(
+                    "fixture-line",
+                    "default-engine",
+                    &["pinned-engine"],
+                ))],
+                &[
+                    release("default-engine"),
+                    release("candidate-engine"),
+                    pinned.clone(),
+                ],
+                &[model, parked],
+            )
+            .map(|_| ())
+        };
+        let lacking = |prefix: &str| {
+            format!(
+                "models/fixture-model.yaml: {prefix}configuration \"local\" needs flash-attention"
+            )
+        };
+        let also_on = |release_id: &str| {
+            lacking(&format!(
+                "on engine release {release_id:?}, which it can also run: "
+            ))
+        };
+
+        // Held on its pin, a deprecated model passes though the default and the candidate lack the
+        // parameter; the same model, current, is validated on them too.
+        assert_eq!(validate(Some("pinned-engine"), true), Ok(()));
+        assert_eq!(
+            validate(Some("pinned-engine"), false),
+            Err(vec![also_on("candidate-engine"), also_on("default-engine")])
+        );
+
+        // An unpinned deprecated model still runs and is validated on the default; the
+        // candidate's identical problem is reported once.
+        assert_eq!(validate(None, true), Err(vec![lacking("")]));
+    }
+
+    #[test]
     fn each_resolvable_release_runs_on_every_supported_class() {
         let mut arm64 = release("candidate-engine");
         arm64.artifacts[0].selectors[0]
@@ -923,8 +1064,23 @@ mod tests {
         releases: &[EngineRelease],
         models: &[Model],
     ) -> Result<Catalog, Vec<String>> {
+        build_validated_by(
+            &crate::test_support::ACCEPT_ENGINE_DECLARATIONS,
+            lines,
+            releases,
+            models,
+        )
+    }
+
+    /// [`build`] with `engine_validator` validating engine payloads.
+    fn build_validated_by(
+        engine_validator: &'static dyn EngineDeclarationValidator,
+        lines: &[EngineLine],
+        releases: &[EngineRelease],
+        models: &[Model],
+    ) -> Result<Catalog, Vec<String>> {
         let mut builder = CatalogBuilder::new()
-            .engine_validator(&crate::test_support::ACCEPT_ENGINE_DECLARATIONS)
+            .engine_validator(engine_validator)
             .oci_artifact_policy(OciArtifactPolicy::Development)
             .hardware_class("hardware-classes/nvidia.yaml", nvidia())
             .hardware_class("hardware-classes/nvidia-amd64.yaml", nvidia_amd64());

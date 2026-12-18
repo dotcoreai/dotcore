@@ -26,6 +26,9 @@ Code: `backend/cli/`.
   start, site reset, site deletion and destructive recovery.
 - Reclaim a machine's disk from images and shared storage nothing uses
   ([storage](storage.md#machine-cleanup)).
+- List the catalog's models, current ones unless asked for all, saying how many
+  deprecated models it hid; a model named explicitly always shows. Deploying by name resolves
+  deprecated models.
 - Show a machine's hardware and the models recommended for it, without a site.
 - List the master catalog's sizing work, one row per profile on a hardware class, in the order to
   do it, for maintainers, without a site.

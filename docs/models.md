@@ -1,6 +1,6 @@
 # Models
 
-A model runs on one of your machines, or is served from somewhere else: a provider, or a friend's Dotcore site. Your tools call all of them through the same endpoint.
+The models you run come from a vetted catalog. Each is measured on real hardware, so Dotcore knows how much memory it takes and what fits on each of your machines before it loads anything. You can also use models served from somewhere else: a provider, or a friend's Dotcore site. Your tools call all of them through the same endpoint.
 
 | You want to                                | Start here                                                |
 | ------------------------------------------ | --------------------------------------------------------- |
@@ -11,7 +11,11 @@ A model runs on one of your machines, or is served from somewhere else: a provid
 
 ## Deploy a model
 
-Open **Models**, then **Catalog**, and pick a model. The catalog shows which of your machines it can run on and how much memory it needs. From a terminal, use `dotc model catalog` and `dotc model deploy`.
+Open **Models**, then **Catalog**, and pick a model. From a terminal, use `dotc model catalog` and `dotc model deploy`.
+
+Each catalog model comes with the engine settings to run it. Its measurements show which of your machines it runs on and the largest context that fits each one. A model marked as not sized hasn't been measured yet: it still deploys, but Dotcore can't tell you beforehand whether it fits.
+
+The catalog hides older, deprecated models by default and says how many it hides. Remove the **Deprecated: No** filter to show them; a deprecated model carries a **Deprecated** badge and still deploys. In a terminal, `dotc model catalog --all` lists them.
 
 When you deploy, you pick an engine and a memory mode. [Engines](engines.md) helps you choose.
 
@@ -33,34 +37,13 @@ It's for chat only. It gets a route like your other models, and can be a fallbac
 
 ## Share models with friends
 
-You can let a friend's Dotcore site use one of your models, and use theirs. Neither of you opens a port or makes an account: the two sites connect through public relays, and the traffic is encrypted.
+You can let a friend's Dotcore site use one of your models, and use theirs. The two sites connect through tailcat, an encrypted tunnel that needs no account and no open port. It connects them directly when it can, and through public relays otherwise.
 
-| You want to               | Console                                                                                       | Command                                            |
-| ------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Share a model             | **Share** on a model in **Models** or on a route, or **Share a model** on the **Shares** page | `dotc model share create`                          |
-| See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                          | `dotc model share list`, `dotc model share revoke` |
-| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog**          | `dotc model share add <share-string>`              |
+To share a model, use **Share** in the model's menu on the **Models** page, on the model or its route, or `dotc model share create`. You get a message to send your friend privately, copied for you. It holds the share string: anyone holding it can use that one model, and nothing else on your site, until you revoke the share. Their requests wake the model like yours do, so they can pause other models that share its memory. See [Scheduling](scheduling.md).
 
-### Share a model
+Your shares are under **Shares**, in **Models**, where you can see their use and revoke them. Revoking is permanent.
 
-- Say who it's for to tell your shares apart, or leave it empty.
-- You get a message to send, shown once and copied for you. It holds the share string, and your friend can paste it into their console or give it to their coding agent. Send it privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
-- A share reaches that one model. Your other models and your console stay out of reach.
-- Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
-- Only models running on your own machines can be shared, not models you connected from elsewhere. While a model is shared, you can't delete its route. Revoke the share first.
-
-A share is **Waiting** until your friend adds it, then **Added**. Open it in **Shares** to see its use or revoke it. Revoking is permanent, and your friend's copy of the model shows as revoked.
-
-### Use a friend's model
-
-1. Paste the share string, or the whole message it came in, on any console page, outside a text box, or in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
-2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](usage.md#use-it-from-your-tools).
-
-Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.
-
-A request that stays silent for a minute is cut. If your friend's model has to wake up first, the first request can fail; send it again once the model is ready.
-
-Run `dotc model share --help` for the rest.
+To use a friend's model, paste their share string, or the whole message it came in, on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models. If your friend's model is asleep, the first request can fail while it wakes; send it again once it's ready.
 
 ---
 

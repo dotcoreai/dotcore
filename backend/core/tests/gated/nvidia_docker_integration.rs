@@ -132,28 +132,6 @@ const RED_JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDA
 pub(crate) const BLUE_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAQMAAACQp+OdAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURQAA/////3vcmSwAAAABYktHRAH/Ai3eAAAAD0lEQVQoz2NgGAWjgHwAAAJAAAGMxat3AAAAAElFTkSuQmCC";
 const VALID_LLAMA_CPP_CUSTOM_ARGUMENTS: [&str; 2] = ["--reasoning-format", "none"];
 const INVALID_LLAMA_CPP_ARGUMENT: &str = "--dotcore-invalid-llama-argument";
-const STRATA_RTX_5090_QWEN3_6: PackEngineCase = PackEngineCase {
-    engine: PackEngine::Strata,
-    model_id: "qwen3-6-35b-a3b",
-    profile_id: "strata-q4-xl",
-    minimum_free_bytes: STRATA_RTX_5090_MINIMUM_FREE_BYTES,
-    ready_timeout: DEPLOYMENT_TIMEOUT,
-    built_pack_path: None,
-    vision: false,
-    many_images: false,
-    drafter: None,
-};
-const STRATA_GB10_QWEN3_6: PackEngineCase = PackEngineCase {
-    engine: PackEngine::Strata,
-    model_id: "qwen3-6-35b-a3b",
-    profile_id: "strata-q4-xl",
-    minimum_free_bytes: STRATA_GB10_MINIMUM_FREE_BYTES,
-    ready_timeout: DEPLOYMENT_TIMEOUT,
-    built_pack_path: None,
-    vision: false,
-    many_images: false,
-    drafter: None,
-};
 /// The IQ2_XS profile builds its pack under the data storage on first start.
 const STRATA_RTX_5090_QWEN3_8_IQ2_XS: PackEngineCase = PackEngineCase {
     engine: PackEngine::Strata,
@@ -243,11 +221,6 @@ const BASALT_GB10_QWEN4_DFLASH: PackEngineCase = PackEngineCase {
 };
 /// Where Strata's and Basalt's deployment-scoped data storage is mounted in their containers.
 const PACK_ENGINE_DATA_PATH: &str = "/data";
-/// The profile's default expert cap and context hold about 22.6 GB of the RTX 5090.
-const STRATA_RTX_5090_MINIMUM_FREE_BYTES: u64 = 24_000_000_000;
-/// The profile's default context with every expert on the GB10 holds about 28 GB of host memory,
-/// and the host keeps room for the OS.
-const STRATA_GB10_MINIMUM_FREE_BYTES: u64 = 48_000_000_000;
 /// The IQ2_XS profile's default expert cap and total context hold about 26.8 GB of the RTX 5090.
 const STRATA_RTX_5090_QWEN3_8_MINIMUM_FREE_BYTES: u64 = 28_000_000_000;
 /// The SQ-20 profile's default total context holds about 26.9 GB of the RTX 5090 at its largest prompt.
@@ -460,16 +433,6 @@ async fn hw_nvidia_clef_flash_serves_decisions_and_rejects_oversized_requests() 
     }
 }
 
-/// Qualifies Qwen3.6 35B A3B on Strata through the router on an RTX 5090: the deployment reaches
-/// Ready, a chat completion answers under the route's model name, and removal deletes the
-/// deployment's storage.
-#[tokio::test]
-#[ignore = "hardware: just backend::test-nvidia-5090"]
-async fn hw_nvidia5090_strata_serves_chat_through_the_router_and_removes_its_storage()
--> anyhow::Result<()> {
-    qualify_pack_engine_site(&STRATA_RTX_5090_QWEN3_6).await
-}
-
 /// Qualifies Qwen3.8 Flash Next IQ2_XS on Strata through the router on an RTX 5090: the deployment
 /// builds its pack and reaches Ready, a chat completion answers under the route's model name, and
 /// removal deletes the deployment's storage, pack included.
@@ -478,16 +441,6 @@ async fn hw_nvidia5090_strata_serves_chat_through_the_router_and_removes_its_sto
 async fn hw_nvidia5090_strata_qwen3_8_iq2_xs_serves_chat_through_the_router_and_removes_its_storage()
 -> anyhow::Result<()> {
     qualify_pack_engine_site(&STRATA_RTX_5090_QWEN3_8_IQ2_XS).await
-}
-
-/// Qualifies Qwen3.6 35B A3B on Strata through the router on a GB10, whose GPU shares host memory:
-/// the deployment reaches Ready, a chat completion answers under the route's model name, and
-/// removal deletes the deployment's storage.
-#[tokio::test]
-#[ignore = "hardware: just backend::test-gb10"]
-async fn hw_gb10_strata_serves_chat_through_the_router_and_removes_its_storage()
--> anyhow::Result<()> {
-    qualify_pack_engine_site(&STRATA_GB10_QWEN3_6).await
 }
 
 /// Qualifies Inkling 2 Mini SQ-20 on Strata through the router on an RTX 5090: the deployment

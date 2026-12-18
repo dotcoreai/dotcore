@@ -36,6 +36,8 @@ export type AcceleratorMemoryKind = "estimate" | "minimum" | "system-ram";
 /** A model catalog entry flattened for the Catalog table, with one row per profile. */
 export interface ModelRow {
   colorKey: string;
+  /** Whether the live catalog model is deprecated: hidden from default listings and badged. */
+  deprecated: boolean;
   displayName: string;
   /** The model's upstream licence identifier. */
   licenseId?: string;
@@ -66,6 +68,8 @@ export interface ProfileRow {
    * request and parallel requests, before any machine; absent when unknown.
    */
   derivedTotalContext?: number;
+  /** Whether the model is deprecated, carried by each profile because the table filters on profiles. */
+  deprecated: boolean;
   description?: string;
   displayName: string;
   /** Engine kind keys such as "vllm" (see `engineKindLabel`). */
@@ -397,6 +401,7 @@ function projectModelRow(model: Model, input: ModelRowInput): ModelRow {
 
   return {
     colorKey: model.modelId,
+    deprecated: model.deprecated,
     displayName: model.displayName,
     licenseId: model.license?.id,
     modelId: model.modelId,
@@ -505,6 +510,7 @@ function projectProfileRow(
       totalBound: totalContextAnswers?.bound,
     }),
     derivedTotalContext: totalContextAnswers?.derived,
+    deprecated: model.deprecated,
     description: profile.description || undefined,
     displayName: profile.displayName || profile.profileId,
     engineKinds,

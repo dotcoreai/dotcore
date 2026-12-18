@@ -164,6 +164,11 @@ export function hiddenByFitNote(hidden: Record<CatalogHiddenReason, number>): st
   return count ? `${count} hidden` : undefined;
 }
 
+/** How many models the Deprecated chip hides, such as "3 deprecated hidden"; undefined for none. */
+export function hiddenDeprecatedNote(count: number): string | undefined {
+  return count ? `${count} deprecated hidden` : undefined;
+}
+
 /** Where the catalog sizes and fits profiles, with its name within a sentence. */
 export interface CatalogLocation {
   name: string;

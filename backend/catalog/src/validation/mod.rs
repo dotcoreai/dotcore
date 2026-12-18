@@ -26,7 +26,7 @@ pub use application::{
     valid_configuration_value, valid_environment_variable, validate_application_with_policy,
 };
 pub(crate) use engine_line::{
-    EngineCatalog, holds_release, release_outside_model_lines, values_applying_to,
+    EngineCatalog, held_release, holds_release, release_outside_model_lines, values_applying_to,
 };
 pub use model::{
     overlay_parameter_defaults, valid_pinned_hugging_face_artifact, validate_parameter_values,
@@ -257,7 +257,8 @@ pub(super) fn validate_catalog(
 pub(super) type ConfigurationEngineDefaults = BTreeMap<(String, String), ParameterValues>;
 
 /// Why a model can't run each pinned release of the engine lines its configurations name, in place
-/// of the releases they resolve to, keyed by model and release id; no problems when it can.
+/// of the releases they resolve to, keyed by model and release id; no problems when it can. Lines
+/// only held configurations name have no entry.
 pub(super) type PinnedReleaseProblems = BTreeMap<(String, String), Vec<String>>;
 
 pub(super) struct ValidatedCatalog {
@@ -309,18 +310,19 @@ fn compile_sizing(
 ) -> BTreeMap<SizingKey, CompiledSizing> {
     let mut compiled = BTreeMap::new();
     for (location, source) in sources {
-        let Some(configuration) = models.get(&source.model_id).and_then(|model| {
+        let Some((model, configuration)) = models.get(&source.model_id).and_then(|model| {
             model
                 .configurations
                 .iter()
                 .find(|configuration| configuration.configuration_id == source.configuration_id)
+                .map(|configuration| (model, configuration))
         }) else {
             continue;
         };
         let Some(line) = engines.line(configuration) else {
             continue;
         };
-        let releases = engines.resolvable_releases(configuration);
+        let releases = engines.resolvable_releases(model, configuration);
         if releases.is_empty() {
             continue;
         }
@@ -427,7 +429,7 @@ fn validate_sizing_coverage(
     for model in models.values() {
         let location = format!("model {:?}", model.model_id);
         for configuration in &model.configurations {
-            let releases = engines.resolvable_releases(configuration);
+            let releases = engines.resolvable_releases(model, configuration);
             let errors = engine_line::check_resolvable_releases(&releases, |release| {
                 launch_coverage_problems(
                     model,
@@ -585,9 +587,9 @@ pub(crate) fn configuration_engine_release<'a>(
 }
 
 /// Checks that a model runs another release of its engine line the way catalog loading checks it
-/// against the releases it resolves to: each configuration whose line holds the release is checked
-/// against it, with the profiles naming that configuration and its launch coverage. The sizing
-/// stays the one compiled for the release the configuration resolves to.
+/// against the releases it resolves to: each configuration that can run the release in place is
+/// checked against it, with the profiles naming that configuration and its launch coverage. The
+/// sizing stays the one compiled for the release the configuration resolves to.
 pub(crate) fn validate_release_override(
     model: &Model,
     release_id: &str,
@@ -597,14 +599,23 @@ pub(crate) fn validate_release_override(
     engine_validator: &dyn EngineDeclarationValidator,
 ) -> Vec<CatalogDiagnostic> {
     // The overriding release stands in as the line's default for unpinned copies of the
-    // configurations, so every existing check runs on it first.
+    // configurations, so every existing check runs on it first. A held configuration already runs
+    // its pin, the only release it takes in place, so it stays as declared.
+    let stands_in = model
+        .configurations
+        .iter()
+        .map(|configuration| {
+            held_release(model, configuration).is_none()
+                && engines.runs_in_place(model, configuration, release_id)
+        })
+        .collect::<Vec<_>>();
     let mut lines = engines.lines.clone();
     let mut model = model.clone();
-    for configuration in &mut model.configurations {
-        let Some(line) = lines.get_mut(&configuration.engine_line_id) else {
-            continue;
-        };
-        if engine_line::holds_release(line, release_id) {
+    for (configuration, stands_in) in model.configurations.iter_mut().zip(stands_in) {
+        if let Some(line) = lines
+            .get_mut(&configuration.engine_line_id)
+            .filter(|_| stands_in)
+        {
             line.default = release_id.to_owned();
             configuration.pinned_engine_release_id = None;
         }
@@ -631,7 +642,8 @@ pub(crate) fn validate_release_override(
 
 /// Checks every model against each pinned release of the engine lines its configurations name, the
 /// way a development override is checked, so an operator can pick a pin of another configuration.
-/// The default and the candidate need no check: loading validates every configuration against them.
+/// A configuration held on its pin names no line here, since it runs no other release. The default
+/// and the candidate need no check: loading validates every configuration against them.
 fn pinned_release_problems(
     models: &BTreeMap<String, Model>,
     engines: EngineCatalog<'_>,
@@ -641,9 +653,11 @@ fn pinned_release_problems(
 ) -> PinnedReleaseProblems {
     let mut problems = BTreeMap::new();
     for model in models.values() {
+        // A held configuration runs no other pin, so its pins are never checked or offered.
         let pinned = model
             .configurations
             .iter()
+            .filter(|configuration| held_release(model, configuration).is_none())
             .filter_map(|configuration| engines.line(configuration))
             .flat_map(|line| &line.pinned)
             .collect::<BTreeSet<_>>();

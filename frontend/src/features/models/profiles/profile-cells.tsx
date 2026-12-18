@@ -24,6 +24,11 @@ import {
 import type { ProfileStatus } from "./profile-fields";
 import { sizingBadge, type SizingLevelKey } from "./sizing-status";
 
+/** The badge of a deprecated catalog model, read from the live model, never a deployment snapshot. */
+export function DeprecatedBadge() {
+  return <Badge variant="warning">Deprecated</Badge>;
+}
+
 /**
  * A profile's name cell: its name and pills (see `ProfilePills`), then its quantization and an
  * optional status line.

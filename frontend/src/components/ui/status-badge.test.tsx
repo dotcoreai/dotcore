@@ -132,10 +132,12 @@ describe("status tone enforcement", () => {
         .map(([, , label]) => `${path}: ${label.trim()}`),
     );
 
-    // An upstream model is External whatever it is doing, and a decision question's type is fixed
-    // while it is edited; neither word is a state, so neither goes through a status projection.
+    // An upstream model is External whatever it is doing, a decision question's type is fixed
+    // while it is edited, and a catalog model is Deprecated whatever is deployed; none of these
+    // words is a state, so none goes through a status projection.
     expect(literal.sort()).toEqual([
       "features/chat/decisions/decision-question-row.tsx: {typeLabel(type)}",
+      "features/models/profiles/profile-cells.tsx: Deprecated",
       "features/models/upstream/upstream-inspector.tsx: External",
     ]);
   });

@@ -8,6 +8,8 @@ import type { ModelRow, ProfileRow } from "@/features/models/profiles/model-row"
 import { runsOnScopeKey } from "@/features/models/profiles/profile-compatibility";
 import {
   compareProfiles,
+  type DeprecatedField,
+  deprecatedField,
   profileFields,
   profileMetricColumns,
   type ProfilePredicateField,
@@ -29,9 +31,11 @@ export type CatalogColumnId =
   | "license";
 
 /**
- * A filter field of the Catalog table: the shared profile fields, Sizing, and Runs on when known.
+ * A filter field of the Catalog table: the shared profile fields, Sizing, Deprecated, and Runs on
+ * when known.
  */
-export type CatalogPredicateField = ProfilePredicateField | SizingField | RunsOnField;
+export type CatalogPredicateField =
+  ProfilePredicateField | SizingField | DeprecatedField | RunsOnField;
 
 /** A shown filter chip. A predicate without values is shown and matches everything. */
 export type CatalogPredicate = DataTablePredicate<CatalogPredicateField>;
@@ -67,7 +71,7 @@ export const catalogTableDefinition: DataTableDefinition<
   ],
   compareChildren: compareProfiles,
   defaultSort: { column: "intelligence", direction: "desc" },
-  fields: [...profileFields, sizingField],
+  fields: [...profileFields, sizingField, deprecatedField],
   rowId: (model) => model.modelId,
   rowName: (model) => model.displayName,
   searchText: (model) => [model.displayName, model.modelId],
@@ -90,20 +94,31 @@ export const catalogRunsOnTableDefinition: typeof catalogTableDefinition = {
   fields: [runsOnPlaceholder, ...catalogTableDefinition.fields],
 };
 
+// The chip that hides deprecated models; the default view starts with it.
+const hideDeprecated: DataTablePredicate<DeprecatedField> = { field: "deprecated", values: ["no"] };
+
 /**
  * The Catalog view in the URL for a site that has model targets: `q`, `f`, `runs`, `engine`,
- * `quant`, `cap`, `spec`, `sizing`, `sort`, and `cols`. The Runs on chip's sizing scenario rides beside it in
- * `ctx` and `req` (see `sizing-scenario.ts`). The default view starts with the "Runs on · this
- * site" chip, and `f=` records that it was removed.
+ * `quant`, `cap`, `spec`, `sizing`, `deprecated`, `sort`, and `cols`. The Runs on chip's sizing
+ * scenario rides beside it in `ctx` and `req` (see `sizing-scenario.ts`). The default view starts
+ * with the "Runs on · this site" and "Deprecated · No" chips, and `f=` records that they were
+ * removed.
  */
 export const catalogViewCodec = createDataTableViewCodec({
   ...catalogRunsOnTableDefinition,
-  defaultPredicates: [{ field: "runsOn", values: [runsOnScopeKey({ kind: "site" })] }],
+  defaultPredicates: [
+    { field: "runsOn", values: [runsOnScopeKey({ kind: "site" })] },
+    hideDeprecated,
+  ],
 });
 
 /**
  * The Catalog view in the URL while Runs on isn't known, such as before the compatibility read
- * lands or on a site without model targets: the same parameters, with no default chip. It still
- * reads `runs` values, so a machine in a URL survives until the field is known.
+ * lands or on a site without model targets: the same parameters, with only the "Deprecated · No"
+ * chip by default. It still reads `runs` values, so a machine in a URL survives until the field is
+ * known.
  */
-export const catalogPlainViewCodec = createDataTableViewCodec(catalogRunsOnTableDefinition);
+export const catalogPlainViewCodec = createDataTableViewCodec({
+  ...catalogRunsOnTableDefinition,
+  defaultPredicates: [hideDeprecated],
+});

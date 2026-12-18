@@ -4,6 +4,10 @@
 //! Fit comes from the site's profile compatibility read, which estimates each profile's defaults
 //! against every configured target: it fits now, needs memory freed, is too large, or can't run.
 //! Asked for YAML, it prints the catalog models and the compatibility response as returned.
+//! Deprecated models are listed only when asked for or named; a model's own `deprecated` field
+//! marks them in YAML and the table adds a "Deprecated" tag.
+
+use std::collections::BTreeSet;
 
 use clap::Args;
 use dotcore_proto::dotcore::{
@@ -31,6 +35,10 @@ pub struct ModelCatalogArgs {
     #[arg(value_name = "MODEL")]
     model: Option<String>,
 
+    /// Also list deprecated models.
+    #[arg(long)]
+    all: bool,
+
     #[command(flatten)]
     manager: ManagerArgs,
 }
@@ -41,19 +49,52 @@ pub(crate) async fn model_catalog(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let manager = arguments.manager.connect().await?;
-    let catalog = SiteCatalog::read(&manager, arguments.model.as_deref()).await?;
+    let mut catalog = SiteCatalog::read(&manager, arguments.model.as_deref()).await?;
+    let hidden = if arguments.all || arguments.model.is_some() {
+        0
+    } else {
+        catalog.hide_deprecated()
+    };
+    render(&catalog, hidden, format)
+}
 
+/// Prints the catalog models and the count of deprecated ones left out.
+fn render(catalog: &SiteCatalog, hidden: usize, format: OutputFormat) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
-        return write_yaml(&CatalogDocument {
-            models: &catalog.models,
-            compatibility: &catalog.compatibility,
-        });
+        return write_yaml(&document(catalog, hidden));
     }
+    present(&messages(catalog, hidden))
+}
 
-    if catalog.models.is_empty() {
-        return present(&[Message::Info("No catalog models".to_owned())]);
+/// The table, or a note when no model is listed, then the note on hidden deprecated models.
+fn messages(catalog: &SiteCatalog, hidden: usize) -> Vec<Message> {
+    let mut messages = if catalog.models.is_empty() {
+        vec![Message::Info("No catalog models".to_owned())]
+    } else {
+        vec![table(catalog)]
+    };
+    if hidden > 0 {
+        messages.push(Message::Hint(hidden_note(hidden)));
     }
-    present(&[table(&catalog)])
+    messages
+}
+
+fn document(catalog: &SiteCatalog, hidden: usize) -> CatalogDocument<'_> {
+    CatalogDocument {
+        models: &catalog.models,
+        compatibility: &catalog.compatibility,
+        hidden_deprecated_models: hidden,
+    }
+}
+
+/// The note naming how many deprecated models the listing left out and how to show them.
+fn hidden_note(hidden: usize) -> String {
+    let models = if hidden == 1 {
+        "1 deprecated model".to_owned()
+    } else {
+        format!("{hidden} deprecated models")
+    };
+    format!("Hid {models}; use --all to list them")
 }
 
 /// The catalog models the site can deploy, with their profiles' compatibility on every model
@@ -105,6 +146,22 @@ impl SiteCatalog {
         })
     }
 
+    /// Drops the deprecated models and their compatibility entries from the listing, returning how
+    /// many models it dropped.
+    fn hide_deprecated(&mut self) -> usize {
+        let before = self.models.len();
+        self.models.retain(|model| !model.deprecated);
+        let kept = self
+            .models
+            .iter()
+            .map(|model| model.model_id.as_str())
+            .collect::<BTreeSet<_>>();
+        self.compatibility
+            .entries
+            .retain(|entry| kept.contains(entry.model_id.as_str()));
+        before - self.models.len()
+    }
+
     /// The compatibility entries of one profile, one per target that runs models, in node then
     /// target order.
     pub(super) fn entries(
@@ -120,12 +177,22 @@ impl SiteCatalog {
     }
 }
 
-/// The YAML document of the catalog: the models and the compatibility response, as returned.
+/// The YAML document of the catalog: the models and the compatibility response as returned, and
+/// how many deprecated models were left out.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CatalogDocument<'a> {
     models: &'a [Model],
 
     compatibility: &'a ListModelProfileCompatibilityResponse,
+
+    /// How many deprecated models the listing left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    hidden_deprecated_models: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The operator words for whether a profile fits a target now.
@@ -204,7 +271,7 @@ fn table(catalog: &SiteCatalog) -> Message {
         for profile in &model.profiles {
             let row = |target: String, fit: &str| {
                 vec![
-                    single_line(&model.display_name),
+                    model_label(model),
                     single_line(&model.model_id),
                     single_line(&profile.profile_id),
                     target,
@@ -244,6 +311,16 @@ fn table(catalog: &SiteCatalog) -> Message {
     }
 }
 
+/// The model's display name, tagged when it is deprecated.
+fn model_label(model: &Model) -> String {
+    let name = single_line(&model.display_name);
+    if model.deprecated {
+        format!("{name} (Deprecated)")
+    } else {
+        name
+    }
+}
+
 impl Referable for Model {
     fn id(&self) -> &str {
         &self.model_id
@@ -251,5 +328,88 @@ impl Referable for Model {
 
     fn name(&self) -> &str {
         &self.display_name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_proto::dotcore::{catalog::v1::ModelProfile, model::v1::ModelProfileCompatibility};
+
+    use super::*;
+    use crate::output::plain_text;
+
+    fn model(model_id: &str, deprecated: bool) -> Model {
+        Model {
+            model_id: model_id.to_owned(),
+            display_name: format!("Model {model_id}"),
+            deprecated,
+            profiles: vec![ModelProfile {
+                profile_id: "balanced".to_owned(),
+                ..ModelProfile::default()
+            }],
+            ..Model::default()
+        }
+    }
+
+    fn site_catalog() -> SiteCatalog {
+        SiteCatalog {
+            models: vec![model("current", false), model("old", true)],
+            compatibility: ListModelProfileCompatibilityResponse {
+                entries: ["current", "old"]
+                    .into_iter()
+                    .map(|model_id| ModelProfileCompatibility {
+                        model_id: model_id.to_owned(),
+                        profile_id: "balanced".to_owned(),
+                        ..ModelProfileCompatibility::default()
+                    })
+                    .collect(),
+                ..ListModelProfileCompatibilityResponse::default()
+            },
+            nodes: NodeNames::of_targets(&[]),
+        }
+    }
+
+    #[test]
+    fn the_default_listing_drops_deprecated_models_and_says_how_many() {
+        let mut catalog = site_catalog();
+
+        let hidden = catalog.hide_deprecated();
+
+        assert_eq!(hidden, 1);
+        let text = plain_text(&messages(&catalog, hidden));
+        assert!(text.contains("Model current"), "{text}");
+        assert!(!text.contains("Model old"), "{text}");
+        assert!(
+            text.contains("Hid 1 deprecated model; use --all to list them"),
+            "{text}"
+        );
+        let yaml = dotcore_proto::yaml::to_string(&document(&catalog, hidden)).expect("YAML");
+        assert!(yaml.contains("hiddenDeprecatedModels: 1"), "{yaml}");
+        assert!(yaml.contains("modelId: current"), "{yaml}");
+        assert!(!yaml.contains("modelId: old"), "{yaml}");
+    }
+
+    #[test]
+    fn the_full_listing_marks_deprecated_models() {
+        let catalog = site_catalog();
+
+        let text = plain_text(&messages(&catalog, 0));
+        assert!(text.contains("Model old (Deprecated)"), "{text}");
+        assert!(!text.contains("Model current (Deprecated)"), "{text}");
+        assert!(!text.contains("Hid "), "{text}");
+        let yaml = dotcore_proto::yaml::to_string(&document(&catalog, 0)).expect("YAML");
+        assert!(yaml.contains("deprecated: true"), "{yaml}");
+        assert!(!yaml.contains("hiddenDeprecatedModels"), "{yaml}");
+    }
+
+    #[test]
+    fn a_deprecated_model_still_resolves_by_name_and_id() {
+        let catalog = site_catalog();
+
+        for reference in ["old", "Model old"] {
+            let found = resolve(ReferenceKind::CatalogModel, reference, &catalog.models)
+                .expect("a deprecated model resolves");
+            assert_eq!(found.model_id, "old");
+        }
     }
 }

@@ -1,4 +1,5 @@
 import {
+  ArchiveIcon,
   CpuIcon,
   FastForwardIcon,
   LayersIcon,
@@ -10,7 +11,7 @@ import {
 import type { DataTableFieldUi } from "@/components/data-table/data-table";
 import type { DataTableColumn, DataTableField } from "@/components/data-table/data-table-model";
 
-import { engineKindLabel, type ProfileRow } from "./model-row";
+import { engineKindLabel, type ModelRow, type ProfileRow } from "./model-row";
 import { type RunsOnScope, runsOnScopeKey } from "./profile-compatibility";
 import { sizedOnlyLevels, sizingLevels } from "./sizing-status";
 
@@ -19,6 +20,9 @@ export type ProfilePredicateField = "engine" | "quantization" | "capability" | "
 
 /** The Runs on filter field, which tables of model profiles add when they have compatibility. */
 export type RunsOnField = "runsOn";
+
+/** The Deprecated filter field, which the catalog adds to hide deprecated models by default. */
+export type DeprecatedField = "deprecated";
 
 /** The Sizing filter field, which the catalog adds where profiles carry a sizing status. */
 export type SizingField = "sizing";
@@ -102,6 +106,30 @@ export const profileFieldUi: Record<ProfilePredicateField, DataTableFieldUi> = {
   },
   speculative: { icon: FastForwardIcon },
 };
+
+/**
+ * The Deprecated filter field, with the URL key `deprecated`: a profile carries "yes" when its model
+ * is deprecated, "no" otherwise.
+ */
+export const deprecatedField: DataTableField<ProfileRow, DeprecatedField, ModelRow> = {
+  domain: {
+    kind: "closed",
+    values: [
+      { label: "No", value: "no" },
+      { label: "Yes", value: "yes" },
+    ],
+  },
+  id: "deprecated",
+  key: "deprecated",
+  label: "Deprecated",
+  match: "any",
+  // A model with no profiles is still judged by its own marker.
+  rowValues: (model) => [model.deprecated ? "yes" : "no"],
+  values: (profile) => [profile.deprecated ? "yes" : "no"],
+};
+
+/** The icon of the Deprecated filter field. */
+export const deprecatedFieldUi: DataTableFieldUi = { icon: ArchiveIcon };
 
 /**
  * The Sizing filter field, with the URL key `sizing`: a profile carries the level of its least

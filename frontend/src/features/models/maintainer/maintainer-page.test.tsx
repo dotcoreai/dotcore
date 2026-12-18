@@ -82,7 +82,7 @@ describe("Maintainer page", () => {
 
     await user.click(screen.getByRole("button", { name: "Remove Sizing filter" }));
 
-    expect(router.state.location.search).toBe("?f=");
+    expect(router.state.location.search).toBe("?f=deprecated&deprecated=no");
     // Fitted rows need no work, so they have no rank.
     expect(cells(table).slice(1)).toEqual([
       ["Not sized1"],
@@ -115,6 +115,36 @@ describe("Maintainer page", () => {
     const table = await screen.findByRole("table", { name: "Sizing" });
 
     expect(firstColumn(table)).toEqual(shown);
+  });
+
+  it("hides a deprecated model's rows by default, in the Sizing and Engines views, until the Deprecated chip is removed", async () => {
+    const user = setupUser();
+    const edit = ({ models }: ReturnType<typeof syntheticSupport>) => {
+      models.find(({ modelId }) => modelId === "gamma")!.deprecated = true;
+    };
+    const { router } = renderMaintainer("/models/maintainer", { edit });
+    const table = await screen.findByRole("table", { name: "Sizing" });
+
+    expect(screen.getByRole("button", { name: "Deprecated filter: No" })).toBeVisible();
+    expect(firstColumn(table)).toEqual(["Rough1", "2"]);
+    expect(screen.getByText("1 of 5 profiles")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Remove Deprecated filter" }));
+
+    expect(router.state.location.search).toBe("?f=sizing&sizing=not-sized&sizing=rough");
+    expect(firstColumn(table)).toEqual(["Not sized1", "1", "Rough1", "2"]);
+  });
+
+  it("hides a deprecated model's setups in the Engines view by default", async () => {
+    renderMaintainer("/models/maintainer/engines", {
+      edit: ({ models }) => {
+        models.find(({ modelId }) => modelId === "gamma")!.deprecated = true;
+      },
+    });
+    const table = await screen.findByRole("table", { name: "Engine releases" });
+
+    expect(screen.getByRole("button", { name: "Deprecated filter: No" })).toBeVisible();
+    expect(within(table).queryByText("Gamma 4B · default")).toBeNull();
   });
 
   it("lists each profile on a class as its own row, even when profiles share a configuration", async () => {
@@ -252,7 +282,7 @@ describe("Maintainer page", () => {
 
     // The default sizing chip stays beside the new one.
     expect(router.state.location.search).toBe(
-      "?f=sizing%2Cclass&sizing=not-sized&sizing=rough&class=nvidia-dedicated",
+      "?f=sizing%2Cdeprecated%2Cclass&sizing=not-sized&sizing=rough&deprecated=no&class=nvidia-dedicated",
     );
     expect(
       screen.getByRole("button", { name: "Hardware class filter: NVIDIA · dedicated memory" }),
@@ -587,7 +617,7 @@ describe("Maintainer page", () => {
 
     await user.click(screen.getByRole("button", { name: "Remove Sizing filter" }));
 
-    expect(router.state.location.search).toBe("?f=");
+    expect(router.state.location.search).toBe("?f=deprecated&deprecated=no");
     expect(screen.getByText("4 of 4 engine releases")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Reset" }));
@@ -801,7 +831,7 @@ describe("Maintainer page", () => {
     await user.keyboard("{Escape}");
 
     expect(router.state.location.search).toBe(
-      "?f=sizing%2Crole&sizing=not-sized&sizing=rough&role=candidate",
+      "?f=sizing%2Cdeprecated%2Crole&sizing=not-sized&sizing=rough&deprecated=no&role=candidate",
     );
     expect(firstColumn(table)).toEqual([
       "llama.cpp1 not sized · 1 rough · 2 fitted",

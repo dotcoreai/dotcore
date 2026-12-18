@@ -21,7 +21,7 @@ import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import type { DataTableViewCodec } from "@/components/data-table/data-table-view";
 import { useDataTableExpansion } from "@/components/data-table/use-data-table-expansion";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
-import { sizingFieldUi } from "@/features/models/profiles/profile-fields";
+import { deprecatedFieldUi, sizingFieldUi } from "@/features/models/profiles/profile-fields";
 import { formatCount } from "@/lib/format";
 
 import {
@@ -239,6 +239,7 @@ function fieldUi(support: CatalogSupport): Record<MaintainerField, DataTableFiel
   return {
     engine: { icon: CpuIcon },
     hardwareClass: { icon: ServerIcon, renderValue: classMenuValue(support.hardwareClasses) },
+    deprecated: deprecatedFieldUi,
     recommended: { icon: StarIcon },
     sizing: sizingFieldUi,
   };
@@ -305,6 +306,7 @@ function enginesUi(
     defaultExpanded: ({ row }) => row.role === "default",
     fields: enginesFields,
     fieldUi: () => ({
+      deprecated: deprecatedFieldUi,
       engine: { icon: CpuIcon },
       role: { icon: TagIcon },
       sizing: sizingFieldUi,

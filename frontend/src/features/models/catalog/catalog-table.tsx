@@ -18,11 +18,13 @@ import {
 } from "@/features/models/profiles/model-table-model";
 import {
   ContextValue,
+  DeprecatedBadge,
   IntelligenceValue,
   MemoryValue,
   ProfileNameCell,
 } from "@/features/models/profiles/profile-cells";
 import {
+  deprecatedFieldUi,
   profileFieldUi,
   type ProfileStatus,
   runsOnFieldUi,
@@ -111,7 +113,12 @@ export const catalogTableUi: DataTableUiDefinition<
     },
   },
   definition: catalogTableDefinition,
-  fields: { ...profileFieldUi, runsOn: runsOnFieldUi, sizing: sizingFieldUi },
+  fields: {
+    ...profileFieldUi,
+    deprecated: deprecatedFieldUi,
+    runsOn: runsOnFieldUi,
+    sizing: sizingFieldUi,
+  },
   label: "Model catalog",
   noun: { one: "model", other: "models" },
   panelId: modelInspectorPanelId,
@@ -146,6 +153,7 @@ function modelCell(row: TableModelRow): ReactNode {
           {model.displayName}
         </span>
         {model.runningStatus ? <StatusBadge status={model.runningStatus} /> : null}
+        {model.deprecated ? <DeprecatedBadge /> : null}
       </div>
       <div className="mt-0.5 text-xs text-muted-foreground">
         {[

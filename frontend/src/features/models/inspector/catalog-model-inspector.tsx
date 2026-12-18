@@ -20,6 +20,7 @@ import {
   type CatalogProfileCompatibility,
   profileDeployBlockedReason,
 } from "@/features/models/profiles/profile-availability";
+import { DeprecatedBadge } from "@/features/models/profiles/profile-cells";
 import type { CatalogChips } from "@/features/models/profiles/profile-table-seed";
 import { type Model } from "@/gen/dotcore/catalog/v1/model_pb";
 import { type ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
@@ -178,7 +179,11 @@ function CatalogModelOverview({
   return (
     <>
       <section aria-labelledby="catalog-model-details-heading">
-        <InspectorSectionHeader headingId="catalog-model-details-heading" title="Catalog model" />
+        <InspectorSectionHeader
+          action={model.deprecated ? <DeprecatedBadge /> : undefined}
+          headingId="catalog-model-details-heading"
+          title="Catalog model"
+        />
         <DetailList>
           <Detail label="Version" value={model.version} />
           <Detail label="Model ID" value={model.modelId} />

@@ -15,7 +15,8 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
 - Serve local models through catalog-selected engine profiles, such as llama.cpp, vLLM, ninfer, Strata
   and Basalt. You pick a profile, not an engine build. You may also pick another live release of the
   configuration's engine line, to try an alternative version: its default, its candidate or any
-  pinned release, another configuration's pin included, when the model fits it.
+  pinned release, another configuration's pin included, when the model fits it. A deprecated model
+  that pins a release runs only that release.
 - Tell models you can discover or acquire from models you can deploy.
 - Set the same context parameters on every engine: context per request and parallel requests, with
   engine defaults, and a total context that follows them unless you set it. In full GPU the engine
@@ -25,6 +26,8 @@ Code: `backend/catalog/` (declarations, validation, sizing), `catalog/` (the mas
 - See catalog estimates per hardware class for a scenario you choose.
 - Compare models by the Dotcore Bench Intelligence Score, and see each model's and each app's
   upstream licence with a link to its terms.
+- Keep a model that newer ones have overtaken deployable but out of the default listings, marked
+  deprecated.
 - Add your own entries through a site or development catalog.
 
 ## Architecture
@@ -165,6 +168,12 @@ option effects itself.
 - May carry an intelligence score and the upstream licence with a link to its terms. Both are display
   metadata, outside the model's release identity and deployment snapshots. The licence is not a
   compliance assessment.
+- May be marked deprecated when a newer catalog model overtakes it at its size. It stays in the
+  catalog, resolves by name and deploys, and its deployments keep running. The marker is outside the
+  model's release identity and deployment snapshots, and clients read it from the live catalog.
+  Default listings hide the model, recommendations never name it, and it needs no sizing work and
+  no sampling on newer engine releases. A site or development catalog may mark its own models, and
+  no layer changes a master model's marker.
 
 ### Model-local engine configuration
 
@@ -244,6 +253,10 @@ one model.
   release is gone, kept so older sizing marks still resolve.
 - May say that two of its releases hold memory the same way, except for named configurations, with
   the date of the check that showed it.
+- Offers a deprecated model's pinned configuration only that pin, in validation and at deploy, so
+  a bump never tests it on a newer release. An unpinned deprecated configuration follows each new
+  default without being sampled, and is pinned on the current default only when a candidate fails
+  catalog validation for it. A deployment that resolved another release keeps it.
 - A bump adds a release as the candidate, then promotes it to the default. A parameter that changes
   type, unit or meaning starts a new line.
 
@@ -281,6 +294,7 @@ one model.
 - Equations and constants never leave the server.
 - The status is readable per configuration, hardware class and binding, without a site
   ([models](models.md#advisory-reads)).
+- A deprecated model's profiles keep their sizing status but are never sizing work.
 - Sizing work follows one order, which the server computes: not sized, then rough. Fitted is no
   work, whatever release the mark names. Within a step: the best recommendation position, then the
   model's intelligence, a model with no score first, then the model, profile and class identifiers.
@@ -349,8 +363,8 @@ The artifact manager also owns artifact bytes ([storage](storage.md)).
 
 - Catalog declarations are immutable. Deployments keep what they resolved
   ([models](models.md#deployment-snapshot)).
-- Scores and licences never affect admission, placement or fit. Recommendations follow the same
-  rule ([recommendations](recommendations.md#invariants)).
+- Scores, licences and the deprecated marker never affect admission, placement or fit.
+  Recommendations follow the same rule ([recommendations](recommendations.md#invariants)).
 - Each parameter restriction (length bounds, ranges, accepted values) of an app, an engine release
   or a model comes from what that app, engine or model requires, verified at the pinned version.
   A limit the engine doesn't have is not declared, and nothing substitutes a cap for it.

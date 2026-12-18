@@ -251,6 +251,9 @@ in the same change that adds, removes or renames a folder it lists.
   **default**, at most one **candidate** under evaluation, **pinned** releases kept for the
   configurations that pin them, and **retired** names kept so old sizing marks still resolve. Its
   **same-sizing** entries say two releases hold memory the same way.
+- **deprecated model**: a catalog model that newer ones have overtaken at its size. It stays
+  deployable, but default listings hide it, recommendations never name it and it needs no sizing
+  work. Not a **retired** engine release, which is a removed one.
 - **hardware class**: a kind of execution hardware, nothing model-specific. **Hardware support** is
   a configuration's memory minimums and sizing constants for one class.
 - **use case**: what an operator runs Dotcore for (chat assistant, coding, image generation); a

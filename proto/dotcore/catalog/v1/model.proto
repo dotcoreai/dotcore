@@ -46,6 +46,11 @@ message Model {
   // Licence of the upstream base model, or unset. Display metadata outside the
   // model's release identity and deployment snapshots.
   License license = 11;
+
+  // Whether a newer catalog model has overtaken this one. Outside the model's
+  // release identity and deployment snapshots; governs listings,
+  // recommendations and engine qualification, never admission, placement or fit.
+  bool deprecated = 13;
 }
 
 // Declares a model's Dotcore Bench Intelligence Score, a single 0 to 100

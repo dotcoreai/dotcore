@@ -253,7 +253,7 @@ fn validate_configuration(
     engine_validator: &dyn EngineDeclarationValidator,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let Some(releases) = validate_configuration_line(configuration, engines, errors) else {
+    let Some(releases) = validate_configuration_line(model, configuration, engines, errors) else {
         return;
     };
     validate_excluded_engine_parameters(configuration, &releases, errors);
@@ -799,7 +799,7 @@ fn validate_profile_configuration(
             configuration.configuration_id
         ));
     }
-    let releases = engines.resolvable_releases(configuration);
+    let releases = engines.resolvable_releases(model, configuration);
     let narrowed = releases
         .iter()
         .map(|release| release_for_configuration(release, configuration))

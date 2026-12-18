@@ -5,6 +5,11 @@ hardwareClassId: "nvidia-unified"
 useCases:
   - useCase: "USE_CASE_CODING"
     entries:
+      # Leads coding for its agentic benchmark results; Qwen3.8 27B follows. Its 1M maximum context
+      # starts on an idle GB10.
+      - modelId: "qwen4-35b-a3b"
+        profileId: "basalt-nvfp4"
+        contextTokensPerRequest: 1048576
       - modelId: "qwen3-8-27b"
         profileId: "nvfp4"
         contextTokensPerRequest: 262144
@@ -13,8 +18,8 @@ useCases:
       - modelId: "inkling-2-mini"
         profileId: "nvfp4"
         contextTokensPerRequest: 1048576
-      - modelId: "qwen3-6-35b-a3b"
-        profileId: "nvfp4"
+      - modelId: "qwen3-8-27b"
+        profileId: "q3-xl"
         contextTokensPerRequest: 262144
       - modelId: "qwen3-5-9b"
         profileId: "q4-xl"
@@ -24,11 +29,14 @@ useCases:
       - modelId: "qwen3-8-27b"
         profileId: "nvfp4"
         contextTokensPerRequest: 32768
+      - modelId: "qwen4-35b-a3b"
+        profileId: "basalt-nvfp4"
+        contextTokensPerRequest: 32768
       - modelId: "inkling-2-mini"
         profileId: "nvfp4"
         contextTokensPerRequest: 32768
-      - modelId: "ornith-1-5-35b-a3b"
-        profileId: "nvfp4"
+      - modelId: "qwen3-8-27b"
+        profileId: "q3-xl"
         contextTokensPerRequest: 32768
       - modelId: "gemma-4-12b-it-qat"
         profileId: "gpu"

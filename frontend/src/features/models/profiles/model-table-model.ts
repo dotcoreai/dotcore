@@ -50,6 +50,8 @@ export interface CatalogTableInput {
 
 /** The ordered rows, counts, and filter menus of the Catalog table for one view. */
 export interface CatalogTableModel extends DataTableResult<TableModelRow, CatalogPredicateField> {
+  /** The models the Deprecated chip hides, among those the other filters and the search show. */
+  hiddenDeprecated: number;
   /**
    * The profiles that run in the Runs on chip's scopes and match the other filters, but that their
    * memory fit hides, counted by why.
@@ -101,6 +103,7 @@ export function buildCatalogTable(input: CatalogTableInput): CatalogTableModel {
 
   return {
     ...table,
+    hiddenDeprecated: hiddenDeprecated(definition, rows, ordered, table.rows.length),
     // A table without the Runs on field has no values for it.
     facets: { ...table.facets, runsOn: table.facets.runsOn ?? [] },
     hiddenByFit: hiddenByFit(input, ordered, table.rows, runsOnValues),
@@ -172,6 +175,19 @@ export function formatReferenceScore(score: number): string {
 const referenceScoreFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 const memoryKindOrder: readonly AcceleratorMemoryKind[] = ["estimate", "minimum", "system-ram"];
+
+// The models the same view shows without its Deprecated chip, less those it shows.
+function hiddenDeprecated(
+  definition: typeof catalogTableDefinition,
+  rows: readonly ModelRow[],
+  view: CatalogViewState,
+  shownCount: number,
+): number {
+  const predicates = view.predicates.filter(({ field }) => field !== "deprecated");
+  if (predicates.length === view.predicates.length) return 0;
+
+  return buildDataTable(definition, rows, { ...view, predicates }).rows.length - shownCount;
+}
 
 // The profiles the same view shows when Runs on ignores memory fit, less those it shows, by why.
 function hiddenByFit(
