@@ -35,16 +35,16 @@ It's for chat only. It gets a route like your other models, and can be a fallbac
 
 You can let a friend's Dotcore site use one of your models, and use theirs. Neither of you opens a port or makes an account: the two sites connect through public relays, and the traffic is encrypted.
 
-| You want to               | Console                                                                              | Command                                            |
-| ------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Share a model             | **Share a model** on the **Shares** page, or **Share** on a model or route            | `dotc model share create`                          |
-| See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                 | `dotc model share list`, `dotc model share revoke` |
-| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog** | `dotc model share add <share-string>`              |
+| You want to               | Console                                                                                       | Command                                            |
+| ------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Share a model             | **Share** on a model in **Models** or on a route, or **Share a model** on the **Shares** page | `dotc model share create`                          |
+| See or revoke your shares | **Shares**, under **Models**; a model or route also lists its shares                          | `dotc model share list`, `dotc model share revoke` |
+| Use a friend's model      | **Add from a friend**, next to **Connect upstream**, in **Models**, then **Catalog**          | `dotc model share add <share-string>`              |
 
 ### Share a model
 
-- Say who it's for, so you can tell your shares apart.
-- You get a share string, shown once. Copy it and send it to your friend privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
+- Say who it's for to tell your shares apart, or leave it empty.
+- You get a message to send, shown once and copied for you. It holds the share string, and your friend can paste it into their console or give it to their coding agent. Send it privately: anyone holding it can use the model until you revoke the share. If you lose it, revoke the share and create a new one.
 - A share reaches that one model. Your other models and your console stay out of reach.
 - Your friend's requests wake the model like any other request, and can pause other models that share its memory. See [Scheduling](scheduling.md).
 - Only models running on your own machines can be shared, not models you connected from elsewhere. While a model is shared, you can't delete its route. Revoke the share first.
@@ -53,7 +53,7 @@ A share is **Waiting** until your friend adds it, then **Added**. Open it in **S
 
 ### Use a friend's model
 
-1. Paste the share string in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
+1. Paste the share string, or the whole message it came in, on any console page, outside a text box, or in **Add from a friend**. It is checked as soon as you paste it, before anything is added. Name the route your tools use for it, or keep the name your friend picked.
 2. Use it like any of your models, from **Chat** or from your tools. See [Use it from your tools](usage.md#use-it-from-your-tools).
 
 Open the model to see its **Source**: who shared it, whether you're connected, and what it can do, such as its context size and image input. It also shows whether your friend's model is ready, asleep or starting. If the model isn't usable, it says why and what to do, such as asking for a new share string after a revoke.
