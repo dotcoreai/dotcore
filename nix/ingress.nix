@@ -11,10 +11,38 @@ let
   # Management and inference handlers shared by every generated Caddyfile.
   routes = builtins.readFile ./routes.caddy;
 
+  # Browser protections for the packaged console only. The console keeps its session token in page
+  # storage, so scripts must come from its own files: the build has no inline script, font, worker
+  # or data: URL, and only React style attributes need inline styles. The management and inference
+  # handlers answer API clients, not documents, and development serves the console from Vite, which
+  # needs inline scripts for hot reload, so neither gets these.
+  browserHeaders = {
+    Content-Security-Policy = lib.concatStringsSep "; " [
+      "default-src 'none'"
+      "script-src 'self'"
+      "style-src 'self'"
+      "style-src-attr 'unsafe-inline'"
+      "img-src 'self'"
+      "connect-src 'self'"
+      "base-uri 'none'"
+      "form-action 'self'"
+      "object-src 'none'"
+      "frame-ancestors 'none'"
+    ];
+    Referrer-Policy = "no-referrer";
+    X-Content-Type-Options = "nosniff";
+    X-Frame-Options = "DENY";
+  };
+
   caddyfiles = {
     prod = mkCaddyfile {
       name = "dotcore-ingress-prod-Caddyfile";
       consoleHandler = ''
+        header {
+        ${lib.concatMapStringsSep "\n" (name: "\t${name} ${builtins.toJSON browserHeaders.${name}}") (
+          builtins.attrNames browserHeaders
+        )}
+        }
         root * "{$DOTCORE_FRONTEND_STATIC_SERVER_ROOT}"
         try_files {path} /index.html
         file_server

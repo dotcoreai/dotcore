@@ -171,6 +171,23 @@ list_models() {
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
 }
 
+# The console, and only the console, carries the browser protections: scripts could read the session
+# token, so the policy allows only its own files and forbids framing.
+assert_browser_protections() {
+  local public=$1 path headers
+  for path in / /console /assets-missing; do
+    headers=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$public$path" | tr -d '\r')
+    for line in \
+      "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'" \
+      'referrer-policy: no-referrer' 'x-content-type-options: nosniff' 'x-frame-options: DENY'; do
+      grep -Fxiq -- "$line" <<< "$headers" || fail "console path $path lacks '$line': $headers"
+    done
+  done
+  headers=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$public/v1/models")
+  ! grep -qi 'content-security-policy\|x-frame-options' <<< "$headers" ||
+    fail "inference response carries the console policy: $headers"
+}
+
 # The startup banner names the console and the API at the node host, and none of the internal
 # listeners or paths; redirected to a file, it carries no color codes.
 assert_banner() {
@@ -268,6 +285,7 @@ catalog_model=$(sed -nE 's/^modelId: "(.*)"$/\1/p' \
   "$(find "${DOTCORE_PACKAGE_CATALOG:?Catalog is required}/models" -name '*.yaml' | sort | head -n 1)")
 [[ -n "$catalog_model" ]] || fail 'packaged catalog has no model to look for'
 grep -aFq "$catalog_model" "$work/list-models" || fail "packaged catalog was not selected: no $catalog_model"
+assert_browser_protections "$public"
 assert_banner "$work/launcher.err" 127.0.0.1 "$public"
 
 # A normal stop must release the private stage and every listener.
