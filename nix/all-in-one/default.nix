@@ -138,6 +138,45 @@ let
     exec ${executable} "$@"
   '';
 
+  # Wraps the real backend command, except that `model share add` records its arguments and the
+  # share string file it was given, then prints an outcome line and ends as
+  # DOTCORE_PACKAGE_SHARE_MODE says.
+  shareAddWrapper = pkgs.writeShellScriptBin "dotcore-share-add-wrapper" ''
+    set -euo pipefail
+    if [[ "''${1-} ''${2-} ''${3-}" != "model share add" ]]; then
+      exec ${backend}/bin/dotc "$@"
+    fi
+    dir=''${DOTCORE_PACKAGE_SHARE_DIR:?}
+    file=""
+    previous=""
+    for argument in "$@"; do
+      if [[ "$previous" == --share-string-file ]]; then file=$argument; fi
+      previous=$argument
+    done
+    printf '%s\n' "$$" > "$dir/pid"
+    printf '%s\n' "$file" > "$dir/path"
+    ${pkgs.coreutils}/bin/stat -c %a "$file" > "$dir/mode"
+    cat "$file" > "$dir/content"
+    printf '%s\n' "$*" > "$dir/args"
+    case "$DOTCORE_PACKAGE_SHARE_MODE" in
+      added) printf '%s\n' "Added" ;;
+      already) printf '%s\n' "Already added as friend-model" ;;
+      not-ready)
+        printf '%s\n' "Added, not ready yet"
+        exit 124
+        ;;
+      hang) exec ${pkgs.coreutils}/bin/sleep 120 ;;
+    esac
+  '';
+
+  shareAddFixture = makeLauncher {
+    dotcCommand = "${shareAddWrapper}/bin/dotcore-share-add-wrapper";
+    caddyCommand = pkgs.lib.getExe caddy;
+    runtimeConfigCommand = pkgs.lib.getExe frontend.runtimeConfig;
+    frontendRoot = toString frontend.package;
+    drainCommand = "${pkgs.coreutils}/bin/cat";
+  };
+
   noPublicationFixture = makeLauncher {
     dotcCommand = "${noPublicationInit}/bin/dotcore-init-noop";
     caddyCommand = "${markerCommand "caddy" (pkgs.lib.getExe caddy)}/bin/dotcore-marker-caddy";
@@ -177,6 +216,7 @@ let
     export DOTCORE_PACKAGE_CATALOG=${catalog}
     export DOTCORE_PACKAGE_INIT_FIXTURE_LAUNCHER=${noPublicationFixture}/bin/dotcore
     export DOTCORE_PACKAGE_UNKNOWN_ROLE_LAUNCHER=${unknownRoleFixture}/bin/dotcore
+    export DOTCORE_PACKAGE_SHARE_ADD_LAUNCHER=${shareAddFixture}/bin/dotcore
     export DOTCORE_PACKAGE_FIXTURE_SOURCE=${pkgs.lib.escapeShellArg fixtureSource}
     bash ${./package.sh}
     touch "$out"

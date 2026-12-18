@@ -9,6 +9,12 @@ private_addr_set=false
 site_dir_set=false
 catalog_dir_set=false
 cache_dir_set=false
+# The share string file handed over for adding a friend's model: the path as given until it moves
+# into the runtime folder, then the moved copy. A run that ends first deletes whichever exists.
+share_source=""
+share_file=""
+# How long the add waits for the friend's model to be ready before reporting it added but not ready.
+share_add_timeout=2m
 # Root path flags are forwarded to every dotc invocation; dotc resolves them over its variables.
 path_args=()
 dotc_command="@dotcCommand@"
@@ -23,9 +29,27 @@ fi
 frontend_root="@frontendRoot@"
 drain_command="@drainCommand@"
 
+# Deletes the share string file the launcher was handed, wherever it is, if it holds one.
+discard_share_file() {
+  if [[ -z "$share_source$share_file" ]]; then
+    return
+  fi
+  rm -f -- "$share_source" "$share_file"
+  share_source=""
+  share_file=""
+}
+
+# Argument failures exit before the main traps are set, and still delete the share string file.
+trap discard_share_file EXIT
+
+# Prints the usage on the given file descriptor.
 usage() {
-  echo "usage: dotcore [--site-dir <dir>] [--catalog-dir <dir>] [--cache-dir <dir>] [--public-port <port>] [--inference-port <port>] [--management-port <port>] [--private-addr <host:port>]" >&2
-  echo "Each listener flag falls back to its variable: DOTCORE_PUBLIC_PORT, DOTCORE_INFERENCE_ADDR, DOTCORE_MANAGEMENT_ADDR, DOTCORE_PRIVATE_ADDR." >&2
+  local fd="${1:-2}"
+  {
+    echo "usage: dotcore [--site-dir <dir>] [--catalog-dir <dir>] [--cache-dir <dir>] [--public-port <port>] [--inference-port <port>] [--management-port <port>] [--private-addr <host:port>] [--add-share-file <path>]"
+    echo "Each listener flag falls back to its variable: DOTCORE_PUBLIC_PORT, DOTCORE_INFERENCE_ADDR, DOTCORE_MANAGEMENT_ADDR, DOTCORE_PRIVATE_ADDR."
+    echo "--add-share-file adds the friend's model whose share string the file holds, once Dotcore runs; the file is deleted."
+  } >&"$fd"
 }
 
 # Prints the value as an absolute path, resolving a relative one against the working directory.
@@ -50,6 +74,25 @@ valid_socket_address() {
 
 while (($# > 0)); do
   case "$1" in
+    --help | -h)
+      usage 1
+      exit 0
+      ;;
+    --add-share-file)
+      if [[ -n "$share_source" ]] || (($# < 2)) || [[ -z "$2" ]]; then
+        echo "dotcore: --add-share-file requires one file and may be supplied only once" >&2
+        usage
+        exit 2
+      fi
+      # The launcher deletes the file once it is done, so it takes nothing but a plain file.
+      if [[ -L "$2" || ! -f "$2" ]]; then
+        echo "dotcore: --add-share-file requires a regular file, not a directory or a link" >&2
+        usage
+        exit 2
+      fi
+      share_source="$(absolute_path "$2")"
+      shift 2
+      ;;
     --site-dir)
       if "$site_dir_set" || (($# < 2)) || [[ -z "$2" ]]; then
         echo "dotcore: --site-dir requires one directory and may be supplied only once" >&2
@@ -151,6 +194,7 @@ cleanup() {
   fi
   cleaned=true
   trap - INT TERM
+  discard_share_file
 
   for pid in "$startup_pid" "$caddy_pid" "$backend_pid" "$drain_pid"; do
     if process_running "$pid"; then
@@ -325,6 +369,33 @@ print_banner() {
 EOF
 }
 
+# Adds the shared model the share string file holds through this manager, then deletes the file.
+# The add reports its own outcome, whether added, already added, not ready yet or failed, and
+# Dotcore keeps running in every case. While the add waits for the model, the launcher doesn't
+# watch the backend or Caddy, so one that exits meanwhile is reported once the add ends.
+add_shared_model() {
+  echo "dotcore: adding the shared model" >&2
+  run_tracked "$dotc_command" model share add --share-string-file "$share_file" \
+    --manager "$(upstream_address "$management_socket")" --timeout "$share_add_timeout" >&2 || true
+  discard_share_file
+}
+
+# Waits for the first of the backend and Caddy to exit, reports which one, and exits with failure.
+exit_on_child_exit() {
+  local child_status
+
+  set +e
+  wait -n "$backend_pid" "$caddy_pid"
+  child_status=$?
+  set -e
+  if ! process_running "$backend_pid"; then
+    echo "dotcore: backend exited unexpectedly with status $child_status" >&2
+  else
+    echo "dotcore: Caddy exited unexpectedly with status $child_status" >&2
+  fi
+  exit 1
+}
+
 # Starts the backend for a joined node folder, accepts its private-only startup output, and never
 # returns: it waits for the backend and exits with its outcome.
 start_joined_node() {
@@ -395,6 +466,17 @@ runtime_root="$(mktemp -d "$runtime_parent/dotcore.XXXXXXXX")"
 chmod 0700 "$runtime_root"
 umask "$old_umask"
 
+# The share string leaves its given location as soon as the private folder exists.
+if [[ -n "$share_source" ]]; then
+  if mv -- "$share_source" "$runtime_root/share-string"; then
+    share_file="$runtime_root/share-string"
+  else
+    echo "dotcore: cannot take the share string file; add the share from Models > Catalog, Add from a friend" >&2
+    rm -f -- "$share_source"
+  fi
+  share_source=""
+fi
+
 config_file="$runtime_root/effective-config.yaml"
 if ! run_tracked "$dotc_command" ${path_args[@]+"${path_args[@]}"} --yaml config show >"$config_file"; then
   echo "dotcore: cannot inspect effective process paths" >&2
@@ -411,6 +493,10 @@ case "$role" in
     ;;
   joined-node)
     echo "dotcore: starting as joined node (node folder: $site_dir)" >&2
+    if [[ -n "$share_file" ]]; then
+      echo "dotcore: shares are added through the site's manager, not this joined node; add the share from that site's console" >&2
+      discard_share_file
+    fi
     start_joined_node
     ;;
   *)
@@ -553,13 +639,8 @@ fi
 
 print_banner
 
-set +e
-wait -n "$backend_pid" "$caddy_pid"
-child_status=$?
-set -e
-if ! process_running "$backend_pid"; then
-  echo "dotcore: backend exited unexpectedly with status $child_status" >&2
-else
-  echo "dotcore: Caddy exited unexpectedly with status $child_status" >&2
+if [[ -n "$share_file" ]]; then
+  add_shared_model
 fi
-exit 1
+
+exit_on_child_exit
