@@ -24,8 +24,10 @@ import {
 } from "@/features/models/profiles/profile-compatibility-test-support";
 import type { SizingScenario } from "@/features/models/profiles/sizing-scenario";
 import {
+  modelWithStrata,
   runtimeSchemaModel,
   runtimeSchemaReleases,
+  strataRelease,
   unsignedValue,
 } from "@/features/models/runtime/runtime-schema-test-support";
 import type { ParameterValue } from "@/gen/dotcore/catalog/v1/parameter_pb";
@@ -636,6 +638,34 @@ describe("ModelDeployDialog scenario prefill", () => {
       ["host-context-mib", 20480n],
       ["context-per-request", 32768n],
       ["total-context", 131072n],
+    ]);
+  });
+
+  it("starts a parameter the read leaves out, as another class excludes it, at its release default", async () => {
+    const onEstimate = vi.fn().mockResolvedValue({});
+    // The profile's shared values, without the expert host memory another class's variant excludes.
+    const read = scenarioResponse([targetCompatibility(poolPlacement, { strata: {} })], {
+      strata: [
+        ["parallel-requests", 2n],
+        ["expert-vram-mib", 4096n],
+        ["context-per-request", 32768n],
+      ],
+    });
+    renderDialog({
+      engines: singleReleaseLines([...runtimeSchemaReleases, strataRelease]),
+      initialProfileId: "strata",
+      listProfileCompatibility: vi.fn().mockResolvedValue(read),
+      model: modelWithStrata(),
+      onEstimate,
+    });
+
+    await waitFor(() => expect(onEstimate).toHaveBeenCalled());
+    const first = onEstimate.mock.calls[0][0] as EstimateCall;
+    expect(pairs(first.configuration.engineParameterValues.values)).toEqual([
+      ["parallel-requests", 2n],
+      ["expert-vram-mib", 4096n],
+      ["context-per-request", 32768n],
+      ["expert-host-memory-mib", 16384n],
     ]);
   });
 });

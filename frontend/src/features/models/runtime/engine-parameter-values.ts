@@ -139,16 +139,28 @@ export function profileStartingValues(
   const values = (profile.engineParameterDefaults?.values ?? []).filter(
     (value) => !schema || schema.some((parameter) => parameter.parameterId === value.parameterId),
   );
-  for (const parameter of release?.parameterSchema?.parameters ?? []) {
+  return withReleaseDefaults({ values } as ParameterValues, release);
+}
+
+/**
+ * `values` completed with the engine default of each release parameter they leave out, such as one
+ * a profile's shared values lack because another of its configurations excludes it. The `asGiven`
+ * parameters stay as `values` hold them.
+ */
+export function withReleaseDefaults(
+  values: ParameterValues,
+  release: EngineRelease | undefined,
+  asGiven: ReadonlySet<string> = new Set(),
+): ParameterValues {
+  const missing = (release?.parameterSchema?.parameters ?? []).flatMap((parameter) => {
     const engineDefault = parameterDefaultValue(parameter);
-    if (
-      engineDefault !== undefined &&
-      !values.some((value) => value.parameterId === parameter.parameterId)
-    ) {
-      values.push(engineParameterValue(parameter.parameterId, engineDefault));
-    }
-  }
-  return { values } as ParameterValues;
+    return engineDefault === undefined ||
+      asGiven.has(parameter.parameterId) ||
+      values.values.some((value) => value.parameterId === parameter.parameterId)
+      ? []
+      : [engineParameterValue(parameter.parameterId, engineDefault)];
+  });
+  return missing.length ? { ...values, values: [...values.values, ...missing] } : values;
 }
 
 /** Form inputs holding each typed value, keyed by parameter ID. */
