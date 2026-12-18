@@ -72,3 +72,34 @@ beforeEach(() => {
     dispatchEvent: vi.fn(),
   }));
 });
+
+// jsdom times its rendering updates (animation frames and focus fixup) with the global setTimeout,
+// so an update requested while a test runs on fake timers waits on a fake timer. Restoring real
+// timers drops that timer, but jsdom still counts it as scheduled and never schedules another
+// update: every later animation frame in the worker stalls, and Base UI menus, which open on one,
+// never open. Each test starts with a fresh scheduler.
+// CHECK(https://github.com/jsdom/jsdom/issues/4455): jsdom keeps its rendering timer out of the global setTimeout, or Vitest isolates fake timers from jsdom -> remove this reset
+beforeEach(() => {
+  resetJsdomRenderingScheduler();
+});
+
+/** The jsdom window internals that hold its rendering scheduler. */
+interface JsdomRenderingWindow {
+  _document: unknown;
+  _renderingScheduler: object;
+}
+
+/** Replaces jsdom's rendering scheduler with a new one that has no update scheduled. */
+function resetJsdomRenderingScheduler() {
+  const jsdomWindow = window as unknown as Partial<JsdomRenderingWindow>;
+  if (!jsdomWindow._renderingScheduler || !jsdomWindow._document) {
+    throw new Error(
+      "resetJsdomRenderingScheduler (src/test/setup.ts) needs jsdom's window._renderingScheduler " +
+        "and window._document, which this jsdom version does not have. Update the reset to match " +
+        "jsdom's rendering scheduler, or remove it if jsdom no longer needs it.",
+    );
+  }
+
+  const Scheduler = jsdomWindow._renderingScheduler.constructor as new (root: unknown) => object;
+  jsdomWindow._renderingScheduler = new Scheduler(jsdomWindow._document);
+}

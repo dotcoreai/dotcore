@@ -25,8 +25,9 @@ export default defineConfig({
     unstubGlobals: true,
     restoreMocks: true,
 
-    // Vitest's default fake list minus `setInterval`: jsdom starts its animation frame loop once on
-    // the current `setInterval`, and if that is a fake one, every later frame in the worker stalls.
+    // Vitest's default fake list minus `setInterval`, which no test needs faked: repeating work is
+    // driven with chained `setTimeout`. The shared setup resets jsdom's rendering scheduler, which
+    // times animation frames with `setTimeout`, so frames requested under fake timers don't stall.
     fakeTimers: {
       toFake: [
         "setTimeout",
