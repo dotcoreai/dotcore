@@ -2841,14 +2841,10 @@ async fn referenced_application_route_cannot_be_deleted_until_application_remove
     backend.stop().await;
 }
 
-type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-    tonic::transport::Channel,
->;
+type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 type ApplicationClient =
-    dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient<
-        tonic::transport::Channel,
-    >;
+    dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 fn configure_route_name_application(root: &Path) {
     let source =

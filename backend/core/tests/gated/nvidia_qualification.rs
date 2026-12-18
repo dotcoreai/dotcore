@@ -84,7 +84,7 @@ const ENGINE_SELECTION_KEY: &str = "engine";
 const READY_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-pub type ModelClient = ModelDeploymentServiceClient<tonic::transport::Channel>;
+pub type ModelClient = ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 /// A temporary qualification site copied from a fixture, with its execution targets on the native
 /// Docker platform, the master and site catalog view, the development source its backends build
@@ -221,6 +221,7 @@ pub fn materialize_site(
     fs::write(root.join("site.yaml"), declaration)
         .with_context(|| format!("write {fixture} site"))?;
     crate::support::install_manager_trust(root);
+    crate::support::management::administer_site(root);
     fs::copy(source.join("node.yaml"), root.join("node.yaml"))
         .with_context(|| format!("copy {fixture} node binding"))?;
     if source.join("catalog").is_dir() {

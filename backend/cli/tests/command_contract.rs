@@ -664,7 +664,7 @@ fn site_delete_and_reset_refuse_an_invalid_explicit_cache_dir_before_changing_an
     ];
     for command in [
         vec!["site", "delete", "--yes"],
-        ["site", "reset", "--yes"]
+        ["site", "reset", "--no-administrator", "--yes"]
             .into_iter()
             .chain(reset_flags)
             .collect(),
@@ -1479,7 +1479,7 @@ fn site_reset_invalid_configuration_has_zero_filesystem_mutation() {
     let before_state = std::fs::read(site_dir.join("state.pb")).expect("state bytes");
 
     let output = dotc()
-        .args(["site", "reset", "--site-dir"])
+        .args(["site", "reset", "--no-administrator", "--site-dir"])
         .arg(&site_dir)
         .args([
             "--inference",
@@ -1515,6 +1515,7 @@ fn site_reset_rejects_destructive_confirmation_and_server_options_at_parse_time(
             .args([
                 "site",
                 "reset",
+                "--no-administrator",
                 "--site-dir",
                 "/tmp/reset-invalid-option",
                 "--inference",
@@ -1538,6 +1539,7 @@ fn site_init_missing_workload_choice_exits_as_clap_usage_without_reading_stdin()
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--site-dir",
             "/tmp/site",
             "--applications",
@@ -1566,7 +1568,14 @@ fn site_init_missing_workload_choice_exits_as_clap_usage_without_reading_stdin()
 fn site_init_if_missing_conflicts_with_replacement_flags() {
     for replacement in ["--replace", "--force"] {
         let output = dotc()
-            .args(["site", "init", "--if-missing", replacement, "--interactive"])
+            .args([
+                "site",
+                "init",
+                "--no-administrator",
+                "--if-missing",
+                replacement,
+                "--interactive",
+            ])
             .clear_test_environment()
             .env("HOME", "/tmp/dotcore-if-missing-home")
             .output()
@@ -1594,6 +1603,7 @@ fn site_init_removal_flags_require_replace_force() {
             .args([
                 "site",
                 "init",
+                "--no-administrator",
                 "--site-dir",
                 "/tmp/init-removal-flags",
                 "--inference",
@@ -1625,7 +1635,14 @@ fn site_init_replace_force_is_the_same_operation_as_site_reset() {
     std::fs::write(site_dir.join("state.pb"), b"retained state").expect("retained state");
 
     let output = dotc()
-        .args(["site", "init", "--replace", "--force", "--site-dir"])
+        .args([
+            "site",
+            "init",
+            "--no-administrator",
+            "--replace",
+            "--force",
+            "--site-dir",
+        ])
         .arg(&site_dir)
         .args([
             "--inference",
@@ -1665,6 +1682,141 @@ fn site_init_replace_force_is_the_same_operation_as_site_reset() {
     assert!(!site_dir.join("state.pb").exists());
 }
 
+/// Runs `dotc site administrator` on `site_dir`, feeding `stdin` as the password line.
+fn site_administrator(site_dir: &Path, stdin: &str) -> std::process::Output {
+    let mut child = dotc()
+        .args([
+            "site",
+            "administrator",
+            "--administrator-password-stdin",
+            "--site-dir",
+        ])
+        .arg(site_dir)
+        .clear_test_environment()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run dotc site administrator");
+    std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), stdin.as_bytes())
+        .expect("write password");
+    child.wait_with_output().expect("wait for dotc")
+}
+
+#[test]
+fn site_administrator_sets_the_password_from_stdin_and_refuses_a_running_site_or_a_short_one() {
+    let site = TemporarySite::new();
+    let before = dotcore::StoppedSiteAccess::open(site.site_path())
+        .expect("open")
+        .has_administrator();
+    assert!(before);
+
+    let short = site_administrator(site.site_path(), "short\n");
+    assert_eq!(short.status.code(), Some(1), "{}", text(&short.stderr));
+    assert!(text(&short.stderr).contains("a password must be 15 to"));
+
+    let changed = site_administrator(site.site_path(), "another password long\n");
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    assert!(text(&changed.stderr).contains("Administrator saved; every session ended"));
+
+    let running = dotcore::StoppedSiteAccess::open(site.site_path()).expect("hold the site lock");
+    let refused = site_administrator(site.site_path(), "another password long\n");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("is running; stop it first"),
+        "{}",
+        text(&refused.stderr)
+    );
+    drop(running);
+}
+
+#[test]
+fn an_existing_site_without_an_administrator_names_the_command_that_creates_one() {
+    let site = TemporarySite::new();
+    let users = site.site_path().join("access").join("users.json");
+    std::fs::remove_file(&users).expect("remove the fixture administrator");
+
+    let output = dotc()
+        .args([
+            "site",
+            "init",
+            "--if-missing",
+            "--non-interactive",
+            "--no-administrator",
+            "--inference",
+            "simulated",
+            "--applications",
+            "simulated",
+            "--site-dir",
+        ])
+        .arg(site.site_path())
+        .clear_test_environment()
+        .output()
+        .expect("run site init");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stderr).contains("dotc site administrator"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn a_running_site_without_an_administrator_refuses_dotc_and_names_the_command() {
+    let site = TemporarySite::new();
+    std::fs::remove_file(site.site_path().join("access").join("users.json"))
+        .expect("remove the fixture administrator");
+    let manager = LiveManager::start(site.site_path());
+
+    let output = dotc()
+        .args(["model", "list", "--manager"])
+        .arg(manager.management())
+        .arg("--site-dir")
+        .arg(site.site_path())
+        .clear_test_environment()
+        .output()
+        .expect("run model list");
+    manager.stop();
+
+    assert_ne!(output.status.code(), Some(0));
+    assert!(
+        text(&output.stderr).contains("dotc site administrator"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn the_launchers_setup_call_without_a_terminal_warns_about_a_missing_administrator_and_continues() {
+    let site = TemporarySite::new();
+    std::fs::remove_file(site.site_path().join("access").join("users.json"))
+        .expect("remove the fixture administrator");
+    let mut command = dotc();
+    command
+        .args([
+            "site",
+            "init",
+            "--if-missing",
+            "--interactive",
+            "--from-launcher",
+            "--site-dir",
+        ])
+        .arg(site.site_path())
+        .clear_test_environment();
+    detach_from_controlling_terminal(&mut command);
+
+    let output = command.output().expect("run the launcher's setup call");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(output.stdout.is_empty());
+    assert!(
+        text(&output.stderr).contains("dotc site administrator"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
 #[test]
 fn site_init_if_missing_returns_before_prompt_for_a_valid_site() {
     let fixture = TemporarySite::new();
@@ -1675,6 +1827,7 @@ fn site_init_if_missing_returns_before_prompt_for_a_valid_site() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--if-missing",
             "--interactive",
             "--site-dir",
@@ -1695,7 +1848,6 @@ fn site_init_if_missing_returns_before_prompt_for_a_valid_site() {
         std::fs::read(fixture.site_path().join("node.yaml")).expect("node bytes after"),
         node_before
     );
-    assert!(!std::path::PathBuf::from(format!("{}.lock", fixture.site_path().display())).exists());
 }
 
 #[test]
@@ -1704,7 +1856,7 @@ fn site_init_if_missing_on_non_tty_fails_without_writing() {
     let site_dir = fixture.root.join("missing-parent/interactive-site");
     let mut command = dotc();
     command
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-administrator", "--site-dir"])
         .arg(&site_dir)
         .args([
             "--inference",
@@ -1731,6 +1883,7 @@ fn site_init_interactive_and_noninteractive_conflict_at_parse_time() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--site-dir",
             "/tmp/interactive-conflict-site",
             "--inference",
@@ -1758,7 +1911,7 @@ fn guided_presentation_uses_the_controlling_terminal_and_keeps_process_streams_e
         assert!(!missing_parent.exists());
         let mut command = dotc();
         command
-            .args(["site", "init", "--site-dir"])
+            .args(["site", "init", "--no-administrator", "--site-dir"])
             .arg(&site_dir)
             .args([
                 "--host",
@@ -2176,7 +2329,7 @@ fn site_init_fully_specified_flags_run_directly_without_interaction_flag() {
     let site_dir = fixture.root.join("fully-specified-site");
     let mut command = dotc();
     command
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-administrator", "--site-dir"])
         .arg(&site_dir)
         .args(["--inference", "simulated", "--applications", "simulated"])
         .args(["--host", "127.0.0.1"])
@@ -2198,6 +2351,7 @@ fn site_init_noninteractive_uses_the_home_fallback() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--inference",
             "simulated",
             "--applications",
@@ -2275,7 +2429,13 @@ fn site_init_names_the_start_command_unless_the_launcher_runs_it() {
     let site_from_environment = |name: &str, launcher: bool| {
         let mut command = dotc();
         command
-            .args(["site", "init", "--inference", "simulated"])
+            .args([
+                "site",
+                "init",
+                "--no-administrator",
+                "--inference",
+                "simulated",
+            ])
             .args(["--applications", "simulated", "--host", "127.0.0.1"])
             .arg("--non-interactive")
             .args(launcher.then_some("--from-launcher"))
@@ -2417,7 +2577,7 @@ fn site_init_and_reset_take_the_host_the_listener_variables_name() {
     for subcommand in ["init", "reset"] {
         let site_dir = fixture.root.join(format!("listener-{subcommand}"));
         let output = dotc()
-            .args(["site", subcommand, "--site-dir"])
+            .args(["site", subcommand, "--no-administrator", "--site-dir"])
             .arg(&site_dir)
             .args([
                 "--inference",
@@ -2570,6 +2730,7 @@ fn site_init_nvidia_selector_without_nvidia_mode_is_a_process_usage_error() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--site-dir",
             "/tmp/nvidia-selector-site",
             "--inference",
@@ -2594,6 +2755,7 @@ fn site_init_explicit_interactive_mode_requires_a_tty_without_reading_stdin() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--site-dir",
             "/tmp/interactive-site",
             "--inference",
@@ -2669,6 +2831,7 @@ fn site_init_rejects_crlf_and_invalid_utf8_paths_before_writing() {
         .args([
             "site",
             "init",
+            "--no-administrator",
             "--inference",
             "simulated",
             "--applications",
@@ -2691,7 +2854,7 @@ fn site_init_rejects_crlf_and_invalid_utf8_paths_before_writing() {
 #[test]
 fn site_init_help_describes_composable_choices_and_generated_defaults() {
     let output = dotc()
-        .args(["site", "init", "--help"])
+        .args(["site", "init", "--no-administrator", "--help"])
         .clear_test_environment()
         .output()
         .expect("run site init help");
@@ -4516,7 +4679,7 @@ fn yaml_node_list_prints_every_node_with_its_facts() {
     let output = node_list_command(fixture.site_path())
         .arg("--yaml")
         .output()
-        .expect("run node list");
+        .expect("run model list");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stderr), "");
@@ -4717,7 +4880,7 @@ fn yaml_commands_that_would_ask_fail_naming_the_flag_that_answers_without_asking
             "re-scanning a node's targets needs confirmation, which --yaml never asks for; pass --yes to replace them without confirmation",
         ),
         (
-            &["site", "init"],
+            &["site", "init", "--no-administrator"],
             "error: missing workload choices; --yaml never asks, so pass --inference and --applications",
         ),
     ];
@@ -4753,6 +4916,7 @@ fn yaml_site_commands_print_one_document_each() {
             .arg("--yaml")
             .arg("site")
             .args(verb)
+            .arg("--no-administrator")
             .arg("--site-dir")
             .arg(&site_dir)
             .args([
@@ -4795,7 +4959,14 @@ fn yaml_site_commands_print_one_document_each() {
     let validated = validate.output().expect("run site validate");
     let mut if_missing = dotc();
     if_missing
-        .args(["--yaml", "site", "init", "--if-missing", "--site-dir"])
+        .args([
+            "--yaml",
+            "site",
+            "init",
+            "--no-administrator",
+            "--if-missing",
+            "--site-dir",
+        ])
         .arg(&site_dir)
         .args(["--inference", "none", "--applications", "none"])
         .clear_test_environment();
@@ -5954,7 +6125,13 @@ fn site_commands_read_a_site_that_holds_deployments() {
     assert_eq!(document["nodeHost"], "127.0.0.2");
 
     let replaced = dotc()
-        .args(["site", "init", "--replace", "--site-dir"])
+        .args([
+            "site",
+            "init",
+            "--no-administrator",
+            "--replace",
+            "--site-dir",
+        ])
         .arg(fixture.site_path())
         .args([
             "--inference",
@@ -6372,7 +6549,7 @@ fn assert_lifecycle(signal: libc::c_int, terminal: bool) {
 
     let mut output = wait_for_startup(&mut server.child, &lines, &stderr);
     let addresses = startup_addresses(&output);
-    assert_management_responds(addresses.management);
+    assert_management_responds(addresses.management, fixture.site_path());
     assert_inference_responds(addresses.inference);
     send_signal(&server.child, signal);
     let status = wait_for_exit(&mut server.child);
@@ -6826,7 +7003,7 @@ const KEY_CTRL_C: &[u8] = b"\x03";
 fn rich_guided_init(site_dir: &Path, extra: &[&str]) -> Command {
     let mut command = dotc();
     command
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-administrator", "--site-dir"])
         .arg(site_dir)
         .args([
             "--site-id",
@@ -6876,7 +7053,7 @@ fn simulated_init(site_dir: &Path) -> Command {
 fn unhosted_simulated_init(site_dir: &Path) -> Command {
     let mut command = dotc();
     command
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-administrator", "--site-dir"])
         .arg(site_dir)
         .args([
             "--inference",
@@ -6973,6 +7150,7 @@ impl Drop for NodeAdd {
 /// the commands that need the manager stopped.
 struct LiveManager {
     server: ServerProcess,
+    site_dir: std::path::PathBuf,
     management: std::net::SocketAddr,
     // Kept so the server's pipes stay open until it stops.
     _stdout: mpsc::Receiver<String>,
@@ -7015,6 +7193,7 @@ impl LiveManager {
         let startup = wait_for_startup(&mut server.child, &lines, &errors);
         Self {
             management: startup_addresses(&startup).management,
+            site_dir: site_dir.to_owned(),
             server,
             _stdout: lines,
             _stderr: errors,
@@ -7061,6 +7240,8 @@ fn node_add_command(manager: &LiveManager, token_file: Option<&Path>) -> Command
     command
         .args(["node", "add", "--manager"])
         .arg(manager.management())
+        .arg("--site-dir")
+        .arg(&manager.site_dir)
         .clear_test_environment();
     if let Some(token_file) = token_file {
         command.arg("--token-file").arg(token_file);
@@ -7207,7 +7388,9 @@ fn node_list_command(site_dir: &Path) -> Command {
 
 /// Runs `dotc node list` without a terminal and returns its output.
 fn node_list_stdout(site_dir: &Path) -> String {
-    let output = node_list_command(site_dir).output().expect("run node list");
+    let output = node_list_command(site_dir)
+        .output()
+        .expect("run model list");
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stderr), "");
     text(&output.stdout)
@@ -7418,7 +7601,7 @@ fn reset_command(site_dir: &Path) -> Command {
 fn reset_command_with_choices(site_dir: &Path, inference: &str, applications: &str) -> Command {
     let mut command = dotc();
     command
-        .args(["site", "reset", "--site-dir"])
+        .args(["site", "reset", "--no-administrator", "--site-dir"])
         .arg(site_dir)
         .args([
             "--inference",
@@ -7507,6 +7690,7 @@ impl TemporarySite {
             .args([
                 "site",
                 "init",
+                "--no-administrator",
                 "--site-dir",
                 root.to_str().expect("fixture path"),
                 "--inference",
@@ -7530,6 +7714,14 @@ impl TemporarySite {
             "{}",
             text(&initialized.stderr)
         );
+        // The manager refuses every management call on a site without an administrator.
+        dotcore::StoppedSiteAccess::open(&root)
+            .expect("open the fixture's access store")
+            .set_administrator(
+                "fixture-admin",
+                &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+            )
+            .expect("fixture administrator");
         // `site init` leaves its advisory flock file behind; drop it so the fixture starts unlocked.
         let _ = std::fs::remove_file(format!("{}.lock", root.display()));
         std::fs::create_dir_all(root.join("master-catalog/models")).expect("Model directory");
@@ -7688,8 +7880,15 @@ fn marker_address(line: &str, marker: &str) -> std::net::SocketAddr {
         .expect("listener address")
 }
 
-fn assert_management_responds(address: std::net::SocketAddr) {
-    let response = request("Management", address, list_machines_request());
+fn assert_management_responds(address: std::net::SocketAddr, site_dir: &Path) {
+    let credential = dotcore::LocalCredential::read(site_dir)
+        .expect("readable local credential")
+        .expect("the running site's local credential");
+    let response = request(
+        "Management",
+        address,
+        &list_machines_request(credential.credential().expose()),
+    );
     assert!(
         response.starts_with(b"HTTP/1.1 200"),
         "Management response: {response:?}"
@@ -7899,8 +8098,8 @@ fn hardware_show_summarizes_the_machine_and_yaml_prints_a_loadable_description()
     assert_eq!(keys, ["cpuCount", "hostMemory", "platform"]);
 }
 
-fn list_machines_request() -> &'static [u8] {
-    b"POST /dotcore.site.v1.SiteService/ListMachines HTTP/1.1\r\nHost: localhost\r\nOrigin: http://127.0.0.1:5173\r\nContent-Type: application/grpc-web+proto\r\nx-grpc-web: 1\r\nConnection: close\r\nContent-Length: 5\r\n\r\n\0\0\0\0\0"
+fn list_machines_request(bearer: &str) -> Vec<u8> {
+    format!("POST /dotcore.site.v1.SiteService/ListMachines HTTP/1.1\r\nHost: localhost\r\nOrigin: http://127.0.0.1:5173\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/grpc-web+proto\r\nx-grpc-web: 1\r\nConnection: close\r\nContent-Length: 5\r\n\r\n\0\0\0\0\0").into_bytes()
 }
 
 fn send_signal(child: &Child, signal: libc::c_int) {

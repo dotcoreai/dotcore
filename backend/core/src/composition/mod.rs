@@ -125,6 +125,10 @@ struct ManagerBackendServices {
     route_service: SelectedRouteService,
     scheduling_rule_service: SchedulingRuleService,
     model_share_service: crate::access::ModelShareService,
+    session_service: crate::access::SessionService,
+
+    /// Who may manage the site: the administrator, console sessions and the local credential.
+    sign_in: crate::access::SignInManager,
 
     /// The model scheduler's decision task, stopped with this composition.
     scheduler_task: SchedulerTask,
@@ -190,6 +194,7 @@ pub async fn model_service_with_sources_for(
                 telemetry_sink: None,
                 dotcore_sources,
                 timing: settings.checked_timing()?,
+                development_no_auth: None,
             },
             0,
             settings,
@@ -231,6 +236,7 @@ pub async fn application_service_for(
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
                 timing: settings.checked_timing()?,
+                development_no_auth: None,
             },
             inference_port,
             settings,
@@ -267,6 +273,7 @@ where
             telemetry_sink,
             dotcore_sources: Default::default(),
             timing: settings.checked_timing()?,
+            development_no_auth: None,
         },
         inference_port,
         settings,
@@ -286,6 +293,9 @@ struct ManagerProcessInputs {
 
     /// Timing policy the manager and its node run, already checked.
     timing: Timing,
+
+    /// The development no-auth mode, when the process runs in it.
+    development_no_auth: Option<crate::access::DevelopmentNoAuth>,
 }
 
 async fn compose_capabilities_with_current<C>(
@@ -308,6 +318,7 @@ where
         error_kind = field::Empty,
     );
     let timing = process.timing;
+    let development_no_auth = process.development_no_auth.clone();
     let result = async {
         let (foundation, node_start) =
             manager_foundation_for(configuration, current, collector, &settings, timing).await?;
@@ -361,6 +372,7 @@ where
             foundation.bound_node.node_id.to_string(),
             manager_node.log_reader(),
         );
+        let sign_in = sign_in_for(configuration, &foundation, &timing, development_no_auth).await?;
         let manager = manager_services_for(
             &foundation,
             &owners,
@@ -368,6 +380,7 @@ where
             node_views,
             &manager_node,
             worker_channels,
+            sign_in,
             &timing,
         )?;
         let (node_starters, node_lifecycle) = manager_node.into_starters(None);
@@ -705,9 +718,40 @@ async fn manager_node_for(
     .await
 }
 
+/// Opens the site's sign-in state from its access store, in the development no-auth mode when
+/// `development` is given, off the async executor: reading the store and preparing the password
+/// checks block. A damaged store, or a site with an administrator in the development no-auth
+/// mode, stops the site from starting.
+async fn sign_in_for(
+    configuration: &SitePaths,
+    foundation: &ManagerFoundation,
+    timing: &Timing,
+    development: Option<crate::access::DevelopmentNoAuth>,
+) -> CompositionResult<crate::access::SignInManager> {
+    let site_root = configuration.root.clone();
+    let clock = Arc::clone(&foundation.clock);
+    let sign_in_timing = timing.sign_in;
+    if development.is_some() {
+        warn!(
+            event_kind = "development_no_auth",
+            "development no-auth mode: management calls without a credential act as the administrator"
+        );
+    }
+    tokio::task::spawn_blocking(move || {
+        crate::access::SignInManager::open(&site_root, clock, sign_in_timing, development)
+    })
+    .await
+    .map_err(|error| CompositionError::composition_with_source("Sign-in composition", error))?
+    .map_err(|error| CompositionError::composition_with_source("Sign-in composition", error))
+}
+
 /// Composes the manager's public services over its owners and its own node: diagnostics, the
-/// inference router, the model scheduler, model shares and their entry point, node memory and the
-/// resource watch.
+/// inference router, the model scheduler, model shares and their entry point, sign-in, node memory
+/// and the resource watch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a composed part the services are built over, in build order"
+)]
 fn manager_services_for(
     foundation: &ManagerFoundation,
     owners: &ManagerOwners,
@@ -715,6 +759,7 @@ fn manager_services_for(
     node_views: ManagerNodeViews,
     manager_node: &node::NodeServices,
     worker_channels: WorkerChannels,
+    sign_in: crate::access::SignInManager,
     timing: &Timing,
 ) -> CompositionResult<ManagerBackendServices> {
     let inputs = &foundation.inputs;
@@ -773,7 +818,7 @@ fn manager_services_for(
     .map_err(|error| {
         CompositionError::composition_with_source("Model scheduler composition", error)
     })?;
-    let access = crate::access::AccessManager::new(
+    let access = crate::access::ShareManager::new(
         inputs.site_repository.clone(),
         Arc::new(foundation.tailcat_server.clone()),
         Arc::clone(&foundation.clock),
@@ -813,6 +858,8 @@ fn manager_services_for(
         route_service: routing.route_service,
         scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
         model_share_service: crate::access::ModelShareService::new(access),
+        session_service: crate::access::SessionService::new(sign_in.clone()),
+        sign_in,
         scheduler_task: scheduler.start(),
         inference_router,
         sharing,

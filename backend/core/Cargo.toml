@@ -12,7 +12,9 @@ rust-version = "1.99"
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
+argon2 = "0.6.0"
 bcrypt = "0.19.3"
+bytes = "1.11.0"
 dotcore-artifact.workspace = true
 dotcore-catalog.workspace = true
 dotcore-domain.workspace = true
@@ -27,6 +29,7 @@ dotcore-site.workspace = true
 futures-util.workspace = true
 getrandom = { workspace = true, features = ["std"] }
 http = "1.4.0"
+http-body = "1.0.1"
 httpdate = "1.0.3"
 humantime = "2.4.0"
 image = { version = "0.25.6", default-features = false, features = ["jpeg", "png"] }
@@ -59,6 +62,9 @@ tower-http = { version = "0.7.1", features = ["cors"] }
 url = { workspace = true, features = ["serde"] }
 
 [features]
+# The development no-auth mode, read from the environment; only the development server recipes
+# enable it, and release packages never have it.
+development-no-auth = []
 # Test-only controls and the `testing` façade; never enabled by production builds.
 test-support = [
     "dotcore-artifact/test-support",
@@ -81,7 +87,6 @@ async-openai = { version = "0.43.0", default-features = false, features = ["chat
 tempfile.workspace = true
 syn = { version = "3", features = ["full", "visit"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-bytes = "1.11.0"
-http-body = "1.0.1"
 tokio = { workspace = true, features = ["test-util"] }
 tonic-prost.workspace = true
+prost-types = "0.14.4"

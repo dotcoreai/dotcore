@@ -63,6 +63,14 @@ x509-parser = "0.18.0"
 [profile.dev]
 debug = "line-tables-only"
 
+# Password hashing is slow on purpose; optimizing it in development builds keeps sign-in and its
+# tests as quick as in release.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.debugging]
 inherits = "dev"
 debug = true

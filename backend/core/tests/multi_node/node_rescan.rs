@@ -253,12 +253,9 @@ async fn restart_and_verify_registration(harness: &mut TwoProcessObservationHarn
 /// Waits until the manager lists the worker with an available runtime for exactly `expected`
 /// targets.
 async fn wait_for_listed_runtimes(manager_address: SocketAddr, expected: &BTreeSet<String>) {
-    let mut site =
-        dotcore_proto::dotcore::site::v1::site_service_client::SiteServiceClient::connect(format!(
-            "http://{manager_address}"
-        ))
-        .await
-        .expect("manager site API connection");
+    let mut site = dotcore_proto::dotcore::site::v1::site_service_client::SiteServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let mut last = None;
     let listed = tokio::time::timeout(RESCAN_DEADLINE, async {
         loop {
@@ -379,8 +376,6 @@ fn management_address(harness: &TwoProcessObservationHarness) -> SocketAddr {
 
 async fn rescan_client(
     manager_address: SocketAddr,
-) -> SiteRescanServiceClient<tonic::transport::Channel> {
-    SiteRescanServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager re-scan API connection")
+) -> SiteRescanServiceClient<crate::support::management::ManagementChannel> {
+    SiteRescanServiceClient::new(support::management::management_channel(manager_address).await)
 }

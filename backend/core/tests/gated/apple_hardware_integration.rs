@@ -648,11 +648,11 @@ fn read_record<R: StoredRecord>(directory: &Path) -> Option<R> {
     Some(R::decode(&bytes).expect("valid launcher-owned record"))
 }
 
-async fn model_client(backend: &ExternalBackendProcess) -> ModelDeploymentServiceClient<Channel> {
+async fn model_client(
+    backend: &ExternalBackendProcess,
+) -> ModelDeploymentServiceClient<crate::support::management::ManagementChannel> {
     let address = backend.addresses().management.expect("management listener");
-    ModelDeploymentServiceClient::connect(format!("http://{address}"))
-        .await
-        .expect("management connection")
+    ModelDeploymentServiceClient::new(support::management::management_channel(address).await)
 }
 
 fn inference_address(backend: &ExternalBackendProcess) -> SocketAddr {
@@ -660,7 +660,7 @@ fn inference_address(backend: &ExternalBackendProcess) -> SocketAddr {
 }
 
 async fn create_deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     site: &AppleSite,
     model_id: &str,
     profile_id: &str,
@@ -742,7 +742,7 @@ fn omlx_configuration() -> LocalModelDeploymentConfiguration {
 }
 
 async fn deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) -> Option<ModelDeployment> {
     models
@@ -757,7 +757,7 @@ async fn deployment(
 
 /// Waits until the deployment reports `expected`, failing at once when it fails.
 async fn wait_for_status(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
     timeout: Duration,
@@ -797,7 +797,7 @@ async fn wait_for_status(
 
 /// Waits for the deployment's available memory figure on the Apple GPU and returns it.
 async fn wait_for_process_memory(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) -> u64 {
     let mut last = None;
@@ -833,7 +833,7 @@ struct UnmeasuredLoad {
 /// Waits for the deployment to turn Ready, recording how long it holds host memory without a
 /// memory reading of its own.
 async fn load_without_measured_memory(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     idle_available: u64,
 ) -> UnmeasuredLoad {
@@ -924,7 +924,10 @@ async fn settled_host_available_bytes() -> u64 {
     previous
 }
 
-async fn wait_for_absence(models: &mut ModelDeploymentServiceClient<Channel>, deployment_id: &str) {
+async fn wait_for_absence(
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
+    deployment_id: &str,
+) {
     tokio::time::timeout(PROCESS_EXIT_TIMEOUT, async {
         while deployment(models, deployment_id).await.is_some() {
             tokio::time::sleep(POLL_INTERVAL).await;

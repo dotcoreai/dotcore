@@ -520,7 +520,7 @@ async fn create_deployment(
 
 async fn only_route(
     routes: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> InferenceRoute {
     let listed = routes
