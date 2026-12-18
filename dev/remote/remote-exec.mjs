@@ -78,6 +78,7 @@ const USAGE = `usage:
   remote exec [--stdin-file <path>] <host> <shell command...>
                                    --stdin-file feeds a local file to the command's input, for values
                                    that must not show in a command line
+  remote ssh <host> [command...]   interactive ssh to the host itself, where ssh may prompt
   remote logs <host> [run id] [--tail <lines>]
   remote tail <host> [run id]      follow a run's output until it ends
   remote wait <host> [run id] [--timeout seconds]  wait for exit; timeout leaves the run active
@@ -122,6 +123,7 @@ export async function main(argv, io = defaultIo()) {
       pull: pullCommand,
       resolve: resolveCommand,
       hosts: hostsCommand,
+      ssh: sshCommand,
     };
     if (simple[command]) {
       return await simple[command](rest, io);
@@ -233,10 +235,14 @@ export function remoteWorkspaceName(localName, localRoot, machine) {
   return `remote-${readable}-${hash}`;
 }
 
-/** Arguments that make ssh non-interactive and use only the configured identity, if any. */
-export function sshOptions(host, env = process.env) {
+/**
+ * Arguments that make ssh use only the configured identity, if any. They are non-interactive unless
+ * asked otherwise; the interactive form differs only in letting ssh prompt, so a host key a person
+ * accepts there is the one every other connection trusts.
+ */
+export function sshOptions(host, env = process.env, { interactive = false } = {}) {
   // A forwarded agent is never needed remotely, and forwarding it back to the host holding it loops.
-  const options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no"];
+  const options = [...(interactive ? [] : ["-o", "BatchMode=yes"]), "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no"];
   if (host.key) {
     // A configured key is the only identity: the user's own configuration and agent would otherwise
     // offer theirs, and an agent copy of a key the configuration names wins over the key file.
@@ -298,6 +304,12 @@ export function createSshTransport(env = process.env) {
     exec(host, command, handlers) {
       return spawnStreaming("ssh", [...sshOptions(host, env), host.address, command], handlers, env);
     },
+
+    interactive(host, command) {
+      // Without a command ssh opens a login shell, which needs a terminal.
+      const target = command === null ? ["-t", host.address] : [host.address, command];
+      return spawnInteractive("ssh", [...sshOptions(host, env, { interactive: true }), ...target], env);
+    },
   };
 }
 
@@ -326,6 +338,27 @@ export function spawnStreaming(command, args, { onStdout, onStderr, signal, inpu
       onStderr(err.end());
       resolve({ code: code ?? (killedBy ? 128 : TOOL_FAILURE_EXIT) });
     });
+  });
+}
+
+/**
+ * Runs a process on the caller's terminal and resolves with its exit status. The terminal's interrupt
+ * reaches the process itself, so this side ignores it while waiting and reports how the process ended.
+ */
+export function spawnInteractive(command, args, env = process.env) {
+  return new Promise((resolve) => {
+    const ignore = () => {};
+    process.on("SIGINT", ignore);
+    const child = spawn(command, args, { env, stdio: "inherit" });
+    const done = (code) => {
+      process.off("SIGINT", ignore);
+      resolve({ code });
+    };
+    child.on("error", (error) => {
+      process.stderr.write(`${error.message}\n`);
+      done(TOOL_FAILURE_EXIT);
+    });
+    child.on("close", (code, killedBy) => done(code ?? (killedBy ? 128 : TOOL_FAILURE_EXIT)));
   });
 }
 
@@ -374,7 +407,7 @@ async function checkHost(host, io) {
   });
 
   if (result.code !== 0) {
-    return { ...base, usable: false, problem: transportProblem(outputs.err, result.code) };
+    return { ...base, usable: false, problem: transportProblem(host, outputs.err, result.code) };
   }
   const checks = Object.fromEntries(outputs.out.split("\n").filter(Boolean).map((line) => line.split(":")));
   const hints = {
@@ -442,6 +475,16 @@ async function execCommand(args, io) {
     throw new ToolError(USAGE);
   }
   return (await deliver(spec, { op: "exec", command: words.join(" "), stdinBytes: input?.length }, io, { input })).code;
+}
+
+/** Opens an interactive ssh session to the host itself, outside any remote workspace, or runs one command there. */
+async function sshCommand(args, io) {
+  const [spec, ...words] = args;
+  if (!spec) {
+    throw new ToolError(USAGE);
+  }
+  const host = resolveHost(await loadConfig(io.env), spec);
+  return (await io.transport.interactive(host, words.length > 0 ? words.join(" ") : null)).code;
 }
 
 async function logsCommand(args, io) {
@@ -648,7 +691,7 @@ async function deliver(spec, op, io, { onOutput = io.stdout, input } = {}) {
     return { code: filter.code, host, remote, workspace };
   }
   // No marker: the remote half never finished, so the status is not the command's.
-  io.stderr(`remote-exec: ${transportProblem(errors, result.code)} (exit ${result.code}, not from the command)\n`);
+  io.stderr(`remote-exec: ${transportProblem(host, errors, result.code)} (exit ${result.code}, not from the command)\n`);
   return { code: TOOL_FAILURE_EXIT, host, remote, workspace };
 }
 
@@ -721,9 +764,9 @@ export class ExitMarkerFilter {
   }
 }
 
-function transportProblem(stderr, code) {
+function transportProblem(host, stderr, code) {
   if (/host key verification failed/i.test(stderr)) {
-    return "ssh does not trust the host key yet; run ssh to the host once by hand and accept it";
+    return `ssh does not trust the host key yet; run just dev::remote::ssh ${host.group}:${host.name} once and accept it`;
   }
   if (/permission denied/i.test(stderr)) {
     return "ssh authentication failed; check the configured user and key";
@@ -1739,7 +1782,7 @@ function notConfiguredMessage() {
       },
     }, null, 2),
     "`key` is optional and, when set, the only identity used; a host may override user, key and dir.",
-    "The host needs a jj checkout at dir, a global gitignore entry for .workspaces, direnv allowed in dir, and its ssh host key accepted once.",
+    "The host needs a jj checkout at dir, a global gitignore entry for .workspaces, direnv allowed in dir, and its ssh host key accepted once with just dev::remote::ssh <host>.",
   ].join("\n");
 }
 
