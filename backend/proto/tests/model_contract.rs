@@ -1333,6 +1333,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("options", 9, ".dotcore.catalog.v1.ModelOption"),
             ("intelligence", 10, ".dotcore.catalog.v1.IntelligenceScore"),
             ("license", 11, ".dotcore.catalog.v1.License"),
+            ("deprecated", 13, "TYPE_BOOL"),
         ]
     );
     assert_eq!(
@@ -1365,6 +1366,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("options", "LABEL_REPEATED"),
             ("intelligence", "LABEL_OPTIONAL"),
             ("license", "LABEL_OPTIONAL"),
+            ("deprecated", "LABEL_OPTIONAL"),
         ]
     );
     assert_eq!(
