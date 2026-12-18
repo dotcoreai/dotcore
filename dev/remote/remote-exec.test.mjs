@@ -162,16 +162,15 @@ test("list reports a usable host and the first failing check of an unusable one"
   assert.deepEqual(hosts[0].checks, { repository: "ok", ignored: "ok", shell: "ok" });
 });
 
-test("list checks one host at a time, in configuration order", needsJj, async (t) => {
-  const contacted = [];
+test("list checks hosts concurrently and reports them in configuration order", needsJj, async (t) => {
   let active = 0;
   let maxActive = 0;
   const transport = {
     exec: async (host, command, handlers) => {
-      contacted.push(host.name);
       active += 1;
       maxActive = Math.max(maxActive, active);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The first host answers last, so completion order differs from configuration order.
+      await new Promise((resolve) => setTimeout(resolve, host.name === "one" ? 60 : 10));
       active -= 1;
       handlers.onStderr("ssh authentication failed\n");
       return { code: 255 };
@@ -181,8 +180,8 @@ test("list checks one host at a time, in configuration order", needsJj, async (t
   const io = f.io();
 
   assert.equal(await main(["list"], io), 1);
-  assert.deepEqual(contacted, ["one", "missing"]);
-  assert.equal(maxActive, 1);
+  assert.equal(maxActive, 2);
+  assert.deepEqual(io.out.split("\n").filter(Boolean).map((line) => line.split("  ")[0]), ["loop:one", "loop:missing"]);
 });
 
 test("list fails when no host is usable", needsJj, async (t) => {
@@ -860,7 +859,8 @@ test("logs, tail and wait read a finished run's recorded output and status", nee
   const tail = f.io();
   assert.equal(await main(["tail", "loop"], tail), 7);
   assert.equal(tail.out, logs.out);
-  assert.equal(await main(["wait", "loop", id], f.io()), 7);
+  assert.equal(await main(["wait", "loop", id, "--timeout", "1"], f.io()), 7);
+  assert.equal(await main(["wait", "loop", "--timeout", "0"], f.io()), TOOL_FAILURE_EXIT);
 
   const unknown = f.io();
   assert.equal(await main(["logs", "loop", "nosuchrun"], unknown), TOOL_FAILURE_EXIT);
@@ -882,6 +882,10 @@ test("a detached run keeps its lock until it ends and can be waited on", needsJj
   await main(["status", "loop"], status);
   assert.match(status.out, new RegExp(` ${id} {2}running `));
 
+  const timed = f.io();
+  assert.equal(await main(["wait", "loop", id, "--timeout", "1"], timed), TOOL_FAILURE_EXIT);
+  assert.match(timed.err, new RegExp(`timed out.*${id}.*still running`));
+  assert.equal((await f.readLock()).runId, id);
   const waiting = main(["wait", "loop"], f.io());
   const following = f.io();
   const tail = main(["tail", "loop", id], following);

@@ -58,7 +58,8 @@ pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
 /// The image's init, run explicitly because the runtime replaces the image's entrypoint with the
 /// workload's executable; it reaps the engine process and forwards stop signals to the server.
 const INIT_BINARY: &str = "tini";
-/// Engine parameter bounding the host conversation cache, in MiB; 0 leaves it off.
+/// Engine parameter bounding the host conversation cache, in MiB. At 0 the cache keeps no extra
+/// conversations, but each idle parallel request still keeps its last one in host memory.
 pub(super) const CONVERSATION_CACHE_PARAMETER_ID: &str = "conversation-cache-mib";
 /// Engine parameter keeping each request's context in host memory with only this many tokens in
 /// accelerator memory; 0 leaves it off.

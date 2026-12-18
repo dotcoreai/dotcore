@@ -78,12 +78,17 @@ configurations:
     # request. The base, MTP and vision terms are fitted from starts with a warm engine cache.
     # marginBytes covers the largest under-prediction seen, under four concurrent requests.
     # With MTP on, a first start with an empty engine cache autotunes FlashInfer kernels after the KV
-    # pool is allocated, holding up to 3.69 GB more than a warm start on both hosts when that memory is
-    # free; where it isn't, the autotuner falls back to default kernels and the start still succeeds.
-    # mtpFirstStartBytes reserves that memory only on unified memory, where it would come out of the
-    # host's room.
+    # pool is allocated, holding more than a warm start when that memory is free: 3.69 GB on both hosts
+    # with vLLM v0.34.0, and 9.30 GB on a GB10 with v0.35.0, as much at a total context of 2,060,288 as
+    # at 32,768. Where that memory isn't free, the autotuner falls back to default kernels and the start
+    # still succeeds. mtpFirstStartBytes reserves it only on unified memory, where it would come out of
+    # the host's room. hostBaseBytes counts the engine's own host memory there: the largest a GB10 start
+    # used beside its GPU memory with v0.35.0, read as the host's used memory from the start through four
+    # concurrent long requests (5.44 GB at 32,768 tokens, 7.55 GB at 2,060,288, 5.30 GB at 131,072 read
+    # after Ready). The engine container holds 4.9-5.6 GB of it; the rest is host memory outside the
+    # container that moves by up to 2 GB between starts.
     sizing:
-      classParameters: ["mtpFirstStartBytes"]
+      classParameters: ["mtpFirstStartBytes", "hostBaseBytes"]
       parameters:
         modelLoadingBaseBytes: 22324568064
         mtpBytes: 1454899200
@@ -118,20 +123,23 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # Host KV offload size only (rough estimate).
+        # The engine process's own memory where it shares the pool with the GPU, and the KV offloading
+        # size, which vLLM pins in host memory as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${kv-offloading-size-gib} * GiB
     # Each minimum is the profile's default estimate on that class.
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-11-20" }
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-12-16" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "37093713408"
+          minimumMemoryBytesPerDevice: "50303774464"
           minimumSystemMemoryBytes: "64000000000"
         parameters:
-          mtpFirstStartBytes: 3689938944
+          mtpFirstStartBytes: 9300000000
+          hostBaseBytes: 7600000000
         bindingSizing:
           - bindingId: "nvfp4"
       - hardwareClassId: "nvidia-dedicated"
@@ -141,6 +149,7 @@ configurations:
           minimumSystemMemoryBytes: "64000000000"
         parameters:
           mtpFirstStartBytes: 0
+          hostBaseBytes: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:

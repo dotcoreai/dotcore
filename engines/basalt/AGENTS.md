@@ -41,7 +41,7 @@
      by-context start logs a warning when the cache Basalt reports differs.
    * A force-pushed upstream branch can drop the pinned commit; pick one that still exists.
    * When a release has the models this repository needs, pin its tag and remove the `CHECK`.
-2. Add a release folder keyed like the release id (`0-7-2`, or the short SHA for an unreleased
+2. Add a release folder keyed like the release id (`0-7-3`, or the short SHA for an unreleased
    commit) with a `docker-image.pins.json`: set `rev` to the full 40-character SHA and `hash` to a
    fake one, then build `engines.basalt-<key>.docker` and copy the hash from the mismatch error.
    Don't use `nix flake prefetch`: the recipe's `postFetch` appends the `tini` layer, so the real
@@ -51,15 +51,19 @@
    entry in the release's `docker-image.stored.json`; commit both. See
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs.
 4. Declare the release in `catalog/engines/basalt-<key>.yaml`, with its id (`basalt-<version>` with
-   dashes, such as `basalt-0-7-2`, or `basalt-<short-sha>` for an unreleased commit), version and
+   dashes, such as `basalt-0-7-3`, or `basalt-<short-sha>` for an unreleased commit), version and
    package path, and make it the candidate of the `basalt` engine line (`catalog/engine-lines/`);
    the `bump-engines` skill promotes it.
 
+## Sizing
+
+Distinguish context reserved at startup from idle conversations that grow with use. Bound the host copy of borrowed experts at its plateau.
+
 ## Validate
 
-1. `just image-test <key>` on both platforms: `tini` and `basalt serve --help` run without a GPU. It
+1. Bump: `just image-test <key>` on both platforms: `tini` and `basalt serve --help` run without a GPU. It
    cannot start the engine (that needs `libcuda.so.1` from a GPU host).
-2. Run `ldd` on the binaries in `/opt/basalt/bin` inside the image: `libcuda.so.1` is the only
+2. Bump: Run `ldd` on the binaries in `/opt/basalt/bin` inside the image: `libcuda.so.1` is the only
    library allowed to be missing.
-3. From the root, through `just dev::remote::run` for the GB10: deploy a Basalt model on an RTX
+3. Promotion: From the root, through `just dev::remote::run` for the GB10: deploy a Basalt model on an RTX
    5090 and on a GB10. Check the host's free memory first.

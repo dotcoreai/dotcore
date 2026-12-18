@@ -27,7 +27,7 @@ use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{SiteNodeId, real_time};
 use dotcore_node_hardware::vram::{
     VramAccounting, VramAvailability, VramCancellation, VramGpuMemory, VramObservation,
-    sample_process,
+    sample_process_observing,
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{ModelOptionValues, ParameterValue, ParameterValues},
@@ -216,6 +216,9 @@ struct VramArgs {
     duration_ms: u64,
     #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u64).range(20..=50))]
     interval_ms: u64,
+    /// Create this initially absent file to finish early and save the samples collected so far.
+    #[arg(long)]
+    stop_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -459,6 +462,12 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
     let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
     let duration = Duration::from_millis(args.duration_ms);
     let interval = Duration::from_millis(args.interval_ms);
+    let stop_file = args.stop_file;
+    if let Some(path) = &stop_file
+        && path.try_exists().context("check recording stop file")?
+    {
+        bail!("recording stop file already exists: {}", path.display());
+    }
     let cancellation = VramCancellation::default();
     let signal_cancellation = cancellation.clone();
     let custody_cancellation = CancellationToken::new();
@@ -479,12 +488,21 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
             custody_cancellation,
             move |identity| async move {
                 tokio::task::spawn_blocking(move || {
-                    sample_process(
+                    sample_process_observing(
                         identity.process_id,
+                        None,
                         identity.workload_host_memory(),
                         duration,
                         interval,
                         &sampling_cancellation,
+                        &mut |_| {
+                            if let Some(path) = &stop_file
+                                && path.try_exists().context("check recording stop file")?
+                            {
+                                sampling_cancellation.finish();
+                            }
+                            Ok(())
+                        },
                     )
                 })
                 .await

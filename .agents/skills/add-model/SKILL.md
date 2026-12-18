@@ -1,6 +1,6 @@
 ---
 name: add-model
-description: Add a new model (or a new quantization tier of one) to the Dotcore master catalog, from finding its facts to a smoke-tested declaration. Use when asked to add, port or import a model from Hugging Face or a link to one.
+description: Add or update a catalog model or quantization, verify its sources and smoke-test affected configurations.
 ---
 
 # Add a model
@@ -11,7 +11,14 @@ A model is one YAML file in `catalog/models/`: artifacts (pinned weights), confi
 
 Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, only memory minimums from the weights (step 3), and it deploys in full GPU, where the engine sizes itself and the context is its answer. The default path ends at a full GPU smoke test on every engine the model declares. Sizing is a separate, later task owned by the `model-sizing` skill, and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
 
-## Instructions
+Use `hardware-runs` for all launches, including updates.
+
+## Updates
+
+* Compare revisions, file digests, templates, parsers, defaults and engine bindings. Apply only the relevant declaration steps below. Preserve unaffected sizing and recommendations. Reassess changed memory assumptions before carrying evidence forward.
+* Metadata only: validate and stop. For a new quantization test that tier, not its siblings. For changed weights or runtime behavior test only affected engine and class combinations with requests that exercise the change. Do not start a sizing pass.
+
+## New models
 
 1. Gather the facts from the Hugging Face repository, its card and `config.json`; the public HF API serves revisions, file digests and file metadata without credentials. A post or page link may block fetching, so follow it to the repository.
    * Collect what the declaration needs: architecture (dense or mixture of experts), maximum context (confirmed against the weight files' own metadata), license, modalities, sampling, and reasoning and tool-call parser needs.
@@ -25,16 +32,16 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
    * Give every option a `summary` as `catalog/AGENTS.md` describes.
    * Prefer the engine-embedded chat template; add a template artifact only when the smoke test shows the embedded one fails.
    * Leave sizing out of the declaration; hardware support entries list the classes the smoke test covers.
-   * Give each hardware support entry `hardwareRequirements` from its smallest binding's weights, rounded up to the next GB: the device minimum is what the engine loads into GPU memory, the system minimum what it keeps in host memory, and on unified memory both count the one pool. Without them a not-sized model reads as fitting every machine and gets proposed where it can't load. Say in a comment that they are weight floors, not estimates; sizing replaces them (`model-sizing` step 9).
+   * Give each hardware support entry `hardwareRequirements` from its smallest binding's weights, rounded up to the next GB: the device minimum is what the engine loads into GPU memory, the system minimum what it keeps in host memory, and on unified memory both count the one pool. Without them a not-sized model reads as fitting every machine and gets proposed where it can't load. Say in a comment that they are weight floors, not estimates; sizing replaces them (see `model-sizing`, "Write back and verify").
 
 4. Do not add a not-sized model to `catalog/recommendations/`. Only when the model is already sized, decide whether it belongs in any hardware class's lists, for each use case, and place it by priority. An entry may set `contextTokensPerRequest`: coding entries carry the largest context per request that starts on an idle machine at the entry's minimum; the catalog test checks every entry fits. Lists stay short and best first; add a memory minimum only where the model fits but leaves too little room for context.
 
-5. Validate the declaration and any list you changed with the catalog tests and the area gates.
+5. Validate the declaration and any changed recommendation lists with `just dev::catalog-check`, the catalog tests and the area gates.
 
-6. Smoke-test one tier per engine on the target hardware in full GPU with `dotc dev workload` (remote hardware follows `dev/AGENTS.md`; pass `--full-gpu` to `launch`).
-   * Free disk per `dev/AGENTS.md` (host disk) before each download or image load; never stop, switch hosts or ask for a full disk.
-   * Set no context per request and no total context; ninfer, oMLX and Basalt then start at their engine release's default context per request. Check a plain chat, a reasoning request and a tool call, and note the context the engine started with.
-   * On NVIDIA hosts, record one measurement per launch: set `DOTCORE_TELEMETRY_DIR` to a durable directory, run `dotc dev workload vram` after the first request, and check it reports the telemetry as recorded. It is the model's first sizing point, at no extra hardware time; `model-sizing` says what it counts for. Keep the directory.
+6. Smoke-test one representative tier per declared engine and class. Follow `hardware-runs` **One launch** with `--full-gpu --model-artifact-binding-id <binding>`. For a new tier, explicitly select its binding and verify the returned artifact, configuration and release. Don't accidentally retest the profile's default weights.
+   * Leave both contexts unset. ninfer, oMLX and Basalt then use the release's default context per request. Check the started context where reported.
+   * For a chat model, check a short plain reply, a reasoning request and a tool call where supported. Verify parsing and the tool name and arguments, not just HTTP success. For a decision model exercise its typed request instead.
+   * On NVIDIA record the short load and keep the record ID and directory as the first sizing point. Stop at smoke: one full GPU point alone doesn't establish a fitted estimate.
    * Note the device's free memory before the launch. Where the model keeps data in host memory (a lookup table, a prompt cache), also note the host's available memory before the launch and after Ready: the record shows neither.
    * A started total equal to the model's maximum context stopped at the maximum, not at memory: say so next to that start.
    * A launch that fails because the engine refuses the free memory is a busy pool: free the hardware and relaunch, don't work around it.

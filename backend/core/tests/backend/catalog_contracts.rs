@@ -357,38 +357,6 @@ const UNIFIED_SHRINK_EXCEPTIONS: &[(&str, &str, &str)] = &[
     ("qwen3-6-35b-a3b", "nvidia-gb10", "expert-vram-mib"),
 ];
 
-/// Model configurations on a class that can be unified with no live host estimate, outside the
-/// unified convention in the catalog's agent instructions, by model, configuration and hardware
-/// class. Move an entry to the convention and remove it; never add one.
-const UNIFIED_SIZING_DEBT: &[(&str, &str, &str)] = &[
-    ("bonsai-2-5-27b", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-12b-it-qat", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-26b-a4b-it", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-31b-it", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-e2b", "llama-cpp", "nvidia-unified"),
-    ("gemma-4-e4b-it-qat", "llama-cpp", "nvidia-unified"),
-    ("inkling-2-mini", "strata-nvidia-gb10", "nvidia-gb10"),
-    ("muse-glimmer-30b", "llama-cpp", "nvidia-unified"),
-    ("nanbeige-4-3-33b", "llama-cpp", "nvidia-unified"),
-    (
-        "nemotron-3-5-lightning-30b-a3b",
-        "llama-cpp",
-        "nvidia-unified",
-    ),
-    ("ornith-1-5-35b-a3b", "llama-cpp", "nvidia-unified"),
-    ("qwen3-5-4b", "llama-cpp", "nvidia-unified"),
-    ("qwen3-5-9b", "llama-cpp", "nvidia-unified"),
-    ("qwen3-6-35b-a3b", "llama-cpp", "nvidia-unified"),
-    ("qwen3-8-27b", "llama-cpp", "nvidia-unified"),
-    (
-        "qwen3-8-flash-next",
-        "strata-nvfp4-nvidia-gb10",
-        "nvidia-gb10",
-    ),
-    ("qwen3-8-flash-next", "strata-nvidia-gb10", "nvidia-gb10"),
-    ("qwen4-35b-a3b", "llama-cpp", "nvidia-unified"),
-];
-
 /// On a class that can be unified one pool holds both estimates, so a memory parameter moving
 /// memory from one estimate to the other must not shrink their sum. Every known exception still
 /// fails, so the list only shrinks.
@@ -427,16 +395,13 @@ fn repository_catalog_memory_parameters_never_shrink_both_estimates_on_unified_m
     );
 }
 
+/// Every model configuration on a class that can be unified has a live host estimate, following the
+/// unified convention in the catalog's agent instructions.
 #[test]
-fn repository_unified_sizing_outside_the_convention_is_listed() {
+fn repository_unified_sizing_follows_the_convention() {
     assert_eq!(
         dotcore_catalog::test_support::unified_sizing_without_host_estimate(&repository_catalog()),
-        UNIFIED_SIZING_DEBT
-            .iter()
-            .map(|(model, configuration, class)| format!(
-                "model {model:?} configuration {configuration:?} hardware class {class:?}"
-            ))
-            .collect::<Vec<_>>()
+        Vec::<String>::new()
     );
 }
 

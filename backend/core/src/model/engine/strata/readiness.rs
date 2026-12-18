@@ -8,9 +8,7 @@
 //! and one a request is starting again, with nothing to tell them apart, and the next request
 //! starts the engine again. So that answer is not reported stopped either; it counts as still
 //! loading. An engine that fits less context in memory than asked starts anyway and reports the
-//! context per request it fit in the same answer, which Strata needs read before it serves. The
-//! Inkling engine over-promises the context it fits, so where it chose the context itself the read
-//! keeps only a safe share of it.
+//! context per request it fit in the same answer, which Strata needs read before it serves.
 
 use std::time::Duration;
 
@@ -30,15 +28,6 @@ use crate::{
 /// deployments one after another in each reconcile pass, so this bounds how long a pass waits on
 /// a stalled one; a slow answer only defers readiness to a later pass.
 const READINESS_IO_TIMEOUT: Duration = Duration::from_secs(5);
-
-// CHECK(strata 0.2.23, the pinned Strata release): the full GPU hardware check measures the share
-// a request fills there -> set the factor from that measurement, and drop it once the Inkling
-// engine reports a context its growing cache can hold.
-/// Share, in percent, of the context per request the Inkling engine reports that a request can
-/// really fill. Its start check plans the KV cache against free memory, but the cache grows later
-/// and runs out sooner: on Strata 0.2.21, Inkling-2-Mini SQ-20 at one request on an RTX 5090 was
-/// accepted at 317,504 tokens and ran out of KV cache growing near 237,568, 74.8% of it.
-const INKLING_SAFE_CONTEXT_PERCENT: u64 = 74;
 
 /// Probes one Strata service on its loopback endpoint for readiness under its served model id.
 pub(super) struct StrataReadinessProbe {
@@ -68,12 +57,9 @@ impl EngineReadinessProbe for StrataReadinessProbe {
     }
 }
 
-/// Reads the context per request a ready Strata reports it fit, from its `/health` answer. When the
-/// Inkling engine chose the context itself, `inkling_chose` keeps only the share a request can
-/// fill.
+/// Reads the context per request a ready Strata reports it fit, from its `/health` answer.
 pub(super) async fn started_context(
     endpoint: LoopbackEndpoint,
-    inkling_chose: bool,
 ) -> Result<ReportedContext, StartedContextReadError> {
     let body = match health(&endpoint).await {
         Ok(Some((reqwest::StatusCode::OK, body))) => body,
@@ -94,14 +80,9 @@ pub(super) async fn started_context(
             anyhow::Error::new(error).context("Strata /health returned no context per request"),
         )
     })?;
-    let context_per_request = if inkling_chose {
-        health.max_context * INKLING_SAFE_CONTEXT_PERCENT / 100
-    } else {
-        health.max_context
-    };
     Ok(ReportedContext {
         total_context_tokens: None,
-        context_tokens_per_request: Some(context_per_request),
+        context_tokens_per_request: Some(health.max_context),
     })
 }
 
@@ -219,7 +200,7 @@ mod tests {
         let port = serve(200, LOADED).await;
 
         assert_eq!(
-            started_context(loopback_endpoint(port), false)
+            started_context(loopback_endpoint(port))
                 .await
                 .expect("started context"),
             ReportedContext {
@@ -230,24 +211,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_inkling_context_the_engine_chose_keeps_the_share_a_request_can_fill() {
-        let port = serve(200, &LOADED.replace("32768", "317504")).await;
-
-        assert_eq!(
-            started_context(loopback_endpoint(port), true)
-                .await
-                .expect("started context"),
-            ReportedContext {
-                total_context_tokens: None,
-                context_tokens_per_request: Some(234_952),
-            }
-        );
-    }
-
-    #[tokio::test]
     async fn an_unreadable_started_context_is_required_and_read_again() {
         let port = serve(200, r#"{"status": "ok", "loaded": true}"#).await;
-        let error = started_context(loopback_endpoint(port), false)
+        let error = started_context(loopback_endpoint(port))
             .await
             .expect_err("a health answer without a context per request");
         assert!(matches!(error, StartedContextReadError::Required(_)));
@@ -259,7 +225,7 @@ mod tests {
         );
 
         let reserved = dotcore_domain::test_support::ports::reserve_port();
-        let error = started_context(loopback_endpoint(reserved.port()), false)
+        let error = started_context(loopback_endpoint(reserved.port()))
             .await
             .expect_err("a refused health read");
         assert_eq!(

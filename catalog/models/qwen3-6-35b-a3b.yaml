@@ -167,8 +167,8 @@ configurations:
       - bindingId: "q5-xl"
         modelArtifactId: "q5-xl"
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "marginBytes", "baseHostBytes"]
       # Each mtpBaseBytes includes 112 MiB of draft compute that b12774 adds, measured on the RTX 5090
       # at the q3-q5 defaults.
       parameters:
@@ -197,17 +197,28 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
-        # The prompt cache shares the unified pool with the model.
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q4-xl at the defaults (131,072), three starts: 2.14-2.34 GB. The slope is
+        # the engine's (Qwen3.8 27B, Qwen3.5 9B); the base adds 256 MiB for start-to-start spread. The
+        # bindings' CPU-side token embeddings are the same size.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           baseOffsetBytes: 0
         # Measured on a GB10 before the MTP GGUF re-pin; the base terms since the re-pin and the MTP
         # terms are estimates from the file sizes and RTX 5090 smoke runs.
@@ -218,23 +229,28 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 730183680
               marginBytes: 134217728
+              baseHostBytes: 2450000000
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 22092760362
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 835041280
               marginBytes: 134217728
+              baseHostBytes: 2450000000
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 26295452966
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 937801728
               marginBytes: 134217728
+              baseHostBytes: 2450000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           # Estimated: the GB10 base terms read up to 374 MiB low on an RTX 5090.
           baseOffsetBytes: 419430400
         # The binding values copy nvidia-unified (GB10) until measured on dedicated memory.
@@ -245,23 +261,28 @@ configurations:
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 730183680
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 22092760362
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 835041280
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 26295452966
               accelBytesPerContextToken: 21504
               mtpBaseBytes: 937801728
               marginBytes: 134217728
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
           baseOffsetBytes: 0
         # Estimated: the GB10 values adjusted to the macOS process footprint.
         bindingSizing:
@@ -271,18 +292,21 @@ configurations:
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 730183680
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 24367353628
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 835041280
               marginBytes: 134217728
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 28781648869
               accelBytesPerContextToken: 24300
               mtpBaseBytes: 937801728
               marginBytes: 134217728
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
@@ -343,8 +367,13 @@ configurations:
         modelArtifactId: "nvfp4"
         auxiliaryArtifactIds: ["qwen-chat-template"]
     # Measured on an RTX 5090 and a GB10; the constants are the RTX 5090 fit, the higher of the two.
-    # marginBytes covers growth under four concurrent long requests.
+    # marginBytes covers growth under four concurrent long requests. The host terms are the host memory
+    # GB10 starts used beside their GPU memory with vLLM v0.35.0, read as the host's used memory from the
+    # start through four concurrent long requests: 5.36 GB at a total context of 32,768 and 7.29 GB at
+    # 5,504,000 (4.73 GB at 131,072 read after Ready). The engine container holds 5.4-5.6 GB of it; the
+    # rest is host memory outside the container that grows with the GPU allocations.
     sizing:
+      classParameters: ["hostBaseBytes", "hostBytesPerContextToken"]
       parameters:
         modelLoadingBaseBytes: 27050247319
         mtpBytes: 2450410949
@@ -374,19 +403,37 @@ configurations:
             + ${kv-cache-memory-bytes}
           allowance: >-
             ${marginBytes}
-        # vLLM pins the KV offloading size in host memory as whole offload chunks, so the setting
-        # bounds it.
+        # The engine process's own memory, and the KV offloading size, which vLLM pins in host memory
+        # as whole offload chunks.
         hostMemory:
           unit: bytes
           equation: >-
-            ${kv-offloading-size-gib} * GiB
+            ${hostBaseBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+            + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
-      # The minimum covers the largest default profile estimate.
-      - hardwareClassId: "nvidia"
+      # The minimum covers the default profile estimate, with the host estimate that shares the pool.
+      - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-12-16" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "39300000000"
+          minimumSystemMemoryBytes: "64000000000"
+        parameters:
+          hostBaseBytes: 5400000000
+          hostBytesPerContextToken: 360
+        bindingSizing:
+          - bindingId: "nvfp4"
+      # The minimum is below the default profile estimate of 33.8 GB, so a card at the minimum needs a
+      # smaller context than the default.
+      - hardwareClassId: "nvidia-dedicated"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-11-26" }
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32700000000"
           minimumSystemMemoryBytes: "64000000000"
+        # The engine's own host memory was measured on unified memory only, so it is not estimated here.
+        parameters:
+          hostBaseBytes: 0
+          hostBytesPerContextToken: 0
         bindingSizing:
           - bindingId: "nvfp4"
     engineConfiguration:
@@ -564,6 +611,16 @@ configurations:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "marginBytes"]
       parameters:
         kvBytesPerToken: 45056
+        # The engine process's own memory beside the GPU's, from Strata 0.2.31 and 0.2.23 starts on a GB10
+        # with q4-xl, read as the host's used memory from the start through the load: 2.04-2.49 GB at
+        # 1 x 32,768, 2.42-2.64 GB at 1 x 131,072 and 3.38 GB at 4 x 65,536, where the GPU read 1.2 GB
+        # below its estimate. At 4 x 262,144 Strata holds 22.7 GB of the context in host memory instead,
+        # which the accelerator estimate already counts on the shared pool. Idle conversations add
+        # nothing: Strata 0.2.31 reports a conversation cache of up to 30,976 MiB on a GB10, but host
+        # memory stayed flat after four conversations of 26,600 tokens at 32,768 and four of 104,000 at
+        # 131,072.
+        # The base adds 100 MB to the largest one-request reading for start-to-start spread.
+        hostBaseBytes: 2750000000
       derivedParameters:
         expert-vram-mib: "${expertVramMib}"
       estimates:
@@ -579,19 +636,20 @@ configurations:
         hostMemory:
           unit: bytes
           equation: >-
-            if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
+            ${hostBaseBytes}
+            + if(${expert-vram-mib} * MiB < ${expertBytes}, ${expertBytes}, 0)
     hardwareSupport:
       # The GPU shares the host memory, so each cap holds every expert: a lower cap would also pin
       # them in host memory, using the same memory twice.
       - hardwareClassId: "nvidia-gb10"
-        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-11-11" }
+        evidence: { level: ROUGH, engineReleaseId: "strata-0-2-13", date: "2026-12-17" }
         # Measured on a GB10 with q4-xl at one request; 2-4 requests read below the estimate.
         parameters:
           workBytesPerToken: 6181
         bindingSizing:
           # Measured: residuals within 0.5 MB.
           - bindingId: "q4-xl"
-            evidence: { level: FITTED, engineReleaseId: "strata-0-2-13", date: "2026-11-11" }
+            evidence: { level: FITTED, engineReleaseId: "strata-0-2-13", date: "2026-12-16" }
             parameters:
               baseAccelBytes: 6213899606
               expertBytes: 20122173440
@@ -648,8 +706,9 @@ configurations:
         # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens. oMLX prefills one chunk at
         # a time and shrinks chunks of longer contexts to fit its ceiling rather than refusing them.
         prefillBytes: 4294967296
-        # oMLX refuses prompts above 95% of its ceiling less the prompt cache, and the adapter sets
-        # the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
+        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
+        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
         # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
         guardBytesPerToken: 2587

@@ -90,6 +90,9 @@ in the same change that adds, removes or renames a folder it lists.
 
 - Read [`dev/AGENTS.md`](dev/AGENTS.md) before any development work: running the stack, the
   development site, tests, remote hosts or the cluster.
+- Do the smallest work that answers the question. Run independent work in parallel. Wait for
+  events with a deadline. When late, investigate and act. Fix small avoidable delays or record
+  follow-up work. Use `hardware-runs` for real hardware.
 - Give every repeatable developer workflow a recipe in the folder where developers do it, with a
   one-line doc comment saying what it does for the person running it. Docs name that recipe, not
   the command it runs; a one-off lookup, such as reading an upstream release's digest, can be

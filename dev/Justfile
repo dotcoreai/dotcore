@@ -44,6 +44,10 @@ workload-launch model profile *args:
 workload-inspect *args:
   dotc dev workload inspect {{args}}
 
+# Record the exact-process memory of the development workload of the workspace handle; `dotc dev workload vram` options (such as the duration) pass through.
+workload-vram *args:
+  dotc dev workload vram {{args}}
+
 # Stop and remove the development workload of the workspace handle; `dotc dev workload teardown` options (such as --all) pass through.
 workload-teardown *args:
   dotc dev workload teardown {{args}}

@@ -93,8 +93,8 @@ configurations:
     # parameters once and the binding parameters for every binding. Each constant has exactly one home
     # (shared, class or binding), so shared constants cannot be overridden.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes", "baseHostBytes"]
       parameters:
         # Per-slot llama.cpp state: Gated DeltaNet recurrent state, sized from the Qwen/Qwen3.5-9B
         # config.json (revision c202236): 24 linear-attention layers x (conv 3 x 8192 + state 32 heads
@@ -117,17 +117,28 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
-        # The prompt cache shares the unified pool with the model.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q4-xl at total contexts 8,192, 131,072 and 524,288: 2.36, 2.10 and 2.46
+        # GB, flat within the start-to-start spread; the slope is the engine's (Qwen3.8 27B). Each base
+        # adds 256 MiB and the binding's larger CPU-side token embeddings.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           baseOffsetBytes: 0
         # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, contexts 4096-131072.
         bindingSizing:
@@ -136,47 +147,58 @@ configurations:
               baseAccelBytes: 4784504828
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 2650000000
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 5696765947
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 2650000000
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 6347210746
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 2800000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
           # the RTX 5090 host smoke runs of the speculative decoding project (b11429).
           baseOffsetBytes: 419430400
-        # The binding parameters are the nvidia-unified (GB10) values verbatim until measured on
-        # dedicated memory, so a GB10 remeasurement updates both classes.
+        # The accelerator binding parameters are the nvidia-unified (GB10) values verbatim until
+        # measured on dedicated memory, so a GB10 remeasurement updates both classes. The engine's own
+        # host memory is not estimated here.
         bindingSizing:
           - bindingId: "q3-xl"
             parameters:
               baseAccelBytes: 4784504828
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 0
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 5696765947
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 6347210746
               accelBytesPerContextToken: 33792
               marginBytes: 136314880
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
           baseOffsetBytes: 0
         # Derived, not measured: the GB10 nvidia-cuda equation adjusted to the macOS process
         # footprint with the gemma-4-e2b Metal calibration.
@@ -186,16 +208,19 @@ configurations:
               baseAccelBytes: 6250762411
               accelBytesPerContextToken: 38185
               marginBytes: 136314880
+              baseHostBytes: 0
           - bindingId: "q4-xl"
             parameters:
               baseAccelBytes: 7208636587
               accelBytesPerContextToken: 38185
               marginBytes: 136314880
+              baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
               baseAccelBytes: 8025100459
               accelBytesPerContextToken: 38185
               marginBytes: 136314880
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:
@@ -255,8 +280,9 @@ configurations:
         # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens. oMLX prefills one chunk at
         # a time and shrinks chunks of longer contexts to fit its ceiling rather than refusing them.
         prefillBytes: 4294967296
-        # oMLX refuses prompts above 95% of its ceiling less the prompt cache, and the adapter sets
-        # the ceiling to the estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
+        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
+        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
         # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
         guardBytesPerToken: 4140

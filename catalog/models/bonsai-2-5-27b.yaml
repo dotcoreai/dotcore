@@ -55,8 +55,8 @@ configurations:
     # The equation is qwen3-8-27b's, which has the same architecture (48 Gated DeltaNet and 16 full
     # attention layers). The NVIDIA GB10 slopes and base are measured; the MTP and Apple terms are derived.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes"]
-      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes"]
+      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes", "baseHostBytes"]
       parameters:
         # qwen3-8-27b's term with its 351,008,768 B head replaced by this file's 238,984,096 B head.
         mtpBaseBytes: 415660714
@@ -87,20 +87,31 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+        # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
+        # budget the engine fills later.
         hostMemory:
           unit: bytes
           availableWhen: "${promptCacheOnAccelerator} == 0"
           equation: >-
+            ${baseHostBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-13", date: "2026-11-25" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-13", date: "2026-12-17" }
+        # Admits the q2 tier at its defaults, with the host estimate, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
-          minimumSystemMemoryBytes: "16000000000"
-        # The prompt cache shares the unified pool with the model.
+          minimumMemoryBytesPerDevice: "23830000000"
+          minimumSystemMemoryBytes: "23830000000"
+        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
+        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
+        # used memory from the start through four concurrent long requests, less the GPU memory and the
+        # filled prompt cache. q2 at the defaults (131,072): 1.34 GB. The slope is the engine's (Qwen3.8
+        # 27B, Qwen3.5 9B); the base adds 256 MiB for start-to-start spread.
         parameters:
-          promptCacheOnAccelerator: 1
+          promptCacheOnAccelerator: 0
+          hostBytesPerContextToken: 1536
           baseOffsetBytes: 0
         # Measured on an NVIDIA GB10 host (linux/arm64) with llama.cpp b12359, 4 slots, MTP off, vision off:
         # f16 KV at total contexts 4096-262144 and q8_0 KV at 32768-131072. The margin covers the 3-draft-token
@@ -112,6 +123,7 @@ configurations:
               accelBytesPerContextToken: 66533
               accelBytesPerContextTokenQ8: 39952
               marginBytes: 41943040
+              baseHostBytes: 1450000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-13", date: "2026-11-25" }
         hardwareRequirements:
@@ -120,6 +132,8 @@ configurations:
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          # The engine's own host memory is outside the GPU's memory, so it is not estimated.
+          hostBytesPerContextToken: 0
           baseOffsetBytes: 419430400
         # The binding parameters, q8_0 slope included, are the nvidia-unified (GB10) values verbatim
         # until measured on dedicated memory, so a GB10 remeasurement updates both classes.
@@ -130,11 +144,14 @@ configurations:
               accelBytesPerContextToken: 66533
               accelBytesPerContextTokenQ8: 39952
               marginBytes: 41943040
+              baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-13", date: "2026-11-25" }
         # Apple Silicon is always unified memory.
         parameters:
           promptCacheOnAccelerator: 1
+          # The measured footprint already holds the engine's host memory.
+          hostBytesPerContextToken: 0
           baseOffsetBytes: 0
         # Measured on an Apple M3 Max with llama.cpp b12359 as the llama-server process footprint after one
         # warm request, 1 slot, MTP off, vision off, f16 KV at total contexts 4096 (9,598,147,952 B) and 20480
@@ -147,6 +164,7 @@ configurations:
               accelBytesPerContextToken: 65390
               accelBytesPerContextTokenQ8: 39266
               marginBytes: 41943040
+              baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

@@ -35,31 +35,43 @@
 ## Update
 
 * Take upstream's newest stable release that still publishes a `macos26-27` DMG.
-* Add a release folder keyed like the release id (`0-8-4`) with the new `version` and DMG `hash`;
+* Add a release folder keyed like the release id (`0-8-5`) with the new `version` and DMG `hash`;
   the version must equal the catalog release's version (the catalog check fails otherwise).
-* Rerun the phase checks on a Mac with the new build, under a cleared environment from an empty
+* At promotion, check the candidate on a Mac under a cleared environment from an empty
   directory like Dotcore's launcher: the server starts and `/health` turns healthy, a chat request
   streams, a too-long prompt returns `context_length_exceeded`, and no file is written outside
   the working directory.
 * Check that the settings keys and server flags the launcher writes still exist in the new
   release, and that `ssd_cache_max_size` must still be positive.
+* Releases are immutable: declare the new one in `catalog/engines/omlx-<key>.yaml` and make it the
+  candidate of the `omlx` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
+* A bump leaves the overshoot, the refusal margin and the refusal forms to the promotion.
+
+## Promote
+
+Run these on a Mac with the candidate, besides the `bump-engines` skill's promotion steps. They
+need a forced low memory ceiling, so keep them short and never run a long full-load test on a
+personal laptop.
+
 * Re-measure the memory overshoot: force a low ceiling under full load and compare peak
   `phys_footprint` to it. The adapter divides its estimate by that constant; the constants are in
-  `backend/core/src/model/engine/omlx/plan.rs`. Never run long full-load tests on a personal laptop.
+  `backend/core/src/model/engine/omlx/plan.rs`.
 * Re-check the refusal margin: oMLX refuses a prompt that would cross a share of its ceiling (an
-  upstream setting to re-check at the pinned release), and each model's estimate must still cover
-  its engine memory and prompt cache under that share and the overshoot.
-* A bump changes neither the adapter's overshoot nor any catalog sizing. A lower overshoot is
+  upstream setting to re-check at the candidate's release), and each model's estimate must still
+  cover its engine memory and prompt cache under that share and the overshoot.
+* A promotion changes neither the adapter's overshoot nor any catalog sizing. A lower overshoot is
   margin: leave it. A higher one, or a refusal margin that no longer holds, holds the candidate:
   report the measurements, and a `model-sizing` task updates the overshoot and the sizing before the
   release is promoted.
 * Re-check the memory guard's refusal forms (HTTP 400 and the in-stream error frame) and the
   adapter's error classification.
-* Releases are immutable: declare the new one in `catalog/engines/omlx.yaml` and make it the
-  candidate of the `omlx` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
+
+## Sizing
+
+Use the short low-ceiling checks above for growth under load.
 
 ## Validate
 
-* `just smoke <key>` on a Mac checks the package version, the launcher's generated settings and its
+* Bump: `just smoke <key>` on a Mac checks the package version, the launcher's generated settings and its
   macOS refusal. It loads no model.
-* The backend's `test-apple` recipe on a Mac, in the root "Platform scope".
+* Promotion: The backend's `test-apple` recipe on a Mac, in the root "Platform scope".

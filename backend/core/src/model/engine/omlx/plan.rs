@@ -35,7 +35,7 @@ pub(super) const SERVICE_NAME: &str = "http";
 
 /// oMLX's peak whole-process footprint over its memory guard ceiling under full load, as a
 /// fraction in hundredths: it measured 1.07 at the pinned release. The ceiling is the estimate
-/// divided by it, so the peak lands on the estimate. Re-measured on every engine bump.
+/// divided by it, so the peak lands on the estimate. Re-measured on every engine promotion.
 const MEMORY_OVERSHOOT_HUNDREDTHS: u128 = 107;
 
 /// Decimal places of the memory ceiling, rounded down so the ceiling never exceeds its share of

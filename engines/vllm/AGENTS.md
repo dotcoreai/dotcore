@@ -35,12 +35,23 @@
 5. Declare a new release `vllm-v<major>-<minor>-<patch>` with the new `version`, and make it the
    candidate of the `vllm` engine line in `catalog/engine-lines/`; the `bump-engines` skill promotes it.
 
+## Sizing
+
+* Write a rough estimate before launching by context. Compare KV bytes per token with reserved
+  bytes divided by logged token capacity. Check logs for cold compilation and FlashInfer tuning.
+* Count whole blocks. Each request needs its share of total context plus recurrent state on
+  hybrids, one extra block per MTP draft token and any sliding window. Count window blocks for
+  batches in flight once across requests.
+* Check the layout for each parallelism and draft count, including one request holding the whole
+  context for the startup check. Keep the larger of the derived size and the fit. Sliding-window
+  logs charge in-flight blocks per request, so reported concurrency can be conservative.
+
 ## Validate
 
-1. On an NVIDIA host: `just image-load <key>`, then from the root
-   `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0` with a small model
-   running the new release; the workload answers a request.
-2. From the root, run the gated suites of each platform the release declares. They deploy the
+1. Bump: On an NVIDIA host: `just image-load <key>`, then from the root
+   `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0 --engine-release-id <release>`
+   with a small model; the workload answers a request.
+2. Promotion: From the root, run the gated suites of each platform the release declares. They deploy the
    engine from the workspace's development source through its loader, as a node does:
    * linux/amd64: `just backend::test-nvidia` (text, images and tool calls, including forced calls
      to a tool without parameters), then `just backend::test-nvidia-5090` on an idle RTX 5090
