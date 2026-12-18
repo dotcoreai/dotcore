@@ -2,12 +2,12 @@
 
 The models you run come from a vetted catalog. Each is measured on real hardware, so Dotcore knows how much memory it takes and what fits on each of your machines before it loads anything. You can also use models served from somewhere else: a provider, or a friend's Dotcore site. Your tools call all of them through the same endpoint.
 
-| You want to                                | Start here                                                |
-| ------------------------------------------ | --------------------------------------------------------- |
-| Run a model on your machines               | [Deploy a model](#deploy-a-model)                         |
-| Choose the name your tools call            | [Routes](#routes)                                         |
-| Use a model from a provider or server      | [Upstream models](#upstream-models)                       |
-| Share a model, or use a friend's           | [Share models with friends](#share-models-with-friends)   |
+| You want to                           | Start here                                              |
+| ------------------------------------- | ------------------------------------------------------- |
+| Run a model on your machines          | [Deploy a model](#deploy-a-model)                       |
+| Choose the name your tools call       | [Routes](#routes)                                       |
+| Use a model from a provider or server | [Upstream models](#upstream-models)                     |
+| Share a model, or use a friend's      | [Share models with friends](#share-models-with-friends) |
 
 ## Deploy a model
 
@@ -39,11 +39,15 @@ It's for chat only. It gets a route like your other models, and can be a fallbac
 
 You can let a friend's Dotcore site use one of your models, and use theirs. The two sites connect through tailcat, an encrypted tunnel that needs no account and no open port. It connects them directly when it can, and through public relays otherwise.
 
-To share a model, use **Share** in the model's menu on the **Models** page, on the model or its route, or `dotc model share create`. You get a message to send your friend privately, copied for you. It holds the share string: anyone holding it can use that one model, and nothing else on your site, until you revoke the share. Their requests wake the model like yours do, so they can pause other models that share its memory. See [Scheduling](scheduling.md).
+To share a model, use **Share** in the model's menu on the **Models** page, on the model or its route, or `dotc model share create`. The console copies a message with an install command. Send it privately: anyone with the share string can use that one model, and nothing else on your site, until you revoke the share. Their requests wake the model like yours do, so they can pause other models that share its memory. See [Scheduling](scheduling.md).
 
 Your shares are under **Shares**, in **Models**, where you can see their use and revoke them. Revoking is permanent.
 
-To use a friend's model, paste their share string, or the whole message it came in, on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models.
+### Use a friend's model
+
+New to Dotcore? Run the install command in your friend's message. It installs Dotcore and adds the model. If you already use Dotcore, you can paste the whole message or the share string on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`.
+
+Your friend's model gets a route like your other models. If another model already uses the suggested route name, Dotcore adds a suffix. Adding the same share again shows the existing model instead of adding a second copy.
 
 If your friend's model is asleep, give it time to wake up. If their site goes offline, Dotcore reconnects automatically when it comes back.
 
