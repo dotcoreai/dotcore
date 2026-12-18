@@ -37,14 +37,19 @@ beforeEach(() => {
   vi.spyOn(clipboard, "writeClipboard").mockImplementation(writeClipboard);
 });
 
+function clickOutside(user: ReturnType<typeof setupUser>) {
+  return user.click(document.querySelector('[data-slot="dialog-overlay"]')!);
+}
+
 function renderDialog(props: Partial<Parameters<typeof FriendModelDialog>[0]> = {}) {
   const handlers = {
     add: vi.fn(() => Promise.resolve(added)),
     check: vi.fn(() => Promise.resolve(offer)),
+    onOpenChange: vi.fn(),
     onOpenModel: vi.fn(),
     ...props,
   };
-  render(<FriendModelDialog existingRouteNames={["chat"]} onOpenChange={vi.fn()} {...handlers} />);
+  render(<FriendModelDialog existingRouteNames={["chat"]} {...handlers} />);
   return handlers;
 }
 
@@ -68,6 +73,30 @@ function deferred<T>() {
 }
 
 describe("FriendModelDialog", () => {
+  it("closes on an outside click", async () => {
+    const user = setupUser();
+    const { onOpenChange } = renderDialog();
+    await screen.findByLabelText("Share string");
+
+    await clickOutside(user);
+
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("stays open on an outside click while the model is being added", async () => {
+    const user = setupUser();
+    const add = vi.fn(() => new Promise<typeof added>(() => {}));
+    const { onOpenChange } = renderDialog({ add });
+    await user.click(await screen.findByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+    await user.click(await screen.findByRole("button", { name: "Add model" }));
+    expect(add).toHaveBeenCalledOnce();
+
+    await clickOutside(user);
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
   it("opens on a message to ask a friend, ready to copy", async () => {
     const user = setupUser();
     renderDialog();

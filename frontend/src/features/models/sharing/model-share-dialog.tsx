@@ -110,7 +110,6 @@ export function ModelShareDialog({
 
   return (
     <Dialog
-      disablePointerDismissal
       modal
       onOpenChange={(next, details) => {
         if (pending) return;
