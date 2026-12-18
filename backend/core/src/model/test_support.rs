@@ -27,6 +27,7 @@ use dotcore_proto::dotcore::{
         UpstreamWireProtocol, parameter_value::Value as EngineParameterValueKind,
     },
     deployment::v1::ExactPlacement,
+    inference::v1::InferenceRoute,
     model::v1::{
         CreateUpstreamModelDeploymentRequest, CurrentModelDeployment,
         EstimateLocalModelResourcesResponse, ListModelProfileCompatibilityResponse,
@@ -151,13 +152,16 @@ pub(super) struct TestDesired {
     listener: Arc<Notify>,
     next_deployment_id: Arc<Mutex<Option<String>>>,
     reservations: Arc<Mutex<Vec<String>>>,
-    unload_hook: Arc<Mutex<Option<UnloadHook>>>,
+    unload_hook: Arc<Mutex<Option<TestHook>>>,
+    /// Work run right after the next read of the declared deployments.
+    declarations_read_hook: Arc<Mutex<Option<TestHook>>>,
     /// While set, reads fail as on a node that has not accepted a desired view.
     view_withheld: Arc<AtomicBool>,
 }
 
-/// Work run by the next desired unload before it applies, standing in for a concurrent writer.
-type UnloadHook = Box<dyn FnOnce() + Send>;
+/// Work a test runs once at a set point of a desired-state operation, standing in for a concurrent
+/// writer.
+type TestHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
 pub(super) struct TestCurrent {
@@ -243,6 +247,7 @@ impl TestDesired {
             next_deployment_id: Arc::new(Mutex::new(None)),
             reservations: Arc::new(Mutex::new(Vec::new())),
             unload_hook: Arc::new(Mutex::new(None)),
+            declarations_read_hook: Arc::new(Mutex::new(None)),
             view_withheld: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -259,6 +264,15 @@ impl TestDesired {
     /// Runs `hook` inside the next desired unload, before the unload applies.
     pub(super) fn before_next_unload(&self, hook: impl FnOnce() + Send + 'static) {
         *self.unload_hook.lock().expect("unload hook") = Some(Box::new(hook));
+    }
+
+    /// Runs `hook` right after the next read of the declared deployments, as a concurrent writer
+    /// would between that read and the reads that follow.
+    pub(super) fn after_next_declarations_read(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .declarations_read_hook
+            .lock()
+            .expect("declarations read hook") = Some(Box::new(hook));
     }
 
     pub(super) fn persist_present(&self, model_id: &str) {
@@ -386,12 +400,21 @@ impl ModelRealizationInput for TestDesired {
     }
 
     fn model_deployments(&self) -> Result<Vec<ModelDeploymentDeclaration>, SiteRepositoryError> {
-        Ok(self
+        let declared = self
             .state
             .lock()
             .expect("desired state")
             .model_deployments
-            .clone())
+            .clone();
+        if let Some(hook) = self
+            .declarations_read_hook
+            .lock()
+            .expect("declarations read hook")
+            .take()
+        {
+            hook();
+        }
+        Ok(declared)
     }
 
     fn register_change_listener(&self) -> Arc<Notify> {
@@ -411,15 +434,13 @@ impl ModelRealizationResults for TestDesired {
 }
 
 impl ModelDeclarationRepository for TestDesired {
-    fn route_names(&self) -> Result<std::collections::BTreeSet<String>, ModelDeclarationError> {
+    fn inference_routes(&self) -> Result<Vec<InferenceRoute>, ModelDeclarationError> {
         Ok(self
             .state
             .lock()
             .expect("desired state")
             .inference_routes
-            .iter()
-            .map(|route| route.name.clone())
-            .collect())
+            .clone())
     }
 
     fn with_declared_deployment_ids(

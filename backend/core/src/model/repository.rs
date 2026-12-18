@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
+    inference::v1::InferenceRoute,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
@@ -43,8 +44,8 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
         read: &mut DeclaredDeploymentIds<'_>,
     ) -> Result<(), ModelLifecycleError>;
 
-    /// The names of the site's inference routes.
-    fn route_names(&self) -> Result<BTreeSet<String>, ModelDeclarationError>;
+    /// The site's inference routes.
+    fn inference_routes(&self) -> Result<Vec<InferenceRoute>, ModelDeclarationError>;
 
     /// Reserves a new deployment ID named after the first of `names` that gives one; a
     /// reserved ID is never reused, even when the creation then fails.
@@ -228,15 +229,10 @@ impl SiteModelDeclarationRepository {
 }
 
 impl ModelDeclarationRepository for SiteModelDeclarationRepository {
-    fn route_names(&self) -> Result<BTreeSet<String>, ModelDeclarationError> {
+    fn inference_routes(&self) -> Result<Vec<InferenceRoute>, ModelDeclarationError> {
         self.site
             .snapshot()
-            .map(|site| {
-                site.inference_routes
-                    .into_iter()
-                    .map(|route| route.name)
-                    .collect()
-            })
+            .map(|site| site.inference_routes)
             .map_err(ModelDeclarationError::Site)
     }
 

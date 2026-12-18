@@ -24,14 +24,14 @@ use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
-    CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
-    CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
-    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
-    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
-    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
-    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
-    ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
-    PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+    AlreadyAddedSharedModel, CheckSharedModelRequest, CheckSharedModelResponse,
+    CreateModelDeploymentRequest, CreateModelDeploymentResponse,
+    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
+    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
+    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
+    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
+    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
+    PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
@@ -49,8 +49,9 @@ use super::{
     ModelTeardownApplicationRouteBlocker,
     domain::ModelDeploymentExposureIntent,
     lifecycle::{
-        ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
-        ModelPlanningInputs, PlanningRead, record_operation_result,
+        AddedShare, ModelLifecycleController, ModelLifecycleError, ModelLifecycleErrorCategory,
+        ModelPlanningInputs, PlanningRead, SharedModelAdd, SharedModelCheck,
+        record_operation_result,
     },
     log_sources::MODEL_LOG_SOURCE_NAME,
     owner::logs::ModelDeploymentLogController,
@@ -304,15 +305,24 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
         let shared_name = share.shared_name.clone();
         let shared_by = share.shared_by.clone();
-        let proposed_route_name = self
+        let checked = self
             .lifecycle
-            .check_upstream_model(shared_model_request(share), shared_name.clone())
+            .check_shared_model(shared_model_request(share))
             .await
             .map_err(Self::translate_controller_error)?;
+        let (proposed_route_name, already_added) = match checked {
+            SharedModelCheck::Addable {
+                proposed_route_name,
+            } => (Some(proposed_route_name), None),
+            SharedModelCheck::AlreadyAdded(added) => {
+                (None, Some(already_added_shared_model(&added)))
+            }
+        };
         Ok(Response::new(CheckSharedModelResponse {
             shared_name,
             shared_by,
             proposed_route_name,
+            already_added,
         }))
     }
 
@@ -485,7 +495,7 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         let source = request.source.ok_or_else(|| {
             Status::invalid_argument("Model deployment creation requires one source")
         })?;
-        let result = match source {
+        let created = match source {
             CreateModelDeploymentSource::Local(local) => {
                 let exposure = parse_exposure(request.exposure)?;
                 let (model_id, profile_id, placement, configuration) =
@@ -500,35 +510,44 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                         request.model_deployment_name,
                     )
                     .await
+                    .map(|deployment| (deployment, None))
             }
             CreateModelDeploymentSource::Upstream(upstream) => {
                 let exposure = parse_exposure(request.exposure)?;
                 self.lifecycle
                     .load_upstream_model(upstream, exposure, request.model_deployment_name)
                     .await
+                    .map(|deployment| (deployment, None))
             }
             CreateModelDeploymentSource::Shared(shared) => {
                 let share = ShareString::parse(&shared.share_string)
                     .map_err(|error| Status::invalid_argument(error.to_string()))?;
-                let exposure = match request.exposure {
-                    Some(exposure) => parse_exposure(Some(exposure))?,
-                    None => ModelDeploymentExposureIntent::Direct {
-                        route_name: share.shared_name.clone(),
-                    },
-                };
+                // Unrouted by the caller, a friend's model takes a free route name.
+                let exposure = request
+                    .exposure
+                    .map(|exposure| parse_exposure(Some(exposure)))
+                    .transpose()?;
                 // Unnamed, a friend's model goes by the name its sharing site shares it as.
                 let name = request
                     .model_deployment_name
                     .or_else(|| Some(share.shared_name.clone()));
                 self.lifecycle
-                    .load_upstream_model(shared_model_request(share), exposure, name)
+                    .add_shared_model(shared_model_request(share), exposure, name)
                     .await
+                    .map(|added| match added {
+                        SharedModelAdd::Added(deployment) => (deployment, None),
+                        SharedModelAdd::AlreadyAdded(added) => {
+                            let already_added = already_added_shared_model(&added);
+                            (added.deployment, Some(already_added))
+                        }
+                    })
             }
         };
-        result
-            .map(|deployment| {
+        created
+            .map(|(deployment, already_added)| {
                 Response::new(CreateModelDeploymentResponse {
                     deployment: Some(deployment),
+                    already_added,
                 })
             })
             .map_err(Self::translate_controller_error)
@@ -1151,6 +1170,14 @@ fn parse_exposure(
         None => Err(Status::invalid_argument(
             "Model deployment exposure is required",
         )),
+    }
+}
+
+/// The answer naming a friend's model the site already added.
+fn already_added_shared_model(added: &AddedShare) -> AlreadyAddedSharedModel {
+    AlreadyAddedSharedModel {
+        model_deployment_id: added.deployment.model_deployment_id.clone(),
+        route_name: added.route_name.clone(),
     }
 }
 
@@ -1910,7 +1937,8 @@ mod tests {
             CheckSharedModelResponse {
                 shared_name: "gemma".to_owned(),
                 shared_by: "home".to_owned(),
-                proposed_route_name: "gemma".to_owned(),
+                proposed_route_name: Some("gemma".to_owned()),
+                already_added: None,
             }
         );
     }
@@ -2677,13 +2705,35 @@ mod tests {
                 ..Default::default()
             })))
         }
-        /// Proposes the requested route name as it is.
-        fn check_upstream_model(
+        /// Echoes the upstream configuration it was asked for, named after the route it exposes.
+        fn add_shared_model(
             &self,
-            _request: CreateUpstreamModelDeploymentRequest,
-            route_name: String,
-        ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
-            Box::pin(ready(Ok(route_name)))
+            request: CreateUpstreamModelDeploymentRequest,
+            exposure: Option<ModelDeploymentExposureIntent>,
+            name: Option<String>,
+        ) -> BoxFuture<'_, Result<SharedModelAdd, ModelLifecycleError>> {
+            let route_name = match exposure {
+                Some(ModelDeploymentExposureIntent::Direct { route_name }) => route_name,
+                Some(ModelDeploymentExposureIntent::Hidden) | None => String::new(),
+            };
+            Box::pin(ready(Ok(SharedModelAdd::Added(ModelDeployment {
+                model_deployment_name: name.unwrap_or(route_name),
+                upstream_desired_configuration: request.desired_configuration,
+                ..Default::default()
+            }))))
+        }
+        /// Proposes the shared name as it is and never finds the share added.
+        fn check_shared_model(
+            &self,
+            request: CreateUpstreamModelDeploymentRequest,
+        ) -> BoxFuture<'_, Result<SharedModelCheck, ModelLifecycleError>> {
+            let shared_name = request
+                .desired_configuration
+                .map(|configuration| configuration.upstream_model_id)
+                .unwrap_or_default();
+            Box::pin(ready(Ok(SharedModelCheck::Addable {
+                proposed_route_name: shared_name,
+            })))
         }
         fn update_metadata(
             &self,
