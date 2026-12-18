@@ -44,8 +44,8 @@ useCases:
         contextTokensPerRequest: 32768
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24000000000"
-      - modelId: "muse-glimmer-30b"
-        profileId: "q3-xl"
+      - modelId: "bonsai-2-5-27b"
+        profileId: "q2"
         contextTokensPerRequest: 32768
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "16000000000"

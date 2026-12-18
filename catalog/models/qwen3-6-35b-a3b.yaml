@@ -864,6 +864,8 @@ profiles:
     # oMLX's total context is always the parallel requests times the context per request.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+# Deprecated: a newer catalog model overtakes it at its size.
+deprecated: true
 intelligence:
   overall: 18
 license:

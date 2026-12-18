@@ -286,6 +286,8 @@ profiles:
       values:
         - parameterId: "prompt-cache-memory-mib"
           unsignedInteger: "2048"
+# Deprecated: a newer catalog model overtakes it at its size.
+deprecated: true
 intelligence:
   overall: 13
 license:

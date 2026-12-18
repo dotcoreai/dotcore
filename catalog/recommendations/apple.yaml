@@ -10,9 +10,9 @@ useCases:
         contextTokensPerRequest: 245760
         hardwareRequirements:
           minimumSystemMemoryBytes: "64000000000"
-      - modelId: "gemma-4-26b-a4b-it"
+      - modelId: "qwen3-8-27b"
         profileId: "q3-xl"
-        contextTokensPerRequest: 196608
+        contextTokensPerRequest: 163840
         hardwareRequirements:
           minimumSystemMemoryBytes: "32000000000"
       - modelId: "gemma-4-12b-it-qat"

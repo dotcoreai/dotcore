@@ -567,6 +567,8 @@ profiles:
         values:
           - parameterId: "enabled"
             boolean: false
+# Deprecated: a newer catalog model overtakes it at its size.
+deprecated: true
 intelligence:
   overall: 15
 license:
