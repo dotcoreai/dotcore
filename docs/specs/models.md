@@ -265,8 +265,11 @@ A friend's model is an upstream deployment added from a model share's string
 credential is the share token.
 
 - Adding one reads the share string, checks with the share token that the share works, then saves
-  the deployment under a route name you pick, the shared name by default. A share that doesn't work
-  saves nothing.
+  the deployment under a route name you pick. By default the route is named after the shared name,
+  with a suffix when a route already has that name. A share that doesn't work saves nothing.
+- A share the site already added is reported with its route, or as its deployment when no route
+  serves it, and never added twice, so running the same add again is safe; the route name that
+  add asks for is ignored. A name you pick that is taken fails.
 - It is external, and its trust domain is the sharing site.
 - Its state on the sharing site (ready, sleeping, starting or unavailable), its context per request
   and whether it takes image input are observed on every health check, never copied when you add

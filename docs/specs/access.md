@@ -247,6 +247,10 @@ Neither site trusts the other's machines or runs workloads there.
 - The share string holds everything the receiving site needs: your site's tailcat address, the
   share token, the shared name and who it's from. It's a bearer secret: anyone who holds it can use
   the share until you revoke it. You see it once, when you create the share.
+- You may send the friend the share as one install command: it installs Dotcore if they have none,
+  then adds the share. The command holds the share string, so the string also sits in their shell
+  history and, while the install runs, in the process list. Send it privately, as you would the
+  string.
 - The share token is an inference client credential. The identity and access manager owns model
   shares and answers one decision for the share entry point: the one route identity a token allows,
   or none. The share entry point checks the token before it reads a request's body.
