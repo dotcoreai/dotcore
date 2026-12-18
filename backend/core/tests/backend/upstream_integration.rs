@@ -32,7 +32,8 @@ use dotcore_proto::dotcore::{
         InferenceRouteView, ListRoutesRequest, ReplaceRouteRequest, chat_message,
     },
     model::v1::{
-        CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+        AlreadyAddedSharedModel, CheckSharedModelRequest, CheckSharedModelResponse,
+        CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
         DirectRouteExposure, ModelDeployment, ModelDeploymentExposure, ModelDeploymentMetadata,
         ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration, PauseModelRequest,
@@ -2078,7 +2079,8 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         CheckSharedModelResponse {
             shared_name: SHARED_LOCAL_MODEL.to_owned(),
             shared_by: created.share.shared_by.clone(),
-            proposed_route_name: SHARED_LOCAL_MODEL.to_owned(),
+            proposed_route_name: Some(SHARED_LOCAL_MODEL.to_owned()),
+            already_added: None,
         }
     );
     assert_eq!(
@@ -2111,8 +2113,8 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         "both sites meet at the local relay, never at public ones"
     );
 
-    // The add marks the share as added, before any chat request; the friend's site now holds
-    // the shared name, so a new check proposes another route name.
+    // The add marks the share as added, before any chat request; a new check finds the share
+    // already added under the shared name.
     let added_share = owner_share(&mut shares, &model_share_id).await;
     assert_eq!(
         (
@@ -2124,8 +2126,8 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     assert_eq!(
         check_shared_model(&mut receiving_models, &created.share_string)
             .await
-            .proposed_route_name,
-        format!("{SHARED_LOCAL_MODEL}-2")
+            .already_added,
+        Some(already_added(&added, Some(SHARED_LOCAL_MODEL)))
     );
     assert_eq!(
         owner_share(&mut shares, &model_share_id).await.accepted_at,
@@ -2351,28 +2353,60 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
         )
     );
 
-    // A revoked share string is refused by the check as the add refuses it.
+    // A revoked share the site already added is answered as added, by the check and by the add,
+    // without asking the sharing site; the add's own route name is neither applied nor checked.
+    let checked_again = check_shared_model(&mut receiving_models, &created.share_string).await;
+    let added_again = create_friends_model(
+        &mut receiving_models,
+        &created.share_string,
+        Some(direct_exposure("another-name")),
+    )
+    .await
+    .expect("revoked share added again")
+    .into_inner();
+    assert_eq!(
+        (
+            checked_again.already_added,
+            added_again.already_added,
+            added_again
+                .deployment
+                .map(|deployment| deployment.model_deployment_id),
+        ),
+        (
+            Some(already_added(&added, Some(SHARED_LOCAL_MODEL))),
+            Some(already_added(&added, Some(SHARED_LOCAL_MODEL))),
+            Some(added.model_deployment_id.clone()),
+        )
+    );
+
+    // A revoked share this site never added is refused by the check and by the add as before,
+    // and the refused add saves nothing.
+    let never_added = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "late-friend").await;
+    shares
+        .revoke_model_share(RevokeModelShareRequest {
+            model_share_id: never_added.model_share_id.clone(),
+        })
+        .await
+        .expect("second share revoked");
+    let deployments_before = deployment_ids(&mut receiving_models).await;
     let refused_check = receiving_models
         .check_shared_model(CheckSharedModelRequest {
-            share_string: created.share_string.clone(),
+            share_string: never_added.share_string.clone(),
         })
         .await
         .expect_err("revoked share checked");
-    let refused_add = receiving_models
-        .create_model_deployment(CreateModelDeploymentRequest {
-            source: Some(create_model_deployment_request::Source::Shared(
-                CreateSharedModelDeploymentRequest {
-                    share_string: created.share_string.clone(),
-                },
-            )),
-            exposure: Some(direct_exposure("another-name")),
-            ..Default::default()
-        })
+    let refused_add = create_friends_model(&mut receiving_models, &never_added.share_string, None)
         .await
         .expect_err("revoked share added");
     assert_eq!(
         (refused_check.code(), refused_check.message()),
         (refused_add.code(), refused_add.message())
+    );
+    assert_eq!(refused_add.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        deployment_ids(&mut receiving_models).await,
+        deployments_before,
+        "the refused add saved nothing"
     );
 
     // Once the grace ends the sharing site stops answering, yet the friend's model stays revoked:
@@ -2775,6 +2809,120 @@ async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipi
     .await;
     assert_eq!(answer.status, 200);
     assert_simulated_friend_stream(&answer.body);
+    receiving.backend.stop().await;
+    owner.backend.stop().await;
+}
+
+/// A friend's model is added once per share: the same share string again saves nothing and names
+/// the route it already has, a different share under a taken shared name gets a suffixed route, and
+/// an explicit route name that is taken is refused.
+#[tokio::test]
+async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_route() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let owner = RelaySite::start_sharing(&relay).await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    let mut owner_models = owner.backend.model_client();
+    create_ready_local_model(
+        &mut owner_models,
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let first = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let second = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "other-friend").await;
+    let third = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "third-friend").await;
+    let mut receiving_models = receiving.backend.model_client();
+    let mut shares = owner.backend.share_client();
+
+    // The first add is routed under the shared name.
+    let (first_added, _) =
+        add_friends_model_when_ready(&mut receiving_models, &first.share_string, TUNNEL_TIMEOUT)
+            .await;
+    assert_eq!(route_names(&receiving).await, [SHARED_LOCAL_MODEL]);
+
+    // Adding the same share again answers with the first route and saves nothing; the check says
+    // the same, and neither asks the sharing site, which stays as the first add left it.
+    let accepted_at = owner_share(&mut shares, &first.model_share_id)
+        .await
+        .accepted_at;
+    let again = create_friends_model(&mut receiving_models, &first.share_string, None)
+        .await
+        .expect("same share added again")
+        .into_inner();
+    assert_eq!(
+        (
+            again.already_added,
+            again
+                .deployment
+                .map(|deployment| deployment.model_deployment_id)
+        ),
+        (
+            Some(already_added(&first_added, Some(SHARED_LOCAL_MODEL))),
+            Some(first_added.model_deployment_id.clone())
+        )
+    );
+    assert_eq!(
+        check_shared_model(&mut receiving_models, &first.share_string)
+            .await
+            .already_added,
+        Some(already_added(&first_added, Some(SHARED_LOCAL_MODEL)))
+    );
+    assert_eq!(
+        (
+            deployment_ids(&mut receiving_models).await,
+            route_names(&receiving).await,
+            owner_share(&mut shares, &first.model_share_id)
+                .await
+                .accepted_at
+        ),
+        (
+            vec![first_added.model_deployment_id.clone()],
+            vec![SHARED_LOCAL_MODEL.to_owned()],
+            accepted_at
+        )
+    );
+
+    // A different share under the taken shared name is proposed and lands under the free name.
+    let checked = check_shared_model(&mut receiving_models, &second.share_string).await;
+    assert_eq!(
+        (checked.proposed_route_name, checked.already_added),
+        (Some(format!("{SHARED_LOCAL_MODEL}-2")), None)
+    );
+    let (second_added, _) =
+        add_friends_model_when_ready(&mut receiving_models, &second.share_string, TUNNEL_TIMEOUT)
+            .await;
+    assert_ne!(
+        second_added.model_deployment_id,
+        first_added.model_deployment_id
+    );
+    assert_eq!(
+        route_names(&receiving).await,
+        [
+            SHARED_LOCAL_MODEL.to_owned(),
+            format!("{SHARED_LOCAL_MODEL}-2")
+        ]
+    );
+
+    // A route name the caller picked that is taken still fails, and saves nothing.
+    let refused = create_friends_model(
+        &mut receiving_models,
+        &third.share_string,
+        Some(direct_exposure(SHARED_LOCAL_MODEL)),
+    )
+    .await
+    .expect_err("taken explicit route name");
+    assert_eq!(refused.code(), tonic::Code::AlreadyExists);
+    let mut added_ids = vec![
+        first_added.model_deployment_id.clone(),
+        second_added.model_deployment_id.clone(),
+    ];
+    added_ids.sort();
+    assert_eq!(
+        deployment_ids(&mut receiving_models).await,
+        added_ids,
+        "the refused add saved nothing"
+    );
+
     receiving.backend.stop().await;
     owner.backend.stop().await;
 }
@@ -4119,15 +4267,7 @@ async fn add_friends_model_when_ready(
     share_string: &str,
     timeout: Duration,
 ) -> (ModelDeployment, ModelDeployment) {
-    let added = client
-        .create_model_deployment(CreateModelDeploymentRequest {
-            source: Some(create_model_deployment_request::Source::Shared(
-                CreateSharedModelDeploymentRequest {
-                    share_string: share_string.to_owned(),
-                },
-            )),
-            ..Default::default()
-        })
+    let added = create_friends_model(client, share_string, None)
         .await
         .expect("friend's model added")
         .into_inner()
@@ -4138,6 +4278,70 @@ async fn add_friends_model_when_ready(
             .await;
 
     (added, ready)
+}
+
+/// Adds the friend's model `share_string` names, under `exposure` or a route the site picks,
+/// without waiting for it.
+async fn create_friends_model(
+    client: &mut ModelClient,
+    share_string: &str,
+    exposure: Option<ModelDeploymentExposure>,
+) -> Result<tonic::Response<CreateModelDeploymentResponse>, tonic::Status> {
+    client
+        .create_model_deployment(CreateModelDeploymentRequest {
+            source: Some(create_model_deployment_request::Source::Shared(
+                CreateSharedModelDeploymentRequest {
+                    share_string: share_string.to_owned(),
+                },
+            )),
+            exposure,
+            ..Default::default()
+        })
+        .await
+}
+
+/// The IDs of the site's model deployments, sorted.
+async fn deployment_ids(client: &mut ModelClient) -> Vec<String> {
+    let mut ids = client
+        .list_model_deployments(dotcore_proto::dotcore::model::v1::ListModelDeploymentsRequest {})
+        .await
+        .expect("deployments listed")
+        .into_inner()
+        .deployments
+        .into_iter()
+        .map(|deployment| deployment.model_deployment_id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids
+}
+
+/// The answer naming `deployment` as the friend's model already added, served by `route_name`.
+fn already_added(
+    deployment: &ModelDeployment,
+    route_name: Option<&str>,
+) -> AlreadyAddedSharedModel {
+    AlreadyAddedSharedModel {
+        model_deployment_id: deployment.model_deployment_id.clone(),
+        route_name: route_name.map(str::to_owned),
+    }
+}
+
+/// The names of the site's inference routes, sorted.
+async fn route_names(site: &RelaySite) -> Vec<String> {
+    let mut names = site
+        .backend
+        .route_client()
+        .list_routes(ListRoutesRequest {})
+        .await
+        .expect("routes listed")
+        .into_inner()
+        .routes
+        .into_iter()
+        .filter_map(|view| view.route)
+        .map(|route| route.name)
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 struct HttpResponse {

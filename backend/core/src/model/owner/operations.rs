@@ -9,7 +9,7 @@
 //! upstream reconciler is woken for upstream deployments. It also gathers the
 //! inputs of the planning reads the model service runs.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::model::v1::{
@@ -32,13 +32,15 @@ use crate::model::deployment_state::{
     resuming_state, start_requested_state, unloading_state, validate_id,
 };
 use crate::model::deployment_state::{desired_state, is_absent};
+use crate::model::domain::ModelDeploymentExposureIntent;
 use crate::model::lifecycle::{
-    ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
-    record_operation_result,
+    AddedShare, ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
+    SharedModelAdd, SharedModelCheck, record_operation_result,
 };
 use crate::model::memory_evidence::ProjectedDeployment;
 use crate::model::owner::ModelOwner;
 use crate::model::planner::PlanningInputs;
+use crate::model::shared_model::{AddedShareKey, shared_name};
 use crate::model::upstream_verification::{
     ProbeClassification, VerificationTarget, sharing_site_message,
 };
@@ -77,7 +79,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         profile_id: String,
         placement: dotcore_proto::dotcore::deployment::v1::ExactPlacement,
         configuration: dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-        exposure: crate::model::domain::ModelDeploymentExposureIntent,
+        exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
@@ -116,7 +118,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
     fn load_upstream_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
-        exposure: crate::model::domain::ModelDeploymentExposureIntent,
+        exposure: ModelDeploymentExposureIntent,
         name: Option<String>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
@@ -149,15 +151,49 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         )
     }
 
-    fn check_upstream_model(
+    fn add_shared_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
-        route_name: String,
-    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+        exposure: Option<ModelDeploymentExposureIntent>,
+        name: Option<String>,
+    ) -> BoxFuture<'_, Result<SharedModelAdd, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let span = info_span!(
-            "model_check_upstream",
-            operation = "model_check_upstream",
+            "model_add_shared",
+            operation = "model_add_shared",
+            template_id = %request.upstream_model_template_id,
+            deployment_id = field::Empty,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+            request_url = field::Empty,
+            http_status = field::Empty,
+        );
+        let operation_span = span.clone();
+        Box::pin(
+            async move {
+                let result = execute_add_shared(&inner, &request, exposure, name.as_deref()).await;
+                if let Ok(
+                    SharedModelAdd::Added(deployment)
+                    | SharedModelAdd::AlreadyAdded(AddedShare { deployment, .. }),
+                ) = &result
+                {
+                    operation_span.record("deployment_id", deployment.model_deployment_id.as_str());
+                }
+                record_upstream_operation_result(&operation_span, &result);
+                result
+            }
+            .instrument(span),
+        )
+    }
+
+    fn check_shared_model(
+        &self,
+        request: CreateUpstreamModelDeploymentRequest,
+    ) -> BoxFuture<'_, Result<SharedModelCheck, ModelLifecycleError>> {
+        let inner = self.inner.clone();
+        let span = info_span!(
+            "model_check_shared",
+            operation = "model_check_shared",
             template_id = %request.upstream_model_template_id,
             outcome = field::Empty,
             error_kind = field::Empty,
@@ -167,7 +203,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         let operation_span = span.clone();
         Box::pin(
             async move {
-                let result = execute_check_upstream(&inner, &request, &route_name).await;
+                let result = execute_check_shared(&inner, &request).await;
                 record_upstream_operation_result(&operation_span, &result);
                 result
             }
@@ -453,7 +489,7 @@ async fn execute_load(
     profile_id: &str,
     placement: &dotcore_proto::dotcore::deployment::v1::ExactPlacement,
     configuration: &dotcore_proto::dotcore::model::v1::LocalModelDeploymentConfiguration,
-    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
+    exposure: &ModelDeploymentExposureIntent,
     name: Option<&str>,
 ) -> Result<dotcore_proto::dotcore::model::v1::ModelDeployment, ModelLifecycleError> {
     validate_id(model_id)?;
@@ -497,16 +533,75 @@ async fn execute_load(
 async fn execute_load_upstream(
     inner: &ModelOwner,
     request: &CreateUpstreamModelDeploymentRequest,
-    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
+    exposure: &ModelDeploymentExposureIntent,
     name: Option<&str>,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
-    validate_id(&request.upstream_model_template_id)?;
-    let configuration = request
-        .desired_configuration
-        .as_ref()
-        .ok_or(ModelLifecycleError::InvalidArgument)?;
+    let configuration = validated_configuration(request)?;
     preflight_upstream_candidate(inner, configuration, Intent::Add).await?;
     let _operation = inner.operation.lock().await;
+    save_upstream(inner, request, configuration, exposure, name)
+}
+
+async fn execute_add_shared(
+    inner: &ModelOwner,
+    request: &CreateUpstreamModelDeploymentRequest,
+    exposure: Option<ModelDeploymentExposureIntent>,
+    name: Option<&str>,
+) -> Result<SharedModelAdd, ModelLifecycleError> {
+    let configuration = validated_configuration(request)?;
+    // An added share answers before the sharing site is asked, so it also answers while that
+    // site is away.
+    if let Some(added) = already_added(inner, configuration)? {
+        return Ok(added);
+    }
+    preflight_upstream_candidate(inner, configuration, Intent::Add).await?;
+    let _operation = inner.operation.lock().await;
+    // Another add of the same share may have finished while this one waited for the sharing site.
+    if let Some(added) = already_added(inner, configuration)? {
+        return Ok(added);
+    }
+    let exposure = match exposure {
+        Some(exposure) => exposure,
+        None => ModelDeploymentExposureIntent::Direct {
+            route_name: free_shared_route_name(inner, configuration)?,
+        },
+    };
+    save_upstream(inner, request, configuration, &exposure, name).map(SharedModelAdd::Added)
+}
+
+async fn execute_check_shared(
+    inner: &ModelOwner,
+    request: &CreateUpstreamModelDeploymentRequest,
+) -> Result<SharedModelCheck, ModelLifecycleError> {
+    let configuration = validated_configuration(request)?;
+    if let Some(added) = find_added_share(inner, configuration)? {
+        return Ok(SharedModelCheck::AlreadyAdded(Box::new(added)));
+    }
+    preflight_upstream_candidate(inner, configuration, Intent::Check).await?;
+    Ok(SharedModelCheck::Addable {
+        proposed_route_name: free_shared_route_name(inner, configuration)?,
+    })
+}
+
+/// The upstream configuration of a creation request, whose template ID is checked first.
+fn validated_configuration(
+    request: &CreateUpstreamModelDeploymentRequest,
+) -> Result<&UpstreamModelDesiredConfiguration, ModelLifecycleError> {
+    validate_id(&request.upstream_model_template_id)?;
+    request
+        .desired_configuration
+        .as_ref()
+        .ok_or(ModelLifecycleError::InvalidArgument)
+}
+
+/// Saves an upstream deployment and records its load intent. The caller holds the operation lock.
+fn save_upstream(
+    inner: &ModelOwner,
+    request: &CreateUpstreamModelDeploymentRequest,
+    configuration: &UpstreamModelDesiredConfiguration,
+    exposure: &ModelDeploymentExposureIntent,
+    name: Option<&str>,
+) -> Result<ModelDeployment, ModelLifecycleError> {
     // An unknown template fails before an ID is reserved.
     let created = inner
         .planner
@@ -537,22 +632,81 @@ async fn execute_load_upstream(
     inner.project_deployment(&desired, state)
 }
 
-async fn execute_check_upstream(
+/// The answer to an add of a share the site already added, if it did.
+fn already_added(
     inner: &ModelOwner,
-    request: &CreateUpstreamModelDeploymentRequest,
-    route_name: &str,
-) -> Result<String, ModelLifecycleError> {
-    validate_id(&request.upstream_model_template_id)?;
-    let configuration = request
-        .desired_configuration
-        .as_ref()
-        .ok_or(ModelLifecycleError::InvalidArgument)?;
-    preflight_upstream_candidate(inner, configuration, Intent::Check).await?;
-    let taken = inner
+    configuration: &UpstreamModelDesiredConfiguration,
+) -> Result<Option<SharedModelAdd>, ModelLifecycleError> {
+    Ok(find_added_share(inner, configuration)?.map(SharedModelAdd::AlreadyAdded))
+}
+
+/// The friend's model this site already added from the share `candidate` comes from, with the
+/// route serving it when one does. A model being torn down is no longer added.
+fn find_added_share(
+    inner: &ModelOwner,
+    candidate: &UpstreamModelDesiredConfiguration,
+) -> Result<Option<AddedShare>, ModelLifecycleError> {
+    let Some(share) = AddedShareKey::of(candidate) else {
+        return Ok(None);
+    };
+    let declarations = inner.desired.model_deployments().map_err(desired_error)?;
+    let mut matches = declarations.iter().filter(|declaration| {
+        declaration.desired_state() != ModelDeploymentDesiredState::Teardown
+            && declaration
+                .upstream_desired_configuration
+                .as_ref()
+                .and_then(AddedShareKey::of)
+                .is_some_and(|stored| stored.is_same_share(&share))
+    });
+    let Some(declaration) = matches.next() else {
+        return Ok(None);
+    };
+    // A model removed since the declarations were read is not added.
+    let Some(deployment) = inner
+        .public_projection()?
+        .into_iter()
+        .find(|deployment| deployment.model_deployment_id == declaration.model_deployment_id)
+    else {
+        return Ok(None);
+    };
+    let route_name = inner
         .desired
-        .route_names()
-        .map_err(ModelLifecycleError::from_declaration)?;
-    Ok(free_route_name(route_name, &taken))
+        .inference_routes()
+        .map_err(ModelLifecycleError::from_declaration)?
+        .into_iter()
+        .find(|route| {
+            route.fallback_groups.iter().any(|group| {
+                group
+                    .model_deployment_ids
+                    .contains(&deployment.model_deployment_id)
+            })
+        })
+        .map(|route| route.name);
+    Ok(Some(AddedShare {
+        deployment,
+        route_name,
+    }))
+}
+
+/// A route name free on this site for the friend's model `configuration` declares: its shared
+/// name, suffixed when taken.
+fn free_shared_route_name(
+    inner: &ModelOwner,
+    configuration: &UpstreamModelDesiredConfiguration,
+) -> Result<String, ModelLifecycleError> {
+    Ok(free_route_name(
+        shared_name(configuration),
+        &declared_route_names(inner)?,
+    ))
+}
+
+/// The names of the inference routes declared on this site.
+fn declared_route_names(inner: &ModelOwner) -> Result<BTreeSet<String>, ModelLifecycleError> {
+    inner
+        .desired
+        .inference_routes()
+        .map(|routes| routes.into_iter().map(|route| route.name).collect())
+        .map_err(ModelLifecycleError::from_declaration)
 }
 
 async fn execute_update_metadata(
@@ -642,8 +796,8 @@ enum Intent {
 }
 
 /// `name`, or the first of `name-2`, `name-3`, ... not in `taken`, kept within the route name
-/// length.
-fn free_route_name(name: &str, taken: &std::collections::BTreeSet<String>) -> String {
+/// length. `name` is a route name, so it is ASCII.
+fn free_route_name(name: &str, taken: &BTreeSet<String>) -> String {
     if !taken.contains(name) {
         return name.to_owned();
     }
@@ -1137,14 +1291,10 @@ fn pause_state(
         })
 }
 
-fn exposure_fields(
-    exposure: &crate::model::domain::ModelDeploymentExposureIntent,
-) -> (&'static str, &str) {
+fn exposure_fields(exposure: &ModelDeploymentExposureIntent) -> (&'static str, &str) {
     match exposure {
-        crate::model::domain::ModelDeploymentExposureIntent::Direct { route_name } => {
-            ("direct", route_name)
-        }
-        crate::model::domain::ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
+        ModelDeploymentExposureIntent::Direct { route_name } => ("direct", route_name),
+        ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
     }
 }
 
@@ -1315,16 +1465,21 @@ mod tests {
         test_support::tracing::{Record, capture_records, capture_records_async},
         timing::Timing,
     };
-    use dotcore_proto::dotcore::model::v1::{
-        CreateUpstreamModelDeploymentRequest, ModelDeploymentDesiredState, ModelDeploymentStatus,
-        ModelWorkloadProcess, UpstreamModelDesiredConfiguration,
+    use dotcore_proto::dotcore::{
+        inference::v1::{FallbackGroup, InferenceRoute},
+        model::v1::{
+            CreateUpstreamModelDeploymentRequest, ModelDeploymentDeclaration,
+            ModelDeploymentDesiredState, ModelDeploymentStatus, ModelWorkloadProcess,
+            UpstreamModelDesiredConfiguration,
+        },
     };
 
     use dotcore_domain::deployment::ModelDeploymentId;
 
     use crate::model::deployment_state::pausing_state;
     use crate::model::lifecycle::{
-        ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
+        AddedShare, ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs,
+        PlanningRead, SharedModelAdd, SharedModelCheck,
     };
     use crate::model::owner::InferenceController;
     use crate::model::realizer::ModelRealizationInput;
@@ -1333,8 +1488,8 @@ mod tests {
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
         owner::test_support::{
-            FRIEND_ADDRESS, FRIEND_TOKEN, friend_configuration, share_listing,
-            upstream_desired_deployment,
+            FRIEND_ADDRESS, FRIEND_TOKEN, friend_configuration, friend_desired_deployment,
+            share_listing, upstream_desired_deployment,
         },
         test_support::{
             TestCurrent, TestDesired, TestFailure, assert_result, current_deployment,
@@ -1702,8 +1857,7 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_friends_model_waits_for_its_tunnel_and_keeps_none_of_its_listing() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
         let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, FakeTunnel::Connecting);
         let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
@@ -1713,14 +1867,8 @@ mod tests {
                 body: share_listing("sleeping"),
             },
         )]));
-        let controller = InferenceController::new_with_upstream(
-            desired.clone(),
-            TestCurrent::new(calls),
-            verification.clone(),
-            UpstreamReach::new(Arc::new(transport.clone())),
-            Arc::new(SystemClock),
-        )
-        .expect("controller");
+        let controller =
+            friend_controller_on(desired.clone(), verification.clone(), transport.clone());
 
         let (added, ()) = tokio::join!(
             controller.load_upstream_model(
@@ -1764,47 +1912,26 @@ mod tests {
 
     #[tokio::test]
     async fn checking_a_friends_model_stores_nothing_and_keeps_the_add_marker_off_its_request() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desired = TestDesired::new(calls.clone());
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
         desired
             .state
             .lock()
             .expect("desired state")
             .inference_routes = ["gemma", "gemma-2"]
-            .map(
-                |name| dotcore_proto::dotcore::inference::v1::InferenceRoute {
-                    name: name.to_owned(),
-                    ..Default::default()
-                },
-            )
+            .map(|name| InferenceRoute {
+                name: name.to_owned(),
+                ..Default::default()
+            })
             .to_vec();
-        let transport = FakeTunnelReach::default();
-        transport.set(
-            FRIEND_ADDRESS,
-            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
-        );
-        let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
-            VerificationObservation {
-                status: 200,
-                minimum_retry: None,
-                body: share_listing("ready"),
-            },
-        )]));
-        let controller = InferenceController::new_with_upstream(
-            desired.clone(),
-            TestCurrent::new(calls),
-            verification.clone(),
-            UpstreamReach::new(Arc::new(transport)),
-            Arc::new(SystemClock),
-        )
-        .expect("controller");
+        let verification = ready_verification();
+        let controller = friend_controller(desired.clone(), verification.clone());
 
-        let proposed = controller
-            .check_upstream_model(friend_request(), "gemma".to_owned())
+        let checked = controller
+            .check_shared_model(friend_request())
             .await
             .expect("checked");
 
-        assert_eq!(proposed, "gemma-3");
+        assert_eq!(proposed_route_name(&checked), Some("gemma-3"));
         assert_eq!(
             verification
                 .requests()
@@ -1814,6 +1941,164 @@ mod tests {
             [vec![("dotcore-share-version", "1".to_owned())]]
         );
         assert_eq!(desired.model_deployments().expect("declared"), []);
+    }
+
+    #[tokio::test]
+    async fn a_share_whose_model_was_removed_meanwhile_counts_as_not_added() {
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+        declare_routed(&desired, friend_desired_deployment(), "gemma");
+        let removed = desired.clone();
+        desired.after_next_declarations_read(move || {
+            removed
+                .state
+                .lock()
+                .expect("desired state")
+                .model_deployments
+                .clear();
+        });
+        let verification = ready_verification();
+        let controller = friend_controller(desired.clone(), verification.clone());
+
+        let checked = controller
+            .check_shared_model(friend_request())
+            .await
+            .expect("checked");
+
+        assert_eq!(proposed_route_name(&checked), Some("gemma-2"));
+        assert_eq!(verification.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_plain_upstream_model_is_never_taken_for_an_added_share() {
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+        let mut plain = friend_desired_deployment();
+        plain
+            .upstream_desired_configuration
+            .as_mut()
+            .expect("upstream configuration")
+            .endpoint = None;
+        declare_routed(&desired, plain, "gemma");
+        let verification = ready_verification();
+        let controller = friend_controller(desired, verification.clone());
+
+        let checked = controller
+            .check_shared_model(friend_request())
+            .await
+            .expect("checked");
+
+        assert_eq!(proposed_route_name(&checked), Some("gemma-2"));
+        assert_eq!(verification.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_added_share_is_answered_with_its_route_without_asking_the_sharing_site() {
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+        declare_routed(&desired, friend_desired_deployment(), "friend-gemma");
+        let verification = ready_verification();
+        let controller = friend_controller(desired, verification.clone());
+
+        let checked = controller
+            .check_shared_model(friend_request())
+            .await
+            .expect("checked");
+
+        assert_eq!(
+            already_added(&checked),
+            Some(("friend", Some("friend-gemma")))
+        );
+        assert_eq!(verification.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_added_share_on_no_route_is_still_added_and_named_by_its_model() {
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+        desired
+            .state
+            .lock()
+            .expect("desired state")
+            .model_deployments
+            .push(friend_desired_deployment());
+        let verification = ready_verification();
+        let controller = friend_controller(desired.clone(), verification.clone());
+
+        let checked = controller
+            .check_shared_model(friend_request())
+            .await
+            .expect("checked");
+        let added = controller
+            .add_shared_model(friend_request(), None, None)
+            .await
+            .expect("added");
+
+        assert_eq!(already_added(&checked), Some(("friend", None)));
+        let SharedModelAdd::AlreadyAdded(AddedShare {
+            deployment,
+            route_name,
+        }) = added
+        else {
+            panic!("the share was added again");
+        };
+        assert_eq!(
+            (deployment.model_deployment_id.as_str(), route_name),
+            ("friend", None)
+        );
+        assert_eq!(declared_ids(&desired), ["friend"]);
+        assert_eq!(
+            desired
+                .state
+                .lock()
+                .expect("desired state")
+                .inference_routes,
+            []
+        );
+        assert_eq!(verification.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_added_share_asked_for_another_route_answers_its_own_route_and_saves_nothing() {
+        let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+        declare_routed(&desired, friend_desired_deployment(), "gemma");
+        let verification = ready_verification();
+        let controller = friend_controller(desired.clone(), verification.clone());
+
+        let added = controller
+            .add_shared_model(
+                friend_request(),
+                Some(ModelDeploymentExposureIntent::Direct {
+                    route_name: "other".to_owned(),
+                }),
+                None,
+            )
+            .await
+            .expect("added");
+
+        let SharedModelAdd::AlreadyAdded(AddedShare {
+            deployment,
+            route_name,
+        }) = added
+        else {
+            panic!("the share was added again");
+        };
+        assert_eq!(
+            (
+                deployment.model_deployment_id.as_str(),
+                route_name.as_deref()
+            ),
+            ("friend", Some("gemma"))
+        );
+        assert_eq!(declared_ids(&desired), ["friend"]);
+        assert_eq!(
+            desired
+                .state
+                .lock()
+                .expect("desired state")
+                .inference_routes
+                .iter()
+                .map(|route| route.name.as_str())
+                .collect::<Vec<_>>(),
+            ["gemma"]
+        );
+        assert_eq!(verification.requests().len(), 0);
     }
 
     #[test]
@@ -3140,6 +3425,94 @@ mod tests {
             unloaded.state.expect("unload state").status,
             dotcore_proto::dotcore::model::v1::ModelDeploymentStatus::Unloading as i32
         );
+    }
+
+    /// Declares `deployment` with a route named `route_name` that serves it.
+    fn declare_routed(
+        desired: &TestDesired,
+        deployment: ModelDeploymentDeclaration,
+        route_name: &str,
+    ) {
+        let mut state = desired.state.lock().expect("desired state");
+        state.inference_routes.push(InferenceRoute {
+            name: route_name.to_owned(),
+            fallback_groups: vec![FallbackGroup {
+                model_deployment_ids: vec![deployment.model_deployment_id.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        state.model_deployments.push(deployment);
+    }
+
+    /// The IDs of the declared model deployments.
+    fn declared_ids(desired: &TestDesired) -> Vec<String> {
+        desired
+            .model_deployments()
+            .expect("declared")
+            .into_iter()
+            .map(|deployment| deployment.model_deployment_id)
+            .collect()
+    }
+
+    /// The route name a check proposes, when the share isn't added yet.
+    fn proposed_route_name(checked: &SharedModelCheck) -> Option<&str> {
+        match checked {
+            SharedModelCheck::Addable {
+                proposed_route_name,
+            } => Some(proposed_route_name),
+            SharedModelCheck::AlreadyAdded(_) => None,
+        }
+    }
+
+    /// The model ID and route name a check answers for a share already added.
+    fn already_added(checked: &SharedModelCheck) -> Option<(&str, Option<&str>)> {
+        match checked {
+            SharedModelCheck::Addable { .. } => None,
+            SharedModelCheck::AlreadyAdded(added) => Some((
+                added.deployment.model_deployment_id.as_str(),
+                added.route_name.as_deref(),
+            )),
+        }
+    }
+
+    fn ready_verification() -> Arc<ScriptedVerificationHttp> {
+        Arc::new(ScriptedVerificationHttp::new([Ok(
+            VerificationObservation {
+                status: 200,
+                minimum_retry: None,
+                body: share_listing("ready"),
+            },
+        )]))
+    }
+
+    /// A controller whose tunnel to the friend's sharing site is connected.
+    fn friend_controller(
+        desired: TestDesired,
+        verification: Arc<ScriptedVerificationHttp>,
+    ) -> InferenceController {
+        let transport = FakeTunnelReach::default();
+        transport.set(
+            FRIEND_ADDRESS,
+            FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
+        );
+        friend_controller_on(desired, verification, transport)
+    }
+
+    /// A controller reaching the friend's sharing site through `transport`.
+    fn friend_controller_on(
+        desired: TestDesired,
+        verification: Arc<ScriptedVerificationHttp>,
+        transport: FakeTunnelReach,
+    ) -> InferenceController {
+        InferenceController::new_with_upstream(
+            desired,
+            TestCurrent::new(Arc::new(Mutex::new(Vec::new()))),
+            verification,
+            UpstreamReach::new(Arc::new(transport)),
+            Arc::new(SystemClock),
+        )
+        .expect("controller")
     }
 
     /// The upstream request of the friend's model fixture.

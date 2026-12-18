@@ -2,9 +2,9 @@
 //!
 //! They cover that creating a share prints its share string once, as text or inside the
 //! manager's YAML response, while listing never shows it; that adding a friend's model sends the
-//! share string from its file, waits until the model is ready and stops with the reason when the
-//! sharing site refuses for good; and that commands fail before calling the manager when they
-//! lack consent or input.
+//! share string from its file, waits until the model is ready, and ends every other way on a line
+//! and exit code of its own; and that commands fail before calling the manager when they lack
+//! consent or input.
 
 use std::process::{Child, Command, Output, Stdio};
 
@@ -24,12 +24,13 @@ use dotcore_proto::{
     google::protobuf::Timestamp,
 };
 use serde_json::json;
+use tonic::Status;
 
 mod support;
 
 use support::{
     command::dotc_at,
-    fake_manager::{FakeManager, FakeState, model_share_view},
+    fake_manager::{FakeManager, FakeState, Rpc, Scripted, model_share_view},
 };
 
 #[test]
@@ -277,6 +278,41 @@ fn add_sends_the_share_string_from_its_file_and_waits_until_the_model_is_ready()
 }
 
 #[test]
+fn add_reports_a_share_already_added_under_its_route_whatever_route_it_asks_for() {
+    let mut state = FakeState::default();
+    state.catalog.already_added_route = Some(Some("gemma".to_owned()));
+    let manager = FakeManager::start(state);
+
+    let child = spawn_add(&manager, &[&friend_share_string(), "--route", "other"]);
+    let output = child.wait_with_output().expect("dotc model share add");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "✔ Already added as gemma\n");
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
+fn add_reports_a_share_already_added_on_no_route_by_its_deployment() {
+    let mut state = FakeState::default();
+    state.catalog.already_added_route = Some(None);
+    let manager = FakeManager::start(state);
+
+    let child = spawn_add(
+        &manager,
+        &[&friend_share_string(), "--name", "Friend Gemma"],
+    );
+    let output = child.wait_with_output().expect("dotc model share add");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "✔ Already added as Friend Gemma (created-1), which no route serves\n"
+    );
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
 fn add_takes_the_share_string_from_its_argument() {
     let manager = FakeManager::start(FakeState::default());
     let watch = manager.script_watch();
@@ -345,9 +381,74 @@ fn add_stops_with_the_reason_when_the_sharing_site_refuses_the_share_for_good() 
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
-    let stderr = text(&output.stderr);
-    assert!(stderr.contains("failed: The share was revoked"), "{stderr}");
+    assert_eq!(
+        last_line(&output.stderr),
+        "Upstream model is added but not ready: model deployment Upstream model (created-1) \
+         failed: The share was revoked; see `dotc model logs created-1`"
+    );
     assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
+fn add_says_the_model_is_added_but_not_ready_yet_when_the_time_limit_passes() {
+    let manager = FakeManager::start(FakeState::default());
+    let watch = manager.script_watch();
+
+    let child = spawn_add(&manager, &[&friend_share_string(), "--timeout", "1s"]);
+    watch.wait_subscribed();
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Loading)]);
+    let output = child.wait_with_output().expect("dotc model share add");
+
+    assert_eq!(output.status.code(), Some(124));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        last_line(&output.stderr),
+        "Upstream model is added but not ready yet: model deployment Upstream model \
+         (created-1) is not ready after 1s; its last state is Loading; wait again with `dotc \
+         model wait created-1`"
+    );
+}
+
+#[test]
+fn add_says_the_model_was_not_added_when_the_manager_refuses_it() {
+    let manager = FakeManager::start(FakeState::default());
+    manager.state().scripted.insert(
+        Rpc::CreateModelDeployment,
+        Scripted::Fail(Status::failed_precondition("The share was revoked")),
+    );
+
+    let output = run(&manager, &["add", &friend_share_string()]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "the friend's model was not added: cannot add a friend's model: the manager returned \
+         FailedPrecondition: The share was revoked\n"
+    );
+}
+
+#[test]
+fn add_exits_69_when_no_site_manager_answers() {
+    let closed = dotcore::testing::reserve_port();
+    let address = format!("127.0.0.1:{}", closed.port());
+
+    let output = dotc_at("model", &address, &[])
+        .args(["share", "add", &friend_share_string()])
+        .output()
+        .expect("run dotc model share add");
+
+    assert_eq!(output.status.code(), Some(69));
+    assert_eq!(text(&output.stdout), "");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!(
+            "the friend's model was not added: no site manager answered: cannot reach the \
+             manager at http://{address}; start it with `dotcore` or pass its address with \
+             --manager"
+        )),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -382,6 +483,33 @@ fn yaml_add_prints_the_ready_deployment_with_the_credentials_masked() {
         })
     );
     assert_eq!(manager.state().catalog.create_requests[0].exposure, None);
+}
+
+#[test]
+fn yaml_add_of_a_share_already_added_prints_its_deployment_like_an_add() {
+    let mut state = FakeState::default();
+    state.catalog.already_added_route = Some(Some("gemma".to_owned()));
+    let manager = FakeManager::start(state);
+
+    let output = spawn_add(&manager, &[&friend_share_string(), "--yaml"])
+        .wait_with_output()
+        .expect("dotc model share add");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("secret"), "{stdout}");
+    let documents = support::yaml_documents(&stdout);
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents[0]["modelDeploymentId"], json!("created-1"));
+    assert_eq!(
+        documents[0]["upstreamDesiredConfiguration"],
+        json!({
+            "upstreamModelId": "gemma",
+            "apiKey": "********",
+            "endpoint": { "tailcatAddress": "********" },
+            "boundary": { "trustDomain": "home" },
+        })
+    );
 }
 
 #[test]
@@ -494,6 +622,11 @@ fn spawn_add(manager: &FakeManager, arguments: &[&str]) -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start dotc model share add")
+}
+
+/// The last line of `value`, without its line break.
+fn last_line(value: &[u8]) -> String {
+    text(value).lines().last().unwrap_or_default().to_owned()
 }
 
 fn text(value: &[u8]) -> String {

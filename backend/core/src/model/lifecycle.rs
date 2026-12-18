@@ -38,14 +38,24 @@ pub trait ModelLifecycleController: Send + Sync {
         name: Option<String>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
-    /// Runs the check `load_upstream_model` makes before accepting `request`, storing nothing
-    /// and not marking the sharing site's share as added. Returns `route_name`, suffixed when
-    /// the site already has an inference route by that name.
-    fn check_upstream_model(
+    /// Adds a friend's model, unless the site already added the same share: then it saves
+    /// nothing and answers the earlier deployment with its route, if any, whatever `exposure`
+    /// asks for. Without an `exposure` the model is routed under its shared name, suffixed when
+    /// the site already has that route.
+    fn add_shared_model(
         &self,
         request: CreateUpstreamModelDeploymentRequest,
-        route_name: String,
-    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>>;
+        exposure: Option<ModelDeploymentExposureIntent>,
+        name: Option<String>,
+    ) -> BoxFuture<'_, Result<SharedModelAdd, ModelLifecycleError>>;
+
+    /// Runs the check `add_shared_model` makes before accepting `request`, storing nothing and
+    /// not marking the sharing site's share as added. A share the site already added is
+    /// answered without reaching the sharing site.
+    fn check_shared_model(
+        &self,
+        request: CreateUpstreamModelDeploymentRequest,
+    ) -> BoxFuture<'_, Result<SharedModelCheck, ModelLifecycleError>>;
 
     fn update_metadata(
         &self,
@@ -73,6 +83,36 @@ pub trait ModelLifecycleController: Send + Sync {
         &self,
         deployment_id: ModelDeploymentId,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
+}
+
+/// What adding a friend's model did.
+pub enum SharedModelAdd {
+    /// The model was saved.
+    Added(ModelDeployment),
+
+    /// The site had already added the same share; nothing was saved.
+    AlreadyAdded(AddedShare),
+}
+
+/// What a check of a friend's model found.
+pub enum SharedModelCheck {
+    /// The share works and the site hasn't added it yet.
+    Addable {
+        /// An inference route name free on this site for the model.
+        proposed_route_name: String,
+    },
+
+    /// The site already added the same share.
+    AlreadyAdded(Box<AddedShare>),
+}
+
+/// A friend's model the site already added from a share.
+pub struct AddedShare {
+    /// The friend's model added before.
+    pub deployment: ModelDeployment,
+
+    /// The inference route serving it, when one does.
+    pub route_name: Option<String>,
 }
 
 /// The planning read whose inputs are gathered, which decides whether it needs fresh target

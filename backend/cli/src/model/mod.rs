@@ -19,7 +19,7 @@ pub(crate) mod payload;
 mod projection;
 mod release;
 mod selection;
-mod share;
+pub(crate) mod share;
 mod show;
 mod site;
 mod view;
