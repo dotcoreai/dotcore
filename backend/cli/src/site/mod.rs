@@ -4,6 +4,7 @@
 //! capabilities being selected, then writes or validates the site input bundle without starting any
 //! services. Missing values can be collected interactively from the terminal before persisting.
 
+mod administrator;
 mod collection;
 mod delete;
 mod init;
@@ -41,10 +42,11 @@ use dotcore_site::{
 use crate::{
     RootPathArgs,
     hosts::{HostEnvironment, ListenerHost, SystemHostEnvironment, host_warning},
-    output::OutputFormat,
+    output::{LazyTerminal, OutputFormat},
     runtime_confirmation::RuntimeRemovalArgs,
     terminal::{TerminalCondition, controlling_terminal_condition},
 };
+pub use administrator::{AdministratorArgs, SiteAdministratorArgs};
 pub(crate) use collection::InitialSiteChoices;
 use output::write_validate_success;
 
@@ -67,6 +69,12 @@ enum SiteSubcommand {
     /// The same as `site init --replace --force`: removes the runtime resources, workload caches,
     /// state and trust, then writes new inputs. Previously joined nodes become invalid.
     Reset(SiteResetArgs),
+
+    /// Create the site's administrator or set a new password, with the site stopped
+    ///
+    /// Ends every session and keeps the site. The password comes from a hidden prompt or from
+    /// standard input, never from an argument.
+    Administrator(SiteAdministratorArgs),
 
     /// Delete a stopped site, its runtime resources and its caches
     Delete(delete::SiteDeleteArgs),
@@ -148,6 +156,14 @@ pub struct InitialSiteConfigurationArgs {
     /// Defaults to persistent.
     #[arg(long, value_enum)]
     pub native_workload_lifetime: Option<NativeWorkloadLifetimeChoice>,
+
+    #[command(flatten)]
+    pub administrator: AdministratorArgs,
+
+    /// Create no administrator. Without it, setup asks for one in a terminal, or reads the
+    /// password from standard input with --administrator-password-stdin.
+    #[arg(long, conflicts_with = "administrator_password_stdin")]
+    pub no_administrator: bool,
 
     /// Require deterministic non-interactive behavior.
     #[arg(long)]
@@ -419,6 +435,17 @@ impl SiteCommand {
                 arguments.configuration.non_interactive |= unattended;
                 reset::reset(arguments, paths, format).await
             }
+            Some(SiteSubcommand::Administrator(arguments)) => {
+                let site_dir = paths.site_dir()?;
+                administrator::administer(
+                    &arguments,
+                    &site_dir,
+                    format,
+                    &mut LazyTerminal::new(),
+                    &mut std::io::stdin().lock(),
+                )
+                .context("site administrator failed")
+            }
             Some(SiteSubcommand::Delete(mut arguments)) => {
                 arguments.non_interactive |= unattended;
                 delete::delete(arguments, paths, format).await
@@ -441,19 +468,31 @@ impl SiteCommand {
                 {
                     return Some("--yes and --skip-runtime-cleanup require --replace --force");
                 }
-                initial_configuration_argument_error(&arguments.configuration, yaml)
+                initial_configuration_argument_error(
+                    &arguments.configuration,
+                    yaml,
+                    !arguments.if_missing,
+                )
             }
             Some(SiteSubcommand::Reset(arguments)) => {
-                initial_configuration_argument_error(&arguments.configuration, yaml)
+                initial_configuration_argument_error(&arguments.configuration, yaml, true)
             }
-            Some(SiteSubcommand::Delete(_) | SiteSubcommand::Validate) | None => None,
+            Some(
+                SiteSubcommand::Administrator(_)
+                | SiteSubcommand::Delete(_)
+                | SiteSubcommand::Validate,
+            )
+            | None => None,
         }
     }
 }
 
+/// `needs_administrator` is false when the site may already exist, which `--if-missing` leaves
+/// alone, so setup only needs a way to create the administrator once it creates the site.
 fn initial_configuration_argument_error(
     arguments: &InitialSiteConfigurationArgs,
     yaml: bool,
+    needs_administrator: bool,
 ) -> Option<&'static str> {
     if yaml && arguments.interactive {
         return Some("--interactive cannot be combined with --yaml, which never asks");
@@ -498,6 +537,13 @@ fn initial_configuration_argument_error(
     {
         return Some(
             "missing workload choices; pass --inference and --applications or use --interactive in a TTY",
+        );
+    }
+    if needs_administrator
+        && administrator::AdministratorPlan::from_arguments(arguments, yaml).is_none()
+    {
+        return Some(
+            "setup needs an administrator; pass --administrator-password-stdin to read its password from standard input, --no-administrator to create none, or use a terminal",
         );
     }
     None
@@ -988,6 +1034,7 @@ mod tests {
             "Shared node",
             "--host",
             "192.0.2.10",
+            "--no-administrator",
             "--non-interactive",
         ];
         let mut init_arguments = vec!["dotc", "site", "init"];

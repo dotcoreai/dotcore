@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     access::{
-        AccessManager, ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant,
+        ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant, ShareManager,
         SharedModelEntry, SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
     },
     inference::InferencePassthroughResponse,
@@ -42,7 +42,7 @@ use crate::{
 /// share's limits. Clones share one count of places.
 #[derive(Clone)]
 pub(crate) struct SharePolicy {
-    access: AccessManager,
+    access: ShareManager,
     timing: SharingTiming,
     unchecked: UncheckedConnections,
     chat: Arc<Semaphore>,
@@ -50,7 +50,7 @@ pub(crate) struct SharePolicy {
 
 impl SharePolicy {
     /// A policy deciding through `access`, with the deadlines and limits of `timing`.
-    pub(crate) fn new(access: AccessManager, timing: SharingTiming) -> Self {
+    pub(crate) fn new(access: ShareManager, timing: SharingTiming) -> Self {
         Self {
             access,
             timing,
@@ -207,7 +207,7 @@ impl RequestHeadPolicy for ShareConnectionPolicy {
 /// One admitted request's access through its share.
 pub(crate) struct SharedRouteAccess {
     grant: ShareGrant,
-    access: AccessManager,
+    access: ShareManager,
 
     /// Whether the request names the add as its intent.
     adds: bool,

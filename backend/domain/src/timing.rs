@@ -29,6 +29,7 @@ pub struct Timing {
     pub scheduling: SchedulingTiming,
     pub sharing: SharingTiming,
     pub telemetry: TelemetryTiming,
+    pub sign_in: SignInTiming,
 }
 
 impl Timing {
@@ -175,6 +176,19 @@ impl Timing {
                 request_batch_interval: Duration::from_secs(60),
                 sample_budget_window: Duration::from_secs(60 * 60),
             },
+            sign_in: SignInTiming {
+                session_idle: Duration::from_secs(7 * 24 * 60 * 60),
+                session_max_age: Duration::from_secs(30 * 24 * 60 * 60),
+                session_use_record_interval: Duration::from_secs(60 * 60),
+                free_failures: 5,
+                failure_backoff: Backoff {
+                    initial: Duration::from_secs(2),
+                    max: Duration::from_secs(5 * 60),
+                },
+                failure_memory: Duration::from_secs(60 * 60),
+                password_checks: 2,
+                waiting_password_checks: 8,
+            },
         }
     }
 
@@ -320,6 +334,21 @@ impl Timing {
         {
             return Err(TimingError::TelemetryReadings);
         }
+
+        let sign_in = &self.sign_in;
+        if sign_in.session_use_record_interval.is_zero()
+            || sign_in.session_use_record_interval >= sign_in.session_idle
+            || sign_in.session_idle > sign_in.session_max_age
+        {
+            return Err(TimingError::SignInSessions);
+        }
+        if sign_in.failure_backoff.initial.is_zero()
+            || sign_in.failure_backoff.max < sign_in.failure_backoff.initial
+            || sign_in.failure_memory < sign_in.failure_backoff.max
+            || sign_in.password_checks == 0
+        {
+            return Err(TimingError::SignInFailures);
+        }
         Ok(())
     }
 
@@ -464,6 +493,9 @@ impl Timing {
                 request_batch_interval: Duration::from_millis(200),
                 sample_budget_window: Duration::from_secs(2),
             },
+            // Tests that cross a session's lifetime or a source's pause advance a controlled
+            // clock instead.
+            sign_in: production.sign_in,
         }
     }
 
@@ -576,6 +608,18 @@ pub enum TimingError {
          interval no longer than the sample budget window"
     )]
     TelemetryReadings,
+
+    #[error(
+        "a session's use must be recorded more often than its idle expiry, which must not outlast \
+         its maximum age"
+    )]
+    SignInSessions,
+
+    #[error(
+        "a slowed-down source's pauses must be nonzero, its longest pause at least the first and \
+         its failures remembered at least that long, and at least one password check must run"
+    )]
+    SignInFailures,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -966,6 +1010,35 @@ pub struct TelemetryTiming {
 
     /// Stretch of time over which a deployment's request samples count against its sample budget.
     pub sample_budget_window: Duration,
+}
+
+/// Lifetimes of console sessions, and how repeated failed sign-ins slow down their source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInTiming {
+    /// How long a session lasts without being used.
+    pub session_idle: Duration,
+
+    /// How long a session lasts at most after its sign-in, however often it is used.
+    pub session_max_age: Duration,
+
+    /// How often a session in use has its last use written to the access store, so an idle
+    /// session survives a restart within this much of its idle expiry.
+    pub session_use_record_interval: Duration,
+
+    /// Failed sign-ins one source address may make before it is slowed down.
+    pub free_failures: u32,
+
+    /// Pauses a slowed-down source must wait after each further failure before it may try again.
+    pub failure_backoff: Backoff,
+
+    /// How long a source's failures are remembered after its last one.
+    pub failure_memory: Duration,
+
+    /// Most password checks that run at once; each holds the slow hash's memory.
+    pub password_checks: usize,
+
+    /// Most sign-ins that wait for a password check at once; more are refused as busy.
+    pub waiting_password_checks: usize,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1363,6 +1436,39 @@ mod tests {
                 |timing| timing.model.friend_retry_max = timing.model.upstream_retry.initial / 2
             ),
             Err(TimingError::FriendRetry)
+        );
+
+        let sessions = Err(TimingError::SignInSessions);
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_use_record_interval = Duration::ZERO),
+            sessions
+        );
+        assert_eq!(
+            checked(|timing| {
+                timing.sign_in.session_use_record_interval = timing.sign_in.session_idle
+            }),
+            sessions
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_idle = timing.sign_in.session_max_age * 2),
+            sessions
+        );
+        let failures = Err(TimingError::SignInFailures);
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_backoff.initial = Duration::ZERO),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_backoff.max = Duration::from_millis(1)),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_memory = Duration::from_secs(1)),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.password_checks = 0),
+            failures
         );
         assert_eq!(Timing::production().check(), Ok(()));
 

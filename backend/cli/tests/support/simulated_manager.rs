@@ -104,24 +104,49 @@ impl SimulatedManager {
         self.server().address()
     }
 
+    /// `dotc <group> <arguments>` against this manager, run as the site's owner on its machine,
+    /// so it carries the site's local credential.
+    pub fn dotc(&self, group: &str, arguments: &[&str]) -> std::process::Command {
+        let mut command = super::command::dotc_at(group, &self.address().to_string(), arguments);
+        command.env("DOTCORE_SITE_DIR", self.root.join("site"));
+        command
+    }
+
+    /// Wraps `message` as a request carrying the site's local credential.
+    fn authorized<T>(&self, message: T) -> tonic::Request<T> {
+        let credential = dotcore::LocalCredential::read(&self.root.join("site"))
+            .expect("readable local credential")
+            .expect("the running site's local credential");
+        let mut request = tonic::Request::new(message);
+        request.metadata_mut().insert(
+            "authorization",
+            format!("Bearer {}", credential.credential().expose())
+                .parse()
+                .expect("header value"),
+        );
+        request
+    }
+
     /// Creates a deployment of the synthetic application named `name` and returns the manager's
     /// accepted deployment.
     pub fn create_application(&self, name: &str) -> ApplicationDeployment {
         self.runtime.block_on(async {
             self.client()
                 .await
-                .create_application_deployment(CreateApplicationDeploymentRequest {
-                    application_id: APPLICATION_ID.to_owned(),
-                    placement: Some(ExactPlacement {
-                        site_node_id: NODE_ID.to_owned(),
-                        execution_target_id: APPLICATION_TARGET_ID.to_owned(),
-                    }),
-                    inference_route_id: None,
-                    expected_inference_route_generation: 0,
-                    application_deployment_name: Some(name.to_owned()),
-                    parameter_values: Vec::new(),
-                    storage_choices: Vec::new(),
-                })
+                .create_application_deployment(self.authorized(
+                    CreateApplicationDeploymentRequest {
+                        application_id: APPLICATION_ID.to_owned(),
+                        placement: Some(ExactPlacement {
+                            site_node_id: NODE_ID.to_owned(),
+                            execution_target_id: APPLICATION_TARGET_ID.to_owned(),
+                        }),
+                        inference_route_id: None,
+                        expected_inference_route_generation: 0,
+                        application_deployment_name: Some(name.to_owned()),
+                        parameter_values: Vec::new(),
+                        storage_choices: Vec::new(),
+                    },
+                ))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("create rejected: {status:?}")))
@@ -137,7 +162,7 @@ impl SimulatedManager {
         self.runtime.block_on(async {
             self.client()
                 .await
-                .list_application_deployments(ListApplicationDeploymentsRequest {})
+                .list_application_deployments(self.authorized(ListApplicationDeploymentsRequest {}))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("list rejected: {status:?}")))
@@ -166,7 +191,7 @@ impl SimulatedManager {
             ModelDeploymentServiceClient::connect(format!("http://{}", self.address()))
                 .await
                 .expect("manager model API connection")
-                .list_model_deployments(ListModelDeploymentsRequest {})
+                .list_model_deployments(self.authorized(ListModelDeploymentsRequest {}))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("list rejected: {status:?}")))
@@ -251,7 +276,7 @@ fn initialize_site() -> PathBuf {
     ));
     let site = root.join("site");
     let initialized = dotc_with_certificates()
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-administrator", "--site-dir"])
         .arg(&site)
         .args([
             "--inference",
@@ -274,6 +299,14 @@ fn initialize_site() -> PathBuf {
         "{}",
         String::from_utf8_lossy(&initialized.stderr)
     );
+    // The manager refuses every management call on a site without an administrator.
+    dotcore::StoppedSiteAccess::open(&site)
+        .expect("open the fixture's access store")
+        .set_administrator(
+            "fixture-admin",
+            &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+        )
+        .expect("fixture administrator");
     // `site init` leaves its advisory lock file behind; drop it so the server starts unlocked.
     let _ = std::fs::remove_file(format!("{}.lock", site.display()));
 

@@ -383,9 +383,7 @@ async fn remove_machine(
     node_id: &str,
     forget_deployments: bool,
 ) -> Option<remove_machine_response::Outcome> {
-    SiteMembershipServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager membership API connection")
+    SiteMembershipServiceClient::new(support::management::management_channel(manager_address).await)
         .remove_machine(RemoveMachineRequest {
             node_id: node_id.to_owned(),
             forget_deployments,

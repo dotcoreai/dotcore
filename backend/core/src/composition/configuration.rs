@@ -123,12 +123,21 @@ impl BackendConfiguration {
             resolved_paths.require_master_catalog()?,
             management,
             inference,
-            origin,
+            origin.clone(),
         )?;
         configuration.telemetry_directory = telemetry_directory;
         configuration.dotcore_sources = dotcore_sources;
         if let BackendRole::Manager(server) = &mut configuration.role {
             server.private_listener = ManagerPrivateListener::from_value(private.as_deref())?;
+            server.development_no_auth = match read(DEVELOPMENT_NO_AUTH_ENV)? {
+                Some(value) => Some(development_no_auth(
+                    &value,
+                    &server.management_bind_address,
+                    origin,
+                    read(PUBLIC_ORIGIN_ENV)?,
+                )?),
+                None => None,
+            };
         }
         Ok(configuration)
     }
@@ -181,6 +190,7 @@ impl BackendConfiguration {
                     port: DEFAULT_PRIVATE_PORT,
                 },
                 allowed_origins,
+                development_no_auth: None,
             }),
         })
     }
@@ -209,6 +219,9 @@ pub struct ServerConfiguration {
     pub inference_bind_address: BindAddress,
     pub private_listener: ManagerPrivateListener,
     pub allowed_origins: Vec<HeaderValue>,
+
+    /// The development no-auth mode, which only development builds can turn on.
+    pub development_no_auth: Option<crate::access::DevelopmentNoAuth>,
 }
 
 /// Where the manager's private listener, the one joined nodes dial, binds. Composition resolves
@@ -298,6 +311,14 @@ pub const PRIVATE_ADDR_ENV: &str = "DOTCORE_PRIVATE_ADDR";
 /// composition depends on them.
 pub const DEFAULT_PRIVATE_PORT: u16 = 50053;
 pub const DEV_SOURCE_FLAKE_ENV: &str = "DOTCORE_DEV_SOURCE_FLAKE";
+
+/// Turns on the development no-auth mode when set to `1`, in a build with the
+/// `development-no-auth` feature; any other build refuses to start while it's set.
+pub const DEVELOPMENT_NO_AUTH_ENV: &str = "DOTCORE_DEVELOPMENT_NO_AUTH";
+
+/// Origin the development ingress serves the console from; read only in the development no-auth
+/// mode, which accepts browser calls from it.
+pub const PUBLIC_ORIGIN_ENV: &str = "DOTCORE_PUBLIC_ORIGIN";
 pub const PACKAGED_SOURCE_FLAKE_ENV: &str = "DOTCORE_PACKAGED_SOURCE_FLAKE";
 
 /// Role a node folder plays, derived from its contents.
@@ -330,6 +351,47 @@ fn environment_value(variable: &'static str) -> Result<Option<String>, BackendCo
     }
 }
 
+/// The development no-auth mode `value` asks for, accepting calls naming the `management`
+/// address as configured, and browser calls from the frontend `origin` and the `public` ingress
+/// origin.
+#[cfg(feature = "development-no-auth")]
+fn development_no_auth(
+    value: &str,
+    management: &BindAddress,
+    origin: Option<String>,
+    public: Option<String>,
+) -> Result<crate::access::DevelopmentNoAuth, BackendConfigurationError> {
+    if value != "1" {
+        return Err(configuration_error(format!(
+            "{DEVELOPMENT_NO_AUTH_ENV} must be 1 to turn the development no-auth mode on, got \
+             {value:?}"
+        )));
+    }
+    if let Some(public) = &public {
+        validate_http_origin(public, PUBLIC_ORIGIN_ENV)?;
+    }
+    // Clients name the management address as configured, often a host name, while the listener
+    // knows only the address it bound.
+    let management = format!("http://{management}");
+    Ok(crate::access::DevelopmentNoAuth::new(
+        origin.into_iter().chain(public).chain([management]),
+    ))
+}
+
+/// Refuses the development no-auth mode, which this build doesn't have.
+#[cfg(not(feature = "development-no-auth"))]
+fn development_no_auth(
+    _value: &str,
+    _management: &BindAddress,
+    _origin: Option<String>,
+    _public: Option<String>,
+) -> Result<crate::access::DevelopmentNoAuth, BackendConfigurationError> {
+    Err(configuration_error(format!(
+        "{DEVELOPMENT_NO_AUTH_ENV} is set, but this build has no development no-auth mode; \
+         unset it, or start the site from a development build"
+    )))
+}
+
 fn bind_address(value: &str, variable: &str) -> Result<BindAddress, BackendConfigurationError> {
     value
         .parse::<BindAddress>()
@@ -352,10 +414,16 @@ fn specific_bind_address(
 /// Checks that the frontend origin is `http://host:port` with a SiteNode host in canonical form,
 /// since browsers send the origin lowercased and CORS compares it byte for byte.
 fn validate_origin(origin: &str) -> Result<(), BackendConfigurationError> {
+    validate_http_origin(origin, FRONTEND_ORIGIN_ENV)
+}
+
+/// Checks that `origin`, read from `variable`, is `http://host:port` with a SiteNode host in
+/// canonical form.
+fn validate_http_origin(origin: &str, variable: &str) -> Result<(), BackendConfigurationError> {
     let invalid = || {
         configuration_error(format!(
-            "{FRONTEND_ORIGIN_ENV} must be an http origin with a lowercase IPv4 address or host \
-             name and a port, got {origin:?}"
+            "{variable} must be an http origin with a lowercase IPv4 address or host name and a \
+             port, got {origin:?}"
         ))
     };
     let (host, port) = origin
@@ -644,6 +712,86 @@ mod tests {
             ManagerPrivateListener::Configured("0.0.0.0:50053".parse().expect("private address"))
         );
         assert_eq!(manager(&[(PRIVATE_ADDR_ENV, "0.0.0.0:6000")]).port(), 6000);
+    }
+
+    #[test]
+    fn development_no_auth_is_read_only_for_a_manager() {
+        let manager = site_directory("no-auth-manager", &[dotcore_site::SITE_FILE]);
+        let joined = site_directory("no-auth-joined", &[WORKER_MANIFEST_FILE]);
+        let variables = [
+            (dotcore_domain::CATALOG_DIR, "/catalog"),
+            (MANAGEMENT_ADDR_ENV, "127.0.0.1:50051"),
+            (INFERENCE_ADDR_ENV, "0.0.0.0:50052"),
+        ];
+
+        let unset = from_environment(&manager, &variables).expect("manager configuration");
+        let worker = from_environment(&joined, &[(DEVELOPMENT_NO_AUTH_ENV, "1")])
+            .expect("a worker ignores the mode");
+
+        let BackendRole::Manager(server) = unset.role else {
+            panic!("manager role");
+        };
+        assert_eq!(server.development_no_auth, None);
+        assert!(matches!(worker.role, BackendRole::JoinedNode { .. }));
+    }
+
+    #[cfg(not(feature = "development-no-auth"))]
+    #[test]
+    fn a_build_without_development_no_auth_refuses_to_start_when_asked_for_it() {
+        let root = site_directory("no-auth-refused", &[dotcore_site::SITE_FILE]);
+
+        let error = from_environment(
+            &root,
+            &[
+                (dotcore_domain::CATALOG_DIR, "/catalog"),
+                (MANAGEMENT_ADDR_ENV, "127.0.0.1:50051"),
+                (INFERENCE_ADDR_ENV, "0.0.0.0:50052"),
+                (DEVELOPMENT_NO_AUTH_ENV, "1"),
+            ],
+        )
+        .expect_err("the mode is refused");
+
+        assert_eq!(
+            error.to_string(),
+            "Invalid backend configuration: DOTCORE_DEVELOPMENT_NO_AUTH is set, but this build has \
+             no development no-auth mode; unset it, or start the site from a development build"
+        );
+    }
+
+    #[cfg(feature = "development-no-auth")]
+    #[test]
+    fn development_no_auth_accepts_the_stack_s_console_origins() {
+        let root = site_directory("no-auth-enabled", &[dotcore_site::SITE_FILE]);
+        let variables = |value: &'static str| {
+            [
+                (dotcore_domain::CATALOG_DIR, "/catalog"),
+                (MANAGEMENT_ADDR_ENV, "Manager.Example.TS.net:21001"),
+                (INFERENCE_ADDR_ENV, "0.0.0.0:50052"),
+                (FRONTEND_ORIGIN_ENV, "http://192.0.2.10:21000"),
+                (PUBLIC_ORIGIN_ENV, "http://192.0.2.10:21005"),
+                (DEVELOPMENT_NO_AUTH_ENV, value),
+            ]
+        };
+
+        let configuration = from_environment(&root, &variables("1")).expect("no-auth mode");
+        let invalid = from_environment(&root, &variables("yes")).expect_err("only 1 turns it on");
+
+        let BackendRole::Manager(server) = configuration.role else {
+            panic!("manager role");
+        };
+        assert_eq!(
+            server.development_no_auth,
+            Some(crate::access::DevelopmentNoAuth::new([
+                "http://192.0.2.10:21000".to_owned(),
+                "http://192.0.2.10:21005".to_owned(),
+                "http://manager.example.ts.net:21001".to_owned(),
+            ]))
+        );
+        assert_eq!(
+            invalid.to_string(),
+            "Invalid backend configuration: DOTCORE_DEVELOPMENT_NO_AUTH must be 1 to turn the \
+             development no-auth mode on, got \"yes\""
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use dotcore_site::{
 use tonic::Code;
 
 use crate::{
-    management::{DeploymentGroup, ManagementError, WaitError},
+    management::{CREATE_ADMINISTRATOR_COMMAND, DeploymentGroup, ManagementError, WaitError},
     reference::{ReferenceError, ReferenceKind},
 };
 
@@ -128,10 +128,15 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
             ManagementError::Unreachable { .. } => {
                 Some("; start it with `dotcore` or pass its address with --manager".to_owned())
             }
+            ManagementError::Call { .. } if error.is_missing_administrator() => Some(format!(
+                "; create it on the site's machine with the site stopped: `{CREATE_ADMINISTRATOR_COMMAND}`"
+            )),
             ManagementError::Call { group, code, .. } => {
                 (*code == Code::NotFound).then(|| see_list(*group))
             }
-            ManagementError::NotAccepted { .. } => None,
+            ManagementError::NotAccepted { .. }
+            | ManagementError::LocalCredentialUnreadable { .. }
+            | ManagementError::LocalCredentialInvalid { .. } => None,
         };
     }
     if let Some(error) = error.downcast_ref::<ReferenceError>() {

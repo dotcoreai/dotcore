@@ -101,6 +101,7 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
                     "127.0.0.1:0".parse().expect("private address"),
                 ),
                 allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                development_no_auth: None,
             }),
         };
         let backend_configuration = configuration.clone();

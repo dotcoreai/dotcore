@@ -537,9 +537,8 @@ async fn production_private_listener_mounts_generic_node_control_plane_without_t
     assert_eq!(view.execution_targets, installed_targets);
 
     assert_eq!(observation_response.accepted_revision, 1);
-    let mut site = SiteServiceClient::connect(format!("http://{management_address}"))
-        .await
-        .expect("manager site API connection");
+    let mut site =
+        SiteServiceClient::new(support::management::management_channel(management_address).await);
     let machines = site
         .list_machines(ListMachinesRequest {})
         .await
@@ -1086,6 +1085,7 @@ fn manager_role_configuration(site_paths: dotcore_domain::SitePaths) -> BackendC
                 "127.0.0.1:0".parse().unwrap(),
             ),
             allowed_origins: vec!["http://127.0.0.1:5173".parse().unwrap()],
+            development_no_auth: None,
         }),
     }
 }

@@ -36,7 +36,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
-use tonic::{Request, transport::Channel};
+use tonic::Request;
 
 use crate::{nvidia_qualification, support};
 
@@ -64,7 +64,7 @@ const QUALIFICATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-type ModelClient = ModelDeploymentServiceClient<Channel>;
+type ModelClient = ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 #[tokio::test]
 #[ignore = "hardware: just backend::test-nvidia-5090"]

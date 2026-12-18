@@ -13,16 +13,16 @@ use dotcore_proto::dotcore::access::v1::{
 };
 use tonic::{Request, Response, Status};
 
-use super::{AccessManager, repository::ModelShareError};
+use super::{ShareManager, repository::ModelShareError};
 
 /// Management API adapter for model shares.
 #[derive(Clone)]
 pub(crate) struct ModelShareService {
-    access: AccessManager,
+    access: ShareManager,
 }
 
 impl ModelShareService {
-    pub(crate) fn new(access: AccessManager) -> Self {
+    pub(crate) fn new(access: ShareManager) -> Self {
         Self { access }
     }
 

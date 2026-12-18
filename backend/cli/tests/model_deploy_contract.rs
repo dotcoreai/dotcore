@@ -557,24 +557,23 @@ fn deploy_with_yes_deploys_the_starting_values_with_overrides() {
 #[test]
 fn deploy_with_yes_and_wait_starts_the_model_on_a_simulated_site() {
     let manager = SimulatedManager::start();
-    let address = manager.address().to_string();
     // The site's identity allocator makes the first deployment ID deterministic.
     let id = "fixture-model-ysw2p";
 
-    let deployed = dotc_at(
-        "model",
-        &address,
-        &[
-            "deploy",
-            "fixture",
-            "--yes",
-            "--wait",
-            "--set",
-            "parallel-requests=2",
-        ],
-    )
-    .output()
-    .expect("run dotc model deploy");
+    let deployed = manager
+        .dotc(
+            "model",
+            &[
+                "deploy",
+                "fixture",
+                "--yes",
+                "--wait",
+                "--set",
+                "parallel-requests=2",
+            ],
+        )
+        .output()
+        .expect("run dotc model deploy");
 
     assert_eq!(
         deployed.status.code(),
@@ -600,7 +599,8 @@ fn deploy_with_yes_and_wait_starts_the_model_on_a_simulated_site() {
         )
     );
 
-    let shown = dotc_at("model", &address, &["show", id])
+    let shown = manager
+        .dotc("model", &["show", id])
         .output()
         .expect("run dotc model show");
 

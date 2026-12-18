@@ -83,9 +83,9 @@ async fn a_worker_pins_its_development_source_nix_engine_once_across_its_lifecyc
         .expect("management listener");
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id =
         create_worker_deployment(&mut models, WorkerModelTarget::SimulatedDarwin).await;
@@ -267,9 +267,9 @@ async fn a_mac_worker_serves_a_native_engine_through_the_manager_and_keeps_it_ac
     seed_fake_weights(&cache_root);
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id = create_worker_deployment(&mut models, WorkerModelTarget::AppleNative).await;
     let ready = wait_for_manager_status_within(
@@ -625,7 +625,7 @@ fn read_record<R: StoredRecord>(directory: &Path) -> Option<R> {
 
 /// Creates the fixture deployment on the worker's `target`, exposed at [`ROUTE_NAME`].
 async fn create_worker_deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     target: WorkerModelTarget,
 ) -> String {
     models
@@ -692,7 +692,7 @@ fn nix_event_kinds(records: &[serde_json::Value]) -> Vec<String> {
 }
 
 async fn wait_for_manager_status(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
 ) -> ModelDeployment {
@@ -702,7 +702,7 @@ async fn wait_for_manager_status(
 /// Polls the manager list until the deployment reaches `expected`, reporting the last listed
 /// deployment on timeout.
 async fn wait_for_manager_status_within(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
     deadline: Duration,
@@ -740,7 +740,7 @@ async fn wait_for_manager_status_within(
 }
 
 async fn wait_for_manager_absence(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) {
     tokio::time::timeout(MILESTONE_DEADLINE, async {

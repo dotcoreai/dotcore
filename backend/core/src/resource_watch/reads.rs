@@ -18,7 +18,7 @@ use futures_util::future::BoxFuture;
 
 use super::hub::{ResourceRead, ResourceReadError, ResourceReads};
 use crate::{
-    access::AccessManager, application::ApplicationLifecycleController, capacity::NodeMemoryRead,
+    access::ShareManager, application::ApplicationLifecycleController, capacity::NodeMemoryRead,
     model::lifecycle::ModelLifecycleController, route_manager::RouteManager,
     scheduler::ModelScheduler,
 };
@@ -32,7 +32,7 @@ pub(crate) fn owner_reads(
     applications: Arc<dyn ApplicationLifecycleController>,
     routes: RouteManager,
     scheduler: ModelScheduler,
-    access: AccessManager,
+    access: ShareManager,
     node_memory: Arc<NodeMemoryRead>,
 ) -> ResourceReads {
     ResourceReads {

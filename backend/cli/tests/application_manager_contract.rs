@@ -11,12 +11,8 @@ mod support;
 
 use ApplicationDeploymentDesiredState::{Paused, Present, Teardown};
 
-use support::{
-    command::dotc_at,
-    simulated_manager::{
-        APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID,
-        SimulatedManager,
-    },
+use support::simulated_manager::{
+    APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID, SimulatedManager,
 };
 
 #[test]
@@ -259,7 +255,8 @@ fn shown(facts: &[(&str, &str)]) -> String {
 
 /// Runs `dotc application <arguments>` against the manager without any terminal.
 fn run(manager: &SimulatedManager, arguments: &[&str]) -> Output {
-    dotc_at("application", &manager.address().to_string(), arguments)
+    manager
+        .dotc("application", arguments)
         .output()
         .expect("run dotc application")
 }
