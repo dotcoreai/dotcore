@@ -5,13 +5,14 @@
 
 **Local AI, without the setup.**
 
-Dotcore runs AI on hardware you own. It loads models, fits them to your machines, and puts a single endpoint in front of everything.
+Dotcore runs AI on hardware you own. Its models come from a vetted catalog, measured on real hardware, so Dotcore knows what fits on your machines before it loads anything. It starts them for you and puts a single endpoint in front of everything.
 
+- **A vetted catalog, measured on real hardware.** See how much memory a model needs and the largest context that fits each machine, before you deploy it.
+- **Recommendations for your machines.** Say what you want, such as a chat assistant, coding or images, and **Get started** proposes the models and apps that fit the machines you have, ready to deploy in one step.
 - **Pick a model, get a running endpoint.** Dotcore starts it for you, on llama.cpp, vLLM, Strata, oMLX, etc.
-- **Fit the model to your hardware.** See how much memory a model needs and the largest context that fits each machine.
 - **One endpoint in front of everything.** Call every model through one OpenAI-compatible API. If a deployment is down, requests move to another one.
 - **Many machines, working as one.** Start on one machine, then add more.
-- **Share models with friends.** Let a friend's Dotcore use one of your models, and use theirs. No account or open port needed. [How it works](docs/models.md#share-models-with-friends).
+- **Share models with friends.** Let a friend's Dotcore use one of your models, and use theirs. Sites connect through tailcat tunnels, so there's nothing to set up.
 - **Apps next to your models.** Run apps on the same machines, for example Open WebUI for chat or ComfyUI for images.
 
 > [!IMPORTANT]
@@ -39,7 +40,7 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 ## Roadmap
 
 - **Authentication** Sign in and control who can reach your site.
-- **Better sizing from real use** Opt in to share how models perform and how much memory they use, so everyone gets better estimates.
+- **Sizing from more machines** Opt in to share how models perform and how much memory they use on your hardware, so the catalog covers more machines.
 - **Memory budget** Set how much GPU memory a model may use, and it fits itself in that.
 - **Models across GPUs and machines** Split one model over several GPUs, or several machines.
 - **More accelerators** AMD first, then others such as Intel.
@@ -49,7 +50,7 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 - **Windows support**
 - **More models, engines and apps** Grow what you can run.
 
-Performance is best effort for now. The goal is the best setup for each model and machine, but that takes real-world data, which is why crowdsourced sizing and performance data is on this list.
+Catalog models are measured on the hardware we test on today. Performance tuning for each machine is still best effort; shared data from more machines will help there.
 
 Have hardware Dotcore doesn't support yet? Get in touch through [Discussions](https://github.com/dotcoreai/dotcore/discussions) and we'll work with you to add it.
 
