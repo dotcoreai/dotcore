@@ -706,13 +706,21 @@ configurations:
         # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens. oMLX prefills one chunk at
         # a time and shrinks chunks of longer contexts to fit its ceiling rather than refusing them.
         prefillBytes: 4294967296
-        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
-        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
-        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
-        # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
+        # oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what the
+        # cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate less the batch-change reserve, so the estimate holds 1 / 0.95 of the engine's
+        # memory: these add 0.0526 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
-        guardBytesPerToken: 2587
-        guardBytesPerRequest: 8319623
+        guardBytesPerToken: 1078
+        guardBytesPerRequest: 3466510
+      derivedParameters:
+        # oMLX's footprint passes its ceiling for a fraction of a second when a request joins or
+        # leaves the running batch, by up to the KV cache the running requests hold: measured on
+        # 0.8.7 at 0.1 s sampling with Qwen3.5 9B, Qwen3.8 27B, Inkling 2 Mini and Qwen4 35B A3B.
+        # This model was never run on 0.8.7: its KV cache per token comes from config.json alone,
+        # the weakest value among the oMLX configurations.
+        batch-change-memory-bytes: >-
+          ${kvBytesPerToken} * ${total-context}
       estimates:
         # What oMLX holds at full load: weights and runtime, the KV cache of every request, their
         # recurrent state and one prefill chunk's attention scores.
@@ -723,12 +731,12 @@ configurations:
             + ${kvBytesPerToken} * ${total-context}
             + ${parallel-requests} * ${slotStateBytes}
             + ${prefillBytes}
-          # The memory guard's headroom, and 0.07 of the prompt cache for the ceiling's overshoot.
+          # The memory guard's headroom, and the reserve for oMLX's peaks above its ceiling.
           allowance: >-
             ${marginBytes}
             + ${guardBytesPerToken} * ${total-context}
             + ${parallel-requests} * ${guardBytesPerRequest}
-            + ${prompt-cache-memory-mib} * 72 * KiB
+            + ${batch-change-memory-bytes}
         # The in-memory prompt cache, which oMLX keeps out of its prompt admission limit.
         hostMemory:
           unit: bytes
@@ -737,7 +745,7 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-26" }
-        # The default 4 x 32k context estimates about 37.7 GB, so a 36 GiB Mac doesn't fit.
+        # The default 4 x 32k context estimates about 37.9 GB, so a 36 GiB Mac doesn't fit.
         hardwareRequirements:
           minimumSystemMemoryBytes: "48000000000"
         # Unmeasured: no Mac with enough memory was available. Extrapolated from the Qwen3.5 9B
@@ -752,12 +760,13 @@ configurations:
               baseBytes: 23131997327
               # Padded: twice the 9B's 512 MiB slack, plus the guard share of the base, the
               # prefill scores and that slack.
-              marginBytes: 4673831060
+              marginBytes: 2573779006
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
       omlx:
         fixedSettings:
           promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]

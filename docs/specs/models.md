@@ -137,7 +137,7 @@ keeps the result as the deployment's snapshot.
   release it isn't sized on gets full GPU where offered, and by context stays offered. The mode is
   always kept in the snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
-  parameter the engine sizes itself. Where the engine can pick each request's context itself, an
+  parameter only sizing supplies. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
 - Where the engine can't choose context per request in full GPU mode, Dotcore keeps the value
   you set. If you leave it blank, Dotcore derives it from the release default, capped at the
@@ -165,9 +165,9 @@ keeps the result as the deployment's snapshot.
 - Resource estimates on a target answer which modes the configuration offers there, why each other
   mode isn't offered, and the one a request naming none gets, so clients offer modes from that
   answer and hold no mode rule. Full GPU is offered where the target's memory reading gives a
-  whole-pool claim, which the answer carries with the parameters full GPU leaves to the engine. By
-  context is offered where the binding is sized, or where the engine launches by context without
-  sizing.
+  whole-pool claim, which the answer carries with the parameters a request may not set in full
+  GPU. By context is offered where the binding is sized, or where the engine launches by context
+  without sizing.
 
 ### Admitting a deployment
 

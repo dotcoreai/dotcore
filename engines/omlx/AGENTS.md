@@ -45,7 +45,7 @@
   release, and that `ssd_cache_max_size` must still be positive.
 * Releases are immutable: declare the new one in `catalog/engines/omlx-<key>.yaml` and make it the
   candidate of the `omlx` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
-* A bump leaves the overshoot, the refusal margin and the refusal forms to the promotion.
+* A bump leaves the batch-change spike, the refusal margin and the refusal forms to the promotion.
 
 ## Promote
 
@@ -53,15 +53,20 @@ Run these on a Mac with the candidate, besides the `bump-engines` skill's promot
 need a forced low memory ceiling, so keep them short and never run a long full-load test on a
 personal laptop.
 
-* Re-measure the memory overshoot: force a low ceiling under full load and compare peak
-  `phys_footprint` to it. The adapter divides its estimate by that constant; the constants are in
-  `backend/core/src/model/engine/omlx/plan.rs`.
+* Re-measure the batch-change spike: oMLX's footprint passes its ceiling for a fraction of a second
+  when a request joins or leaves the running batch. Run several requests with long prompts, under a
+  forced low ceiling and well under one, and compare each spike to the KV cache the running
+  requests hold. Each oMLX configuration derives a reserve per token of context for it, and the
+  adapter sets the ceiling to the estimate less that reserve
+  (`backend/core/src/model/engine/omlx/plan.rs`).
+* Sample `phys_footprint` of the whole process tree every 0.1 s: the spikes last 0.1 to 0.4 s, so
+  1 s sampling misses them.
 * Re-check the refusal margin: oMLX refuses a prompt that would cross a share of its ceiling (an
   upstream setting to re-check at the candidate's release), and each model's estimate must still
-  cover its engine memory and prompt cache under that share and the overshoot.
-* A promotion changes neither the adapter's overshoot nor any catalog sizing. A lower overshoot is
-  margin: leave it. A higher one, or a refusal margin that no longer holds, holds the candidate:
-  report the measurements, and a `model-sizing` task updates the overshoot and the sizing before the
+  cover its engine memory and prompt cache under that share and the reserve.
+* A promotion changes neither the adapter nor any catalog sizing. A smaller spike is margin: leave
+  it. A spike above the reserve, or a refusal margin that no longer holds, holds the candidate:
+  report the measurements, and a `model-sizing` task updates the reserves and the sizing before the
   release is promoted.
 * Re-check the memory guard's refusal forms (HTTP 400 and the in-stream error frame) and the
   adapter's error classification.

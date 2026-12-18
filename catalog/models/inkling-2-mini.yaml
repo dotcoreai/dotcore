@@ -823,13 +823,19 @@ configurations:
         # Attention scores of one full prefill chunk at the default 32k context per request: oMLX's
         # 2048-token chunk x 24 attention heads x 4 bytes x 32768 tokens.
         prefillBytes: 6442450944
-        # At 0.8.5, oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what
-        # the cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
-        # estimate / 1.07, so the estimate holds 1.07 / 0.95 of the engine's
-        # memory: these add 0.1264 of the per-token and per-request terms, and marginBytes holds
+        # oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves (what the
+        # cache holds plus 512 MiB, at most its size), and the adapter sets the ceiling to the
+        # estimate less the batch-change reserve, so the estimate holds 1 / 0.95 of the engine's
+        # memory: these add 0.0526 of the per-token and per-request terms, and marginBytes holds
         # that share of the fixed terms.
-        guardBytesPerToken: 4140
-        guardBytesPerRequest: 42868823
+        guardBytesPerToken: 1725
+        guardBytesPerRequest: 17862010
+      derivedParameters:
+        # oMLX's footprint passes its ceiling for a fraction of a second when a request joins or
+        # leaves the running batch, by up to the KV cache the running requests hold: measured on
+        # 0.8.7 at 0.1 s sampling with Qwen3.5 9B, Qwen3.8 27B, Inkling 2 Mini and Qwen4 35B A3B.
+        batch-change-memory-bytes: >-
+          ${kvBytesPerToken} * ${total-context}
       estimates:
         # What oMLX holds at full load: weights and runtime, the KV cache of every request, their
         # sliding and conv state and one prefill chunk's attention scores.
@@ -840,12 +846,12 @@ configurations:
             + ${kvBytesPerToken} * ${total-context}
             + ${parallel-requests} * ${slotStateBytes}
             + ${prefillBytes}
-          # The memory guard's headroom, and 0.07 of the prompt cache for the ceiling's overshoot.
+          # The memory guard's headroom, and the reserve for oMLX's peaks above its ceiling.
           allowance: >-
             ${marginBytes}
             + ${guardBytesPerToken} * ${total-context}
             + ${parallel-requests} * ${guardBytesPerRequest}
-            + ${prompt-cache-memory-mib} * 72 * KiB
+            + ${batch-change-memory-bytes}
         # The in-memory prompt cache, which oMLX keeps out of its prompt admission limit.
         hostMemory:
           unit: bytes
@@ -853,14 +859,16 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-30" }
-        # The default 4 x 32k context estimates about 34.9 GB with the oQ3e weights and 39.7 GB with
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
+        # The default 4 x 32k context estimates about 36.9 GB with the oQ3e weights and 41.4 GB with
         # the 4-bit weights.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "36000000000"
-        # Unmeasured: derived from config.json and oMLX's Inkling cache code, and extrapolated from
-        # the Qwen3.5 9B oMLX measurements on an M3 Max with explicit padding, as Qwen3.6 35B A3B's.
-        # To be measured on a 48 GB or larger Mac before it is relied on.
+          minimumSystemMemoryBytes: "37000000000"
+        # Derived from config.json and oMLX's Inkling cache code, and extrapolated from the Qwen3.5
+        # 9B oMLX measurements on an M3 Max with explicit padding, as Qwen3.6 35B A3B's; the oQ3e
+        # binding is unmeasured. Checked with the 4-bit weights on an M5 Ultra (256 GiB, macOS 27):
+        # peak footprint 39.34 GB at 4 x 32k with a 2 GiB prompt cache and four concurrent requests
+        # of about 29.2k-token prompts, sampled every 0.1 s.
         bindingSizing:
           - bindingId: "mlx-4bit"
             parameters:
@@ -869,17 +877,18 @@ configurations:
               baseBytes: 20038119339
               # Padded: twice the 9B's 512 MiB slack, plus the guard share of the base, the
               # prefill scores and that slack.
-              marginBytes: 4554286511
+              marginBytes: 2523968777
           - bindingId: "mlx-oq3e"
             parameters:
               # Padded as the 4-bit binding: 13.04 GB of weight files, without the drafter.
               baseBytes: 15768027330
-              marginBytes: 4014906468
+              marginBytes: 2299227093
     engineConfiguration:
       engineKind: "ENGINE_KIND_OMLX"
       omlx:
         fixedSettings:
           promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
