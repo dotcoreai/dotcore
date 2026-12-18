@@ -8,7 +8,7 @@ import type { FriendModelValues } from "./friend-model-dialog";
 
 /**
  * The add a friend's model dialog's link to the model service: whether the dialog is open, the
- * check of a share string, the add, and opening the added model's panel.
+ * check of a share string, the add, and showing the added model, with its panel or without.
  */
 export function useFriendModelAdd({
   applyOverlay,
@@ -41,6 +41,11 @@ export function useFriendModelAdd({
     });
   };
 
+  const showAdded = (deployment: ModelDeployment) => {
+    setOpen(false);
+    applyOverlay(deployment);
+  };
+
   return {
     add,
     check,
@@ -48,5 +53,6 @@ export function useFriendModelAdd({
     open,
     openAdded,
     openDialog: () => setOpen(true),
+    showAdded,
   };
 }

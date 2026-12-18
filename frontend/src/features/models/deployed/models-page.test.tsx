@@ -225,14 +225,21 @@ describe("ModelsPage table", () => {
     const table = await screen.findByRole("table", { name: "Running models" });
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Friend gemma / Friend's model | Ready | Friend | 0 | —",
-        "Gemma / Gemma · Q8_0 | Ready | Workstation | 3 | 4 GiB",
-        "Gemma / Gemma · Q8_0 | Failed | — | 0 | —",
-        "Private model / External · provider.example | Ready | Upstream | 1 | —",
-        "Qwen / Qwen · Q8_0 | Ready | Workstation | 0 | 3 GiB",
+        "Friend gemma / Friend's model | Ready | Friend | 0 | — | ",
+        "Gemma / Gemma · Q8_0 | Ready | Workstation | 3 | 4 GiB | ",
+        "Gemma / Gemma · Q8_0 | Failed | — | 0 | — | ",
+        "Private model / External · provider.example | Ready | Upstream | 1 | — | ",
+        "Qwen / Qwen · Q8_0 | Ready | Workstation | 0 | 3 GiB | ",
       ]),
     );
-    expect(headerTexts(table)).toEqual(["Deployment", "Status", "Machine", "Requests", "VRAM"]);
+    expect(headerTexts(table)).toEqual([
+      "Deployment",
+      "Status",
+      "Machine",
+      "Requests",
+      "VRAM",
+      "Actions",
+    ]);
     // Same-named deployments and upstream ones name their id, so each row reads apart.
     expect(screen.getByRole("row", { name: "Gemma (deployment-a)" })).toBeVisible();
     expect(screen.getByRole("row", { name: "Private model (upstream-new)" })).toBeVisible();
@@ -270,10 +277,10 @@ describe("ModelsPage table", () => {
     }
     await user.keyboard("{Escape}");
 
-    expect(headerTexts(table).slice(-3)).toEqual(hidden);
+    expect(headerTexts(table).slice(-4, -1)).toEqual(hidden);
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma · Q8_0 | Ready | — | 3 | — | 30 | 50 tokens/s | 250 ms",
+        "Gemma / Gemma · Q8_0 | Ready | — | 3 | — | 30 | 50 tokens/s | 250 ms | ",
       ]),
     );
   });
@@ -514,11 +521,11 @@ describe("ModelsPage scheduling", () => {
 
     await waitFor(() =>
       expect(rowTexts(table)).toEqual([
-        "Gemma / Gemma | Ready | Pauses in 18 minutes | — | — | —",
-        "Gemma / Gemma | Ready | Sleeping | — | — | —",
-        "Gemma / Gemma | Waking · 2 waiting | Night owls | — | — | —",
-        "Gemma / Gemma | Ready | Night owls | — | — | —",
-        "Gemma / Gemma | Ready | — | — | — | —",
+        "Gemma / Gemma | Ready | Pauses in 18 minutes | — | — | — | ",
+        "Gemma / Gemma | Ready | Sleeping | — | — | — | ",
+        "Gemma / Gemma | Waking · 2 waiting | Night owls | — | — | — | ",
+        "Gemma / Gemma | Ready | Night owls | — | — | — | ",
+        "Gemma / Gemma | Ready | — | — | — | — | ",
       ]),
     );
   });
@@ -750,16 +757,89 @@ describe("ModelsPage sharing", () => {
     await chooseMoreAction(user, "Share", inspector);
     const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
     await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
-    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create and copy" }));
 
     expect(createModelShare).toHaveBeenCalledOnce();
     expect(createModelShare.mock.calls[0][0]).toMatchObject({
       inferenceRouteId: "id-chat",
       sharedWith: "Alex",
     });
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByLabelText("message")).toHaveTextContent("dcshare1.secret");
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
+  });
+
+  it("shares a model from its row's menu without opening its inspector", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const createModelShare = vi.fn<ModelShareClient["createModelShare"]>(() =>
+      Promise.resolve(
+        create(CreateModelShareResponseSchema, {
+          share: create(ModelShareViewSchema, {
+            share: create(ModelShareSchema, { modelShareId: "share-1" }),
+          }),
+          shareString: "dcshare1.secret",
+        }),
+      ),
+    );
+    renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      listRoutes: chatRoute(),
+      modelShareClient: { createModelShare, revokeModelShare: vi.fn() },
+      models: [gemma],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Actions for Gemma" }));
+    expect(
+      within(await screen.findByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((item) => item.getAttribute("aria-label")),
+    ).toEqual(["Connect", "Share"]);
+    await user.click(screen.getByRole("menuitem", { name: "Share" }));
+    const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
+    expect(screen.queryByRole("complementary", { name: "Gemma" })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Create and copy" }));
+
+    expect(createModelShare.mock.calls[0][0]).toMatchObject({ inferenceRouteId: "id-chat" });
+    expect(await screen.findByLabelText("message")).toHaveTextContent("dcshare1.secret");
+  });
+
+  it("opens the connect screen over a model's panel from its row's menu", async () => {
+    const user = setupUser();
+    const gemma = catalogModel("gemma", "Gemma", ["default"]);
+    const { router } = renderModelsSection({
+      deployments: [
+        localDeployment("deployment-a", gemma, { status: ModelDeploymentStatus.READY }),
+      ],
+      listRoutes: () =>
+        Promise.resolve(
+          create(ListRoutesResponseSchema, {
+            routes: [
+              create(InferenceRouteViewSchema, {
+                availability: { available: true },
+                route: create(InferenceRouteSchema, {
+                  enabled: true,
+                  fallbackGroups: [{ modelDeploymentIds: ["deployment-a"] }],
+                  inferenceRouteId: "id-chat",
+                  name: "chat",
+                }),
+              }),
+            ],
+          }),
+        ),
+      models: [gemma],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Actions for Gemma" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe(
+        "/routes?panel=models%2Fdeployment%3Adeployment-a&panel=routes%2Fconnect%3Aid-chat",
+      ),
+    );
   });
 
   it("keeps the share string on screen when the selection goes away", async () => {
@@ -789,14 +869,14 @@ describe("ModelsPage sharing", () => {
     await chooseMoreAction(user, "Share", inspector);
     const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
     await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Alex");
-    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    await user.click(within(dialog).getByRole("button", { name: "Create and copy" }));
+    expect(await screen.findByLabelText("message")).toHaveTextContent("dcshare1.secret");
 
     await act(() => router.navigate("/models"));
 
-    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(screen.getByLabelText("message")).toHaveTextContent("dcshare1.secret");
     await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
   });
 
   it("closes an unfinished share dialog when another model is selected", async () => {

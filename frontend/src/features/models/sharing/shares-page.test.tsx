@@ -288,7 +288,7 @@ describe("SharesPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Share a model" });
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "Model" }), "Qwen");
     await user.type(within(dialog).getByRole("textbox", { name: "Who is it for" }), "Jo");
-    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create and copy" }));
 
     expect(createModelShare).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ inferenceRouteId: "route-2", sharedWith: "Jo" }),

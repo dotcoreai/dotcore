@@ -17,4 +17,4 @@ function useChatOpener(): ChatOpener | null {
 }
 
 export { ChatOpenerContext, useChatOpener };
-export type { ChatMode };
+export type { ChatMode, ChatOpener };

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
+import { Share2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
@@ -6,6 +7,10 @@ import { DataTable } from "@/components/data-table/data-table";
 import { buildDataTable } from "@/components/data-table/data-table-model";
 import { DataTableToolbar } from "@/components/data-table/data-table-toolbar";
 import { useDataTableView } from "@/components/data-table/use-data-table-view";
+import {
+  ActionsMenu,
+  type InspectorAction,
+} from "@/components/inspector-actions/inspector-actions";
 import { DeployActionIcon } from "@/components/ui/action-icons";
 import { AddAction } from "@/components/ui/add-action";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -18,20 +23,38 @@ import {
 } from "@/components/ui/page-header";
 import { ModelsSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
+import { localModelSnapshot } from "@/domain/model-projection";
+import { useChatOpener } from "@/features/chat/chat-opener";
+import { deploymentChatTarget, deploymentConnectTarget } from "@/features/chat/chattable-route";
+import { chatAction } from "@/features/chat/use-chat-action";
 import { InferenceSection } from "@/features/metrics/inference/inference-section";
 import { useInferenceMetrics } from "@/features/metrics/inference/use-inference-metrics";
 import { MetricRangeControl } from "@/features/metrics/metric-range-control";
+import { deploymentConnectAction } from "@/features/models/deployment-connect-action";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
+import { createModelShare } from "@/features/models/sharing/create-model-share";
+import {
+  ModelShareDialog,
+  type ShareableModel,
+} from "@/features/models/sharing/model-share-dialog";
+import { shareableModelsOf } from "@/features/models/sharing/shareable-models";
+import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { usePanelNavigation } from "@/panels/panel-navigation";
 import {
   activePanel,
+  appendPanelLocation,
   canonicalizePanelLocation,
   panelPagePath,
   selectPanelLocation,
 } from "@/panels/panel-stack";
-import { useWatchedMachines, useWatchedSchedulingRules } from "@/resource-watch/resource-watch";
+import {
+  useWatchedMachines,
+  useWatchedModelDeployments,
+  useWatchedRoutes,
+  useWatchedSchedulingRules,
+} from "@/resource-watch/resource-watch";
 
 import { DeploymentSidebar } from "./deployment-sidebar";
 import {
@@ -43,10 +66,19 @@ import {
 
 /**
  * The models page: the site's inference over the page range, by model deployment, then the
- * running model deployments, each opening its sidebar on the page's range.
+ * running model deployments, each opening its sidebar on the page's range. Each row has a menu of
+ * shortcuts to what its sidebar offers: chat, connect and, for a model on the site's own machines,
+ * share.
  */
 export function ModelsPage() {
-  const { metricsClient } = useClients();
+  const { metricsClient, modelShareClient } = useClients();
+  const [sharing, setSharing] = useState<ShareableModel>();
+  const openChat = useChatOpener();
+  const routes = useWatchedRoutes()?.value?.routes ?? noRoutes;
+  const shareableModels = shareableModelsOf(
+    useWatchedModelDeployments()?.value?.deployments ?? [],
+    routes,
+  );
   const location = useLocation();
   const navigate = useNavigate();
   const panelNavigation = usePanelNavigation();
@@ -82,6 +114,53 @@ export function ModelsPage() {
       void navigate(canonical, { replace: true });
     }
   }, [canonical, navigate, selectedDeploymentId, urlEntry]);
+
+  const shortcuts = (deploymentId: string): InspectorAction[] => {
+    const deployment = runningModels.find(
+      (candidate) => candidate.modelDeploymentId === deploymentId,
+    );
+    const model = shareableModels.find((shareable) => shareable.id === deploymentId);
+    const chat = chatAction(
+      openChat,
+      deploymentChatTarget(
+        routes,
+        deploymentId,
+        localModelSnapshot(deployment?.snapshot)?.requestKinds ?? [],
+      ),
+    );
+    const connect = deploymentConnectAction(
+      deploymentConnectTarget(routes, deploymentId),
+      // The connect screen opens over the deployment's panel, as it does from that panel.
+      (routeId) =>
+        panelNavigation.navigatePanel(
+          appendPanelLocation(
+            selectPanelLocation(location, {
+              page: "models",
+              resourceId: deploymentId,
+              screen: "deployment",
+            }),
+            { page: "routes", resourceId: routeId, screen: "connect" },
+          ),
+        ),
+      false,
+    );
+
+    return [
+      ...(chat ? [chat] : []),
+      ...(connect ? [connect] : []),
+      ...(deployment?.snapshot?.source.case === "local"
+        ? [
+            {
+              disabled: !model,
+              disabledReason: "Share needs a route to the model.",
+              icon: Share2,
+              label: "Share",
+              onSelect: () => setSharing(model),
+            },
+          ]
+        : []),
+    ];
+  };
 
   const select = (modelDeploymentId: string, opener: HTMLElement) => {
     openerRef.current = opener;
@@ -133,6 +212,13 @@ export function ModelsPage() {
                 <DataTable
                   onOpenRow={({ row }, opener) => select(row.deploymentId, opener)}
                   onViewChange={view.set}
+                  rowActions={({ row }) => (
+                    <ActionsMenu
+                      actions={shortcuts(row.deploymentId)}
+                      label={`Actions for ${row.accessibleName}`}
+                      row
+                    />
+                  )}
                   selection={selectedDeploymentId ? { rowId: selectedDeploymentId } : undefined}
                   table={deploymentTable}
                   ui={modelDeploymentTableUi}
@@ -163,8 +249,21 @@ export function ModelsPage() {
           openerRef={openerRef}
         />
       </div>
+      {sharing ? (
+        <ModelShareDialog
+          models={[sharing]}
+          onCreate={(routeId, sharedWith) =>
+            createModelShare(modelShareClient, routeId, sharedWith)
+          }
+          onOpenChange={(open) => {
+            if (!open) setSharing(undefined);
+          }}
+          open
+        />
+      ) : null}
     </div>
   );
 }
 
 const noDeployments: readonly ModelDeployment[] = [];
+const noRoutes: readonly InferenceRouteView[] = [];

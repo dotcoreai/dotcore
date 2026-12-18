@@ -16,6 +16,7 @@ import { ChatPanel } from "@/features/chat/chat-panel";
 import { ChatSessionProvider } from "@/features/chat/chat-session-provider";
 import { GetStartedHiddenProvider } from "@/features/get-started/get-started-hidden";
 import { ModelsPollingProvider } from "@/features/models/polling/models-polling-provider";
+import { PastedShareProvider } from "@/features/models/upstream/pasted-share-provider";
 import { WatchPauseProvider } from "@/hooks/watch-pause-provider";
 import type { StorageLike } from "@/lib/browser-storage";
 import { usePanelNavigation } from "@/panels/panel-navigation";
@@ -153,7 +154,9 @@ function ConsoleChrome({ storage }: { storage?: StorageLike }) {
           />
           <SidebarInset className="min-h-0 overflow-y-auto">
             <div className="mx-auto w-full max-w-[1160px] p-6.5 max-md:p-3.5">
-              <Outlet />
+              <PastedShareProvider>
+                <Outlet />
+              </PastedShareProvider>
             </div>
           </SidebarInset>
         </div>

@@ -13,12 +13,14 @@ import { CatalogSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
 import { EMPTY_ENGINE_CATALOG, type EngineCatalog } from "@/domain/engine-catalog";
 import { modelDeploymentPresentationName } from "@/domain/model-projection";
+import { useChatOpener } from "@/features/chat/chat-opener";
 import { ModelDeployDialog } from "@/features/models/deploy/model-deploy-dialog";
 import { CatalogModelInspector } from "@/features/models/inspector/catalog-model-inspector";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
 import { catalogModelDeployments } from "@/features/models/profiles/model-row";
 import { sameSizingScenario } from "@/features/models/profiles/sizing-scenario";
 import { FriendModelDialog } from "@/features/models/upstream/friend-model-dialog";
+import { usePastedShare } from "@/features/models/upstream/pasted-share";
 import { UpstreamDeployDialog } from "@/features/models/upstream/upstream-deploy-dialog";
 import { type HardwareClass } from "@/gen/dotcore/catalog/v1/hardware_class_pb";
 import type { UpstreamModelTemplate } from "@/gen/dotcore/catalog/v1/upstream_model_template_pb";
@@ -141,6 +143,8 @@ export function ModelCatalogPage() {
   }, [client]);
 
   const routeViews = useWatchedRoutes()?.value?.routes ?? noRouteViews;
+  const pastedShare = usePastedShare();
+  const openChat = useChatOpener();
   // Application deployments name their memory in the deploy dialog's preview, so they are watched
   // only while it is open.
   const applications = useWatchedApplicationDeployments({ enabled: Boolean(deployModel) })?.value
@@ -357,15 +361,30 @@ export function ModelCatalogPage() {
             pending={deployPending(deployModel.modelId)}
           />
         ) : null}
-        {deploy.friendAdd.open ? (
+        {deploy.friendAdd.open || pastedShare.shareString !== null ? (
           <FriendModelDialog
             add={deploy.friendAdd.add}
             check={deploy.friendAdd.check}
             existingRouteNames={routeViews.flatMap((view) => (view.route ? [view.route.name] : []))}
+            initialShareString={pastedShare.shareString ?? undefined}
+            onChat={
+              openChat
+                ? (deployment, routeName) => {
+                    pastedShare.clear();
+                    deploy.friendAdd.showAdded(deployment);
+                    openChat(routeName);
+                  }
+                : undefined
+            }
             onOpenChange={(open) => {
-              if (!open) deploy.friendAdd.closeDialog();
+              if (open) return;
+              pastedShare.clear();
+              deploy.friendAdd.closeDialog();
             }}
-            onOpenModel={deploy.friendAdd.openAdded}
+            onOpenModel={(deployment) => {
+              pastedShare.clear();
+              deploy.friendAdd.openAdded(deployment);
+            }}
           />
         ) : null}
         {deployTemplate ? (

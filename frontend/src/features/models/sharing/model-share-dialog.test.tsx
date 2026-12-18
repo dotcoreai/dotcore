@@ -15,6 +15,7 @@ import { setupUser } from "@/test/user";
 
 import type { CreatedModelShare } from "./create-model-share";
 import { ModelShareDialog, type ShareableModel, type ShareableRoute } from "./model-share-dialog";
+import { shareMessage } from "./share-message";
 
 const chat: ShareableRoute = { inferenceRouteId: "route-1", name: "chat" };
 const coding: ShareableRoute = { inferenceRouteId: "route-2", name: "coding" };
@@ -80,13 +81,12 @@ function stepTitles() {
 
 async function createFor(user: ReturnType<typeof setupUser>, name: string) {
   await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), name);
-  await user.click(screen.getByRole("button", { name: "Create share" }));
+  await user.click(screen.getByRole("button", { name: "Create and copy" }));
 }
 
 describe("ModelShareDialog", () => {
   it("shows the three steps and asks who the share is for before creating", async () => {
-    const user = setupUser();
-    const { props } = renderDialog();
+    renderDialog();
 
     const dialog = await screen.findByRole("dialog", { name: "Share Gemma" });
     expect(stepTitles()).toEqual([
@@ -96,33 +96,55 @@ describe("ModelShareDialog", () => {
     ]);
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeVisible();
 
-    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
-    expect(props.onCreate).not.toHaveBeenCalled();
-    expect(within(dialog).getByRole("textbox", { name: "Who is it for" })).toHaveFocus();
+    await waitFor(() =>
+      expect(within(dialog).getByRole("textbox", { name: "Who is it for" })).toHaveFocus(),
+    );
   });
 
-  it("creates the share for the typed name and shows its string in the console steps", async () => {
+  it("creates the share for the typed name, copies its message and shows it", async () => {
     const user = setupUser();
     const { props } = renderDialog();
 
     await createFor(user, "  Alex ");
 
     expect(props.onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Alex");
-    expect(await screen.findByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByLabelText("message")).toHaveTextContent(
+      "dotc model share add dcshare1.secret",
+    );
     expect(stepTitles()).toEqual([
       "done: Shared with Alex",
       "active: Send Alex the share",
       "active: Alex adds it",
     ]);
-    expect(screen.getByRole("radio", { name: "Console" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Message" })).toBeChecked();
+    expect(
+      screen.getByText(
+        "Alex pastes it into their console, on any page, or gives it to their coding agent.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeVisible();
+    expect(
+      screen.getByText("Copied. Shown only once. Send it privately: it works like a password."),
+    ).toBeVisible();
+    expect(await navigator.clipboard.readText()).toBe(
+      shareMessage({ modelName: "Gemma", shareString: "dcshare1.secret" }),
+    );
+    expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
+  });
+
+  it("switches to the bare share string for the friend's console", async () => {
+    const user = setupUser();
+    renderDialog();
+    await createFor(user, "Alex");
+
+    await user.click(await screen.findByRole("radio", { name: "Console" }));
+
+    expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
     expect(screen.getByText(/takes this share string\.$/)).toHaveTextContent(
       "In their console, under Models › Catalog, Add from a friend takes this share string.",
     );
     expect(screen.getByRole("button", { name: "Copy share string" })).toBeVisible();
-    expect(
-      screen.getByText("Shown only once. Send it privately: it works like a password."),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
   });
 
   it("switches to the command the friend runs on their machine", async () => {
@@ -132,7 +154,7 @@ describe("ModelShareDialog", () => {
 
     await user.click(await screen.findByRole("radio", { name: "Command line" }));
 
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
     expect(screen.getByText("on Alex's machine")).toBeVisible();
     expect(screen.getByText("dotc model share add dcshare1.secret")).toBeVisible();
     expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
@@ -145,7 +167,7 @@ describe("ModelShareDialog", () => {
     const user = setupUser();
     const { shares, watch } = renderDialog();
     await createFor(user, "Alex");
-    await screen.findByLabelText("share string");
+    await screen.findByLabelText("message");
     await waitFor(() => expect(watch.watchedKinds()).toContain("modelShares"));
     await act(() => watch.tick());
     expect(stepTitles()).toContain("active: Alex adds it");
@@ -160,7 +182,7 @@ describe("ModelShareDialog", () => {
         "done: Alex added it",
       ]),
     );
-    expect(screen.queryByLabelText("share string")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
   });
 
   it("asks which route to share only when the model has several", async () => {
@@ -186,7 +208,7 @@ describe("ModelShareDialog", () => {
     expect(await screen.findByRole("dialog", { name: "Share Qwen" })).toBeVisible();
   });
 
-  it("shows a refusal on the Create share button and keeps the form", async () => {
+  it("shows a refusal on the create button and keeps the form", async () => {
     const user = setupUser();
     renderDialog({
       onCreate: () =>
@@ -205,11 +227,11 @@ describe("ModelShareDialog", () => {
     const user = setupUser();
     const { props } = renderDialog();
     await createFor(user, "Alex");
-    await screen.findByLabelText("share string");
+    await screen.findByLabelText("message");
 
     await user.keyboard("{Escape}");
     expect(props.onOpenChange).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("share string")).toHaveTextContent("dcshare1.secret");
+    expect(screen.getByLabelText("message")).toHaveTextContent("dcshare1.secret");
 
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(props.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
@@ -228,62 +250,21 @@ describe("ModelShareDialog", () => {
     await waitFor(() => expect(props.onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Sam"));
   });
 
-  describe("who is it for validation", () => {
-    const field = () => screen.getByRole("textbox", { name: "Who is it for" });
-    // The dialog moves focus to the field after it opens; tabbing before that starts elsewhere.
-    const waitForInitialFocus = () => waitFor(() => expect(field()).toHaveFocus());
+  it("shares with a friend when no name is given", async () => {
+    const user = setupUser();
+    const { props } = renderDialog();
 
-    it("leaves an untouched field alone when focus passes through it", async () => {
-      const user = setupUser();
-      renderDialog();
+    await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), "  ");
+    await user.click(screen.getByRole("button", { name: "Create and copy" }));
 
-      await waitForInitialFocus();
-      await user.tab();
-      await user.tab();
-
-      expect(field()).not.toHaveAttribute("aria-invalid", "true");
-      expect(screen.queryByText("Required")).not.toBeInTheDocument();
-    });
-
-    it("flags an emptied field on blur", async () => {
-      const user = setupUser();
-      renderDialog();
-
-      await user.type(await screen.findByRole("textbox", { name: "Who is it for" }), "A");
-      await user.clear(field());
-      await user.tab();
-
-      expect(field()).toHaveAttribute("aria-invalid", "true");
-      expect(screen.getByText("Required")).toBeVisible();
-    });
-
-    it("keeps Required while only spaces are typed, and clears it once a name is", async () => {
-      const user = setupUser();
-      renderDialog();
-
-      await user.click(await screen.findByRole("button", { name: "Create share" }));
-      expect(screen.getByText("Required")).toBeVisible();
-
-      await user.type(field(), "  ");
-      expect(field()).toHaveAttribute("aria-invalid", "true");
-      expect(screen.getByText("Required")).toBeVisible();
-
-      await user.type(field(), "Al");
-      expect(field()).not.toHaveAttribute("aria-invalid", "true");
-      expect(screen.queryByText("Required")).not.toBeInTheDocument();
-    });
-
-    it("focuses the field when the share is submitted empty", async () => {
-      const user = setupUser();
-      const { props } = renderDialog();
-
-      await waitForInitialFocus();
-      await user.tab();
-      await user.click(screen.getByRole("button", { name: "Create share" }));
-
-      expect(props.onCreate).not.toHaveBeenCalled();
-      expect(field()).toHaveFocus();
-      expect(field()).toHaveAttribute("aria-invalid", "true");
-    });
+    await waitFor(() =>
+      expect(props.onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "A friend"),
+    );
+    expect(await screen.findByLabelText("message")).toHaveTextContent("dcshare1.secret");
+    expect(stepTitles()).toEqual([
+      "done: Shared with your friend",
+      "active: Send your friend the share",
+      "active: Your friend adds it",
+    ]);
   });
 });
