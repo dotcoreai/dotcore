@@ -761,7 +761,7 @@ export type FullGpuMemoryModeOffer = Message<"dotcore.model.v1.FullGpuMemoryMode
   wholePoolClaimBytes: bigint;
 
   /**
-   * Engine parameters the engine sizes itself in full GPU, the total context among them, so a full GPU request sets none of them.
+   * Engine parameters a full GPU request may not set, the total context among them: the engine or its adapter decides them.
    *
    * @generated from field: repeated string engine_decided_parameter_ids = 2;
    */

@@ -319,7 +319,7 @@ message FullGpuMemoryModeOffer {
   // Memory a deployment would claim now: all the target's pools can give it, less the headroom.
   uint64 whole_pool_claim_bytes = 1;
 
-  // Engine parameters the engine sizes itself in full GPU, the total context among them, so a full GPU request sets none of them.
+  // Engine parameters a full GPU request may not set, the total context among them: the engine or its adapter decides them.
   repeated string engine_decided_parameter_ids = 2;
 }
 
