@@ -3221,6 +3221,7 @@ async fn startup_rejects_over_permissive_credential_bearing_yaml() {
                         port: 0,
                     },
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                    development_no_auth: None,
                 },
             ),
         },
@@ -3782,13 +3783,11 @@ fn assert_owner_only(path: &Path) {
     );
 }
 
-type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-    tonic::transport::Channel,
->;
+type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 type ShareClient =
     dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >;
 
 async fn wait_for_lifecycle(

@@ -15,6 +15,7 @@ use std::{
 
 const PROTO_FILES: &[&str] = &[
     "dotcore/access/v1/model_shares.proto",
+    "dotcore/access/v1/sessions.proto",
     "dotcore/application/private/v1/controller.proto",
     "dotcore/application/v1/deployment.proto",
     "dotcore/application/v1/service.proto",

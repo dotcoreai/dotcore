@@ -87,6 +87,7 @@ use prost::Message as _;
 use tokio::sync::{oneshot, watch};
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity};
 
+pub mod management;
 pub mod node_control;
 pub mod node_liveness;
 pub mod process_protocol;
@@ -341,6 +342,7 @@ where
                     inference_bind_address: bind_address_at(bind_address, 0),
                     private_listener: test_private_listener(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                    development_no_auth: None,
                 },
             ),
         },
@@ -376,6 +378,7 @@ where
                     inference_bind_address: bind_address_at(loopback, inference_port),
                     private_listener: test_private_listener(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                    development_no_auth: None,
                 },
             ),
         },
@@ -416,6 +419,7 @@ where
                     inference_bind_address: "127.0.0.1:0".parse().expect("inference bind address"),
                     private_listener: test_private_listener(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                    development_no_auth: None,
                 },
             ),
         },
@@ -473,6 +477,7 @@ where
                     inference_bind_address: "127.0.0.1:0".parse().expect("inference bind address"),
                     private_listener: test_private_listener(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                    development_no_auth: None,
                 },
             ),
         },
@@ -1025,9 +1030,8 @@ pub async fn wait_for_worker_observation(
 ) {
     let mut last_observed = None;
     tokio::time::timeout(LIVENESS_EXPIRY_DEADLINE, async {
-        let mut site = SiteServiceClient::connect(format!("http://{manager_address}"))
-            .await
-            .expect("manager site API connection");
+        let mut site =
+            SiteServiceClient::new(management::management_channel(manager_address).await);
         loop {
             let machines = site
                 .list_machines(ListMachinesRequest {})
@@ -1067,9 +1071,7 @@ pub async fn place_model(
     execution_target_id: &str,
     route: &str,
 ) -> String {
-    ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection")
+    ModelDeploymentServiceClient::new(management::management_channel(manager_address).await)
         .create_model_deployment(CreateModelDeploymentRequest {
             source: Some(create_model_deployment_request::Source::Local(
                 CreateLocalModelDeploymentRequest {
@@ -1098,9 +1100,8 @@ pub async fn place_model(
 
 /// Waits until the manager lists the deployment as Ready.
 pub async fn wait_for_ready(manager_address: SocketAddr, deployment_id: &str) {
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models =
+        ModelDeploymentServiceClient::new(management::management_channel(manager_address).await);
     tokio::time::timeout(MODEL_READY_DEADLINE, async {
         loop {
             let ready = models
@@ -1128,26 +1129,23 @@ pub async fn wait_for_ready(manager_address: SocketAddr, deployment_id: &str) {
 
 /// Returns the sorted ids of the manager's model deployments.
 pub async fn listed_deployments(manager_address: SocketAddr) -> Vec<String> {
-    let mut ids = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection")
-        .list_model_deployments(ListModelDeploymentsRequest {})
-        .await
-        .expect("manager model list")
-        .into_inner()
-        .deployments
-        .into_iter()
-        .map(|deployment| deployment.model_deployment_id)
-        .collect::<Vec<_>>();
+    let mut ids =
+        ModelDeploymentServiceClient::new(management::management_channel(manager_address).await)
+            .list_model_deployments(ListModelDeploymentsRequest {})
+            .await
+            .expect("manager model list")
+            .into_inner()
+            .deployments
+            .into_iter()
+            .map(|deployment| deployment.model_deployment_id)
+            .collect::<Vec<_>>();
     ids.sort();
     ids
 }
 
 /// Returns the manager's route names, sorted by the API.
 pub async fn listed_routes(manager_address: SocketAddr) -> Vec<String> {
-    RouteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager route API connection")
+    RouteServiceClient::new(management::management_channel(manager_address).await)
         .list_routes(ListRoutesRequest {})
         .await
         .expect("manager route list")
@@ -1169,9 +1167,7 @@ pub async fn wait_for_listed_hardware(
         observed_at: None,
         ..expected
     };
-    let mut site = SiteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager site API connection");
+    let mut site = SiteServiceClient::new(management::management_channel(manager_address).await);
     let mut last = None;
     let listed = tokio::time::timeout(CONVERGENCE_DEADLINE, async {
         loop {
@@ -1217,22 +1213,21 @@ pub async fn machine_ids(manager_address: SocketAddr) -> Vec<String> {
 pub async fn machine_states(
     manager_address: SocketAddr,
 ) -> Vec<(String, Option<NodeObservationState>)> {
-    let mut machines = SiteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager site API connection")
-        .list_machines(ListMachinesRequest {})
-        .await
-        .expect("manager machine inventory")
-        .into_inner()
-        .machines
-        .into_iter()
-        .map(|machine| {
-            let state = machine
-                .observation_freshness
-                .and_then(|freshness| NodeObservationState::try_from(freshness.state).ok());
-            (machine.machine_id, state)
-        })
-        .collect::<Vec<_>>();
+    let mut machines =
+        SiteServiceClient::new(management::management_channel(manager_address).await)
+            .list_machines(ListMachinesRequest {})
+            .await
+            .expect("manager machine inventory")
+            .into_inner()
+            .machines
+            .into_iter()
+            .map(|machine| {
+                let state = machine
+                    .observation_freshness
+                    .and_then(|freshness| NodeObservationState::try_from(freshness.state).ok());
+                (machine.machine_id, state)
+            })
+            .collect::<Vec<_>>();
     machines.sort();
     machines
 }
@@ -2487,9 +2482,8 @@ where
         site_membership_service_client::SiteMembershipServiceClient, watch_join_response,
     };
 
-    let mut joins = SiteMembershipServiceClient::connect(format!("http://{management}"))
-        .await
-        .expect("manager join API");
+    let mut joins =
+        SiteMembershipServiceClient::new(management::management_channel(management).await);
     let started = joins
         .start_join(StartJoinRequest {})
         .await
@@ -2745,7 +2739,7 @@ fn pem(label: &str, der: &[u8]) -> String {
 }
 
 pub struct RunningBackend {
-    channel: tonic::transport::Channel,
+    channel: management::ManagementChannel,
     management_address: std::net::SocketAddr,
     inference_address: std::net::SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
@@ -2900,6 +2894,7 @@ impl RunningBackend {
                         ),
                         private_listener: test_private_listener(),
                         allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                        development_no_auth: None,
                     },
                 ),
             },
@@ -2981,6 +2976,7 @@ impl RunningBackend {
                         inference_bind_address: bind_address_at(bind_address, inference_port),
                         private_listener: test_private_listener(),
                         allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+                        development_no_auth: None,
                     },
                 ),
             },
@@ -3022,7 +3018,10 @@ impl RunningBackend {
         .await
         .expect("management connection deadline");
         Self {
-            channel,
+            channel: management::with_local_credential(
+                channel,
+                addresses.management.expect("management listener"),
+            ),
             management_address: addresses.management.expect("management listener"),
             inference_address: addresses.inference.expect("inference listener"),
             shutdown: Some(shutdown),
@@ -3045,7 +3044,7 @@ impl RunningBackend {
     pub fn application_client(
         &self,
     ) -> dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     >{
         dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient::new(
             self.channel.clone(),
@@ -3055,7 +3054,7 @@ impl RunningBackend {
     pub fn model_client(
         &self,
     ) -> dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     >{
         dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient::new(
             self.channel.clone(),
@@ -3065,7 +3064,7 @@ impl RunningBackend {
     pub fn scheduling_rule_client(
         &self,
     ) -> dotcore_proto::dotcore::scheduling::v1::scheduling_rule_service_client::SchedulingRuleServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     >{
         dotcore_proto::dotcore::scheduling::v1::scheduling_rule_service_client::SchedulingRuleServiceClient::new(
             self.channel.clone(),
@@ -3075,7 +3074,7 @@ impl RunningBackend {
     pub fn route_client(
         &self,
     ) -> dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     > {
         dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient::new(
             self.channel.clone(),
@@ -3085,21 +3084,21 @@ impl RunningBackend {
     pub fn share_client(
         &self,
     ) -> dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     > {
         dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient::new(
             self.channel.clone(),
         )
     }
 
-    pub fn site_client(&self) -> SiteServiceClient<tonic::transport::Channel> {
+    pub fn site_client(&self) -> SiteServiceClient<management::ManagementChannel> {
         SiteServiceClient::new(self.channel.clone())
     }
 
     pub fn metrics_client(
         &self,
     ) -> dotcore_proto::dotcore::metrics::v1::metrics_service_client::MetricsServiceClient<
-        tonic::transport::Channel,
+        management::ManagementChannel,
     > {
         dotcore_proto::dotcore::metrics::v1::metrics_service_client::MetricsServiceClient::new(
             self.channel.clone(),
@@ -3186,6 +3185,7 @@ pub fn temporary_fixture() -> TemporaryFixture {
     .expect("Engine fixture");
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     install_manager_trust(&root);
+    management::administer_site(&root);
     TemporaryFixture {
         path: root.clone(),
         owned: root,
@@ -3440,6 +3440,7 @@ pub fn temporary_simulated_docker_fixture() -> TemporaryFixture {
     );
     fs::write(site_path, configured).expect("simulated-docker site identity");
     install_manager_trust(&root);
+    management::administer_site(&root);
     TemporaryFixture {
         path: root.clone(),
         owned: root,

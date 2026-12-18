@@ -65,9 +65,8 @@ async fn a_silent_manager_path_leaves_no_gap_and_no_double_count_after_it_recove
     // The path goes silent until the manager sees the worker as disconnected.
     let outage_start_millis = unix_millis();
     harness.manager_path().set_silent(true);
-    let mut site = SiteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager site API connection");
+    let mut site =
+        SiteServiceClient::new(support::management::management_channel(manager_address).await);
     let deadline = deadline_from_now();
     while worker_state(&mut site).await != NodeObservationState::Disconnected {
         retry_before(deadline, "the worker to be seen disconnected").await;
@@ -196,15 +195,13 @@ async fn a_worker_streams_to_a_restarted_manager_without_buckets_before_its_star
 
 async fn metrics_client(
     address: std::net::SocketAddr,
-) -> MetricsServiceClient<tonic::transport::Channel> {
-    MetricsServiceClient::connect(format!("http://{address}"))
-        .await
-        .expect("manager metrics API connection")
+) -> MetricsServiceClient<crate::support::management::ManagementChannel> {
+    MetricsServiceClient::new(support::management::management_channel(address).await)
 }
 
 /// Waits until the points of the observing history, as bucket starts per node, satisfy `ready`.
 async fn wait_for_observing(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
     ready: impl Fn(&std::collections::BTreeMap<String, BTreeSet<i64>>) -> bool,
 ) -> MetricQueryResult {
     let deadline = deadline_from_now();
@@ -231,7 +228,7 @@ async fn wait_for_observing(
 }
 
 async fn observing_history(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
 ) -> MetricQueryResult {
     metrics
         .query_metrics(QueryMetricsRequest {
@@ -272,7 +269,7 @@ fn observing_buckets(result: &MetricQueryResult) -> BTreeSet<i64> {
 }
 
 async fn worker_state(
-    site: &mut SiteServiceClient<tonic::transport::Channel>,
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
 ) -> NodeObservationState {
     let machines = site
         .list_machines(ListMachinesRequest {})

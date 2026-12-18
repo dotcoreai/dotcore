@@ -28,9 +28,8 @@ async fn memory_history_of_both_nodes_aligns_on_shared_buckets() {
         .addresses()
         .management
         .expect("management listener");
-    let mut metrics = MetricsServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager metrics API connection");
+    let mut metrics =
+        MetricsServiceClient::new(support::management::management_channel(manager_address).await);
 
     let result = wait_for_history(&mut metrics, |result| {
         let nodes = node_series(result);
@@ -60,7 +59,7 @@ async fn memory_history_of_both_nodes_aligns_on_shared_buckets() {
 }
 
 async fn wait_for_history(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
     ready: impl Fn(&MetricQueryResult) -> bool,
 ) -> MetricQueryResult {
     let deadline = tokio::time::Instant::now() + HISTORY_DEADLINE;

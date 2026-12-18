@@ -66,7 +66,7 @@ struct FixtureRouter {
     _root: support::TemporaryFixture,
     address: SocketAddr,
     management_address: SocketAddr,
-    management: tonic::transport::Channel,
+    management: crate::support::management::ManagementChannel,
     shutdown: oneshot::Sender<()>,
     server: JoinHandle<dotcore::composition::CompositionResult<()>>,
 }
@@ -2135,6 +2135,8 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
     .await
     .expect("management connection deadline")
     .expect("management connection");
+    let channel =
+        crate::support::management::with_local_credential(channel, router.management_address);
     let mut metrics = MetricsServiceClient::new(channel);
     let watch = |scope| WatchRecentInferenceRequestsRequest { scope: Some(scope) };
 
@@ -2250,7 +2252,7 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
 }
 
 async fn open_recent_request_watch(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
     scope: Scope,
 ) -> tonic::Streaming<WatchRecentInferenceRequestsResponse> {
     tokio::time::timeout(
@@ -2466,7 +2468,10 @@ async fn serve_fixture_router(
     let address = backend.addresses().inference.expect("inference listener");
     let management_address = backend.addresses().management.expect("management listener");
     let server = tokio::spawn(backend.serve());
-    let management = connect_management(management_address, &server).await;
+    let management = crate::support::management::with_local_credential(
+        connect_management(management_address, &server).await,
+        management_address,
+    );
 
     let mut router = FixtureRouter {
         _root: root,
@@ -2557,9 +2562,7 @@ impl FixtureRouter {
 
     fn model_client(
         &self,
-    ) -> dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-        tonic::transport::Channel,
-    >{
+    ) -> dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>{
         dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient::new(
             self.management.clone(),
         )
@@ -2568,7 +2571,7 @@ impl FixtureRouter {
     fn route_client(
         &self,
     ) -> dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     > {
         dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient::new(
             self.management.clone(),

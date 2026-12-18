@@ -929,6 +929,7 @@ async fn qualify_deployment_memory_api(
             inference_bind_address: "127.0.0.1:0".parse().expect("inference address"),
             private_listener: dotcore::composition::ManagerPrivateListener::SiteDefault { port: 0 },
             allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+            development_no_auth: None,
         }),
     };
     let backend = tokio::time::timeout(RESTART_TIMEOUT, async {
@@ -1073,7 +1074,12 @@ where
             },
         }
     };
-    stream.write_all(&request).await.expect("gRPC-Web request");
+    stream
+        .write_all(&crate::support::management::authorized_http_request(
+            address, &request,
+        ))
+        .await
+        .expect("gRPC-Web request");
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)

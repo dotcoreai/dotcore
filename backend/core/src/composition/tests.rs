@@ -236,6 +236,7 @@ fn backend_configuration_reads_each_process_input_once() {
             crate::telemetry::TELEMETRY_DIR,
             DEV_SOURCE_FLAKE_ENV,
             super::configuration::PACKAGED_SOURCE_FLAKE_ENV,
+            super::configuration::DEVELOPMENT_NO_AUTH_ENV,
         ]
     );
     assert_eq!(configuration.site_paths.root, Path::new("/site"));
@@ -264,7 +265,7 @@ fn backend_configuration_reads_each_process_input_once() {
     );
     assert_eq!(
         reads.len(),
-        13,
+        14,
         "using the snapshot performs no further reads"
     );
 }
@@ -1552,6 +1553,7 @@ fn complete_backend_test_configuration() -> (PathBuf, BackendConfiguration) {
             // An ephemeral port, so concurrent tests never share the default private port.
             private_listener: ManagerPrivateListener::SiteDefault { port: 0 },
             allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
+            development_no_auth: None,
         }),
     };
     (root, configuration)

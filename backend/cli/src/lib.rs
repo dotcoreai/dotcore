@@ -173,6 +173,9 @@ pub fn build_runtime() -> Result<Runtime> {
 pub async fn dispatch(cli: Cli) -> Result<()> {
     let paths = &cli.paths;
     let format = cli.output_format();
+    if let Ok(site_dir) = paths.site_dir() {
+        management::use_local_site(site_dir);
+    }
     if let Some(guide) = cli.skill_group {
         return skill::print_group(&Cli::parser(), guide);
     }
@@ -762,6 +765,7 @@ mod tests {
         "dotc server start: Run the bare backend server process for a site folder",
         "dotc site init: Create a site with its signing key and this machine's node identity",
         "dotc site reset: Start a fresh site, replacing the current one after confirmation",
+        "dotc site administrator: Create the site's administrator or set a new password, with the site stopped",
         "dotc site delete: Delete a stopped site, its runtime resources and its caches",
         "dotc site validate: Validate the site's input bundle without starting services",
         "dotc node add: Allow one new machine to join the site",

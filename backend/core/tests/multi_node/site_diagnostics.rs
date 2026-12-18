@@ -13,7 +13,7 @@ use dotcore_proto::dotcore::diagnostic::v1::{
     ReadBackendDiagnosticsResponse, diagnostic_service_client::DiagnosticServiceClient,
     follow_backend_diagnostics_response::Event,
 };
-use tonic::{Streaming, transport::Channel};
+use tonic::Streaming;
 
 use crate::support;
 
@@ -116,14 +116,14 @@ async fn manager_reads_and_follows_backend_logs_of_every_machine() {
     wait_for_message(&mut follow, &manager, MANAGER_UNREACHABLE).await;
 }
 
-async fn client(manager_address: SocketAddr) -> DiagnosticServiceClient<Channel> {
-    DiagnosticServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager diagnostic API connection")
+async fn client(
+    manager_address: SocketAddr,
+) -> DiagnosticServiceClient<crate::support::management::ManagementChannel> {
+    DiagnosticServiceClient::new(support::management::management_channel(manager_address).await)
 }
 
 async fn read(
-    diagnostics: &mut DiagnosticServiceClient<Channel>,
+    diagnostics: &mut DiagnosticServiceClient<crate::support::management::ManagementChannel>,
     before: Option<DiagnosticHistoryContinuation>,
 ) -> ReadBackendDiagnosticsResponse {
     diagnostics
@@ -138,7 +138,7 @@ async fn read(
 
 /// Reads the newest page until `done` holds, reporting the last page on timeout.
 async fn poll_newest(
-    diagnostics: &mut DiagnosticServiceClient<Channel>,
+    diagnostics: &mut DiagnosticServiceClient<crate::support::management::ManagementChannel>,
     done: impl Fn(&ReadBackendDiagnosticsResponse) -> bool,
 ) -> ReadBackendDiagnosticsResponse {
     let deadline = tokio::time::Instant::now() + DEADLINE;

@@ -14,7 +14,7 @@ backend/
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
-│   ├── src/access/         identity and access: model shares, share tokens and strings, the share access decision
+│   ├── src/access/         identity and access: model shares (`share/`), sign-in: administrator, sessions, local credential, access store (`sign_in/`), bearer tokens
 │   ├── src/upstream_endpoint.rs    upstream addresses and the capability to reach a sharing site's tunnel
 │   ├── src/site_sharing/   tunnels between sites: the sharing site's server, the receiving site's clients, their stored identities
 │   ├── src/router/         inference request handling
@@ -71,6 +71,7 @@ backend/
 - Run blocking work outside async executors, bound its concurrency by its physical owner, and keep cancellation and partial failure observable. [`proto/AGENTS.md`](../proto/AGENTS.md) owns each operation's latency and cost contract.
 - Workload containers never use container DNS for site host names: the launch names them in `host_aliases`, and the hosting node's runtime resolves and pins them as host entries.
 - Deployment secret values travel in `SecretValue` (`dotcore-domain`) from where a controller reads them for a launch to the runtime backend. Only the code handing a value to a workload, a client or the deployment record calls `expose()`; never hash a secret into an identity that leaves the node, such as a launch generation.
+- The `development-no-auth` feature of `dotcore` only gates reading the variable that turns the development no-auth mode on; the mode's policy is always compiled and tested with an injected mode. Only the `run-dev` recipes enable it, never a default feature, another crate or a Nix build.
 - Only `backend/nvml` depends on `nvml-wrapper` and discovers the vendor library, in code. Every other crate goes through `dotcore-nvml`; never rely on `LD_LIBRARY_PATH` or `opengl-driver` paths.
 - Keep hardware behind a description. Only the code that reads real hardware (`nvml`, the `node_hardware` collectors and the runtime backends) touches the actual GPU or computer; everything else works from the machine description and never checks for a specific vendor, GPU model or the local computer. When a hardware difference matters and the description can't express it, extend the description (or the simulated runtime) so it can, rather than adding code for one machine.
 - Prefer trait objects at injectable boundaries that are not performance-sensitive. Keep a generic only for a measured performance need or an ownership or lifetime constraint, and document why; declare a generic struct parameter's single trait role as a bound on the struct.

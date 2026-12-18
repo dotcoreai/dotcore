@@ -19,7 +19,7 @@ use tracing::{Instrument, Span, debug, field, info_span, warn};
 
 use super::inference::TIMEOUT_ANSWER_GRACE;
 use crate::{
-    access::{AccessManager, TunnelPeer},
+    access::{ShareManager, TunnelPeer},
     router::{
         InferenceRouter,
         http::{ShareConnectionPolicy, SharePolicy, handle_inference_connection},
@@ -40,7 +40,7 @@ impl ShareListener {
     /// limits.
     pub(crate) fn new(
         router: InferenceRouter,
-        access: AccessManager,
+        access: ShareManager,
         timing: SharingTiming,
     ) -> Self {
         Self {
@@ -209,7 +209,7 @@ mod tests {
 
     use super::{ShareConnection, ShareListener};
     use crate::{
-        access::{AccessManager, FixedShareAddress, ShareAddressSource, ShareString, TunnelPeer},
+        access::{FixedShareAddress, ShareAddressSource, ShareManager, ShareString, TunnelPeer},
         router::{
             InferenceRouter, RouterDependencies,
             adapters::peer::PeerInferenceClient,
@@ -935,7 +935,7 @@ mod tests {
         node: Node,
         signals: WakeSignals,
         inbox: WakeInbox,
-        access: AccessManager,
+        access: ShareManager,
         token: String,
         listener: ShareListener,
         connections: mpsc::Sender<ShareConnection<DuplexStream>>,
@@ -987,7 +987,7 @@ mod tests {
                 wakes: signals.clone(),
                 ..routing.dependencies.clone()
             });
-            let access = AccessManager::new(
+            let access = ShareManager::new(
                 routing.site.clone(),
                 Arc::new(FixedShareAddress("tailcat-address-fixture")),
                 clock,
