@@ -129,6 +129,10 @@ flowchart LR
   ([README](README.md#principles)).
 - Show how well the catalog sizes each model profile, as the server answers it: a badge on rough
   and not-sized profiles, a per-model roll-up and a Sizing filter with a sized-only preset.
+- Hide deprecated models from the model catalog by default behind a visible, removable filter that
+  says how many models it hides, and mark a deprecated model with a badge wherever it appears:
+  catalog rows, the model inspector and the deploy dialog. Deployments of deprecated models always
+  show. The badge reads the live catalog, never a deployment's snapshot.
 - Show the catalog's support to the people who maintain it on a maintainer page under Models, in one
   vocabulary, the sizing levels not sized, rough and fitted: the sizing work, each profile on a
   hardware class in work order, grouped as not sized, rough and fitted with their counts, showing
@@ -141,7 +145,8 @@ flowchart LR
   profile's sizing level there, marked where it is recommended, repeated muted on the narrower
   classes a wider one covers, and blank where the profile doesn't run, with how many of the model's
   cells are sized; and each declared recommendation list with its entries in order and their levels.
-  The models grid filters by engine and sizing level; the other views by hardware class (related
+  The sizing and engine views hide deprecated models' rows by default behind the same removable
+  filter. The models grid filters by engine and sizing level; the other views by hardware class (related
   classes included), engine, sizing level and recommended. Every view filters through the console's
   usual table controls.
   The hardware class filter shows each class under its wider classes, by the parent the server

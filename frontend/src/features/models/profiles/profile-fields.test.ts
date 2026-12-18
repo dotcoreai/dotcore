@@ -7,6 +7,7 @@ function profile(profileId: string, displayName: string, bytes?: number): Profil
   return {
     acceleratorRequirements: [],
     configurationId: "config",
+    deprecated: false,
     displayName,
     engineKinds: [],
     hardwareClassEstimates: [],

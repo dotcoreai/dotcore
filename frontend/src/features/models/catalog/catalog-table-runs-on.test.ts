@@ -103,7 +103,10 @@ describe("Catalog Runs on", () => {
     const table = build("", false);
     const view: CatalogViewState = catalogViewCodec.parse("");
 
-    expect(view.predicates).toEqual([{ field: "runsOn", values: ["site"] }]);
+    expect(view.predicates).toEqual([
+      { field: "runsOn", values: ["site"] },
+      { field: "deprecated", values: ["no"] },
+    ]);
     expect(shown(table)).toEqual({ alpha: ["a1", "a2"], beta: ["b1"], gamma: ["g1"] });
     expect(table.facets.runsOn).toEqual([]);
   });
@@ -318,6 +321,7 @@ function row(
   const profiles = profileIds.map((profileId) => profile(modelId, profileId, referenceScore));
   return {
     colorKey: modelId,
+    deprecated: false,
     displayName,
     modelId,
     profileCount: profiles.length,
@@ -335,6 +339,7 @@ function profile(modelId: string, profileId: string, referenceScore?: number): P
   return {
     acceleratorRequirements: [],
     configurationId: "config",
+    deprecated: false,
     displayName: profileId,
     engineKinds: ["llama-cpp"],
     hardwareClassEstimates: [],

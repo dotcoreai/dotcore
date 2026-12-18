@@ -36,9 +36,10 @@ function siteRead(): ListModelProfileCompatibilityResponse {
   });
 }
 
-function renderCatalog(initialEntry = "/models/catalog") {
+function renderCatalog(initialEntry = "/models/catalog", deprecatedIds: string[] = []) {
   const user = setupUser();
   const { engines, hardwareClasses, models } = syntheticCatalog();
+  for (const model of models) model.deprecated = deprecatedIds.includes(model.modelId);
   const rendered = renderModelsSection({
     compatibility: vi.fn(() => Promise.resolve(siteRead())),
     engineReleases: [...engines.releases],
@@ -184,6 +185,35 @@ describe("ModelCatalogPage table", () => {
     expect(screen.getByRole("button", { name: /^Reset/ })).toBeVisible();
   });
 
+  it("hides deprecated models behind a removable chip that counts them, and badges them once shown", async () => {
+    const { router, user } = renderCatalog("/models/catalog", ["bare"]);
+    await loaded();
+
+    expect(screen.getByRole("button", { name: "Deprecated filter: No" })).toBeVisible();
+    expect(bodyRows()).toEqual(["Alpha 7B"]);
+    expect(footer()).toHaveTextContent("1 of 2 models · 1 deprecated hidden");
+    expect(within(table()).queryByText("Deprecated")).not.toBeInTheDocument();
+    expect(currentLocation(router)).toBe("/models/catalog");
+
+    await user.click(screen.getByRole("button", { name: "Remove Deprecated filter" }));
+
+    expect(currentLocation(router)).toBe("/models/catalog?f=");
+    expect(bodyRows()).toEqual(["Alpha 7B", "Bare"]);
+    expect(footer()).toHaveTextContent("2 of 2 models");
+    expect(screen.queryByText(/deprecated hidden/)).not.toBeInTheDocument();
+    expect(cells("Bare")[0]).toBe("BareDeprecatedChat · 1 profile");
+    expect(cells("Alpha 7B")[0]).not.toContain("Deprecated");
+  });
+
+  it("keeps the Deprecated chip removed after a reload, and lists a deprecated model's profiles", async () => {
+    const { user } = renderCatalog("/models/catalog?f=", ["bare"]);
+    await loaded();
+
+    expect(bodyRows()).toEqual(["Alpha 7B", "Bare"]);
+    await user.click(screen.getByRole("button", { name: "Show profiles for Bare" }));
+    expect(bodyRows()).toEqual(["Alpha 7B", "Bare", "Bare · plain"]);
+  });
+
   it("adds Engine, chooses a value from counted values, and removes the chip", async () => {
     const { router, user } = renderCatalog();
     await loaded();
@@ -196,10 +226,12 @@ describe("ModelCatalogPage table", () => {
         .getAllByRole("menuitemcheckbox")
         .map((item) => item.textContent),
     ).toEqual(["llama.cpp1", "vLLM2"]);
-    expect(currentLocation(router)).toBe("/models/catalog?f=engine");
+    expect(currentLocation(router)).toBe("/models/catalog?f=deprecated%2Cengine&deprecated=no");
 
     await user.click(within(menu).getByRole("menuitemcheckbox", { name: /llama\.cpp/ }));
-    expect(currentLocation(router)).toBe("/models/catalog?f=engine&engine=llama-cpp");
+    expect(currentLocation(router)).toBe(
+      "/models/catalog?f=deprecated%2Cengine&deprecated=no&engine=llama-cpp",
+    );
     expect(bodyRows()).toEqual(["Alpha 7B"]);
     expect(within(menu).getByRole("menuitemcheckbox", { name: /llama\.cpp/ })).toHaveAttribute(
       "aria-checked",

@@ -92,7 +92,7 @@ describe("ModelCatalogPage Runs on", () => {
     expect(currentLocation(router)).toBe("/models/catalog");
 
     await user.click(screen.getByRole("button", { name: "Remove Runs on filter" }));
-    expect(currentLocation(router)).toBe("/models/catalog?f=");
+    expect(currentLocation(router)).toBe("/models/catalog?f=deprecated&deprecated=no");
     expect(modelRows()).toEqual(["Alpha 7B", "Bare"]);
     expect(screen.getByText("2 of 2 models")).toBeVisible();
   });

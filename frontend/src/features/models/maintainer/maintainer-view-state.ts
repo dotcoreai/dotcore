@@ -30,7 +30,7 @@ export type SizingWorkColumn =
 export type EnginesColumn = "model" | "hardwareClass" | "sizing";
 
 /** A filter field of the Engines view: the engine and role read each release, the sizing each setup. */
-export type EnginesField = "engine" | "role" | "sizing";
+export type EnginesField = "engine" | "role" | "sizing" | "deprecated";
 
 /** A column of the Coverage view: the model, opening on its profiles, and its intelligence score. */
 export type ModelsColumn = "model" | "intelligence";
@@ -43,15 +43,15 @@ export type RecommendationsColumn =
   "list" | "position" | "profile" | "engine" | "needs" | "context" | "sizing";
 
 /** A filter field of the Recommendations view: the shared ones, but where an entry is recommended. */
-export type RecommendationsField = Exclude<MaintainerField, "recommended">;
+export type RecommendationsField = Exclude<MaintainerField, "recommended" | "deprecated">;
 
 /** A filter field every maintainer view shares. */
-export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recommended";
+export type MaintainerField = "hardwareClass" | "engine" | "sizing" | "recommended" | "deprecated";
 
 /**
  * The Sizing view: every row in the server's work order, rows that need work first. Its default view
- * keeps the not sized and rough rows. The URL carries `q`, `f`, `class`, `engine`, `sizing`, `rec`,
- * `sort` and `cols`.
+ * keeps the not sized and rough rows of models that aren't deprecated. The URL carries `q`, `f`,
+ * `class`, `engine`, `sizing`, `rec`, `deprecated`, `sort` and `cols`.
  */
 export const sizingWorkDefinition: DataTableDefinition<
   SupportRow,
@@ -85,7 +85,7 @@ export const sizingWorkDefinition: DataTableDefinition<
     sizingColumn(),
     recommendedColumn(),
   ],
-  defaultPredicates: workLevels(),
+  defaultPredicates: [...workLevels(), ...hideDeprecated()],
   defaultSort: { column: "rank", direction: "asc" },
   fields: fieldsWith(),
   rowId: (row) => row.id,
@@ -98,7 +98,7 @@ export const sizingWorkDefinition: DataTableDefinition<
  * that run it, weakest sizing first. Releases keep their order under every sort; facets count
  * releases, and a release shows when one of its setups matches. A release with no setups, such as
  * a new candidate, matches on its engine and role, whatever the sizing filter. Like the Sizing view,
- * its default view keeps the not sized and rough setups.
+ * its default view keeps the not sized and rough setups of models that aren't deprecated.
  */
 export const enginesDefinition: DataTableDefinition<
   EngineReleaseSupport,
@@ -139,7 +139,7 @@ export const enginesDefinition: DataTableDefinition<
     },
   ],
   compareChildren: (left, right) => left.order - right.order,
-  defaultPredicates: workLevels(),
+  defaultPredicates: [...workLevels(), ...hideDeprecated()],
   defaultSort: { column: "sizing", direction: "asc" },
   fields: enginesFieldsWith(),
   rowId: (release) => release.engineReleaseId,
@@ -319,7 +319,7 @@ function entryFields(
   fields: readonly DataTableField<SupportRow, MaintainerField>[],
 ): DataTableField<RecommendationEntrySupport, RecommendationsField>[] {
   return fields.flatMap((field) =>
-    field.id === "recommended"
+    field.id === "recommended" || field.id === "deprecated"
       ? []
       : [
           {
@@ -392,6 +392,14 @@ function enginesFieldsWith(
       match: "any",
       values: (setup) => [setup.level],
     },
+    {
+      domain: { kind: "closed", values: deprecatedValues() },
+      id: "deprecated",
+      key: "deprecated",
+      label: "Deprecated",
+      match: "any",
+      values: (setup) => [setup.deprecated ? "yes" : "no"],
+    },
   ];
 }
 
@@ -435,6 +443,14 @@ function fieldsWith(values?: {
       label: "Recommended",
       match: "any",
       values: (row) => [row.recommendedIn.length ? "yes" : "no"],
+    },
+    {
+      domain: { kind: "closed", values: deprecatedValues() },
+      id: "deprecated",
+      key: "deprecated",
+      label: "Deprecated",
+      match: "any",
+      values: (row) => [row.deprecated ? "yes" : "no"],
     },
   ];
 }
@@ -498,6 +514,18 @@ function rowSearchText(row: SupportRow): string[] {
 // function, since the module's definitions read it while the module loads.
 function workLevels(): DataTablePredicate<"sizing">[] {
   return [{ field: "sizing", values: ["not-sized", "rough"] }];
+}
+
+// The default chip that hides deprecated models' rows. A function, like `workLevels`.
+function hideDeprecated(): DataTablePredicate<"deprecated">[] {
+  return [{ field: "deprecated", values: ["no"] }];
+}
+
+function deprecatedValues(): FilterValue[] {
+  return [
+    { label: "No", value: "no" },
+    { label: "Yes", value: "yes" },
+  ];
 }
 
 // A function, since the module's definitions read it while the module loads.

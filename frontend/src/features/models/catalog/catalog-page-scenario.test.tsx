@@ -261,7 +261,9 @@ describe("ModelCatalogPage Runs on sized for", () => {
 
     // Removing the chip drops the scenario and restores the defaults over every profile.
     await user.click(screen.getByRole("button", { name: "Remove Runs on filter" }));
-    await waitFor(() => expect(currentLocation(router)).toBe("/models/catalog?f="));
+    await waitFor(() =>
+      expect(currentLocation(router)).toBe("/models/catalog?f=deprecated&deprecated=no"),
+    );
     await waitFor(() => expect(compatibility).toHaveBeenLastCalledWith({}));
     await waitFor(() => expect(cells("Alpha 7B").slice(3)).toEqual(["64k–256k", "256k–400k"]));
   });

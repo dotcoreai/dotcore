@@ -87,7 +87,9 @@ describe("Catalog sizing", () => {
     await user.click(screen.getByRole("menuitem", { name: "Sized only" }));
 
     expect(screen.getByRole("button", { name: "Sizing filter: Sized only" })).toBeVisible();
-    expect(currentLocation(router)).toBe("/models/catalog?f=sizing&sizing=rough&sizing=fitted");
+    expect(currentLocation(router)).toBe(
+      "/models/catalog?f=deprecated%2Csizing&deprecated=no&sizing=rough&sizing=fitted",
+    );
     await user.click(screen.getByRole("button", { name: "Show profiles for Alpha 7B" }));
     expect(
       within(catalogTable())

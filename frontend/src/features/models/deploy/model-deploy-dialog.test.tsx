@@ -114,6 +114,21 @@ describe("ModelDeployDialog", () => {
       ).toEqual(["Cancel", "Next"]);
     });
 
+    it("badges a deprecated model beside its name, and no other", async () => {
+      const deprecated = clone(ModelSchema, model);
+      deprecated.deprecated = true;
+      const { unmount } = renderDialog({ model: deprecated });
+
+      await screen.findByText("Step 1 of 3 — Model & machine");
+      const title = screen.getByRole("dialog", { name: "Test Model — Deploy model" });
+      expect(within(title).getByText("Deprecated")).toBeVisible();
+      unmount();
+
+      renderDialog();
+      await screen.findByText("Step 1 of 3 — Model & machine");
+      expect(screen.queryByText("Deprecated")).not.toBeInTheDocument();
+    });
+
     it("asks for the target on the Model & machine step when more than one target is deployable", async () => {
       const user = setupUser();
       renderDialog({ listConfiguredExecutionTargets: targetsLoader(poolTarget(), workerTarget()) });

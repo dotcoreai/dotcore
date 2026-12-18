@@ -10,6 +10,7 @@ import { DeploymentWizardShell } from "@/features/deployments/deployment-wizard-
 import { ModelDeployMemoryStrip } from "@/features/models/deploy/memory/model-deploy-memory-strip";
 import { deriveRouteName } from "@/features/models/deployment-exposure";
 import { DeploymentExposureFields } from "@/features/models/deployment-exposure-fields";
+import { DeprecatedBadge } from "@/features/models/profiles/profile-cells";
 import { profileTargetVerdict } from "@/features/models/profiles/profile-compatibility";
 import { profileCompatibilityStatus } from "@/features/models/profiles/profile-compatibility-copy";
 
@@ -93,6 +94,7 @@ export function ModelDeployDialog(props: ModelDeployDialogProps) {
           />
         ) : undefined
       }
+      resourceBadge={model.deprecated ? <DeprecatedBadge /> : undefined}
       resourceColorKey={model.modelId}
       resourceName={model.displayName}
       submitError={

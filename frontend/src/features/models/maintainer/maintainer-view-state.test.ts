@@ -44,6 +44,26 @@ describe("maintainer view codecs", () => {
     });
   });
 
+  it("starts the Sizing and Engines views on the work levels without deprecated models, and records their removal", () => {
+    const defaults = [
+      { field: "sizing", values: ["not-sized", "rough"] },
+      { field: "deprecated", values: ["no"] },
+    ];
+
+    expect(sizingWorkViewCodec.defaultView.predicates).toEqual(defaults);
+    expect(enginesViewCodec.defaultView.predicates).toEqual(defaults);
+    expect(modelsViewCodec.defaultView.predicates).toEqual([]);
+    expect(
+      sizingWorkViewCodec.serialize({
+        ...sizingWorkViewCodec.defaultView,
+        predicates: [{ field: "sizing", values: ["not-sized", "rough"] }],
+      }),
+    ).toBe("?f=sizing&sizing=not-sized&sizing=rough");
+    expect(sizingWorkViewCodec.parse("?f=deprecated&deprecated=yes").predicates).toEqual([
+      { field: "deprecated", values: ["yes"] },
+    ]);
+  });
+
   it("round-trips filters, search, sort and columns under their URL keys", () => {
     const view = sizingWorkViewCodec.parse(
       "?q=qwen&class=nvidia-dedicated&engine=vllm&sizing=rough&sizing=bogus&rec=no&sort=-sizing&cols=model,rank,sizing",
