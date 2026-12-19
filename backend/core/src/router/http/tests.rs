@@ -981,7 +981,7 @@ async fn a_non_streamed_request_records_its_duration_without_time_to_first_token
     let mut upstream = router.next_upstream_call().await;
 
     router.clock.advance(Duration::from_secs(4));
-    upstream.complete().await;
+    upstream.complete(None).await;
     client.read_to_end().await;
     router.finish(client).await;
 
@@ -1250,6 +1250,159 @@ async fn concurrent_requests_peak_in_flight_at_their_concurrency_then_return_to_
 }
 
 #[tokio::test]
+async fn per_request_samples_follow_adjacent_activity_and_leave_quiet_slots_empty() {
+    let router = MeteredRouter::start_with(Script::Complete).await;
+    let chat = upstream_attempt(&router.chat);
+    let decision = [
+        ("route", router.decision.as_str()),
+        ("request_kind", "decision"),
+        ("deployment", DEPLOYMENT),
+        ("model", LOCAL_MODEL),
+        ("node", WORKER_NODE_ID),
+        ("target_kind", "local"),
+    ];
+    let usage = serde_json::json!({
+        "prompt_tokens": 12, "completion_tokens": 13, "total_tokens": 25,
+        "prompt_tokens_details": {"cached_tokens": 4},
+    });
+    let advance = |seconds| router.clock.advance(Duration::from_secs(seconds));
+
+    let mut streamed = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    advance(2);
+    upstream.start_stream("Hi").await;
+    streamed.read_until("Hi").await;
+    advance(2);
+    upstream.finish_stream_with_usage(Some(usage.clone())).await;
+    streamed.read_to_end().await;
+    router.finish(streamed).await;
+
+    let mut whole = router.send("chat", false).await;
+    let mut upstream = router.next_upstream_call().await;
+    advance(1);
+    upstream.complete(Some(usage)).await;
+    whole.read_to_end().await;
+    router.finish(whole).await;
+
+    let mut missing = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    advance(3);
+    upstream.start_stream("Hi").await;
+    missing.read_until("Hi").await;
+    advance(2);
+    upstream.finish_stream().await;
+    missing.read_to_end().await;
+    router.finish(missing).await;
+
+    advance(1);
+    client_received(&router, SYSTEM_ONE_REQUEST).await;
+
+    advance(92);
+    let mut one_token = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    advance(1);
+    upstream.start_stream("Hi").await;
+    one_token.read_until("Hi").await;
+    advance(1);
+    upstream
+        .finish_stream_with_usage(Some(serde_json::json!({
+            "prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9,
+            "prompt_tokens_details": {"cached_tokens": 8},
+        })))
+        .await;
+    one_token.read_to_end().await;
+    router.finish(one_token).await;
+
+    let request_records = router.request_records();
+    let requests = |metric| records_of(&request_records, metric);
+    let chat_request = &[("route", router.chat.as_str()), ("request_kind", "chat")];
+    let decision_request = &[
+        ("route", router.decision.as_str()),
+        ("request_kind", "decision"),
+    ];
+    let chat_success = with(chat_request, "outcome", "success");
+    let decision_success = with(decision_request, "outcome", "success");
+    assert_eq!(
+        requests(REQUEST_DURATION),
+        [
+            distribution(REQUEST_DURATION, &chat_success, 4, 4.0),
+            distribution(REQUEST_DURATION, &chat_success, 5, 1.0),
+            distribution(REQUEST_DURATION, &chat_success, 10, 5.0),
+            distribution(REQUEST_DURATION, &decision_success, 11, 0.0),
+            distribution(REQUEST_DURATION, &chat_success, 105, 2.0),
+        ]
+    );
+    let route = &[("route", router.chat.as_str())];
+    assert_eq!(
+        requests(REQUEST_TTFT),
+        [
+            distribution(REQUEST_TTFT, route, 4, 2.0),
+            distribution(REQUEST_TTFT, route, 10, 3.0),
+            distribution(REQUEST_TTFT, route, 105, 1.0),
+        ]
+    );
+
+    let attempt_records = router.attempt_records();
+    let attempts = |metric| records_of(&attempt_records, metric);
+    let chat_attempt_success = with(&chat, "outcome", "success");
+    let decision_attempt_success = with(&decision, "outcome", "success");
+    assert_eq!(
+        attempts(ATTEMPT_DURATION),
+        [
+            distribution(ATTEMPT_DURATION, &chat_attempt_success, 4, 4.0),
+            distribution(ATTEMPT_DURATION, &chat_attempt_success, 5, 1.0),
+            distribution(ATTEMPT_DURATION, &chat_attempt_success, 10, 5.0),
+            distribution(ATTEMPT_DURATION, &decision_attempt_success, 11, 0.0),
+            distribution(ATTEMPT_DURATION, &chat_attempt_success, 105, 2.0),
+        ]
+    );
+    assert_eq!(
+        attempts(ATTEMPT_TTFT),
+        [
+            distribution(ATTEMPT_TTFT, &chat, 4, 2.0),
+            distribution(ATTEMPT_TTFT, &chat, 10, 3.0),
+            distribution(ATTEMPT_TTFT, &chat, 105, 1.0),
+        ]
+    );
+    // A whole response has usage, but no token timings. Missing usage, a decision, and a fully
+    // cached one-token response do not fabricate speed samples either.
+    for (metric, value) in [(ATTEMPT_PREFILL_RATE, 4.0), (ATTEMPT_DECODE_RATE, 6.0)] {
+        assert_eq!(attempts(metric), [distribution(metric, &chat, 4, value)]);
+    }
+    for (metric, chat_value, decision_value, one_token_value) in [
+        (TOKENS_PROMPT, 12.0, 4.0, 8.0),
+        (TOKENS_COMPLETION, 13.0, 0.0, 1.0),
+    ] {
+        assert_eq!(
+            attempts(metric),
+            [
+                counter(metric, &chat, 4, chat_value),
+                counter(metric, &chat, 5, chat_value),
+                counter(metric, &decision, 11, decision_value),
+                counter(metric, &chat, 105, one_token_value),
+            ]
+        );
+    }
+    assert_eq!(
+        attempts(TOKENS_CACHED_PROMPT),
+        [
+            counter(TOKENS_CACHED_PROMPT, &chat, 4, 4.0),
+            counter(TOKENS_CACHED_PROMPT, &chat, 5, 4.0),
+            counter(TOKENS_CACHED_PROMPT, &chat, 105, 8.0),
+        ]
+    );
+    assert_eq!(
+        attempts(USAGE_MISSING),
+        [counter(
+            USAGE_MISSING,
+            &with(chat_request, "deployment", UPSTREAM_DEPLOYMENT),
+            10,
+            1.0,
+        )]
+    );
+}
+
+#[tokio::test]
 async fn a_streamed_attempt_records_its_tokens_and_decode_and_prefill_speeds() {
     let router = MeteredRouter::start().await;
     let mut client = router.send("chat", true).await;
@@ -1308,7 +1461,7 @@ async fn a_non_streamed_attempt_records_its_duration_and_tokens_without_speeds()
     let mut upstream = router.next_upstream_call().await;
 
     router.clock.advance(Duration::from_secs(4));
-    upstream.complete().await;
+    upstream.complete(None).await;
     client.read_to_end().await;
     router.finish(client).await;
 
@@ -2513,8 +2666,12 @@ impl UpstreamCall {
         self.0.shutdown().await.expect("upstream close");
     }
 
-    async fn complete(&mut self) {
-        let body = crate::inference::test_support::completion().to_string();
+    async fn complete(&mut self, usage: Option<serde_json::Value>) {
+        let mut body = crate::inference::test_support::completion();
+        if let Some(usage) = usage {
+            body["usage"] = usage;
+        }
+        let body = body.to_string();
         self.write(&format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -2575,6 +2732,14 @@ impl dotcore_domain::clock::Clock for FrozenClock {
             }
         })
     }
+}
+
+fn records_of(records: &[MetricRecord], metric: &str) -> Vec<MetricRecord> {
+    records
+        .iter()
+        .filter(|record| record.metric == metric)
+        .cloned()
+        .collect()
 }
 
 fn counter(metric: &str, labels: &[(&str, &str)], seconds: u64, delta: f64) -> MetricRecord {
