@@ -32,6 +32,14 @@ export function counterTotal(steps: readonly (MetricStepStats | null)[]): number
  * weighs more than a quiet one. `null` when the range holds no sample.
  */
 export function weightedMean(steps: readonly (MetricStepStats | null)[]): number | null {
+  return distributionMean(steps).value;
+}
+
+/** The mean and sample count of a distribution over the selected steps. */
+export function distributionMean(steps: readonly (MetricStepStats | null)[]): {
+  count: number;
+  value: number | null;
+} {
   let count = 0;
   let sum = 0;
 
@@ -41,7 +49,7 @@ export function weightedMean(steps: readonly (MetricStepStats | null)[]): number
     sum += step.sum;
   }
 
-  return count > 0 ? sum / count : null;
+  return { count, value: count > 0 ? sum / count : null };
 }
 
 /**
@@ -96,4 +104,9 @@ export function perStepValues(steps: readonly (MetricStepStats | null)[]): (numb
         return null;
     }
   });
+}
+
+/** Counts measured samples in each step; a step without samples contributes zero. */
+export function stepSampleCounts(steps: readonly (MetricStepStats | null)[]): number[] {
+  return steps.map((step) => (step?.kind === "distribution" ? step.count : 0));
 }

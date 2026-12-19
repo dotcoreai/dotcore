@@ -61,6 +61,7 @@ export function MetricCard({
   sparkline,
   unit,
   value,
+  wrapLine = false,
 }: {
   id: string;
   label: string;
@@ -74,6 +75,8 @@ export function MetricCard({
   unit?: string;
   /** The formatted value. */
   value: string;
+  /** Reserve room for a supporting reading to wrap in a narrow card. */
+  wrapLine?: boolean;
 }) {
   const grid = useContext(GridContext);
   const selected = grid?.selected === id;
@@ -105,7 +108,10 @@ export function MetricCard({
         ) : null}
       </span>
       <span
-        className="min-h-[1lh] truncate text-[11px] text-muted-foreground"
+        className={cn(
+          "text-[11px] text-muted-foreground",
+          wrapLine ? "min-h-[2lh] wrap-break-word whitespace-normal" : "min-h-[1lh] truncate",
+        )}
         data-slot="metric-card-line"
         title={line}
       >

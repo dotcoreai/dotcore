@@ -80,8 +80,7 @@ describe("OverviewAppsSection", () => {
     // One query per card: the split charts from the cards' own answers.
     expect(streams.watch).toHaveBeenCalledTimes(1);
     const section = screen.getByRole("region", { name: "Apps" });
-    // After the 10 inference queries.
-    expect(streams.queries(0).slice(10, 13)).toEqual([
+    expect(streams.queries(0).filter(([metric]) => metric?.startsWith("application."))).toEqual([
       ["application.host.cpu.utilization", ["deployment", "node"]],
       ["application.host.memory.used", ["deployment"]],
       ["application.accelerator.memory.used", ["deployment"]],
@@ -206,7 +205,9 @@ function countedWatch() {
   return {
     client: metricsClientWith(watch),
     queries: (call: number) =>
-      (watch.mock.calls[call][0].queries ?? []).map(({ query }) => [query?.metric, query?.groupBy]),
+      (watch.mock.calls[call][0].queries ?? []).map(
+        ({ query }) => [query?.metric, query?.groupBy] as const,
+      ),
     watch,
   };
 }

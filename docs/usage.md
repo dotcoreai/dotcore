@@ -30,6 +30,12 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 - **Connect other services:** use models from any OpenAI-compatible service next to your own. See [Upstream models](models.md#upstream-models).
 - **Save memory:** pause models you aren't using and wake them when a request comes in. See [Scheduling](scheduling.md).
 
+## Inference metrics
+
+On **Overview**, **Models** and **Routes**, select an inference card to explore its history. Choose a time range and split the chart by model or route. For **Prompt processing**, **Time to first token** and **Token generation**, the readout shows the range average until you hover over a time slot, when it shows that slot's value.
+
+These averages include only measured requests or attempts, shown beside each value. Traffic counts can be higher: for example, non-streaming responses can count as requests without providing streaming timing measurements.
+
 ## Add apps
 
 Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`. [Apps](apps.md) says how to use each one and what to watch for.

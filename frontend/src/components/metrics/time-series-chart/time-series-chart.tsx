@@ -14,6 +14,7 @@ import {
   type ChartSeries,
   type ChartUnit,
   formatChartAxisValue,
+  formatChartSampleCount,
   formatChartValue,
   formatTime,
   seriesColorValue,
@@ -42,13 +43,9 @@ export interface TimeSeriesChartProps {
 }
 
 /**
- * A chart of one or more series over a regular time grid, each drawn as a line or as bars, which
- * may stack. Absent points break the line or leave no bar instead of reading as zero, and open
- * (provisional) points are dashed or faded. The readout above the plot shows each series' own
- * value, never a stacked total, at the hovered step, with its time, or, when idle, at the latest
- * step with data. The plot is a canvas, so the readout and the `img` label carry the same
- * information in text. Without series it draws its axes and grid over the window, so it holds its
- * place while data loads.
+ * A time chart of lines or bars. Missing values stay blank and open buckets use dashed lines or
+ * faded bars. Measured series show their range mean and sample count until a bucket is hovered;
+ * other series show their latest reading. Hovering reads each series at the selected time.
  */
 export function TimeSeriesChart({
   className,
@@ -146,21 +143,37 @@ export function TimeSeriesChart({
   }, [structure, unit, height, dark, colorOf]);
 
   const readoutIndex = hoverIndex ?? readoutStep(series);
-  const readoutSeries = series.map((entry) => ({
-    entry,
-    value: readoutIndex === null ? null : (entry.values[readoutIndex] ?? null),
-  }));
+  const readoutSeries = series.map((entry) => {
+    const { measurements, values } = entry;
+    if (measurements) {
+      const { range, counts } = measurements;
+      return hoverIndex === null
+        ? { entry, ...range }
+        : {
+            entry,
+            samples: { ...range.samples, count: counts[hoverIndex] ?? 0 },
+            value: values[hoverIndex] ?? null,
+          };
+    }
+
+    return {
+      entry,
+      samples: undefined,
+      value: readoutIndex === null ? null : (values[readoutIndex] ?? null),
+    };
+  });
+  const readoutScope =
+    hoverIndex === null
+      ? series.some((entry) => entry.measurements)
+        ? "Range"
+        : undefined
+      : formatTime(startMs + hoverIndex * stepMs, withDate);
 
   return (
     <div className={cn("min-w-0", className)} role="group" aria-label={label}>
       <div className="mb-1 flex min-h-5 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs tabular-nums">
-        {/* Idle, the values read as current, so only a hovered step names its time. */}
-        {hoverIndex === null ? null : (
-          <span className="text-muted-foreground">
-            {formatTime(startMs + hoverIndex * stepMs, withDate)}
-          </span>
-        )}
-        {readoutSeries.map(({ entry, value }) => (
+        {readoutScope ? <span className="text-muted-foreground">{readoutScope}</span> : null}
+        {readoutSeries.map(({ entry, samples, value }) => (
           <span className="inline-flex items-baseline gap-1.5" key={entry.id}>
             <span
               aria-hidden="true"
@@ -177,6 +190,9 @@ export function TimeSeriesChart({
             />
             <span className="text-muted-foreground">{entry.label}</span>
             <span>{value === null ? "No data" : formatChartValue(unit, value)}</span>
+            {samples ? (
+              <span className="text-muted-foreground">{formatChartSampleCount(samples)}</span>
+            ) : null}
           </span>
         ))}
         {series.length || !status ? null : <span className="text-muted-foreground">{status}</span>}

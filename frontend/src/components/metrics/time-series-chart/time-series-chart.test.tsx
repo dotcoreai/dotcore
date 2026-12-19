@@ -250,4 +250,53 @@ describe("TimeSeriesChart", () => {
     expect(screen.getByText("Node A").nextElementSibling).toHaveTextContent("2");
     expect(screen.getByText("Node B").nextElementSibling).toHaveTextContent("No data");
   });
+
+  it("shows each measured series' range mean at rest and the selected bucket on hover", async () => {
+    await renderChart({
+      series: [
+        {
+          color: "chart-1",
+          id: "a",
+          label: "Route A",
+          measurements: {
+            counts: [1, 3, 0],
+            range: { samples: { count: 4, kind: "request" }, value: 25 },
+          },
+          values: [10, 30, null],
+        },
+        {
+          color: "chart-2",
+          id: "b",
+          label: "Route B",
+          measurements: {
+            counts: [0, 0, 1],
+            range: { samples: { count: 1, kind: "request" }, value: 0 },
+          },
+          values: [null, null, 0],
+        },
+      ],
+      unit: "seconds",
+    });
+    const setCursor = plots.created[0].opts.hooks?.setCursor?.[0] as (plot: unknown) => void;
+    const line = (label: string) => screen.getByText(label).parentElement;
+
+    expect(line("Route A")).toHaveTextContent("25 s");
+    expect(line("Route A")).toHaveTextContent("4 measured requests");
+    expect(line("Route B")).toHaveTextContent("0 µs");
+    expect(line("Route B")).toHaveTextContent("1 measured request");
+
+    act(() => setCursor({ cursor: { idx: 0 } }));
+    expect(line("Route A")).toHaveTextContent("10 s");
+    expect(line("Route A")).toHaveTextContent("1 measured request");
+    act(() => setCursor({ cursor: { idx: 1 } }));
+    expect(line("Route A")).toHaveTextContent("30 s");
+    expect(line("Route A")).toHaveTextContent("3 measured requests");
+    act(() => setCursor({ cursor: { idx: 2 } }));
+    expect(line("Route A")).toHaveTextContent("No data");
+    expect(line("Route A")).toHaveTextContent("0 measured requests");
+    expect(line("Route B")).toHaveTextContent("0 µs");
+
+    act(() => setCursor({ cursor: {} }));
+    expect(line("Route A")).toHaveTextContent("25 s");
+  });
 });

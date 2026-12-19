@@ -285,7 +285,9 @@ describe("DeploymentRequests", () => {
     expect(
       await within(section).findByRole("img", { name: "Time to first token history plot" }),
     ).toBeVisible();
-    expect(within(section).getByText("p95")).toBeVisible();
+    expect(within(section).getByText("Mean")).toBeVisible();
+    expect(within(section).getAllByText("2 measured attempts")).toHaveLength(4);
+    expect(within(section).queryByText("p95")).not.toBeInTheDocument();
 
     await user.click(within(section).getByRole("button", { name: /^Time to first token/ }));
     expect(within(section).queryByRole("img")).not.toBeInTheDocument();
@@ -422,8 +424,6 @@ function requestAnswer({ active }: { active: boolean }) {
     active ? [metricSeries({}, [distributionPoint(0, { 0.95: 1.5 }, false, { count, sum })])] : [];
   const answers: Record<string, ReturnType<typeof metricSeries>[]> = {
     "router.attempt.decode_rate": distribution(2, 84),
-    "router.attempt.decode_time": counter(2),
-    "router.attempt.decode_tokens": counter(84),
     "router.attempt.prefill_rate": distribution(2, 1800),
     "router.attempt.ttft": distribution(2, 0.5),
     "router.attempts": counter(3),

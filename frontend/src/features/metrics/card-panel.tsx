@@ -1,6 +1,10 @@
 import { MetricCard, MetricCardDetail } from "@/components/metrics/metric-card/metric-card";
 import { Sparkline } from "@/components/metrics/sparkline/sparkline";
-import { formatChartValueParts } from "@/components/metrics/time-series-chart/chart-data";
+import {
+  formatChartSampleCount,
+  formatChartValue,
+  formatChartValueParts,
+} from "@/components/metrics/time-series-chart/chart-data";
 import { TimeSeriesChart } from "@/components/metrics/time-series-chart/time-series-chart";
 import { FieldMessageTag } from "@/components/ui/field-message";
 
@@ -9,6 +13,7 @@ import type {
   MetricCardChart,
   MetricCardLine,
   MetricCardUnit,
+  MetricCardValue,
 } from "./use-metric-cards";
 
 /**
@@ -18,9 +23,11 @@ import type {
 export function ReadingCard({
   card,
   sparkline = false,
+  wrapLine = false,
 }: {
   card: MetricCardModel;
   sparkline?: boolean;
+  wrapLine?: boolean;
 }) {
   const { reading } = card;
   const value = reading?.value;
@@ -31,14 +38,38 @@ export function ReadingCard({
     <MetricCard
       id={card.id}
       label={card.label}
-      line={reading ? lineText(reading.line, reading.historyStartMs) : undefined}
+      line={readingLine(reading)}
       pending={reading === undefined}
       sparkline={
         sparkline ? <Sparkline values={reading?.sparkline ?? []} variant={card.mark} /> : undefined
       }
       unit={parts?.unit}
       value={parts?.value ?? "—"}
+      wrapLine={wrapLine}
     />
+  );
+}
+
+/** A measured performance value and its sample count in a table cell. */
+export function MeasuredCell({
+  reading,
+  unit,
+}: {
+  reading: MetricCardValue | undefined;
+  unit: "seconds" | "tokensPerSecond";
+}) {
+  const value = reading?.value;
+  return (
+    <div className="tabular-nums">
+      {value === null || value === undefined ? (
+        <span className="text-muted-foreground">—</span>
+      ) : (
+        formatChartValue(unit, value)
+      )}{" "}
+      <span className="block min-h-lh text-xs text-muted-foreground">
+        {reading?.samples ? formatChartSampleCount(reading.samples) : undefined}
+      </span>
+    </div>
   );
 }
 
@@ -116,12 +147,17 @@ export function ReadingsStoppedTag({
 /** The split value standing for the whole subject. */
 const total = "total";
 
-/** What sits below a value: the card's own figure, else where history starts when it is partial. */
-function lineText(line: MetricCardLine | undefined, historyStartMs: number | undefined) {
+/** The supporting reading below a card's value, with its history boundary when partial. */
+function readingLine(reading: MetricCardModel["reading"]): string | undefined {
+  if (!reading) return undefined;
+  const { historyStartMs, line, samples } = reading;
   if (line) return formatLine(line);
-  if (historyStartMs === undefined) return undefined;
 
-  return `since ${new Date(historyStartMs).toLocaleTimeString([], { hour: "2-digit", hourCycle: "h23", minute: "2-digit" })}`;
+  const count = samples && formatChartSampleCount(samples);
+  if (historyStartMs === undefined) return count;
+
+  const since = `since ${new Date(historyStartMs).toLocaleTimeString([], { hour: "2-digit", hourCycle: "h23", minute: "2-digit" })}`;
+  return count ? `${count} · ${since}` : since;
 }
 
 /** A line such as "42% cached" or "10 per request"; empty when there is nothing to relate it to. */
@@ -138,7 +174,6 @@ function formatLine(line: MetricCardLine): string | undefined {
  */
 function formatCardValue(unit: MetricCardUnit, value: number): { unit?: string; value: string } {
   if (unit === "count") return { value: compactCount.format(value) };
-  if (unit === "tokensPerSecond" && value > 0 && value < 1) return slowTokenRate(value);
 
   return formatChartValueParts(unit, value);
 }
@@ -147,18 +182,3 @@ const compactCount = new Intl.NumberFormat(undefined, {
   maximumSignificantDigits: 3,
   notation: "compact",
 });
-
-/**
- * A token rate under one per second in the unit that reads as a whole number: per minute, or per
- * hour when sparse. A range with a handful of tokens reads "5.48 tokens/min", not "0.0000913".
- */
-function slowTokenRate(perSecond: number): { unit: string; value: string } {
-  const perMinute = perSecond * 60;
-  const [amount, unit] =
-    perMinute >= 1 ? [perMinute, "tokens/min"] : [perSecond * 3600, "tokens/h"];
-
-  return {
-    unit,
-    value: new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(amount),
-  };
-}

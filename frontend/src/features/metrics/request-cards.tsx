@@ -75,7 +75,7 @@ export function RequestCardsSection({
         <div className="mt-3 flex flex-col gap-3">
           <MetricCardGrid onSelectedChange={metrics.setSelected} selected={metrics.selected}>
             {metrics.cards.map((card) => (
-              <ReadingCard card={card} key={card.id} />
+              <ReadingCard card={card} key={card.id} wrapLine />
             ))}
           </MetricCardGrid>
           {chart ? <CardChartDetail chart={chart} height={120} /> : null}

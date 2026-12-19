@@ -38,8 +38,6 @@ describe("useMetricCards", () => {
         "router.attempts",
         "router.attempt.prefill_rate",
         "router.attempt.ttft",
-        "router.attempt.decode_tokens",
-        "router.attempt.decode_time",
         "router.attempt.decode_rate",
       ],
     ]);
@@ -106,13 +104,12 @@ describe("useMetricCards", () => {
 
     await waitFor(() => expect(cards.current.cards[0].reading).toBeDefined());
     expect(cards.current.chart).toBeUndefined();
-    // Each card's first query is also read grouped by model, and so is token generation's divisor.
+    // Each card's first query is also read grouped by model.
     const queries = watchMetrics.mock.calls[0][0].queries ?? [];
-    expect(queries).toHaveLength(17);
-    expect(queries[10].query).toMatchObject({ groupBy: ["model"], metric: "router.attempts" });
-    expect(queries.slice(15).map(({ query }) => [query?.metric, query?.groupBy])).toEqual([
-      ["router.attempt.decode_tokens", ["model"]],
-      ["router.attempt.decode_time", ["model"]],
+    expect(queries).toHaveLength(14);
+    expect(queries[8].query).toMatchObject({ groupBy: ["model"], metric: "router.attempts" });
+    expect(queries.slice(13).map(({ query }) => [query?.metric, query?.groupBy])).toEqual([
+      ["router.attempt.decode_rate", ["model"]],
     ]);
 
     act(() => cards.current.setSelected("requests"));
@@ -142,7 +139,7 @@ describe("useMetricCards", () => {
     expect(watchMetrics).toHaveBeenCalledTimes(1);
   });
 
-  it("charts speeds as mean and p95 lines", async () => {
+  it("charts token generation as one measured-mean line", async () => {
     const cards = renderCards(metricsClientWith(staticWatch(busyAnswer)));
     await waitFor(() => expect(cards.current.cards[0].reading).toBeDefined());
 
@@ -151,7 +148,6 @@ describe("useMetricCards", () => {
     expect(cards.current.chart?.unit).toBe("tokensPerSecond");
     expect(chartSeries(cards.current)).toEqual([
       { label: "Mean", mark: "line", values: { 0: 50 } },
-      { label: "p95", mark: "line", values: { 0: 90 } },
     ]);
   });
 
@@ -259,10 +255,6 @@ function busyAnswer(
             distributionPoint(lastStep, { 0.95: 400 }, true, { count: 1, sum: 400 }),
           ]),
         ];
-      case "router.attempt.decode_tokens":
-        return [counter(200)];
-      case "router.attempt.decode_time":
-        return [counter(4)];
       case "router.attempt.decode_rate":
         return [
           metricSeries({}, [distributionPoint(0, { 0.95: 90 }, false, { count: 4, sum: 200 })]),

@@ -36,9 +36,20 @@ export interface ChartSeries {
   label: string;
   /** Drawn as a line when unset. */
   mark?: SeriesMark;
+  /** The range mean and per-step sample counts for a measured series. */
+  measurements?: {
+    counts: readonly number[];
+    range: { samples: ChartSampleCount; value: number | null };
+  };
   /** Marks points whose bucket is still open; they are drawn dashed apart from closed ones. */
   provisional?: readonly boolean[];
   values: readonly (number | null)[];
+}
+
+/** How many requests or attempts contributed a measurement to a figure. */
+export interface ChartSampleCount {
+  count: number;
+  kind: "attempt" | "request";
 }
 
 /**
@@ -81,6 +92,11 @@ export interface ChartData {
   x: number[];
 }
 
+/** Describes the measured population, as in "4 measured attempts". */
+export function formatChartSampleCount({ count, kind }: ChartSampleCount): string {
+  return `${count.toLocaleString()} measured ${kind}${count === 1 ? "" : "s"}`;
+}
+
 /** Formats one value of the unit for readouts. */
 export function formatChartValue(unit: ChartUnit, value: number): string {
   const parts = formatChartValueParts(unit, value);
@@ -111,7 +127,7 @@ export function formatChartValueParts(
     case "seconds":
       return formatSeconds(value);
     case "tokensPerSecond":
-      return { unit: "tokens/s", value: formatTokenRate(value) };
+      return tokenRateParts(value);
     case "watts":
       return { unit: "W", value: formatWhole(value) };
   }
@@ -235,6 +251,17 @@ function formatTokenRate(value: number): string {
   return number(value);
 }
 
+/** A low rate reads in tokens per minute or hour, rather than as a small fraction of one. */
+function tokenRateParts(perSecond: number): { unit: string; value: string } {
+  if (perSecond <= 0 || perSecond >= 1) {
+    return { unit: "tokens/s", value: formatTokenRate(perSecond) };
+  }
+
+  const perMinute = perSecond * 60;
+  const [amount, unit] =
+    perMinute >= 1 ? [perMinute, "tokens/min"] : [perSecond * 3600, "tokens/h"];
+  return { unit, value: formatTokenRate(amount) };
+}
 /** A duration in the largest fitting unit, such as 850 ms, 1.2 s or 3.5 min. */
 function formatSeconds(value: number): { unit: string; value: string } {
   const number = (amount: number) =>
