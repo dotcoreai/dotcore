@@ -13,13 +13,12 @@ help:
 image-load:
   #!/usr/bin/env sh
   set -eu
-  for lock in */releases/*/docker-image.lock.json; do
-    release=${lock%/docker-image.lock.json}
-    just "${lock%%/*}" image-load "${release##*/}"
+  for pins in */releases/*/docker-image.lock.json */releases/*/docker-image.pins.json; do
+    [ -e "$pins" ] || continue
+    release=${pins%/*}
+    engine=${pins%%/*}
+    just "$engine" image-load "${release##*/}"
   done
-  just strata image-load
-  just ninfer image-load
-  just basalt image-load
 
 # Run the image tests of the engines that have one; loader tests are `just dev::docker-images-check`.
 test:

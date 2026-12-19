@@ -6,6 +6,12 @@ pinned:
   # CHECK(https://github.com/vllm-project/vllm/pull/71659): in a stable vLLM release
   #   -> unpin Qwen4 35B A3B, re-qualify it and retire this release.
   - "vllm-qwen4"
+  # CHECK(https://github.com/vllm-project/vllm/pull/75696): in a stable vLLM release
+  #   -> move Muse Glimmer 1.5 to the default vLLM release, move this release's name to `retired`,
+  #   delete its release file and pin folder, and, if no other release uses it, remove the overlay
+  #   support (`engines/vllm/overlay.Dockerfile`, the pins branch of `engines/vllm/docker-image.nix`
+  #   and its exception in `engines/vllm/AGENTS.md`).
+  - "vllm-muse-glimmer-1-5"
 retired: ["vllm-v0-32-0", "vllm-v0-34-0", "vllm-inkling-2-mini"]
 sameSizing:
   - release: "vllm-v0-35-0"

@@ -6,6 +6,16 @@
   and built as `engines.vllm-<key>.docker`. Its `docker-image.lock.json` pins the upstream image by
   digest; nothing is built here. The node pulls it on first use or loads its stored image, and never
   pushes it. The release declares the driver floor.
+* The one exception: a pinned release that waits on an upstream pull request may layer that pull
+  request's file over a pinned upstream image. Its pin folder holds the file and
+  `docker-image.pins.json` (the base image's index digest, the file's name, SHA-256 and path in the
+  image, and its upstream origin) instead of a lock. The node builds it with
+  [`overlay.Dockerfile`](overlay.Dockerfile), which checks the SHA-256. A pin folder holds exactly
+  one of the two pin files.
+  * Edit these pins by hand, and check the path against each new base image: it names the image's
+    Python version.
+  * It has no stored image record on purpose: a record would put the multi-GB image in the Nix store
+    per platform, so nodes build it locally. Never run `image-lock` on its key.
 * Model configurations name the `linux-amd64-cuda` and `linux-arm64-cuda` artifact ids; keep both.
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
