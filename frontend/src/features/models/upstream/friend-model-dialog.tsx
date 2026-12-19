@@ -1,9 +1,17 @@
-import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import { FlowLayout } from "@/components/flow/flow-layout";
 import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
+import { ChoiceButton } from "@/components/ui/choice-cards";
 import { CopyField } from "@/components/ui/copy-field";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
@@ -19,6 +27,7 @@ import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import { timing } from "@/lib/timing";
 
 import { type ShareRefusal, shareRefusal } from "./friend-model";
+import { shareStringIn } from "./share-string";
 
 /** What the operator entered to add a friend's model. */
 export interface FriendModelValues {
@@ -28,14 +37,16 @@ export interface FriendModelValues {
 }
 
 /**
- * The dialog that adds a friend's model, step by step: a message asking a friend to share one, the
- * share string they send back, checked as soon as it is pasted, then the name to add it under.
- * Once added, it opens the new model.
+ * The dialog that adds a friend's model, step by step: the share string they sent, checked as soon
+ * as it is pasted, the name to add it under, then what to do with the added model. Without a share
+ * string yet, it offers a message asking a friend for one.
  */
 export function FriendModelDialog({
   add,
   check,
   existingRouteNames = [],
+  initialShareString = "",
+  onChat,
   onOpenChange,
   onOpenModel,
 }: {
@@ -44,26 +55,33 @@ export function FriendModelDialog({
   /** Checks a share string without adding it; rejects with the reason it can't be added. */
   check: (shareString: string) => Promise<CheckSharedModelResponse>;
   existingRouteNames?: readonly string[];
+  /** A share string the operator already pasted; the dialog opens checking it. */
+  initialShareString?: string;
+  /** Opens the chat on the added model's route; absent where the console has no chat. */
+  onChat?: (deployment: ModelDeployment, routeName: string) => void;
   onOpenChange: (open: boolean) => void;
   onOpenModel: (deployment: ModelDeployment) => void;
 }) {
-  const [shareString, setShareString] = useState("");
-  const shareCheck = useShareCheck(check);
+  const [shareString, setShareString] = useState(initialShareString);
+  const shareCheck = useShareCheck(check, initialShareString);
   const [added, setAdded] = useState<{ deployment: ModelDeployment; routeName: string }>();
   const [adding, setAdding] = useState(false);
   const shareStringRef = useRef<HTMLTextAreaElement>(null);
-  const openModelRef = useRef<HTMLButtonElement>(null);
+  const useItRef = useRef<HTMLDivElement>(null);
   const checking = useDelayedLoading(shareCheck.result.state === "checking");
   const { result } = shareCheck;
 
-  const changeShareString = (value: string, pasted: boolean) => {
+  // A pasted message that carries a share string leaves only the share string in the field.
+  const changeShareString = (text: string, pasted: boolean) => {
+    const value = shareStringIn(text) ?? text;
     setShareString(value);
     shareCheck.schedule(value, pasted);
   };
   // Pasting the same string again changes nothing, so it re-checks here.
   const pasteShareString = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = event.clipboardData.getData("text");
-    if (pasted.trim() && pasted.trim() === shareString.trim()) {
+    const text = event.clipboardData.getData("text");
+    const pasted = (shareStringIn(text) ?? text).trim();
+    if (pasted && pasted === shareString.trim()) {
       shareCheck.schedule(shareString, true);
     }
   };
@@ -82,7 +100,7 @@ export function FriendModelDialog({
   };
 
   useEffect(() => {
-    if (added) openModelRef.current?.focus();
+    if (added) useItRef.current?.querySelector("button")?.focus();
   }, [added]);
 
   return (
@@ -101,37 +119,21 @@ export function FriendModelDialog({
       >
         <FlowLayout
           footer={
-            added ? (
-              <>
-                <DialogClose render={<Button variant="outline">Close</Button>} />
-                <Button onClick={() => onOpenModel(added.deployment)} ref={openModelRef}>
-                  Open model
+            <DialogClose
+              render={
+                <Button disabled={adding} variant="outline">
+                  {added ? "Close" : "Cancel"}
                 </Button>
-              </>
-            ) : (
-              <DialogClose
-                render={
-                  <Button disabled={adding} variant="outline">
-                    Cancel
-                  </Button>
-                }
-              />
-            )
+              }
+            />
           }
           title="Add a model from a friend"
         >
-          <Step
-            number={1}
-            status={shareString.trim() ? "done" : "active"}
-            title="Ask a friend to share a model"
-          >
-            {shareString.trim() ? null : <CopyField label="message" prose value={ASK_MESSAGE} />}
-          </Step>
           {result.state === "checked" ? (
-            <Step number={2} status="done" title={result.offer.sharedName} />
+            <Step number={1} status="done" title={result.offer.sharedName} />
           ) : (
             <Step
-              number={2}
+              number={1}
               status={result.state === "refused" ? "warning" : "active"}
               title={result.state === "refused" ? result.refusal.title : "Paste the share string"}
             >
@@ -154,10 +156,18 @@ export function FriendModelDialog({
               />
               {result.state === "refused" ? <RefusalHint refusal={result.refusal} /> : null}
               {checking ? <Status>Checking…</Status> : null}
+              {shareString.trim() ? null : (
+                <>
+                  <p className="text-[12.5px] text-muted-foreground">
+                    No share string yet? Send a friend this message.
+                  </p>
+                  <CopyField label="message" prose value={ASK_MESSAGE} />
+                </>
+              )}
             </Step>
           )}
           {added ? (
-            <Step number={3} status="done" title={`Added as ${added.routeName}`} />
+            <Step number={2} status="done" title={`Added as ${added.routeName}`} />
           ) : result.state === "checked" ? (
             <AddStep
               existingRouteNames={existingRouteNames}
@@ -166,7 +176,27 @@ export function FriendModelDialog({
               pending={adding}
             />
           ) : (
-            <Step number={3} status="todo" title="Add it to your site" />
+            <Step number={2} status="todo" title="Add it to your site" />
+          )}
+          {added ? (
+            <Step number={3} status="active" title="Use it">
+              <div className="grid gap-2" ref={useItRef}>
+                {onChat ? (
+                  <ChoiceButton
+                    description={`Opens the chat on ${added.routeName}.`}
+                    onSelect={() => onChat(added.deployment, added.routeName)}
+                    title="Chat with it"
+                  />
+                ) : null}
+                <ChoiceButton
+                  description="See who shared it, whether you're connected and what it can do."
+                  onSelect={() => onOpenModel(added.deployment)}
+                  title="Open model"
+                />
+              </div>
+            </Step>
+          ) : (
+            <Step number={3} status="todo" title="Use it" />
           )}
         </FlowLayout>
       </DialogContent>
@@ -182,7 +212,7 @@ function RefusalHint({ refusal }: { refusal: ShareRefusal }) {
   return <p className="text-[12.5px] text-muted-foreground">{refusal.text}</p>;
 }
 
-/** The last step before adding: the name to add the model under, prefilled with a free one. */
+/** The step that adds the model: the name to add it under, prefilled with a free one. */
 function AddStep({
   existingRouteNames,
   offer,
@@ -228,7 +258,7 @@ function AddStep({
   };
 
   return (
-    <Step number={3} status="active" title="Add it to your site">
+    <Step number={2} status="active" title="Add it to your site">
       <form className="flex flex-col gap-3" noValidate onSubmit={(event) => void submit(event)}>
         <Field controlId="friend-model-route-name" error={nameError} label="Name">
           {(control) => (
@@ -266,20 +296,41 @@ type ShareCheckResult =
 
 /**
  * Checks the share string as it changes: at once after a paste, after a pause in typing
- * otherwise. Only the latest string's answer shows.
+ * otherwise. A share string the dialog opens with is checked at once. Only the latest string's
+ * answer shows.
  */
-function useShareCheck(check: (shareString: string) => Promise<CheckSharedModelResponse>) {
-  const [result, setResult] = useState<ShareCheckResult>({ state: "idle" });
+function useShareCheck(
+  check: (shareString: string) => Promise<CheckSharedModelResponse>,
+  initialShareString: string,
+) {
+  const initial = initialShareString.trim();
+  const [result, setResult] = useState<ShareCheckResult>({ state: initial ? "checking" : "idle" });
   const latestRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const run = (request: number, shareString: string) => {
+    check(shareString).then(
+      (offer) => {
+        if (request === latestRef.current) setResult({ state: "checked", offer });
+      },
+      (failure: unknown) => {
+        if (request === latestRef.current) {
+          setResult({ state: "refused", refusal: shareRefusal(failure) });
+        }
+      },
+    );
+  };
+  const runInitial = useEffectEvent(() => {
+    if (initial) run(++latestRef.current, initial);
+  });
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    runInitial();
+
+    return () => {
       clearTimeout(timerRef.current);
       latestRef.current += 1;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const schedule = (shareString: string, now: boolean) => {
     clearTimeout(timerRef.current);
@@ -291,20 +342,8 @@ function useShareCheck(check: (shareString: string) => Promise<CheckSharedModelR
     }
 
     setResult({ state: "checking" });
-    const run = () => {
-      check(trimmed).then(
-        (offer) => {
-          if (request === latestRef.current) setResult({ state: "checked", offer });
-        },
-        (failure: unknown) => {
-          if (request === latestRef.current) {
-            setResult({ state: "refused", refusal: shareRefusal(failure) });
-          }
-        },
-      );
-    };
-    if (now) run();
-    else timerRef.current = setTimeout(run, timing().shareCheckInputMs);
+    if (now) run(request, trimmed);
+    else timerRef.current = setTimeout(() => run(request, trimmed), timing().shareCheckInputMs);
   };
 
   return { result, schedule };

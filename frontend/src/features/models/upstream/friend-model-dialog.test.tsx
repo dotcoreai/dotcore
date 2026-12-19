@@ -103,9 +103,9 @@ describe("FriendModelDialog", () => {
 
     expect(await screen.findByText(ASK_MESSAGE)).toBeVisible();
     expect(steps()).toEqual([
-      ["active", "Ask a friend to share a model"],
       ["active", "Paste the share string"],
       ["todo", "Add it to your site"],
+      ["todo", "Use it"],
     ]);
     await waitFor(() => expect(screen.getByLabelText("Share string")).toHaveFocus());
 
@@ -125,9 +125,9 @@ describe("FriendModelDialog", () => {
     expect(name).toHaveValue("gemma-2");
     expect(name).toHaveFocus();
     expect(steps()).toEqual([
-      ["done", "Ask a friend to share a model"],
       ["done", "gemma"],
       ["active", "Add it to your site"],
+      ["todo", "Use it"],
     ]);
 
     await user.clear(name);
@@ -140,11 +140,12 @@ describe("FriendModelDialog", () => {
       shareString: "dcshare1.abc",
     });
     expect(steps()).toEqual([
-      ["done", "Ask a friend to share a model"],
       ["done", "gemma"],
       ["done", "Added as friend-gemma"],
+      ["active", "Use it"],
     ]);
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chat with it" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open model" }));
     expect(onOpenModel).toHaveBeenCalledExactlyOnceWith(added);
@@ -174,7 +175,7 @@ describe("FriendModelDialog", () => {
     });
 
     expect(check.mock.calls).toEqual([["dcshare1.old"], ["dcshare1.new"]]);
-    expect(steps()[1]).toEqual(["done", "gemma"]);
+    expect(steps()[0]).toEqual(["done", "gemma"]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -213,9 +214,9 @@ describe("FriendModelDialog", () => {
 
     expect(await screen.findByText("Ask your friend for a new share string.")).toBeVisible();
     expect(steps()).toEqual([
-      ["done", "Ask a friend to share a model"],
       ["warning", "This share was revoked"],
       ["todo", "Add it to your site"],
+      ["todo", "Use it"],
     ]);
     expect(field).toHaveValue("dcshare1.abc");
     expect(field).toBeEnabled();
@@ -245,7 +246,7 @@ describe("FriendModelDialog", () => {
     expect(
       await screen.findByText("This is not a Dotcore share string; copy the whole string."),
     ).toBeVisible();
-    expect(steps()[1]).toEqual(["warning", "This share string can't be read"]);
+    expect(steps()[0]).toEqual(["warning", "This share string can't be read"]);
   });
 
   it("refuses a taken name and shows a failed add on the button", async () => {
@@ -276,6 +277,27 @@ describe("FriendModelDialog", () => {
       routeName: "chat-2",
       shareString: "dcshare1.abc",
     });
-    expect(steps()[2]).toEqual(["active", "Add it to your site"]);
+    expect(steps()[1]).toEqual(["active", "Add it to your site"]);
+  });
+
+  it("opens checking a share string pasted before it, and offers the chat once added", async () => {
+    const user = setupUser();
+    const onChat = vi.fn();
+    const { add, check } = renderDialog({ initialShareString: " dcshare1.abc ", onChat });
+
+    expect(await screen.findByLabelText("Name")).toHaveValue("gemma-2");
+    expect(check).toHaveBeenCalledExactlyOnceWith("dcshare1.abc");
+    expect(screen.queryByText(ASK_MESSAGE)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+
+    expect(await screen.findByRole("button", { name: "Chat with it" })).toHaveFocus();
+    expect(add).toHaveBeenCalledExactlyOnceWith({
+      routeName: "gemma-2",
+      shareString: "dcshare1.abc",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Chat with it" }));
+    expect(onChat).toHaveBeenCalledExactlyOnceWith(added, "gemma-2");
   });
 });

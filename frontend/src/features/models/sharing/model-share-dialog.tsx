@@ -11,11 +11,11 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { useDirtyFields } from "@/hooks/use-dirty-fields";
-import { fieldError, type FieldMessage } from "@/lib/field-message";
+import { writeClipboard } from "@/lib/clipboard";
 import { useWatchedModelShares } from "@/resource-watch/resource-watch";
 
 import type { CreatedModelShare } from "./create-model-share";
+import { shareMessage } from "./share-message";
 
 /** A route the operator can share, by identity and the name callers know it by. */
 export interface ShareableRoute {
@@ -32,10 +32,11 @@ export interface ShareableModel {
 
 /**
  * The dialog that shares a model with a friend's site, in three steps: who the share is for, the
- * share string to send them, then the friend adding it, which turns done live once their site has.
- * With several models it first asks which one; with several routes to the model, which route. The
- * share string shows only once, so while the friend has not added the share, only a close press
- * leaves the dialog.
+ * share to send them, then the friend adding it, which turns done live once their site has. Naming
+ * the friend is optional: an unnamed share is for a friend. The share goes out as a message that a
+ * console or a coding agent takes, and creating the share also copies it. With several models it
+ * first asks which one; with several routes to the model, which route. The share string shows only once,
+ * so while the friend has not added the share, only a close press leaves the dialog.
  */
 export function ModelShareDialog({
   models,
@@ -52,11 +53,9 @@ export function ModelShareDialog({
   const [chosenModelId, setChosenModelId] = useState(models[0]?.id ?? "");
   const [chosenRouteId, setChosenRouteId] = useState("");
   const [sharedWith, setSharedWith] = useState("");
-  const [sharedWithError, setSharedWithError] = useState<FieldMessage>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [created, setCreated] = useState<CreatedShare>();
-  const dirtyFields = useDirtyFields<"sharedWith">(open);
   const sharedWithRef = useRef<HTMLInputElement>(null);
   const watchedShares = useWatchedModelShares({ enabled: Boolean(created) });
   // The watched models and routes can drop the chosen one; fall back to the first so the selects
@@ -75,32 +74,29 @@ export function ModelShareDialog({
   const title =
     models.length > 1 && !created ? "Share a model" : `Share ${created?.modelName ?? model?.name}`;
 
-  const changeSharedWith = (value: string) => {
-    setSharedWith(value);
-    dirtyFields.markDirty("sharedWith");
-    // An error on show is checked again as the operator types; a clean field waits for blur.
-    if (sharedWithError) setSharedWithError(validateSharedWith(value));
-  };
-  const blurSharedWith = () => {
-    if (dirtyFields.isDirty("sharedWith")) setSharedWithError(validateSharedWith(sharedWith));
-  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (pending) return;
-
-    const invalid = validateSharedWith(sharedWith);
-    setSharedWithError(invalid);
-    if (invalid) {
-      sharedWithRef.current?.focus();
-      return;
-    }
 
     const name = sharedWith.trim();
     setPending(true);
     setError(undefined);
     try {
-      const share = await onCreate(routeId, name);
-      setCreated({ ...share, modelName: model?.name ?? "", sharedWith: name });
+      const share = await onCreate(routeId, name || UNNAMED_FRIEND);
+      const modelName = model?.name ?? "";
+      // The press that created the share also copies it; a browser that refuses leaves Copy.
+      const copied = await writeClipboard(
+        shareMessage({ modelName, shareString: share.shareString }),
+      ).then(
+        () => true,
+        () => false,
+      );
+      setCreated({
+        ...share,
+        copied,
+        friend: name || "your friend",
+        modelName,
+      });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The share could not be created.");
     } finally {
@@ -139,18 +135,18 @@ export function ModelShareDialog({
         >
           {created ? (
             <>
-              <Step number={1} status="done" title={`Shared with ${created.sharedWith}`} />
+              <Step number={1} status="done" title={`Shared with ${created.friend}`} />
               <Step
                 number={2}
                 status={added ? "done" : "active"}
-                title={`Send ${created.sharedWith} the share`}
+                title={`Send ${created.friend} the share`}
               >
                 {added ? null : <SendShare created={created} />}
               </Step>
               <Step
                 number={3}
                 status={added ? "done" : "active"}
-                title={`${created.sharedWith} ${added ? "added it" : "adds it"}`}
+                title={`${sentenceStart(created.friend)} ${added ? "added it" : "adds it"}`}
               />
             </>
           ) : (
@@ -160,15 +156,13 @@ export function ModelShareDialog({
                   error={error}
                   model={model}
                   models={models}
-                  onBlurSharedWith={blurSharedWith}
                   onChangeModel={setChosenModelId}
                   onChangeRoute={setChosenRouteId}
-                  onChangeSharedWith={changeSharedWith}
+                  onChangeSharedWith={setSharedWith}
                   onSubmit={(event) => void submit(event)}
                   pending={pending}
                   routeId={routeId}
                   sharedWith={sharedWith}
-                  sharedWithError={sharedWithError}
                   sharedWithRef={sharedWithRef}
                 />
               </Step>
@@ -184,8 +178,11 @@ export function ModelShareDialog({
 
 /** A created share as the dialog shows it, with the names it was created for. */
 interface CreatedShare extends CreatedModelShare {
+  /** Whether creating the share also put its message on the clipboard. */
+  copied: boolean;
+  /** How the dialog names the friend mid-sentence: their name, or a stand-in for an unnamed one. */
+  friend: string;
   modelName: string;
-  sharedWith: string;
 }
 
 /** Who the share is for and, when there is a choice, which model and route to share. */
@@ -193,7 +190,6 @@ function ShareForm({
   error,
   model,
   models,
-  onBlurSharedWith,
   onChangeModel,
   onChangeRoute,
   onChangeSharedWith,
@@ -201,13 +197,11 @@ function ShareForm({
   pending,
   routeId,
   sharedWith,
-  sharedWithError,
   sharedWithRef,
 }: {
   error?: string;
   model?: ShareableModel;
   models: readonly ShareableModel[];
-  onBlurSharedWith: () => void;
   onChangeModel: (modelId: string) => void;
   onChangeRoute: (routeId: string) => void;
   onChangeSharedWith: (value: string) => void;
@@ -215,7 +209,6 @@ function ShareForm({
   pending: boolean;
   routeId: string;
   sharedWith: string;
-  sharedWithError?: FieldMessage;
   sharedWithRef: RefObject<HTMLInputElement | null>;
 }) {
   const routes = model?.routes ?? [];
@@ -223,20 +216,14 @@ function ShareForm({
   return (
     <form className="flex flex-col gap-3" noValidate onSubmit={onSubmit}>
       <div className="flex flex-wrap gap-3">
-        <Field
-          className={fieldClass}
-          controlId="model-share-with"
-          error={sharedWithError}
-          label="Who is it for"
-        >
+        <Field className={fieldClass} controlId="model-share-with" label="Who is it for">
           {(control) => (
             <Input
               {...control}
               disabled={pending}
-              onBlur={onBlurSharedWith}
               onChange={(event) => onChangeSharedWith(event.target.value)}
+              placeholder={UNNAMED_FRIEND}
               ref={sharedWithRef}
-              required
               value={sharedWith}
             />
           )}
@@ -282,27 +269,45 @@ function ShareForm({
       </div>
       <div>
         <ActionButton disabled={pending} error={pending ? undefined : error} type="submit">
-          {pending ? "Creating…" : "Create share"}
+          {pending ? "Creating…" : "Create and copy"}
         </ActionButton>
       </div>
     </form>
   );
 }
 
-/** The share string to send, as the friend uses it in their console or with the command line. */
+/**
+ * The share to send: the message a console or a coding agent takes, or the bare share string as
+ * the friend uses it in their console or with the command line.
+ */
 function SendShare({ created }: { created: CreatedShare }) {
-  const [via, setVia] = useState<Via>("console");
+  const [via, setVia] = useState<Via>("message");
 
   return (
     <>
       <SegmentedControl
-        aria-label={`How ${created.sharedWith} adds it`}
+        aria-label={`How ${created.friend} adds it`}
         className="self-start"
         onValueChange={setVia}
         options={VIA_OPTIONS}
         value={via}
       />
-      {via === "console" ? (
+      {via === "message" ? (
+        <>
+          <p className="text-[13.5px]">
+            {sentenceStart(created.friend)} pastes it into their console, on any page, or gives it
+            to their coding agent.
+          </p>
+          <CopyField
+            label="message"
+            prose
+            value={shareMessage({
+              modelName: created.modelName,
+              shareString: created.shareString,
+            })}
+          />
+        </>
+      ) : via === "console" ? (
         <>
           <p className="text-[13.5px]">
             In their console, under{" "}
@@ -318,19 +323,21 @@ function SendShare({ created }: { created: CreatedShare }) {
         <CommandTerminal
           command={`dotc model share add ${created.shareString}`}
           copyLabel="command"
-          title={`on ${created.sharedWith}'s machine`}
+          title={`on ${created.friend}'s machine`}
         />
       )}
       <p className="text-[12.5px] text-muted-foreground">
+        {created.copied && via === "message" ? "Copied. " : null}
         Shown only once. Send it privately: it works like a password.
       </p>
     </>
   );
 }
 
-type Via = "cli" | "console";
+type Via = "cli" | "console" | "message";
 
 const VIA_OPTIONS: readonly SegmentedControlOption<Via>[] = [
+  { label: "Message", value: "message" },
   { label: "Console", value: "console" },
   { label: "Command line", value: "cli" },
 ];
@@ -338,6 +345,9 @@ const VIA_OPTIONS: readonly SegmentedControlOption<Via>[] = [
 // Fields share the row and wrap one per line once it is too narrow for them.
 const fieldClass = "min-w-0 flex-[1_1_12rem]";
 
-function validateSharedWith(sharedWith: string): FieldMessage | undefined {
-  return sharedWith.trim() ? undefined : fieldError("Required", "Enter who the share is for.");
+/** Who an unnamed share is for, as the shares list shows it. */
+const UNNAMED_FRIEND = "A friend";
+
+function sentenceStart(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

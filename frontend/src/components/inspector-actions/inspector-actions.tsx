@@ -95,7 +95,7 @@ export function InspectorActions({
           reasonId={`${reasonIdPrefix}-${index}`}
         />
       ))}
-      {menu.length > 0 ? <MoreActionsMenu actions={menu} error={orphanError} /> : null}
+      {menu.length > 0 ? <ActionsMenu actions={menu} error={orphanError} /> : null}
     </>
   );
 }
@@ -242,13 +242,23 @@ function BlockedActionButton({
   );
 }
 
-function MoreActionsMenu({
+/**
+ * A menu of actions behind an ellipsis button, destructive ones last. An inspector's footer names
+ * it "More actions" and opens it upward; a table row names it after the row and opens it downward
+ * from a quieter button.
+ */
+export function ActionsMenu({
   actions,
   error: menuError,
+  label = "More actions",
+  row = false,
 }: {
   actions: InspectorAction[];
   /** The sentence of a failed action the menu no longer offers. */
   error?: string;
+  label?: string;
+  /** The menu of a table row, which stays part of the page under an open panel. */
+  row?: boolean;
 }) {
   const regular = actions.filter((action) => !action.destructive);
   const destructive = actions.filter((action) => action.destructive);
@@ -264,15 +274,16 @@ function MoreActionsMenu({
         render={
           <DropdownMenuTrigger
             aria-busy={pending || undefined}
-            aria-label="More actions"
+            aria-label={label}
+            data-panel-navigation={row ? "" : undefined}
             disabled={pending}
             ref={(node) => assignFocusRefs(actions, node)}
             render={
               <Button
-                className={cn("px-2", error && actionErrorClasses)}
-                size="console"
+                className={cn(!row && "px-2", error && actionErrorClasses)}
+                size={row ? "icon-sm" : "console"}
                 type="button"
-                variant="outline"
+                variant={row ? "ghost" : "outline"}
               />
             }
           />
@@ -286,7 +297,12 @@ function MoreActionsMenu({
           <Ellipsis aria-hidden="true" />
         )}
       </ErrorTip>
-      <DropdownMenuContent align="end" className="w-auto min-w-40" side="top">
+      <DropdownMenuContent
+        align="end"
+        className="w-auto min-w-40"
+        data-panel-navigation={row ? "" : undefined}
+        side={row ? "bottom" : "top"}
+      >
         {regular.map((action) => (
           <ActionMenuItem action={action} key={action.label} />
         ))}

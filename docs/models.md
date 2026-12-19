@@ -39,11 +39,11 @@ It's for chat only. It gets a route like your other models, and can be a fallbac
 
 You can let a friend's Dotcore site use one of your models, and use theirs. The two sites connect through tailcat, an encrypted tunnel that needs no account and no open port. It connects them directly when it can, and through public relays otherwise.
 
-To share a model, use **Share** on the model or its route, or `dotc model share create`. You get a share string to send your friend privately: anyone holding it can use that one model, and nothing else on your site, until you revoke the share. Their requests wake the model like yours do, so they can pause other models that share its memory. See [Scheduling](scheduling.md).
+To share a model, use **Share** in the model's menu on the **Models** page, on the model or its route, or `dotc model share create`. You get a message to send your friend privately, copied for you. It holds the share string: anyone holding it can use that one model, and nothing else on your site, until you revoke the share. Their requests wake the model like yours do, so they can pause other models that share its memory. See [Scheduling](scheduling.md).
 
 Your shares are under **Shares**, in **Models**, where you can see their use and revoke them. Revoking is permanent.
 
-To use a friend's model, paste their share string in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models. If your friend's model is asleep, the first request can fail while it wakes; send it again once it's ready.
+To use a friend's model, paste their share string, or the whole message it came in, on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models. If your friend's model is asleep, the first request can fail while it wakes; send it again once it's ready.
 
 ---
 

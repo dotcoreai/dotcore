@@ -170,6 +170,8 @@ export interface DataTableProps<
   /** Opens a row's panel; a table with `select` selects rows instead. */
   onOpenRow?: (row: RowOf<T>, opener: HTMLElement) => void;
   onViewChange: (view: DataTableView<C, F>) => void;
+  /** Shortcuts on a row, in a trailing cell outside the columns; a press there leaves the row closed. */
+  rowActions?: (row: RowOf<T>) => ReactNode;
   select?: DataTableRowSelection<RowOf<T>>;
   selection?: DataTableSelection;
   table: T;
@@ -199,6 +201,7 @@ export function DataTable<
   onOpenChild,
   onOpenRow,
   onViewChange,
+  rowActions,
   select,
   selection,
   table,
@@ -218,7 +221,7 @@ export function DataTable<
   // Rows expand only when the definition has children.
   const child = definition.children ? ui.child : undefined;
   const columns = view.columns.map((id) => definition.columns.find((column) => column.id === id)!);
-  const columnSpan = columns.length + (select ? 1 : 0);
+  const columnSpan = columns.length + (select ? 1 : 0) + (rowActions ? 1 : 0);
   // The radio that takes focus: the selected row's when shown and enabled, else the first enabled.
   const enabledRowIds = select
     ? table.rows.filter((row) => !select.disabled?.(row)).map((row) => definition.rowId(row.row))
@@ -271,6 +274,19 @@ export function DataTable<
         )}
       </TableCell>
     ));
+    if (rowActions) {
+      cells.push(
+        <TableCell
+          className="w-0 py-0 pr-2 pl-0"
+          key="row-actions"
+          // The row opens its panel on a press; one on its shortcuts must not.
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {rowActions(row)}
+        </TableCell>,
+      );
+    }
     if (select) {
       return [
         <SelectableRow
@@ -357,6 +373,7 @@ export function DataTable<
                     </TableCell>
                   );
                 })}
+                {rowActions ? <TableCell /> : null}
               </TableRow>
             );
           })
@@ -411,6 +428,11 @@ export function DataTable<
                   )}
                 </TableHead>
               ))}
+              {rowActions ? (
+                <TableHead className="h-auto w-0 py-2 pr-2 pl-0">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>

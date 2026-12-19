@@ -18,15 +18,13 @@ import {
 } from "@/components/ui/page-header";
 import { ModelsSectionIcon, SharesSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
-import { modelDeploymentPresentationName } from "@/domain/model-projection";
-import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
-import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import { canonicalizePanelLocation } from "@/panels/panel-stack";
 import { useWatchedModelDeployments, useWatchedRoutes } from "@/resource-watch/resource-watch";
 
 import { createModelShare } from "./create-model-share";
-import { ModelShareDialog, type ShareableModel } from "./model-share-dialog";
+import { ModelShareDialog } from "./model-share-dialog";
 import { shareRows, shareTableDefinition, shareTableUi, shareViewCodec } from "./share-table";
+import { shareableModelsOf } from "./shareable-models";
 import { useShareSidebarHost } from "./use-share-sidebar-host";
 
 /**
@@ -122,31 +120,4 @@ export function SharesPage() {
       ) : null}
     </div>
   );
-}
-
-/** The local model deployments a route reaches, each with those routes, as the dialog offers them. */
-function shareableModelsOf(
-  deployments: readonly ModelDeployment[],
-  routes: readonly InferenceRouteView[],
-): ShareableModel[] {
-  return deployments.flatMap((deployment) => {
-    if (deployment.snapshot?.source.case !== "local") return [];
-
-    const reaching = routes.flatMap((view) =>
-      view.route?.fallbackGroups.some((group) =>
-        group.modelDeploymentIds.includes(deployment.modelDeploymentId),
-      )
-        ? [{ inferenceRouteId: view.route.inferenceRouteId, name: view.route.name }]
-        : [],
-    );
-    return reaching.length
-      ? [
-          {
-            id: deployment.modelDeploymentId,
-            name: modelDeploymentPresentationName(deployment),
-            routes: reaching,
-          },
-        ]
-      : [];
-  });
 }
