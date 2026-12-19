@@ -104,9 +104,8 @@ async fn two_process_observation_fences_restarts_and_projects_connection_loss() 
     assert!(harness.manager().addresses().private.is_some());
     assert!(harness.worker().addresses().private.is_some());
 
-    let mut site = SiteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager site API connection");
+    let mut site =
+        SiteServiceClient::new(support::management::management_channel(manager_address).await);
     assert_eq!(harness.worker().addresses().management, None);
 
     let initial = wait_for_projection(&mut site, |machines| {
@@ -478,7 +477,7 @@ fn commands_without_their_controls_are_refused() {
 /// on the manager's clock.
 async fn receipt_after_silence(
     harness: &mut support::TwoProcessObservationHarness,
-    site: &mut SiteServiceClient<tonic::transport::Channel>,
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
 ) -> Timestamp {
     harness
         .advance_past_silent_worker(Timing::test().node_control.node_silence / 2)
@@ -489,7 +488,7 @@ async fn receipt_after_silence(
 /// Samples the worker until it is Disconnected, failing if it is ever projected Stale on the way:
 /// a silent worker loses liveness without an intermediate step.
 async fn wait_for_disconnection(
-    site: &mut SiteServiceClient<tonic::transport::Channel>,
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
 ) -> Vec<Machine> {
     assert!(LIVENESS_EXPIRY_DEADLINE > Timing::test().node_control.node_silence);
     let stale_seen = std::cell::Cell::new(false);
@@ -507,14 +506,14 @@ async fn wait_for_disconnection(
 }
 
 async fn wait_for_projection(
-    site: &mut SiteServiceClient<tonic::transport::Channel>,
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
     predicate: impl Fn(&[Machine]) -> bool,
 ) -> Vec<Machine> {
     wait_for_projection_within(site, PROJECTION_DEADLINE, predicate).await
 }
 
 async fn wait_for_projection_within(
-    site: &mut SiteServiceClient<tonic::transport::Channel>,
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
     deadline: Duration,
     predicate: impl Fn(&[Machine]) -> bool,
 ) -> Vec<Machine> {
@@ -542,7 +541,9 @@ async fn wait_until(deadline: Duration, condition: impl Fn() -> bool) -> bool {
     .is_ok()
 }
 
-async fn list_machines(site: &mut SiteServiceClient<tonic::transport::Channel>) -> Vec<Machine> {
+async fn list_machines(
+    site: &mut SiteServiceClient<crate::support::management::ManagementChannel>,
+) -> Vec<Machine> {
     site.list_machines(ListMachinesRequest {})
         .await
         .expect("manager machine inventory")

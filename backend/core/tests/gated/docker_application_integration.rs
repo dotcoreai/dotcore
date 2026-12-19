@@ -65,7 +65,8 @@ use tonic::{Code, Request};
 
 use crate::support;
 
-type ApplicationClient = ApplicationDeploymentServiceClient<tonic::transport::Channel>;
+type ApplicationClient =
+    ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TARGET_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2914,7 +2915,7 @@ async fn http_get(endpoint: &str) -> Result<String, String> {
 
 async fn wait_for_fixture_route(
     client: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> Result<dotcore_proto::dotcore::inference::v1::InferenceRoute, String> {
     timeout(READY_TIMEOUT, async {
@@ -4409,6 +4410,7 @@ fn materialize_temporary_site_configuration(
         .map_err(|error| format!("write temporary Docker site fixture: {error}"))?;
     support::configure_observation_interval(root, 1);
     support::install_manager_trust(root);
+    support::management::administer_site(root);
     fs::copy(fixture.join("node.yaml"), root.join("node.yaml"))
         .map_err(|error| format!("copy Docker node fixture: {error}"))?;
     Ok(())

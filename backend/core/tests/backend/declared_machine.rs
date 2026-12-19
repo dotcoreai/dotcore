@@ -1060,7 +1060,7 @@ async fn a_simulated_app_records_its_services_cpu_and_memory_as_metric_history()
 /// Waits until the manager serves points of `metric` for the services of `deployment_id`, then
 /// returns its only series.
 async fn wait_for_application_series(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
     metric: &str,
     deployment_id: &str,
 ) -> MetricSeries {
@@ -1081,7 +1081,7 @@ async fn wait_for_application_series(
 
 /// The series of `metric` for the services of `deployment_id` over the last minute, per second.
 async fn query_application_series(
-    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    metrics: &mut MetricsServiceClient<crate::support::management::ManagementChannel>,
     metric: &str,
     deployment_id: &str,
 ) -> Vec<MetricSeries> {
@@ -1540,18 +1540,18 @@ fn idle_pools(pools: &[MemoryPool]) -> bool {
 async fn watch_node_memory(
     backend: &support::RunningBackend,
 ) -> tonic::Streaming<WatchResourcesResponse> {
-    ResourceWatchServiceClient::connect(format!("http://{}", backend.management_address()))
-        .await
-        .expect("resource watch connection")
-        .watch_resources(WatchResourcesRequest {
-            subscriptions: vec![ResourceSubscription {
-                key: "memory".to_owned(),
-                kind: Some(resource_subscription::Kind::NodeMemory(Default::default())),
-            }],
-        })
-        .await
-        .expect("open resource watch")
-        .into_inner()
+    ResourceWatchServiceClient::new(
+        support::management::management_channel(backend.management_address()).await,
+    )
+    .watch_resources(WatchResourcesRequest {
+        subscriptions: vec![ResourceSubscription {
+            key: "memory".to_owned(),
+            kind: Some(resource_subscription::Kind::NodeMemory(Default::default())),
+        }],
+    })
+    .await
+    .expect("open resource watch")
+    .into_inner()
 }
 
 /// Deploys `model_id`'s probe profile on the fixture target and returns the deployment's ID.

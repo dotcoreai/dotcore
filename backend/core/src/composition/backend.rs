@@ -56,6 +56,9 @@ pub struct Backend {
     observers: ObserverStarters,
     _logging: crate::logging::BackendLogging,
     _site_input_lock: Option<SiteInputLock>,
+
+    /// This run's local credential, removed when the backend stops.
+    _local_credential: Option<crate::access::LocalCredentialFile>,
     _worker_custody: Option<WorkerNodeCustody>,
     _lifecycle: BackendLifecycleHandles,
 }
@@ -296,6 +299,7 @@ impl Backend {
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
+                development_no_auth: server.development_no_auth.clone(),
             },
             inference_port,
             settings,
@@ -304,6 +308,13 @@ impl Backend {
             worker_channels,
         )
         .await?;
+        let management_addresses: Vec<_> = addresses.management.into_iter().collect();
+        let admission = crate::access::ManagementAdmission::new(
+            capabilities.manager.sign_in.clone(),
+            &management_addresses,
+        );
+        let local_credential =
+            publish_local_credential(&capabilities.manager.sign_in, management_addresses).await?;
         // Joins record into the manager's site and trust each joined node in the listener's live
         // pins; the listener admits joining machines while any join holds its gate open.
         let join_gate = JoinGate::default();
@@ -357,11 +368,15 @@ impl Backend {
             PrivateListener::new(private_configuration, private_routes, &timing);
         private_listener.join_gate = join_gate;
         private_listener.membership = Some(Arc::new(membership));
+        let public = crate::server::PublicServices {
+            allowed_origins: server.allowed_origins,
+            admission,
+            routes,
+            router,
+        };
         let server = crate::server::Server::prepare(
             transports,
-            server.allowed_origins,
-            routes,
-            Some(router),
+            Some(public),
             Some(private_listener),
             shutdown,
         )
@@ -381,6 +396,7 @@ impl Backend {
             observers,
             _logging: logging,
             _site_input_lock: Some(site_input_lock),
+            _local_credential: Some(local_credential),
             _worker_custody: None,
             _lifecycle: lifecycle,
         })
@@ -559,8 +575,6 @@ where
     let mut addresses = transports.addresses();
     let server = crate::server::Server::prepare(
         transports,
-        Vec::new(),
-        tonic::service::Routes::default(),
         None,
         Some(PrivateListener::new(
             private_configuration,
@@ -578,6 +592,7 @@ where
         observers: ObserverStarters::joined_node_worker(starters),
         _logging: logging,
         _site_input_lock: None,
+        _local_credential: None,
         _worker_custody: Some(custody),
         _lifecycle: BackendLifecycleHandles::Worker { _node: node },
     })
@@ -943,6 +958,49 @@ fn manager_private_bind_failure(
     }
 }
 
+/// Records this run's local credential with the management addresses it is valid at, off the
+/// async executor.
+async fn publish_local_credential(
+    sign_in: &crate::access::SignInManager,
+    addresses: Vec<std::net::SocketAddr>,
+) -> CompositionResult<crate::access::LocalCredentialFile> {
+    let addresses = local_credential_addresses(addresses);
+    let sign_in = sign_in.clone();
+    tokio::task::spawn_blocking(move || sign_in.publish_local_credential(addresses))
+        .await
+        .map_err(|error| {
+            super::CompositionError::composition_with_source("publish the local credential", error)
+        })?
+        .map_err(|error| {
+            super::CompositionError::composition_with_source("publish the local credential", error)
+        })
+}
+
+/// The addresses a local client reaches the `bound` management listeners at: a listener bound to
+/// every interface is reached over loopback, which is what local clients dial.
+fn local_credential_addresses(bound: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let mut addresses = Vec::new();
+    for address in bound {
+        let reachable = match address.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => vec![Ipv4Addr::LOCALHOST.into()],
+            // A listener on every IPv6 interface also takes IPv4 connections on dual-stack hosts.
+            IpAddr::V6(ip) if ip.is_unspecified() => {
+                vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]
+            }
+            ip => vec![ip],
+        };
+        for ip in reachable {
+            let address = SocketAddr::new(ip, address.port());
+            if !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+    }
+    addresses
+}
+
 /// Resolves a listener address when the backend starts, failing with the generic listener
 /// address error.
 async fn resolve_bind_address(
@@ -998,6 +1056,24 @@ mod tests {
     use dotcore_domain::test_support::host_resolver::FakeHostResolver;
 
     use super::*;
+
+    #[test]
+    fn the_local_credential_names_loopback_for_a_listener_on_every_interface() {
+        let bound = |address: &str| address.parse::<SocketAddr>().expect("address");
+
+        assert_eq!(
+            local_credential_addresses(vec![bound("0.0.0.0:50051")]),
+            [bound("127.0.0.1:50051")]
+        );
+        assert_eq!(
+            local_credential_addresses(vec![bound("[::]:50051")]),
+            [bound("[::1]:50051"), bound("127.0.0.1:50051")]
+        );
+        assert_eq!(
+            local_credential_addresses(vec![bound("127.0.0.1:50051"), bound("192.0.2.10:21001")]),
+            [bound("127.0.0.1:50051"), bound("192.0.2.10:21001")]
+        );
+    }
 
     #[tokio::test]
     async fn default_manager_host_name_resolving_to_loopback_is_rejected() {

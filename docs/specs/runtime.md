@@ -268,7 +268,7 @@ Typed engine adapters, one per engine kind.
 - Inference engines serve requests for one model deployment through the bindings the engine
   integration registry creates.
 - App workloads run hosted app services. They reach models at the inference base URL, through their
-  linked inference route ([apps](apps.md)).
+  linked inference route, with their deployment's own API key ([apps](apps.md)).
 - GPU apps download their own checkpoints into app storage, which later deployments of the app on
   that machine reuse.
 - Use only the devices, storage attachments and host port their workload intent names.

@@ -1,8 +1,9 @@
-//! Management transport CORS policy.
+//! Management transport CORS policy: which browser origins may call the management API, with
+//! their credential, and read its statuses.
 
 use http::{
     HeaderName, HeaderValue, Method,
-    header::{ACCEPT, CONTENT_TYPE},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE},
 };
 use tower_http::cors::CorsLayer;
 
@@ -12,6 +13,7 @@ pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
         .allow_methods([Method::POST])
         .allow_headers([
             ACCEPT,
+            AUTHORIZATION,
             CONTENT_TYPE,
             HeaderName::from_static("grpc-accept-encoding"),
             HeaderName::from_static("grpc-encoding"),

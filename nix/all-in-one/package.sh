@@ -156,19 +156,58 @@ expect_init_env '0.0.0.0:50053 unset unset' "${inherited[@]}" "$init_fixture" \
   --private-addr 0.0.0.0:50053 --management-port 6101 --inference-port 6102
 rm -rf -- "$markers"
 # A manager always serves its private listener, so the site needs the trust `site init` creates.
+# A site without an administrator refuses every management call, so each site gets one.
+administrator_password='package smoke administrator password'
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "${DOTCORE_PACKAGE_BACKEND_COMMAND:?backend command is required}" site init --non-interactive \
   --site-dir "$DOTCORE_SITE_DIR" --host 127.0.0.1 --inference simulated --applications simulated \
+  --administrator-password-stdin <<<"$administrator_password" \
   >"$work/site-init.out" 2>"$work/site-init.err" || fail "site init failed: $(cat "$work/site-init.err")"
 site_before=$(sha256sum "$DOTCORE_SITE_DIR/site.yaml" "$DOTCORE_SITE_DIR/node.yaml")
 cp -R "$DOTCORE_SITE_DIR" "$work/site-before"
 
+# The package has no development no-auth mode: asking for it stops startup instead of being ignored.
+status=0
+DOTCORE_DEVELOPMENT_NO_AUTH=1 DOTCORE_CATALOG_DIR="${DOTCORE_PACKAGE_CATALOG:?Catalog is required}" \
+  "$DOTCORE_PACKAGE_BACKEND_COMMAND" server start >"$work/no-auth.out" 2>"$work/no-auth.err" || status=$?
+((status != 0)) || fail 'the package started in the development no-auth mode'
+grep -Fq 'DOTCORE_DEVELOPMENT_NO_AUTH is set, but this build has no development no-auth mode' \
+  "$work/no-auth.err" || fail "no-auth refusal diagnostic: $(cat "$work/no-auth.err")"
+
 # Asks the management listener on a loopback port for the catalog over gRPC-Web, as the console
-# does through Caddy.
+# does through Caddy, with the local credential of the running site in the folder $2.
 list_models() {
+  local credential
+  credential=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["credential"])' \
+    "$2/access/local-credential.json") || return 1
   printf '\0\0\0\0\0' | curl -fsS --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
+    -H 'x-grpc-web: 1' -H "Authorization: Bearer $credential" --data-binary @- \
+    "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
+}
+
+# Asks the same without a credential, which the management API refuses as unauthenticated. Caddy
+# capitalizes header names.
+list_models_anonymously() {
+  printf '\0\0\0\0\0' | curl -fsS -D - --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
     -H 'x-grpc-web: 1' --data-binary @- \
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
+}
+
+# The console, and only the console, carries the browser protections: scripts could read the session
+# token, so the policy allows only its own files and forbids framing.
+assert_browser_protections() {
+  local public=$1 path headers
+  for path in / /console /assets-missing; do
+    headers=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$public$path" | tr -d '\r')
+    for line in \
+      "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'" \
+      'referrer-policy: no-referrer' 'x-content-type-options: nosniff' 'x-frame-options: DENY'; do
+      grep -Fxiq -- "$line" <<< "$headers" || fail "console path $path lacks '$line': $headers"
+    done
+  done
+  headers=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$public/v1/models")
+  ! grep -qi 'content-security-policy\|x-frame-options' <<< "$headers" ||
+    fail "inference response carries the console policy: $headers"
 }
 
 # The startup banner names the console and the API at the node host, and none of the internal
@@ -257,9 +296,13 @@ PY
 curl -fsS "http://127.0.0.1:$public/config.js" |
   grep -Fq 'window.__DOTCORE_CONFIG__ = {"managementOrigin":"same-origin","inferenceOrigin":"same-origin"};' ||
   fail 'packaged frontend configuration is not same-origin'
-list_models "$public" >"$work/list-models" || fail 'Management did not respond through Caddy'
+list_models "$public" "$DOTCORE_SITE_DIR" >"$work/list-models" || fail 'Management did not respond through Caddy'
 grep -aqE 'grpc-status: ?0' "$work/list-models" || fail 'Management did not respond through Caddy'
-list_models "$management" | grep -aqE 'grpc-status: ?0' || fail 'launcher ignored --management-port'
+list_models "$management" "$DOTCORE_SITE_DIR" | grep -aqE 'grpc-status: ?0' || fail 'launcher ignored --management-port'
+for port in "$public" "$management"; do
+  list_models_anonymously "$port" | tr -d '\r' | grep -aqiE '^grpc-status: ?16$' ||
+    fail "management on port $port answered a call without a credential"
+done
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$public/console") == 200 ]] ||
   fail 'Console fallback is unavailable'
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$public/v1/unknown") == 404 ]] ||
@@ -268,6 +311,7 @@ catalog_model=$(sed -nE 's/^modelId: "(.*)"$/\1/p' \
   "$(find "${DOTCORE_PACKAGE_CATALOG:?Catalog is required}/models" -name '*.yaml' | sort | head -n 1)")
 [[ -n "$catalog_model" ]] || fail 'packaged catalog has no model to look for'
 grep -aFq "$catalog_model" "$work/list-models" || fail "packaged catalog was not selected: no $catalog_model"
+assert_browser_protections "$public"
 assert_banner "$work/launcher.err" 127.0.0.1 "$public"
 
 # A normal stop must release the private stage and every listener.
@@ -298,6 +342,7 @@ port_token="$work/port-join.token"
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive \
   --site-dir "$port_site" --host 127.0.0.1 --inference simulated --applications simulated \
+  --administrator-password-stdin <<<"$administrator_password" \
   >"$work/port-init.out" 2>"$work/port-init.err" ||
   fail "site init failed: $(cat "$work/port-init.err")"
 read -r private_port node_private_port _ < <(ports)
@@ -357,9 +402,9 @@ start_port_manager() {
       fail 'inherited DOTCORE_PUBLIC_PORT does not serve the console'
     curl -fsS --max-time 5 "http://127.0.0.1:$inference/v1/models" >/dev/null ||
       fail 'inherited DOTCORE_INFERENCE_ADDR does not serve inference'
-    list_models "$public" | grep -aqE 'grpc-status: ?0' ||
+    list_models "$public" "$port_site" | grep -aqE 'grpc-status: ?0' ||
       fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
-    list_models "$management" | grep -aqE 'grpc-status: ?0' ||
+    list_models "$management" "$port_site" | grep -aqE 'grpc-status: ?0' ||
       fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
     assert_banner "$log" 127.0.0.1 "$public"
   fi
@@ -376,7 +421,8 @@ start_port_manager() {
 start_port_manager flagged keep
 [[ "$bound_port" == "$private_port" ]] ||
   fail "manager private listener bound port $bound_port with --private-addr, expected $private_port"
-"$dotc" node add --manager "127.0.0.1:$port_management" --yes --token-file "$port_token" \
+"$dotc" node add --site-dir "$port_site" --manager "127.0.0.1:$port_management" --yes \
+  --token-file "$port_token" \
   >"$work/port-add.out" 2>"$work/port-add.err" &
 add_pid=$!
 for ((attempt = 0; attempt < 300; attempt++)); do

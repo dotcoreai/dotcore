@@ -4,11 +4,21 @@ Who can do what, how machines trust each other, how secrets are held, and what s
 identity and access manager owns identity and access policy. The cloud connector and the metering
 and entitlement manager own the site's link to Dotcore's services and its local accounting.
 
-Code: node identity and enrollment in `backend/site/`, listeners in `backend/core/src/server/`.
+Code: the identity and access manager in `backend/core/src/access/`, node identity and enrollment
+in `backend/site/`, listeners in `backend/core/src/server/`.
 
 ## Capabilities
 
 - Keep management access, inference consumption and app access separate.
+- Sign in to the console with your account, stay signed in across restarts, and sign out
+  ([signing in](#signing-in)).
+- Manage the site with `dotc` on the site manager node's machine without signing in, as the user who
+  owns the site folder
+  ([managing from the site manager's machine](#managing-from-the-site-managers-machine)).
+- Create the administrator on the machine during setup, and set a new password there with the site
+  stopped ([setting up the administrator](#setting-up-the-administrator)).
+- Create, name, list and revoke API keys for inference, and give each app and coding agent its own
+  ([calling a model](#calling-a-model)).
 - Share one model with a friend's Dotcore site, with no port forwarding or account on either side,
   see when it was used, and revoke it ([sharing a model](#sharing-a-model)).
 - See entitlement and usage, with where each number comes from and what enforces it.
@@ -22,8 +32,8 @@ Code: node identity and enrollment in `backend/site/`, listeners in `backend/cor
 
 ```mermaid
 flowchart LR
-  MC["Management client"] --> MA["Management API"]
-  IC["Inference client"] --> IA["Inference API"]
+  MC["Management client"] -->|"session or local credential"| MA["Management API"]
+  IC["Inference client"] -->|"API key or session"| IA["Inference API"]
   AU["App user"] --> PX["App proxy"]
   RS["Receiving site"] -->|"share token"| SHE["Share entry point"]
   IAM["Identity and access manager"] -.->|"authentication, authorization decisions"| MA & IA & PX & SHE
@@ -34,7 +44,8 @@ flowchart LR
 ```
 
 - The identity and access manager owns identities, roles, sessions and access policy. It gives the
-  entry points and the app proxy their authentication and authorization decisions.
+  entry points and the app proxy their authentication and authorization decisions. The rules that
+  cross every layer, and what Dotcore trusts, are in [security](security.md).
 - The metering and entitlement manager owns local entitlement policy and usage and request
   accounting. Serving and enforcement consume its decisions.
 - The cloud connector provides controlled remote-management connectivity to Dotcore's services. It
@@ -42,6 +53,118 @@ flowchart LR
 - The site manager issues a joining node's identity ([sites](sites.md)).
 - Another Dotcore site calls the one route a model share grants it through the share entry point
   ([sharing a model](#sharing-a-model)).
+
+### Signing in
+
+```mermaid
+sequenceDiagram
+  actor OP as You
+  participant CON as Console
+  participant API as Management API
+  participant IAM as Identity and access manager
+  CON->>API: Sign-in status
+  API->>CON: Signed in or not, administrator missing, development mode
+  OP->>CON: Username and password
+  CON->>API: Sign in
+  API->>IAM: Check the password
+  IAM->>CON: Session, or refused
+  CON->>API: Any other call, with the session
+  API->>IAM: Who is this caller?
+  IAM->>API: User and access, or refused
+```
+
+- Reading the sign-in status and signing in are the management API's only public calls. Every other
+  call needs a credential that manages the site: a session of a user who manages it, or the
+  [local credential](#managing-from-the-site-managers-machine). An API key never manages the site.
+- The sign-in status says whether you are signed in, whether the site runs without sign-in for
+  development ([security](security.md#developing-without-signing-in)), and whether it has no
+  administrator yet. It never reveals a username.
+- A wrong username and a wrong password get the same answer, with the same work behind it.
+- Repeated failed sign-ins slow down sign-in from their source only, so a stranger can't lock you
+  out.
+- A session lasts across server restarts. It ends when you sign out, when it has been idle too long,
+  when it reaches its maximum age, or when the password is reset.
+
+### Managing from the site manager's machine
+
+```mermaid
+sequenceDiagram
+  participant SRV as Site manager process
+  participant F as Site folder
+  participant CLI as dotc, run by the folder's owner
+  participant API as Management API
+  SRV->>F: New local credential, with the addresses it listens on
+  CLI->>F: Read the credential and its addresses
+  CLI->>API: Call with the credential, only to a recorded address
+  API->>CLI: Result
+  SRV->>F: Remove the credential on a clean stop
+```
+
+The local credential lets `dotc` manage the site from the site manager node's machine without
+signing in.
+
+- It manages the site, like a session. The site manager process makes a new one at each start,
+  records with it the addresses it listens on, and removes it when it stops cleanly.
+- Only the user who owns the site folder can read it. For anyone else, `dotc` says that only the
+  site's owner can use it on the site, on its machine.
+- `dotc` sends it only to an address the site recorded with it. A loopback address proves nothing:
+  a tunnel, another site or another user's process may hold the port.
+- Coding agents that `dotc` starts get their own credential, limited to inference
+  ([credentials](#credentials)).
+
+### Setting up the administrator
+
+```mermaid
+sequenceDiagram
+  actor OP as You, on the machine
+  participant CLI as dotc
+  participant ST as Access store
+  OP->>CLI: Guided setup
+  CLI->>OP: Ask for a username and a hidden password
+  CLI->>ST: Administrator and password hash
+  Note over OP,ST: Later, with the site stopped
+  OP->>CLI: Set a new password
+  CLI->>ST: New password hash, every session ended
+```
+
+- Guided setup creates the site's first user, its administrator, and can't finish without one. A
+  scripted setup reads the password from standard input, or creates a site with no administrator
+  when asked to explicitly.
+- No account is ever created or claimed through the network. A site with no administrator starts,
+  refuses every management call, and names the command that creates one on the machine. Started
+  in a terminal, it offers to create one.
+- Setting a new password runs on the machine with the site stopped, as exclusive stopped-site
+  administration. It ends every session and keeps the site. On a running site the command changes
+  nothing and asks you to stop the site first.
+- What a site reset removes is in [sites](sites.md#invariants).
+
+### Calling a model
+
+```mermaid
+sequenceDiagram
+  participant C as Inference client
+  participant IA as Inference API
+  participant IAM as Identity and access manager
+  participant R as Inference router
+  C->>IA: Request, with an API key or a session
+  IA->>IAM: Who is this caller?
+  alt Accepted
+    IAM->>IA: Caller, inference access
+    IA->>R: Request, without the caller's credential
+    R->>C: Answer streams back
+  else Refused
+    IA->>C: Unauthorized, in the API's own error format
+  end
+```
+
+- Every inference request needs an API key or a console session, on every address that serves
+  inference, model discovery included. The check runs before the request's body is read, so a
+  refused request never wakes a model.
+- An API key works only at the inference API, and a share token only at the share entry point.
+- You create, name, list and revoke API keys from the console or `dotc`. A key is shown once, when
+  it's created.
+- Each app deployment that uses the site's models, and each coding agent `dotc` starts, calls with
+  its own credential ([credentials](#credentials)).
 
 ### Joining a node
 
@@ -92,6 +215,8 @@ sequenceDiagram
   membership are recorded durably. The new node's connections are then accepted without a restart.
   If recording fails, the join fails, nothing is recorded, and the node's identity is never
   trusted.
+- Starting, approving or rejecting a join is a management call, so only a caller who manages the
+  site makes it ([signing in](#signing-in)).
 - Join tokens never authorize runtime traffic.
 - Removing a node withdraws its membership and pin together. A removed node's identity no longer
   authenticates, even while its certificate is valid under the site's certificate authority. On a
@@ -294,14 +419,50 @@ directly when the networks allow it and through a relay otherwise, with no port 
   Per-user preferences, such as how one person's console looks, belong to the identity and access
   manager.
 
+### User
+
+- Has a stable identity apart from its username.
+- A site has one or more users. The first, its administrator, is created during setup
+  ([setting up the administrator](#setting-up-the-administrator)).
+- A password is kept only as a slow, salted hash. It has a minimum length and no composition rules.
+- An external identity provider, when configured, only proves who someone is. Its identity is
+  linked to one user by the provider's own stable identity for that person, never by email address.
+
+### Credentials
+
+Every client credential carries one access level: managing the site, inference only, or one shared
+route.
+
+| Credential | Held by | Access | Lifetime |
+| --- | --- | --- | --- |
+| Session | The console, for a signed-in user | The user's access | Until sign-out, idle expiry, maximum age or a password reset |
+| Local credential | `dotc` run by the site folder's owner, on the site manager node's machine | Manages the site | One run of the site manager process |
+| API key | A user's scripts and SDKs | Inference only | Until revoked, or its optional expiry |
+| App key | One application deployment that uses the site's models | Inference only | While its deployment exists and isn't being torn down |
+| Coding agent credential | Coding agents `dotc` starts on the site manager node's machine | Inference only | Kept across server restarts, so a running agent isn't cut off |
+| Share token | A receiving site | One shared route ([model share](#model-share)) | Until the share is revoked |
+
+- Every credential is an opaque random token, never a signed one, so revoking applies at once and
+  there is no signing key to leak.
+- For sessions, API keys and share tokens, the site keeps only what verifies them. The local
+  credentials and app keys are kept as they are, since their holders read them from the site:
+  the local credentials in the access store, and an app's key with its deployment.
+- Revoking or expiring a credential applies from its next call and ends its open streams, except for
+  a share token, whose rules are in [sharing a model](#sharing-a-model). It doesn't undo what the
+  credential already did.
+- An API key has a name, an owner, and when it was created and roughly when it was last used.
+- An app's key is one of its deployment's secret parameters ([secrets](#secrets)). It is accepted
+  while that deployment exists and isn't being torn down, so removing the app, or forcing out its
+  node, ends the key with no separate cleanup.
+
 ### Secrets
 
 - Platform and provider credentials are stored as references, never as durable plaintext values.
 - A deployment's secret parameters, such as an app login or an engine key, belong to that
   deployment. Its controller generates or accepts them at creation, keeps them with the
   deployment, and gives each workload only the value or derived form it needs.
-- Clients show secret parameters masked until asked. Logs, diagnostics and telemetry never carry
-  them.
+- The management API returns secret parameters masked. Someone who manages the site sees one only
+  by asking for it explicitly. Logs, diagnostics and telemetry never carry them.
 - Verification and serving each receive only the credential capability they need.
 - Private provider credentials stay apart from inference client credentials and public connection
   information.
@@ -311,7 +472,6 @@ directly when the networks allow it and through a relay otherwise, with no port 
 
 - Has an identity, the identity of the one route it grants, the name the receiving site calls it
   by, who it's for, and when it was created, first used and revoked.
-- Keeps only what verifies its token, never the token itself.
 - Never changes what it grants. A revoked share never becomes active again.
 
 ### Entitlement and usage
@@ -325,14 +485,23 @@ directly when the networks allow it and through a relay otherwise, with no port 
 
 #### Responsibilities
 
-- Own identities, roles, permissions, sessions, API keys, identity provider configuration and access
-  policy.
+- Own identities, roles, permissions, users, sessions, API keys, the local credentials, identity
+  provider configuration and access policy.
+- Create the administrator during setup, and set a new password on a stopped site, through `dotc`
+  on the machine.
 - Own model shares, and decide for the share entry point which route a share token allows.
 - Supply authentication and authorization decisions to the components that enforce them.
 
 #### Boundaries
 
 - Isn't a traffic proxy. The entry points and the app proxy enforce its decisions.
+- Keeps no app key. An app's key lives with its deployment, which the apps controller owns.
+
+#### State
+
+- Users, password hashes, sessions and the local credentials, in its access store
+  ([storage](storage.md#access-store)).
+- User API keys and model shares, as its records in the site store.
 
 ### Cloud connector
 
@@ -371,8 +540,10 @@ directly when the networks allow it and through a relay otherwise, with no port 
 
 ## Future direction
 
-- Local administrator bootstrap, single sign-on, scoped keys, machine-local secrets and audit
-  identity.
+- Single sign-on, machine-local secrets and audit identity.
+- Managing a site from another machine, with `dotc` or scripts, through management API keys over
+  HTTPS. Revoking such a key won't undo what it did, such as approving a machine.
+- Changing your password from a signed-in session.
 - Team and identity operations, with visibility into team capacity and consumption.
 - Customer-approved remote-access boundaries.
 - Binding a model share to the first receiving site that uses it.
@@ -384,4 +555,3 @@ directly when the networks allow it and through a relay otherwise, with no port 
 - Identity provider selection, usage synchronization, billing, settlement and export.
 - Cloud connector transport, connectivity policy, disablement and failover.
 - Roles allowed to run disruptive operations, and later administration workflows.
-- How management clients authenticate, and who may start and approve joins.

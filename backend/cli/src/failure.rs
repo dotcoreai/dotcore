@@ -25,7 +25,7 @@ use tonic::Code;
 use crate::{
     code::{CodeError, CodingAgent},
     hint,
-    management::{DeploymentGroup, ManagementError, WaitError},
+    management::{CREATE_ADMINISTRATOR_COMMAND, DeploymentGroup, ManagementError, WaitError},
     node::RejoinNameMismatch,
     reference::{Candidate, ReferenceError, ReferenceKind},
     terminal::{Message, NextStep},
@@ -563,10 +563,27 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             let next = match code {
                 Code::NotFound => vec![list_step(*group)],
+                _ if error.is_missing_administrator() => vec![
+                    NextStep::new("Create it on the site's machine, with the site stopped:")
+                        .with_command(CREATE_ADMINISTRATOR_COMMAND),
+                ],
                 _ => Vec::new(),
             };
             (verdict, manager_message(message), next)
         }
+        ManagementError::LocalCredentialUnreadable { .. } => (
+            "Can't read the site's local credential".to_owned(),
+            vec![Message::Info(
+                "  Only the site's owner can use dotc, on the machine where the site runs"
+                    .to_owned(),
+            )],
+            Vec::new(),
+        ),
+        ManagementError::LocalCredentialInvalid { .. } => (
+            "The site's local credential is not usable".to_owned(),
+            Vec::new(),
+            vec![NextStep::new("Restart the site")],
+        ),
         ManagementError::NotAccepted { action, desired } => (
             format!("The manager did not accept the request to {action}"),
             vec![Message::Info(format!("  Its desired state is {desired}"))],

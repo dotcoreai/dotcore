@@ -440,9 +440,7 @@ async fn a_worker_hosted_application_relaunches_when_its_linked_route_is_renamed
 
     // Renaming the linked route republishes the worker's assignment, and the worker relaunches
     // the group with the new name.
-    RouteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager route API connection")
+    RouteServiceClient::new(support::management::management_channel(manager_address).await)
         .replace_route(ReplaceRouteRequest {
             inference_route_id: route.inference_route_id.clone(),
             expected_generation: route.generation,
@@ -770,28 +768,28 @@ async fn the_resource_watch_shows_a_worker_deployment_status_and_its_closed_stre
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
     let placement = node_application_placement(&harness);
     let mut applications = application_client(manager_address).await;
-    let mut watch = ResourceWatchServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager resource watch connection")
-        .watch_resources(WatchResourcesRequest {
-            subscriptions: vec![
-                ResourceSubscription {
-                    key: "machines".to_owned(),
-                    kind: Some(resource_subscription::Kind::Machines(
-                        ListMachinesRequest {},
-                    )),
-                },
-                ResourceSubscription {
-                    key: "applications".to_owned(),
-                    kind: Some(resource_subscription::Kind::ApplicationDeployments(
-                        ListApplicationDeploymentsRequest::default(),
-                    )),
-                },
-            ],
-        })
-        .await
-        .expect("open resource watch")
-        .into_inner();
+    let mut watch = ResourceWatchServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    )
+    .watch_resources(WatchResourcesRequest {
+        subscriptions: vec![
+            ResourceSubscription {
+                key: "machines".to_owned(),
+                kind: Some(resource_subscription::Kind::Machines(
+                    ListMachinesRequest {},
+                )),
+            },
+            ResourceSubscription {
+                key: "applications".to_owned(),
+                kind: Some(resource_subscription::Kind::ApplicationDeployments(
+                    ListApplicationDeploymentsRequest::default(),
+                )),
+            },
+        ],
+    })
+    .await
+    .expect("open resource watch")
+    .into_inner();
 
     // The first round shows the connected worker and no deployment, then completes.
     let mut first_round = Vec::new();
@@ -1154,34 +1152,31 @@ fn node_application_placement(harness: &TwoProcessObservationHarness) -> ExactPl
 
 /// Creates a manager-hosted model deployment and an enabled route whose only member it is.
 async fn create_manager_route(manager_address: SocketAddr) -> InferenceRoute {
-    let model_deployment_id =
-        ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-            .await
-            .expect("manager model API connection")
-            .create_model_deployment(CreateModelDeploymentRequest {
-                source: Some(create_model_deployment_request::Source::Local(
-                    CreateLocalModelDeploymentRequest {
-                        model_id: "fixture-model".to_owned(),
-                        profile_id: "fixture-profile".to_owned(),
-                        placement: Some(support::exact_placement("fixture-node", "fixture-target")),
-                        configuration: Some(support::local_model_configuration(
-                            "fixture-artifact",
-                            32_768,
-                        )),
-                    },
+    let model_deployment_id = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    )
+    .create_model_deployment(CreateModelDeploymentRequest {
+        source: Some(create_model_deployment_request::Source::Local(
+            CreateLocalModelDeploymentRequest {
+                model_id: "fixture-model".to_owned(),
+                profile_id: "fixture-profile".to_owned(),
+                placement: Some(support::exact_placement("fixture-node", "fixture-target")),
+                configuration: Some(support::local_model_configuration(
+                    "fixture-artifact",
+                    32_768,
                 )),
-                exposure: Some(support::hidden_model_exposure()),
-                model_deployment_name: None,
-            })
-            .await
-            .expect("manager accepts the route's model deployment")
-            .into_inner()
-            .deployment
-            .expect("accepted model deployment")
-            .model_deployment_id;
-    RouteServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager route API connection")
+            },
+        )),
+        exposure: Some(support::hidden_model_exposure()),
+        model_deployment_name: None,
+    })
+    .await
+    .expect("manager accepts the route's model deployment")
+    .into_inner()
+    .deployment
+    .expect("accepted model deployment")
+    .model_deployment_id;
+    RouteServiceClient::new(support::management::management_channel(manager_address).await)
         .create_route(CreateRouteRequest {
             name: ROUTE_NAME.to_owned(),
             enabled: true,
@@ -1221,10 +1216,10 @@ async fn http_status_line(address: SocketAddr) -> String {
 
 async fn application_client(
     manager_address: SocketAddr,
-) -> ApplicationDeploymentServiceClient<tonic::transport::Channel> {
-    ApplicationDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager application API connection")
+) -> ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel> {
+    ApplicationDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    )
 }
 
 /// Asserts a current Ready projection of the worker-realized deployment and its endpoint.
@@ -1252,7 +1247,9 @@ fn assert_ready(
 }
 
 async fn resume(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
 ) {
     applications
@@ -1264,7 +1261,9 @@ async fn resume(
 }
 
 async fn get(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
 ) -> ApplicationDeployment {
     applications
@@ -1280,7 +1279,9 @@ async fn get(
 
 /// Waits until the manager projects `expected` from current, not stale, worker status.
 async fn wait_for_current(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     expected: ApplicationLifecycleState,
 ) -> ApplicationDeployment {
@@ -1295,7 +1296,9 @@ async fn wait_for_current(
 /// Waits until the deployment is Ready with `route_name` projected and the worker has launched it
 /// with that name.
 async fn wait_for_route_launch(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     harness: &TwoProcessObservationHarness,
     deployment_id: &str,
     route_name: &str,
@@ -1318,7 +1321,9 @@ async fn wait_for_route_launch(
 }
 
 async fn wait_for(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     matches: impl Fn(&ApplicationDeployment) -> bool,
 ) -> ApplicationDeployment {
@@ -1338,7 +1343,9 @@ async fn wait_for(
 }
 
 async fn wait_for_absence(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
 ) {
     tokio::time::timeout(MILESTONE_DEADLINE, async {
@@ -1422,7 +1429,9 @@ async fn wait_for_worker_cleanup_retirement(
 /// Reads the newest five log entries of a deployment through the manager, before an optional
 /// whole-second boundary.
 async fn read_logs(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     before_timestamp: Option<dotcore_proto::google::protobuf::Timestamp>,
 ) -> Result<ReadDeploymentLogsResponse, tonic::Status> {
@@ -1440,7 +1449,9 @@ async fn read_logs(
 /// Follows a deployment's logs through the manager after simulated line `after`, returning the
 /// first `count` entries, then drops the follow.
 async fn follow_log_contents(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     after: u64,
     count: usize,
@@ -1483,7 +1494,9 @@ async fn follow_log_contents(
 /// Follows one preparation step of a deployment through the manager from its first entry,
 /// returning the first `count` entries, then drops the follow.
 async fn follow_step_contents(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     source_name: &str,
     count: usize,

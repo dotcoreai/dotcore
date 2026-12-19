@@ -1,8 +1,8 @@
 # Storage
 
-What Dotcore stores, where, and who owns it: artifacts and caches, durable records, node state,
-metrics, logs and diagnostics, and backups. The artifact manager, the site store, the node store,
-observability and the backups manager own them.
+What Dotcore stores, where, and who owns it: artifacts and caches, durable records, sign-in state,
+node state, metrics, logs and diagnostics, and backups. The artifact manager, the site store, the
+identity and access manager, the node store, observability and the backups manager own them.
 
 Code: `backend/artifact/`, `backend/site/` (site store and node store), `backend/observability/`,
 `backend/core/src/{diagnostic,deployment_logs}/` (log transport).
@@ -174,6 +174,15 @@ flowchart LR
   records.
 - Each deployment's lifecycle generation mark: the highest generation handed out, so a lifecycle
   generation is never reused.
+
+### Access store
+
+- The identity and access manager's sign-in state: users, password hashes, sessions and the local
+  credentials ([access](access.md#credentials)). Its API keys and model shares are site store
+  records instead.
+- Kept in the site folder on the site manager node, apart from the site store, readable only by the
+  site folder's owner. Sessions change too often to be site records, and the rest is sensitive.
+- Never part of a node view.
 
 ### Node store
 

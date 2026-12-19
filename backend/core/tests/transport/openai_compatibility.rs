@@ -53,7 +53,7 @@ const PRIVATE_FIELD_NAMES: &[&str] = &[
 struct FixtureRouter {
     _root: support::TemporaryFixture,
     address: SocketAddr,
-    management: tonic::transport::Channel,
+    management: crate::support::management::ManagementChannel,
     shutdown: oneshot::Sender<()>,
     server: JoinHandle<dotcore::composition::CompositionResult<()>>,
 }
@@ -2222,7 +2222,10 @@ async fn serve_fixture_router(
     let address = backend.addresses().inference.expect("inference listener");
     let management_address = backend.addresses().management.expect("management listener");
     let server = tokio::spawn(backend.serve());
-    let management = connect_management(management_address, &server).await;
+    let management = crate::support::management::with_local_credential(
+        connect_management(management_address, &server).await,
+        management_address,
+    );
 
     let mut router = FixtureRouter {
         _root: root,
@@ -2312,9 +2315,7 @@ impl FixtureRouter {
 
     fn model_client(
         &self,
-    ) -> dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-        tonic::transport::Channel,
-    >{
+    ) -> dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>{
         dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient::new(
             self.management.clone(),
         )
@@ -2323,7 +2324,7 @@ impl FixtureRouter {
     fn route_client(
         &self,
     ) -> dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     > {
         dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient::new(
             self.management.clone(),

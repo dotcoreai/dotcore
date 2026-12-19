@@ -26,20 +26,20 @@ use super::{
     ShareString,
     address::ShareAddressSource,
     repository::{ModelShareError, ModelShareRepository, share_sequence},
-    token,
 };
+use crate::access::token;
 
-/// The identity and access manager, as owner of model shares and of the decision the share entry
-/// point enforces.
+/// The identity and access manager's model shares, and the decision the share entry point
+/// enforces.
 ///
 /// Clones share one state. Decisions and reads come from memory; changes go through the site
 /// store.
 #[derive(Clone)]
-pub(crate) struct AccessManager {
+pub(crate) struct ShareManager {
     shared: Arc<AccessShared>,
 }
 
-impl AccessManager {
+impl ShareManager {
     /// Builds the manager over the site's shares, following every accepted site change, reading
     /// share string addresses from `addresses`, timestamps from `clock` and each share's request
     /// slots from `timing`.
@@ -87,7 +87,7 @@ impl AccessManager {
     /// The grant a share token presented by `peer` holds: none for an unknown, revoked or wrong
     /// token. A granted token makes `peer` known to its share while the share stays active.
     pub(crate) fn authorize(&self, presented: &str, peer: TunnelPeer) -> Option<ShareGrant> {
-        let model_share_id = token::share_id(presented)?;
+        let model_share_id = token::token_id(presented)?;
         let active = self.shared.active();
         let share = active.get(model_share_id)?;
         if !token::matches(presented, &share.token_sha256) {
@@ -553,7 +553,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::access::address::{FixedShareAddress, UnavailableShareAddress};
+    use crate::access::share::address::{FixedShareAddress, UnavailableShareAddress};
 
     const ADDRESS: &str = "tailcat-address-fixture";
 
@@ -742,7 +742,7 @@ mod tests {
     #[tokio::test]
     async fn a_site_without_a_tailcat_address_creates_no_share() {
         let fixture = Fixture::new();
-        let access = AccessManager::new(
+        let access = ShareManager::new(
             fixture.site.clone(),
             Arc::new(UnavailableShareAddress),
             Arc::new(fixture.clock.clone()),
@@ -1016,17 +1016,17 @@ mod tests {
         }
 
         /// An access manager over this site.
-        fn access(&self) -> AccessManager {
+        fn access(&self) -> ShareManager {
             self.access_over(self.site.clone())
         }
 
         /// An access manager over this site as written, as after a restart.
-        fn restarted(&self) -> AccessManager {
+        fn restarted(&self) -> ShareManager {
             self.access_over(load(&self.path))
         }
 
-        fn access_over(&self, site: SiteRepository) -> AccessManager {
-            AccessManager::new(
+        fn access_over(&self, site: SiteRepository) -> ShareManager {
+            ShareManager::new(
                 site,
                 Arc::new(FixedShareAddress(ADDRESS)),
                 Arc::new(self.clock.clone()),
@@ -1035,7 +1035,7 @@ mod tests {
             .expect("access manager")
         }
 
-        async fn create(&self, access: &AccessManager, route: &str, name: &str) -> ShareString {
+        async fn create(&self, access: &ShareManager, route: &str, name: &str) -> ShareString {
             let (_, share_string) = access
                 .create(request(route, name, "A friend"))
                 .await

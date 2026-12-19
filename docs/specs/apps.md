@@ -13,7 +13,10 @@ Code: `backend/core/src/application/` (apps controller).
 - Pause, resume and tear it down. Teardown stays available while paused.
 - Set the app's typed parameters, basic or advanced, when you create a deployment. Secret
   parameters, such as an app login, are generated unless you supply them.
-- Link the app to an inference route when it declares that dependency, so it uses the site's models.
+- Link the app to an inference route when it declares that dependency, so it uses the site's models
+  with its own API key.
+- Get an app's own login on by default, where the app offers one, and a warning before deploying an
+  app that has none.
 - Inspect its lifecycle, readiness, access information, resource use and workload diagnostics.
 - Run GPU apps, such as ComfyUI, on Linux with NVIDIA GPUs, and see their GPUs and measured GPU
   memory.
@@ -65,8 +68,9 @@ sequenceDiagram
 ```
 
 - App access is the user-facing entry point, distinct from private workload endpoints.
-- The proxy enforces identity and access decisions. It never trusts or forwards an identity the
-  caller asserts.
+- The proxy enforces identity and access decisions, with the same Dotcore sign-in as the console.
+  It never trusts or forwards an identity the caller asserts. Which credentials never reach an app
+  is in [security](security.md#invariants).
 - The proxy forwards allowed traffic only to workloads the controller reports ready.
 
 ### Linking a route
@@ -119,6 +123,8 @@ What an application deployment keeps from creation:
   Redeploy to change one. A secret binding hands a service the value in plain form, or as a
   password hash computed once at creation. Access rules: [access](access.md#secrets).
 - The inference base URL at which the hosting node reaches the site manager, composed at creation.
+- Its own API key for inference when the app declares that dependency, generated at creation and
+  handed to its services like a secret parameter ([access](access.md#credentials)).
 - Its own published URL and a site-unique published host port, allocated at creation. The port
   belongs to the deployment, not to its snapshot or launch plan.
 - Any optional route link.
@@ -146,6 +152,9 @@ What an application deployment keeps from creation:
 - Own app configuration resolution and endpoint projection, including the site inference base URL
   and optional route links.
 - Own typed app parameter resolution, including generating secret parameters at creation.
+- Turn on an app's own login by default where the app offers one, except on a site running without
+  sign-in for development ([security](security.md#developing-without-signing-in)). The console and
+  `dotc` warn before you deploy an app that has no login of its own.
 - Answer an advisory read of the application targets that can run an app now, best first
   ([recommendations](recommendations.md#proposing-an-app)).
 - Keep the target's GPU set in the snapshot at creation and pass that whole set to every unit at
@@ -195,6 +204,7 @@ What an application deployment keeps from creation:
 - Multiple approved apps with versions, configuration, updates, rollback, removal and app data
   policy.
 - Staged updates and rollback under a mature version policy.
+- Replacing an app's API key without redeploying it.
 
 ## Open decisions
 

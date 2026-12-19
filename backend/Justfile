@@ -155,13 +155,25 @@ build-proto:
 build-launcher profile="":
   cargo build --locked {{profile}} --package dotcore-launcher
 
-# Start the development backend with Cargo.
+# Start the development backend with Cargo, in the development no-auth mode unless the site has an administrator (`just dev::site-sign-in`).
+[script]
 run-dev: build-launcher
-  exec cargo run --locked --package dotc --bin dotc -- server start
+  set -euo pipefail
+  # The mode refuses a site with an administrator, which only the stopped site's access store tells.
+  if [ -e "${DOTCORE_SITE_DIR:?}/access/users.json" ]; then
+    exec cargo run --locked --package dotc --bin dotc -- server start
+  fi
+  DOTCORE_DEVELOPMENT_NO_AUTH=1 exec cargo run --locked --package dotc --features dotcore/development-no-auth --bin dotc -- server start
 
-# Start the development backend with Cargo's release profile.
+# Start the development backend with Cargo's release profile, in the development no-auth mode unless the site has an administrator (`just dev::site-sign-in`).
+[script]
 run-dev-release: (build-launcher "--release")
-  exec cargo run --locked --release --package dotc --bin dotc -- server start
+  set -euo pipefail
+  # The mode refuses a site with an administrator, which only the stopped site's access store tells.
+  if [ -e "${DOTCORE_SITE_DIR:?}/access/users.json" ]; then
+    exec cargo run --locked --release --package dotc --bin dotc -- server start
+  fi
+  DOTCORE_DEVELOPMENT_NO_AUTH=1 exec cargo run --locked --release --package dotc --features dotcore/development-no-auth --bin dotc -- server start
 
 # Fail unless the development site exists, which the backend needs to start.
 [no-exit-message]
@@ -198,7 +210,12 @@ ci-lint:
 # Run the backend tests CI runs and the hardware coverage gate; a part such as `1/2` runs only that share of the tests.
 ci-test part="":
   just test {{ if part == "" { "" } else { "--partition count:" + part } }}
+  just test-development-no-auth
   just gate-hardware-coverage
+
+# Run the tests of the development no-auth mode with its feature on, as the development server builds it.
+test-development-no-auth:
+  cargo nextest run --locked --package dotcore --lib --features development-no-auth -E 'test(/development_no_auth/)'
 
 # Publish the backend crates to crates.io with your `cargo login` token after a dry run and your confirmation, waiting out the new-crate rate limit; a rerun skips versions already published, and extra arguments go to `cargo publish`.
 [script]

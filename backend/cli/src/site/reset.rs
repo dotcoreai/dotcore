@@ -23,6 +23,7 @@ use dotcore_site::{
 
 use super::{
     HostAwareIdentityGenerator, SiteLocation, SiteResetArgs,
+    administrator::{self, AdministratorPlan},
     collection::{CollectionAdapters, CollectionMode, collect_initial_site},
     output::SiteReport,
     system_initial_site_prober, system_listener_host, validator,
@@ -46,11 +47,14 @@ pub(super) async fn reset(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let location = SiteLocation::resolve(paths)?;
+    let plan =
+        AdministratorPlan::from_arguments(&arguments.configuration, format == OutputFormat::Yaml)
+            .context("no way to set up the administrator")?;
     let cache_root = paths.configured_cache_root()?;
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
     let mut terminal = LazyTerminal::new();
-    reset_site(
+    let report = reset_site(
         arguments,
         &location,
         cache_root.as_deref(),
@@ -63,8 +67,10 @@ pub(super) async fn reset(
         },
         site_runtime_cleanup,
     )
-    .await?
-    .print(format, Some(&StartCommand::for_paths(paths)))
+    .await?;
+    drop(terminal);
+    administrator::setup_after_write(&location.site_dir, &plan)?;
+    report.print(format, Some(&StartCommand::for_paths(paths)))
 }
 
 /// Locks the site and gets approval to remove its runtime resources, removes the site, then
@@ -603,6 +609,27 @@ mod tests {
             format!("{error:#}").contains("state were already removed"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn a_reset_site_has_no_administrator_until_a_new_one_is_asked_for() {
+        let fixture = ResetFixture::new(&[]);
+        let mut access = dotcore::StoppedSiteAccess::open(&fixture.site_dir).expect("open");
+        access
+            .set_administrator(
+                "owner",
+                &dotcore_domain::deployment::secret::SecretValue::new("correct horse battery"),
+            )
+            .expect("administrator");
+        drop(access);
+        let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
+
+        fixture
+            .run(&mut terminal, true, true, false)
+            .expect("reset");
+
+        let access = dotcore::StoppedSiteAccess::open(&fixture.site_dir).expect("reopen");
+        assert!(!access.has_administrator());
     }
 
     #[test]
