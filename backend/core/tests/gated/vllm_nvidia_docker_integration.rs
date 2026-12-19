@@ -1898,7 +1898,13 @@ fn small_site_catalog_fixture_loads_resolves_and_varies_only_vision() {
             .position(|token| token == "--language-model-only")
             .expect("text fixture profile must request language-only mode");
         let mut expected_multimodal = text.expected_command;
-        expected_multimodal.remove(language_only);
+        expected_multimodal.splice(
+            language_only..=language_only,
+            [
+                "--limit-mm-per-prompt".to_owned(),
+                r#"{"video":0}"#.to_owned(),
+            ],
+        );
         assert_eq!(multimodal.expected_command, expected_multimodal);
     }
 }

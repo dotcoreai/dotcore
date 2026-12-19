@@ -62,7 +62,10 @@ pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["bfloat16", "fp8"];
 /// Tokens per KV cache block. Model sizing counts the blocks each request holds in this unit, so it
 /// is fixed rather than left to the engine default.
 const KV_BLOCK_SIZE_TOKENS: &str = "64";
-const ADAPTER_OWNED_FLAGS: [&str; 27] = [
+/// Per-request item limits a vision launch gives vLLM: video, a modality the catalog never
+/// offers, takes none.
+const VISION_SKIPS_VIDEO_LIMITS: &str = r#"{"video":0}"#;
+const ADAPTER_OWNED_FLAGS: [&str; 28] = [
     "--host",
     "--port",
     "--served-model-name",
@@ -83,6 +86,7 @@ const ADAPTER_OWNED_FLAGS: [&str; 27] = [
     "--kv-offloading-backend",
     "--speculative-config",
     "--language-model-only",
+    "--limit-mm-per-prompt",
     "--trust-remote-code",
     "--enable-log-requests",
     "--enable-auto-tool-choice",
@@ -193,7 +197,14 @@ pub(crate) fn translate(
             None => return Err(VllmPlanError::InvalidResolvedState),
         }
     }
-    if !vision_enabled {
+    if vision_enabled {
+        // vLLM profiles every modality the model supports, and a video item can take many times an
+        // image's encoder budget and memory; the catalog offers no video, so the launch skips it.
+        arguments.extend(literals([
+            "--limit-mm-per-prompt",
+            VISION_SKIPS_VIDEO_LIMITS,
+        ]));
+    } else {
         arguments.push(literal("--language-model-only"));
     }
     arguments.extend(literals(["--served-model-name", &snapshot.model_id]));
@@ -765,15 +776,16 @@ pub(crate) enum VllmPlanError {
 mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            ModelArtifact, ModelAuxiliaryArtifact, ModelOptionParameterValue, ModelOptionValues,
-            ParameterValue, ParameterValues, parameter_value::Value,
+            ModelArtifact, ModelAuxiliaryArtifact, ModelInputCapabilities,
+            ModelOptionParameterValue, ModelOptionValues, ParameterValue, ParameterValues,
+            parameter_value::Value,
         },
         engine::v1::{ResolvedEngineModelState, resolved_engine_model_state::State},
         engine::vllm::v1::{
             VllmDsparkOptionRealization, VllmEmbeddedMtpHead, VllmFixedModelSettings,
             VllmKvCacheDataType, VllmKvCachePrecisionOptionRealization, VllmKvOffloadingBackend,
             VllmMtpDraftSource, VllmMtpOptionRealization, VllmOptionRealization, VllmReadinessMode,
-            VllmReadinessPolicy, VllmResolvedModelState,
+            VllmReadinessPolicy, VllmResolvedModelState, VllmVisionOptionRealization,
             vllm_mtp_draft_source::Source as DraftSource,
         },
         model::v1::{
@@ -1124,6 +1136,7 @@ mod tests {
             "--gpu-memory-utilization=0.5",
             "--block-size=16",
             "--language-model-only",
+            "--limit-mm-per-prompt.video=1",
             "--speculative-config",
         ] {
             assert!(matches!(
@@ -1376,6 +1389,67 @@ mod tests {
                     .to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn vision_switch_trades_language_only_mode_for_skipping_video() {
+        let vision = |enabled: bool| {
+            let mut snapshot = snapshot();
+            let Some(State::Vllm(state)) = snapshot
+                .resolved_engine_state
+                .as_mut()
+                .and_then(|state| state.state.as_mut())
+            else {
+                panic!("vLLM state");
+            };
+            state.option_realizations = vec![VllmOptionRealization {
+                option_id: "vision".to_owned(),
+                realization: Some(Realization::Vision(VllmVisionOptionRealization {
+                    enabled_parameter_id: "enabled".to_owned(),
+                })),
+            }];
+            snapshot.resolved_options = vec![ResolvedModelOption {
+                values: Some(ModelOptionValues {
+                    option_id: "vision".to_owned(),
+                    values: vec![ModelOptionParameterValue {
+                        parameter_id: "enabled".to_owned(),
+                        value: Some(
+                            dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value::Boolean(
+                                enabled,
+                            ),
+                        ),
+                    }],
+                }),
+            }];
+            if enabled {
+                snapshot.input_capabilities = Some(ModelInputCapabilities {
+                    image_input_capacity: Some(Default::default()),
+                    ..Default::default()
+                });
+            }
+            let plan = translate(&snapshot).expect("vision plan");
+            let arguments = argument_values(&plan);
+            snapshot.desired_launch_plan = Some(plan);
+            validate_snapshot(&snapshot).expect("vision snapshot");
+            arguments
+        };
+        let off = vision(false);
+        let language_only = off
+            .iter()
+            .position(|argument| {
+                *argument == ArgumentValue::Literal("--language-model-only".to_owned())
+            })
+            .expect("language-only flag");
+        let mut expected_on = off.clone();
+        expected_on.splice(
+            language_only..=language_only,
+            [
+                ArgumentValue::Literal("--limit-mm-per-prompt".to_owned()),
+                ArgumentValue::Literal(r#"{"video":0}"#.to_owned()),
+            ],
+        );
+
+        assert_eq!(vision(true), expected_on);
     }
 
     #[test]
