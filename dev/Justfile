@@ -28,6 +28,10 @@ docker-images-check:
 catalog-check:
   cd .. && system=$(nix eval --raw --impure --expr builtins.currentSystem) && nix build --no-link ".#checks.$system.dotcore-catalog"
 
+# Build the packaged runtime and launcher failure smoke checks for this host.
+package-check:
+  cd .. && system=$(nix eval --raw --impure --expr builtins.currentSystem) && nix build --no-link ".#checks.$system.dotcore-tests" ".#checks.$system.dotcore-failures"
+
 # Refresh the committed samples of the image metadata and loader result the backend reads (backend/fixtures/docker-image) from the loader tests, after a deliberate format change.
 docker-images-samples:
   cd .. && system=$(nix eval --raw --impure --expr builtins.currentSystem) && samples=$(nix build --no-link --print-out-paths ".#checks.$system.docker-images-loader") && install -m 644 "$samples"/*.json backend/fixtures/docker-image/

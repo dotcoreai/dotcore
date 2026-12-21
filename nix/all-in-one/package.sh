@@ -178,11 +178,12 @@ list_models() {
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
 }
 
-# Asks the same without a credential, which the management API refuses as unauthenticated. Caddy
-# capitalizes header names.
+# Asks the same without a credential, optionally as a browser at the given origin.
 list_models_anonymously() {
+  local -a origin=()
+  if [[ -n ${2:-} ]]; then origin=(-H "Origin: $2"); fi
   printf '\0\0\0\0\0' | curl -fsS -D - --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
-    -H 'x-grpc-web: 1' --data-binary @- \
+    -H 'x-grpc-web: 1' "${origin[@]}" --data-binary @- \
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
 }
 
@@ -619,9 +620,18 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
 for iteration in 1 2; do
   start_port_manager inherited keep open
   for port in "$port_public" "$port_management"; do
-    list_models_anonymously "$port" | tr -d '\r' | grep -aqiE 'grpc-status: ?0' ||
-      fail "open management on port $port refused an anonymous call (start $iteration)"
+    list_models_anonymously "$port" >"$work/open-response" || fail "open management request failed on port $port"
+    tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
+      fail "open management on port $port refused an anonymous call (start $iteration): $(python3 -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[-200:]))' "$work/open-response")"
   done
+  list_models_anonymously "$port_public" "http://127.0.0.1:$port_public" >"$work/open-response" ||
+    fail 'browser-origin management request failed'
+  tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
+    fail 'open management refused the packaged console origin'
+  list_models_anonymously "$port_public" 'http://foreign.example:1234' >"$work/foreign-response" ||
+    fail 'foreign-origin management request failed'
+  tr -d '\r' <"$work/foreign-response" | grep -aqiE '^grpc-status: ?7$' ||
+    fail 'open management accepted a foreign browser origin'
   kill -TERM "$launcher_pid"
   wait "$launcher_pid" || fail 'open manager did not stop normally'
   launcher_pid=''
