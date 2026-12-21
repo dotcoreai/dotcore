@@ -45,7 +45,7 @@ Models and apps are added with the `add-model` and `add-app` skills in `.agents/
 Each checkout, jj workspace or Git worktree is its own workspace. Each one gets its own ports, site and stack, so several can run side by side.
 
 - direnv writes the workspace's settings to `.env.local`, which is ignored by version control. Run `direnv allow` in each new one.
-- `DOTCORE_BACKEND_RUN_MODE` in `.env.local` picks how the backend is built, `dev` by default. Use `dev-release` when the site downloads models, since it checks their weights much faster. `nix` runs the package, which always needs sign-in, so give the site an administrator first.
+- `DOTCORE_BACKEND_RUN_MODE` in `.env.local` picks how the backend is built, `dev` by default. Use `dev-release` when the site downloads models, since it checks their weights much faster. For `nix`, run `just dev::site-sign-in` after site initialization or reset and before starting the stack: the package always requires an administrator.
 - To reach a workspace from another machine, set `DOTCORE_MACHINE_HOST` in `.env.local` to this machine's address.
 - Workspaces take their ports from lock files in the main checkout's `.dotcore` folder. Don't delete them.
 

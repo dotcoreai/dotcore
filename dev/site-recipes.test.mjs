@@ -50,6 +50,7 @@ done
     DOTCORE_SITE_DIR: site,
     DOTCORE_CATALOG_DIR: catalog,
     DOTCORE_MACHINE_HOST: "192.0.2.44",
+    DOTCORE_BACKEND_RUN_MODE: "dev",
     PC_SOCKET_PATH: path.join(root, "process-compose.sock"),
     TEST_CALLS: calls,
     TEST_HELD: held,
@@ -64,6 +65,25 @@ done
   const run = (...arguments_) => runWith({}, ...arguments_);
   return { calls, catalog, environment, held, run, runWith, site };
 }
+
+test("site initialization and reset explain the packaged backend prerequisite", async (t) => {
+  const { held, runWith } = await fixture(t);
+  const notice = "The packaged Nix backend requires an administrator. If the site has none, before starting it run: just dev::site-sign-in\n";
+
+  for (const command of ["site-init", "site-reset"]) {
+    for (const mode of ["nix", "dev", "dev-release", undefined]) {
+      const result = runWith({ DOTCORE_BACKEND_RUN_MODE: mode }, command, "simulated", "docker");
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, `Site reset\n${mode === "nix" ? notice : ""}`);
+    }
+  }
+
+  await writeFile(held, "held");
+  const failed = runWith({ DOTCORE_BACKEND_RUN_MODE: "nix" }, "site-reset", "simulated", "docker");
+  assert.notEqual(failed.status, 0);
+  assert.equal(failed.stdout, "");
+  assert.doesNotMatch(failed.stderr, /site-sign-in/);
+});
 
 test("site-reset delegates one exact workspace reset to dotc", async (t) => {
   const { calls, catalog, run, site } = await fixture(t);
