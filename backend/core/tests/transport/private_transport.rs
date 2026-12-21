@@ -252,8 +252,9 @@ async fn ingress_rejects_a_pinned_leaf_with_the_wrong_site_claim_before_handler_
 }
 
 #[tokio::test]
-async fn a_solo_manager_serves_its_private_listener_and_refuses_certificate_less_requests() {
+async fn a_solo_manager_without_site_authentication_still_refuses_certificate_less_private_calls() {
     let manager_root = support::temporary_fast_fixture();
+    support::management::opt_out_site(&manager_root);
     let manager = Backend::prepare(
         manager_role_configuration(support::configuration(&manager_root)),
         std::future::pending(),
@@ -1085,7 +1086,6 @@ fn manager_role_configuration(site_paths: dotcore_domain::SitePaths) -> BackendC
                 "127.0.0.1:0".parse().unwrap(),
             ),
             allowed_origins: vec!["http://127.0.0.1:5173".parse().unwrap()],
-            development_no_auth: None,
         }),
     }
 }

@@ -2064,7 +2064,7 @@ async fn a_friends_route_checks_early_and_sends_the_request_once_before_the_peri
 async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_revoked() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, true).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
 
@@ -2489,7 +2489,7 @@ async fn a_friend_request_wakes_the_owners_model_and_a_dropped_request_releases_
     let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0).with_model_transition_gates();
     runtime.release_preparation_gate();
     runtime.release_readiness_gate();
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_runtime = Some(runtime.clone());
     })
     .await;
@@ -2589,7 +2589,7 @@ async fn net_friend_stream_survives_five_minutes() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2674,7 +2674,7 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2737,7 +2737,7 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
 async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipient_restart() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let mut owner = RelaySite::start_sharing(&relay).await;
+    let mut owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let local = create_ready_local_model(
         &mut owner.backend.model_client(),
@@ -2846,7 +2846,7 @@ async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipi
 async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_route() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let mut owner_models = owner.backend.model_client();
     create_ready_local_model(
@@ -2959,7 +2959,7 @@ async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_ro
 async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_returns() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let upstream = ScriptedUpstream::start().await;
     let mut owner_models = owner.backend.model_client();
@@ -3221,7 +3221,6 @@ async fn startup_rejects_over_permissive_credential_bearing_yaml() {
                         port: 0,
                     },
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
-                    development_no_auth: None,
                 },
             ),
         },
@@ -4142,15 +4141,19 @@ struct RelaySite {
 
 impl RelaySite {
     /// A site that runs simulated models and shares them.
-    async fn start_sharing(relay: &LocalRelay) -> Self {
-        Self::start_sharing_with(relay, |_| {}).await
+    async fn start_sharing(relay: &LocalRelay, authentication_disabled: bool) -> Self {
+        Self::start_sharing_with(relay, authentication_disabled, |_| {}).await
     }
 
     async fn start_sharing_with(
         relay: &LocalRelay,
+        authentication_disabled: bool,
         configure: impl FnOnce(&mut BackendTestOverrides),
     ) -> Self {
         let fixture = support::temporary_fast_fixture();
+        if authentication_disabled {
+            support::management::opt_out_site(&fixture);
+        }
         fs::set_permissions(fixture.join("site.yaml"), fs::Permissions::from_mode(0o600))
             .expect("Site permissions");
         Self::start(relay, fixture, ManualClock::new(), true, configure).await

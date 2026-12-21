@@ -236,7 +236,7 @@ fn backend_configuration_reads_each_process_input_once() {
             crate::telemetry::TELEMETRY_DIR,
             DEV_SOURCE_FLAKE_ENV,
             super::configuration::PACKAGED_SOURCE_FLAKE_ENV,
-            super::configuration::DEVELOPMENT_NO_AUTH_ENV,
+            super::configuration::PUBLIC_ORIGIN_ENV,
         ]
     );
     assert_eq!(configuration.site_paths.root, Path::new("/site"));
@@ -367,6 +367,7 @@ async fn backend_composition_loads_catalog_once_for_all_capabilities() {
     )
     .expect("Engine fixture");
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
+    crate::test_support::set_up_site_administrator(&root);
 
     // Master catalog wiring: the composition loads the real master catalog once.
     let master = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
@@ -582,6 +583,7 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )
     .expect("owner-only upstream site fixture");
+    crate::test_support::set_up_site_administrator(&root);
     let master = empty_master_catalog(&root);
     let configuration = SitePaths::from_values(
         Some(root.to_str().expect("Site path")),
@@ -1543,6 +1545,7 @@ fn complete_backend_test_configuration() -> (PathBuf, BackendConfiguration) {
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("Site fixture");
     ManagerTrust::create(&root, &site).expect("manager fixture trust");
+    crate::test_support::set_up_site_administrator(&root);
     let configuration = BackendConfiguration {
         site_paths: backend_test_site_paths(&root),
         telemetry_directory: None,
@@ -1553,7 +1556,6 @@ fn complete_backend_test_configuration() -> (PathBuf, BackendConfiguration) {
             // An ephemeral port, so concurrent tests never share the default private port.
             private_listener: ManagerPrivateListener::SiteDefault { port: 0 },
             allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
-            development_no_auth: None,
         }),
     };
     (root, configuration)

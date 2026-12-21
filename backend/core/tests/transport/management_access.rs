@@ -39,7 +39,7 @@ const CONSOLE_ORIGIN: &str = "http://127.0.0.1:5173";
 #[tokio::test]
 async fn every_method_but_sign_in_status_and_sign_in_refuses_a_loopback_caller_without_credential()
 {
-    let backend = Running::start(true).await;
+    let backend = Running::start().await;
     let methods = descriptor_methods();
     assert!(
         methods.len() > 50,
@@ -77,35 +77,115 @@ async fn every_method_but_sign_in_status_and_sign_in_refuses_a_loopback_caller_w
 }
 
 #[tokio::test]
-async fn a_site_without_an_administrator_refuses_even_the_local_credential() {
-    let backend = Running::start(false).await;
-    let mut sessions = SessionServiceClient::new(backend.channel().await);
+async fn a_protected_site_refuses_startup_if_its_account_is_missing_or_damaged() {
+    for (account, message) in [
+        (None, "the protected site has no administrator"),
+        (Some("{\"users\": ["), "is damaged"),
+        (
+            Some(
+                r#"{"users":[{"user_id":"fixture","username":"admin","password_hash":"not-a-hash"}]}"#,
+            ),
+            "invalid administrator record",
+        ),
+    ] {
+        let root = support::temporary_fast_fixture();
+        let users = root.join("access/users.json");
+        match account {
+            None => std::fs::remove_file(users).expect("remove the fixture account"),
+            Some(record) => std::fs::write(users, record).expect("damage the fixture account"),
+        }
+        let result = support::prepare_backend_with_overrides(
+            support::configuration(&root),
+            std::future::pending(),
+            BackendOptions::test(),
+            BackendTestOverrides::default(),
+        )
+        .await;
+        let Err(error) = result else {
+            panic!("a protected site started without a usable account");
+        };
+        let reason = dotcore_domain::diagnostic::diagnostic_chain(&error);
+        assert!(reason.contains(message), "{reason}");
+        assert!(!root.join("access/local-credential.json").exists());
+    }
+}
 
-    let status = sessions
-        .get_sign_in_status(GetSignInStatusRequest {})
-        .await
-        .expect("sign-in status is public")
-        .into_inner();
-    let refused = ResourceWatchServiceClient::new(backend.channel().await)
-        .watch_resources(authorized(
-            WatchResourcesRequest::default(),
-            &backend.local_credential(),
-        ))
-        .await
-        .expect_err("refused without an administrator");
+#[tokio::test]
+async fn opting_out_survives_restart_until_local_administrator_setup_enables_protection() {
+    use dotcore::StoppedSiteAccess;
+    use dotcore_domain::deployment::secret::SecretValue;
+    use dotcore_proto::dotcore::access::v1::GetSignInStatusResponse;
 
-    assert!(status.administrator_missing);
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert_eq!(
-        refused.message(),
-        "This site has no administrator yet; create one on the site's machine"
-    );
-    backend.stop().await;
+    let mut root = support::temporary_fast_fixture();
+    let path = root.to_path_buf();
+    support::management::opt_out_site(&root);
+
+    const LIST_SHARES: &str = "/dotcore.access.v1.ModelShareService/ListModelShares";
+    for _ in 0..2 {
+        let backend = Running::start_at(root).await;
+        let mut sessions = SessionServiceClient::new(backend.channel().await);
+        let status = sessions
+            .get_sign_in_status(GetSignInStatusRequest {})
+            .await
+            .expect("public status")
+            .into_inner();
+        assert_eq!(
+            status,
+            GetSignInStatusResponse {
+                signed_in: false,
+                authentication_disabled: true
+            }
+        );
+        assert_eq!(
+            backend.call_without_credential(LIST_SHARES).await.code(),
+            Code::Ok
+        );
+        let refused = sessions
+            .sign_in(SignInRequest::default())
+            .await
+            .expect_err("no sign-in on an opted-out site");
+        assert_eq!(refused.code(), Code::FailedPrecondition);
+        let mut shares = dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient::new(backend.channel().await);
+        let refused = shares
+            .list_model_shares(authorized(
+                dotcore_proto::dotcore::access::v1::ListModelSharesRequest::default(),
+                "local.invalid",
+            ))
+            .await
+            .expect_err("a supplied wrong credential is refused");
+        assert_eq!(refused.code(), Code::Unauthenticated);
+        root = backend.stop().await;
+    }
+
+    StoppedSiteAccess::open(&path)
+        .expect("stopped site")
+        .set_administrator(USERNAME, &SecretValue::new(PASSWORD))
+        .expect("enable protection");
+    for _ in 0..2 {
+        let backend = Running::start_at(root).await;
+        let status = SessionServiceClient::new(backend.channel().await)
+            .get_sign_in_status(GetSignInStatusRequest {})
+            .await
+            .expect("public status")
+            .into_inner();
+        assert_eq!(
+            status,
+            GetSignInStatusResponse {
+                signed_in: false,
+                authentication_disabled: false
+            }
+        );
+        assert_eq!(
+            backend.call_without_credential(LIST_SHARES).await.code(),
+            Code::Unauthenticated
+        );
+        root = backend.stop().await;
+    }
 }
 
 #[tokio::test]
 async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential() {
-    let backend = Running::start(true).await;
+    let backend = Running::start().await;
     let http = reqwest::Client::new();
     let url = format!(
         "http://{}/dotcore.access.v1.ModelShareService/ListModelShares",
@@ -170,8 +250,44 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
 }
 
 #[tokio::test]
+async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests() {
+    let root = support::temporary_fast_fixture();
+    support::management::opt_out_site(&root);
+    let backend = Running::start_at(root).await;
+    let http = reqwest::Client::new();
+    let url = format!(
+        "http://{}/dotcore.access.v1.ModelShareService/ListModelShares",
+        backend.address,
+    );
+    for (host, origin, accepted) in [
+        ("127.0.0.1:5173", CONSOLE_ORIGIN, true),
+        ("foreign.example", CONSOLE_ORIGIN, false),
+        ("127.0.0.1:5173", "http://foreign.example", false),
+        ("127.0.0.1:5173", "null", false),
+    ] {
+        let response = http
+            .post(&url)
+            .header("host", host)
+            .header("origin", origin)
+            .header("content-type", "application/grpc-web+proto")
+            .header("x-grpc-web", "1")
+            .body(vec![0_u8; 5])
+            .send()
+            .await
+            .expect("gRPC-Web call");
+        if accepted {
+            let body = response.bytes().await.expect("gRPC-Web body");
+            assert!(String::from_utf8_lossy(&body).contains("grpc-status:0"));
+        } else {
+            assert_eq!(header(&response, "grpc-status"), "7", "{host}, {origin}");
+        }
+    }
+    backend.stop().await;
+}
+
+#[tokio::test]
 async fn an_open_resource_watch_ends_when_its_session_signs_out() {
-    let backend = Running::start(true).await;
+    let backend = Running::start().await;
     let (token, watch) = backend.sign_in_and_watch().await;
     let mut sessions = SessionServiceClient::new(backend.channel().await);
 
@@ -186,7 +302,7 @@ async fn an_open_resource_watch_ends_when_its_session_signs_out() {
 
 #[tokio::test]
 async fn an_open_resource_watch_ends_at_idle_expiry_without_another_request() {
-    let backend = Running::start(true).await;
+    let backend = Running::start().await;
     let (_, watch) = backend.sign_in_and_watch().await;
 
     backend
@@ -197,9 +313,9 @@ async fn an_open_resource_watch_ends_at_idle_expiry_without_another_request() {
     backend.stop().await;
 }
 
-/// A running manager on loopback, with or without an administrator.
+/// A running manager on loopback.
 struct Running {
-    _root: support::TemporaryFixture,
+    root: support::TemporaryFixture,
     site_root: std::path::PathBuf,
     address: std::net::SocketAddr,
     clock: ManualClock,
@@ -208,14 +324,12 @@ struct Running {
 }
 
 impl Running {
-    async fn start(administrator: bool) -> Self {
-        let root = support::temporary_fast_fixture();
+    async fn start() -> Self {
+        Self::start_at(support::temporary_fast_fixture()).await
+    }
+
+    async fn start_at(root: support::TemporaryFixture) -> Self {
         let site_root = root.to_path_buf();
-        // Fixture sites have an administrator; one that nobody set up yet has no users file.
-        if !administrator {
-            std::fs::remove_file(site_root.join("access").join("users.json"))
-                .expect("administrator removed");
-        }
         let (shutdown, signal) = oneshot::channel();
         let clock = ManualClock::new();
         let backend = support::prepare_backend_with_overrides(
@@ -234,7 +348,7 @@ impl Running {
         let address = backend.addresses().management.expect("management listener");
         let server = tokio::spawn(backend.serve());
         Self {
-            _root: root,
+            root,
             site_root,
             address,
             clock,
@@ -306,13 +420,14 @@ impl Running {
         }
     }
 
-    async fn stop(self) {
+    async fn stop(self) -> support::TemporaryFixture {
         self.shutdown.send(()).expect("server shutdown");
         tokio::time::timeout(Duration::from_secs(10), self.server)
             .await
             .expect("server join deadline")
             .expect("server task")
             .expect("server result");
+        self.root
     }
 }
 

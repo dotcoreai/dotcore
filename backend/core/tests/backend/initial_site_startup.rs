@@ -84,6 +84,7 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
         ))
         .create(&site_root, &inputs)
         .expect("write generated initial inputs");
+        crate::support::management::administer_site(&site_root);
         dotcore::composition::site_input_validator(OciArtifactPolicy::Development)
             // Whole-catalog invariant: generated initial inputs compose with the shipped catalog.
             .with_platform_catalog_root(workspace_root().join("catalog"))
@@ -101,7 +102,6 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
                     "127.0.0.1:0".parse().expect("private address"),
                 ),
                 allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
-                development_no_auth: None,
             }),
         };
         let backend_configuration = configuration.clone();

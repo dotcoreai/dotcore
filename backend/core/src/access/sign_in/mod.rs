@@ -15,7 +15,6 @@ mod stopped_site;
 mod store;
 mod throttle;
 
-pub use admission::DevelopmentNoAuth;
 pub(crate) use admission::{Admitted, ManagementAdmission};
 pub use local_credential::LocalCredential;
 pub(crate) use manager::{Caller, CallerCredential, LocalCredentialFile, SignInManager};

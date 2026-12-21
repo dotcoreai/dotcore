@@ -178,7 +178,7 @@ fn an_empty_site_folder_is_initialized_as_a_new_site() {
         writer
             .initialize(&initialized, &initial_site_inputs(), &request, false)
             .expect("initialize empty folder"),
-        InitialSiteWriteOutcome::Published
+        InitialSiteWriteOutcome::Created
     ));
     assert_eq!(
         directory_entries(&initialized),
@@ -318,7 +318,7 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
     assert_eq!(
         outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::Published))
+            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::Created))
             .count(),
         1
     );
@@ -425,7 +425,7 @@ fn replacement_refuses_state_a_backend_run_left_and_otherwise_keeps_trust() {
         writer
             .initialize(&root, &inputs, &request, true)
             .expect("input-only replacement"),
-        InitialSiteWriteOutcome::Published
+        InitialSiteWriteOutcome::Replaced
     ));
     assert_eq!(
         fs::read(root.join("trust/site-ca.der")).unwrap(),

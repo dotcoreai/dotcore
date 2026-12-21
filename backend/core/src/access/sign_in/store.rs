@@ -1,8 +1,8 @@
 //! The access store: the sign-in state the identity and access manager keeps in the site folder,
 //! apart from the site store.
 //!
-//! It holds the users with their password hashes, the sessions by the hash of their token, and
-//! the local credential with the addresses it is valid for. Every file is written whole and
+//! It holds the site's authentication policy and account, the sessions by the hash of their token,
+//! and the local credential with the addresses it is valid for. Every file is written whole and
 //! owner-only in an owner-only folder; a folder or file others could open, a link, or a file that
 //! doesn't decode is refused, so a damaged store fails closed.
 
@@ -54,17 +54,30 @@ impl AccessStore {
         Ok(Self { root })
     }
 
-    /// The site's users; none before an administrator is created.
-    pub(super) fn users(&self) -> Result<Vec<StoredUser>, AccessStoreError> {
-        Ok(self
-            .read::<StoredUsers>(USERS_FILE)?
-            .map(|stored| stored.users)
-            .unwrap_or_default())
+    /// Reads the authentication policy and account. No account file means protection is required.
+    pub(super) fn account(&self) -> Result<StoredAccount, AccessStoreError> {
+        let account = self.read::<StoredAccount>(USERS_FILE)?.unwrap_or_default();
+        let valid = match account.users.as_slice() {
+            [] => true,
+            [administrator] => {
+                !account.authentication_disabled
+                    && !administrator.user_id.is_empty()
+                    && is_valid_username(&administrator.username)
+                    && super::password::is_stored_hash(&administrator.password_hash)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(AccessStoreError::InvalidAdministrator {
+                path: self.root.join(USERS_FILE),
+            });
+        }
+        Ok(account)
     }
 
-    /// Replaces the site's users.
-    pub(super) fn write_users(&self, users: Vec<StoredUser>) -> Result<(), AccessStoreError> {
-        self.write(USERS_FILE, &StoredUsers { users })
+    /// Replaces the site's authentication policy and account together.
+    pub(super) fn write_account(&self, account: &StoredAccount) -> Result<(), AccessStoreError> {
+        self.write(USERS_FILE, account)
     }
 
     /// The sessions kept across restarts, ended ones included until they are next written.
@@ -174,6 +187,15 @@ pub(super) struct StoredSession {
 /// A failure to read, write or change the access store.
 #[derive(Debug, thiserror::Error)]
 pub enum AccessStoreError {
+    #[error("the protected site has no administrator; create one on the site's machine")]
+    AdministratorMissing,
+
+    #[error("the access store file {} has an invalid administrator record", path.display())]
+    InvalidAdministrator { path: PathBuf },
+
+    #[error("the site already has an administrator; reset the site to disable authentication")]
+    AdministratorExists,
+
     #[error("the site is running or another command is changing it; stop the site and retry")]
     SiteRunning,
 
@@ -228,10 +250,22 @@ pub enum AccessStoreError {
     Randomness(#[source] getrandom::Error),
 }
 
-#[derive(Serialize, Deserialize)]
+/// The saved policy and account share one atomic record.
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredUsers {
-    users: Vec<StoredUser>,
+pub(super) struct StoredAccount {
+    #[serde(default)]
+    pub(super) authentication_disabled: bool,
+
+    pub(super) users: Vec<StoredUser>,
+}
+
+pub(super) fn is_valid_username(username: &str) -> bool {
+    let length = username.chars().count();
+    (1..=64).contains(&length)
+        && !username
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
 }
 
 #[derive(Serialize, Deserialize)]

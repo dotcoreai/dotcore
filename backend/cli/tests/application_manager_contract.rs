@@ -119,11 +119,15 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
 }
 
 #[test]
-fn app_deploy_from_flags_with_wait_runs_the_deployment_with_its_settings() {
-    let manager = SimulatedManager::start();
+fn application_login_settings_are_independent_of_site_authentication() {
+    for required in [true, false] {
+        assert_application_login_settings(&SimulatedManager::start_with_authentication(required));
+    }
+}
 
+fn assert_application_login_settings(manager: &SimulatedManager) {
     let deployed = run(
-        &manager,
+        manager,
         &[
             "deploy",
             SETTINGS_APPLICATION_ID,
@@ -166,7 +170,7 @@ fn app_deploy_from_flags_with_wait_runs_the_deployment_with_its_settings() {
         "{stdout}"
     );
 
-    let show = run(&manager, &["show", "Team chat"]);
+    let show = run(manager, &["show", "Team chat"]);
 
     assert_eq!(text(&show.stderr), "");
     assert_eq!(show.status.code(), Some(0));

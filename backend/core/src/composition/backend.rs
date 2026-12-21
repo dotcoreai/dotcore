@@ -299,7 +299,6 @@ impl Backend {
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
-                development_no_auth: server.development_no_auth.clone(),
             },
             inference_port,
             settings,
@@ -308,14 +307,25 @@ impl Backend {
             worker_channels,
         )
         .await?;
-        let management_addresses: Vec<_> = addresses.management.into_iter().collect();
-        let admission = crate::access::ManagementAdmission::new(
-            capabilities.manager.sign_in.clone(),
-            &management_addresses,
-        );
         let credential_addresses = transports
             .local_management_addresses()
             .map_err(crate::server::ServerError::from)?;
+        let management_hosts = addresses
+            .management
+            .into_iter()
+            .flat_map(|address| {
+                let configured = server
+                    .management_bind_address
+                    .host()
+                    .map(|host| format!("{host}:{}", address.port()));
+                std::iter::once(address.to_string()).chain(configured)
+            })
+            .chain(credential_addresses.iter().map(ToString::to_string));
+        let admission = crate::access::ManagementAdmission::new(
+            capabilities.manager.sign_in.clone(),
+            management_hosts,
+            &server.allowed_origins,
+        );
         let local_credential =
             publish_local_credential(&capabilities.manager.sign_in, credential_addresses).await?;
         // Joins record into the manager's site and trust each joined node in the listener's live

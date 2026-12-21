@@ -280,7 +280,7 @@ impl InitialSiteInputWriter {
         match inspect_site_target(site_root)? {
             SiteTarget::Absent => {
                 self.create_locked(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Published)
+                Ok(InitialSiteWriteOutcome::Created)
             }
             SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
@@ -321,7 +321,7 @@ impl InitialSiteInputWriter {
                     InitialSiteWriteError::ExistingTrustInvalid(anyhow::Error::new(error))
                 })?;
                 self.replace_locked(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Published)
+                Ok(InitialSiteWriteOutcome::Replaced)
             }
         }
     }
@@ -840,8 +840,11 @@ pub enum InitialSitePresence {
     reason = "the successful initialization outcome returns the complete validated input bundle"
 )]
 pub enum InitialSiteWriteOutcome {
-    /// The requested inputs were created or guardedly replaced.
-    Published,
+    /// The requested inputs created a new site.
+    Created,
+
+    /// The inputs were replaced without creating a new site.
+    Replaced,
 
     /// Existing valid inputs already matched and were left unchanged.
     AlreadyInitialized(InitialSiteInputs),

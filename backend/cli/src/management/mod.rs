@@ -471,17 +471,6 @@ pub(crate) fn single_line(value: &str) -> String {
         .join(" ")
 }
 
-impl ManagementError {
-    /// Whether the manager refused because the site has no administrator yet.
-    pub(crate) fn is_missing_administrator(&self) -> bool {
-        matches!(
-            self,
-            Self::Call { code: Code::FailedPrecondition, message, .. }
-                if message.contains("no administrator")
-        )
-    }
-}
-
 /// A management address that `--manager` or `DOTCORE_MANAGEMENT_ADDR` cannot use.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AddressError {
@@ -501,9 +490,6 @@ pub(crate) enum AddressError {
     #[error("manager address {address:?} must be host:port or http://host:port")]
     Shape { address: String },
 }
-
-/// The command that creates the administrator on the site's machine.
-pub(crate) const CREATE_ADMINISTRATOR_COMMAND: &str = "dotc site administrator";
 
 /// A failure talking to the site manager.
 #[derive(Debug, thiserror::Error)]

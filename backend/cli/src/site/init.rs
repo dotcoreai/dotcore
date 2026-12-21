@@ -93,7 +93,9 @@ pub(super) async fn initialize(
     )
     .await?;
     drop(terminal);
-    administrator::setup_after_write(site_dir, &plan)?;
+    if report.initialized_new_site() {
+        administrator::setup_after_write(site_dir, &plan)?;
+    }
     report.print(format, start.as_ref())
 }
 

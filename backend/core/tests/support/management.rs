@@ -89,6 +89,15 @@ pub fn administer_site(root: &Path) {
     record_site(root);
 }
 
+/// Replaces the fixture's default account with explicit opt-out before the site starts.
+pub fn opt_out_site(root: &Path) {
+    std::fs::remove_file(root.join("access/users.json")).expect("remove the fixture account");
+    StoppedSiteAccess::open(root)
+        .expect("stopped fixture site")
+        .disable_authentication()
+        .expect("opt out of authentication");
+}
+
 /// Records `root`, so clients find its local credential once it runs.
 pub fn record_site(root: &Path) {
     let mut sites = SITES.lock().unwrap_or_else(|value| value.into_inner());

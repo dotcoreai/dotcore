@@ -348,7 +348,6 @@ async fn backend_preparation_fails_when_the_inference_listener_cannot_bind() {
                         port: 0,
                     },
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().unwrap()],
-                    development_no_auth: None,
                 },
             ),
         },

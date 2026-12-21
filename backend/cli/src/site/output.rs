@@ -28,6 +28,8 @@ use crate::{
 pub(super) enum SiteOutcome {
     Initialized,
 
+    InputsReplaced,
+
     AlreadyInitialized,
 
     Reset,
@@ -37,7 +39,7 @@ impl SiteOutcome {
     /// The outcome line a person reads.
     fn line(self) -> &'static str {
         match self {
-            Self::Initialized => "Site initialized",
+            Self::Initialized | Self::InputsReplaced => "Site initialized",
             Self::AlreadyInitialized => "Site already initialized",
             Self::Reset => "Site reset",
         }
@@ -46,7 +48,7 @@ impl SiteOutcome {
     /// The outcome word of the YAML document.
     fn key(self) -> &'static str {
         match self {
-            Self::Initialized => "initialized",
+            Self::Initialized | Self::InputsReplaced => "initialized",
             Self::AlreadyInitialized => "alreadyInitialized",
             Self::Reset => "reset",
         }
@@ -75,6 +77,11 @@ impl fmt::Debug for SiteReport {
 }
 
 impl SiteReport {
+    /// Whether this operation created a new site, rather than keeping the existing one.
+    pub(super) fn initialized_new_site(&self) -> bool {
+        matches!(self.outcome, SiteOutcome::Initialized)
+    }
+
     /// Reports the outcome of a write: the site it published, or the matching site it kept.
     pub(super) fn written(
         outcome: InitialSiteWriteOutcome,
@@ -84,7 +91,8 @@ impl SiteReport {
         unreported_host: Option<SelectedHost>,
     ) -> Self {
         let (outcome, inputs) = match outcome {
-            InitialSiteWriteOutcome::Published => (SiteOutcome::Initialized, published),
+            InitialSiteWriteOutcome::Created => (SiteOutcome::Initialized, published),
+            InitialSiteWriteOutcome::Replaced => (SiteOutcome::InputsReplaced, published),
             InitialSiteWriteOutcome::AlreadyInitialized(existing) => {
                 (SiteOutcome::AlreadyInitialized, existing)
             }
@@ -132,8 +140,10 @@ impl SiteReport {
                 )?;
                 // A site that was just written runs only once the launcher starts it; one that
                 // already existed may be running.
-                if let (SiteOutcome::Initialized | SiteOutcome::Reset, Some(start)) =
-                    (self.outcome, start)
+                if let (
+                    SiteOutcome::Initialized | SiteOutcome::InputsReplaced | SiteOutcome::Reset,
+                    Some(start),
+                ) = (self.outcome, start)
                 {
                     messages.extend([
                         Message::Info("Start the site with:".to_owned()),
@@ -144,7 +154,10 @@ impl SiteReport {
             }
         }
         match (self.outcome, &self.unreported_host) {
-            (SiteOutcome::Initialized | SiteOutcome::Reset, Some(host)) => report_host(host),
+            (
+                SiteOutcome::Initialized | SiteOutcome::InputsReplaced | SiteOutcome::Reset,
+                Some(host),
+            ) => report_host(host),
             (SiteOutcome::AlreadyInitialized, Some(host)) if host.source() != &HostSource::Flag => {
                 notify_node_host(&format!(
                     "Node host: {} (already recorded)",
