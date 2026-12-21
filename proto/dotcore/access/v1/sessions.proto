@@ -4,15 +4,14 @@ package dotcore.access.v1;
 
 import "google/protobuf/timestamp.proto";
 
-// Sign-in for the management API, called by the console. Sign-in status and sign in are the only
-// public methods of the management API; every other method needs a credential.
+// Sign-in for the console. When authentication is enabled, only status and sign-in calls are public.
 service SessionService {
   // Reports what the console needs to pick its screen. Public; the session token, if the caller
   // has one, goes in the usual authorization header and is never part of the request.
   rpc GetSignInStatus(GetSignInStatusRequest) returns (GetSignInStatusResponse);
 
-  // Signs in with a username and password. Public. A wrong username and a wrong password get the
-  // same refusal; repeated failures from one source address are slowed down for that source only.
+  // Signs in with a username and password on a protected site. Wrong credentials give the same
+  // refusal; repeated failures from one source address are slowed down for that source only.
   rpc SignIn(SignInRequest) returns (SignInResponse);
 
   // Ends the caller's own session, named by the authorization header. Needs a session.
@@ -22,16 +21,13 @@ service SessionService {
 // Asks for the sign-in status of the caller.
 message GetSignInStatusRequest {}
 
-// Returns what the console needs to choose between its sign-in, setup and signed-in screens.
+// Reports the site's authentication policy and whether the caller has a live session.
 message GetSignInStatusResponse {
   // Whether the caller's credential is a live session. Always false when the caller sent none.
   bool signed_in = 1;
 
-  // Whether the site runs without sign-in for development, so every caller is let in.
-  bool development_no_auth = 2;
-
-  // Whether sign-in awaits creation of an administrator on the site's machine.
-  bool administrator_missing = 3;
+  // Whether setup explicitly disabled authentication for this site.
+  bool authentication_disabled = 2;
 }
 
 // Signs in one administrator.
