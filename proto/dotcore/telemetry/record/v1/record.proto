@@ -15,7 +15,7 @@ message RecordLine {
     // What one engine start ran, on what, and how its startup went.
     LaunchLine launch = 3;
 
-    // Memory over one hour since ready, or over the last partial hour at stop.
+    // Memory over a deployment hour or a controlled development scenario.
     MemoryLine memory = 4;
 
     // Requests the router served on the launch over about a minute.
@@ -35,8 +35,8 @@ message LaunchKey {
   uint64 engine_start = 3;
 }
 
-// One engine start, written when its startup ends and repeated with the same record identity in
-// each day file while the engine runs.
+// One engine start. A deployment writes it at startup's end and repeats it each day it runs.
+// A controlled development session writes one launch line before any scenario lines.
 message LaunchLine {
   // Time the engine started, in milliseconds since the Unix epoch. Absent when the node found the
   // engine already running with no launch line of its own, so its start time is unknown.
@@ -60,25 +60,27 @@ message LaunchLine {
   // Readings and facts from engine start until it became ready or failed.
   Startup startup = 7;
 
-  // The development measurement; present only on a measured development launch.
+  // Local-only measurement; requires development eligibility, even when the model is from the master catalog.
   DevelopmentRun development = 8;
 
   // Runtime's identity of the workload instance, mapping a rediscovered workload back to its launch; never sent.
   string workload_instance_id = 9;
 }
 
-// Memory over one hour since ready, or the last partial hour when the engine stops.
+// A deployment's full or partial hour of memory readings, or a controlled development scenario.
 message MemoryLine {
-  // Hour since ready the line covers, counted from zero. On the stop line of an engine that ended
-  // while the backend was down, the first hour no earlier line of the launch covers. Zero on a
-  // development launch's later measurement, since a development launch has no ready time.
+  // Hour since ready, starting at zero; on a stop discovered later, the first unrecorded hour.
+  // Zero for development measurements, which do not use hour buckets.
   uint32 hour_since_ready = 1;
 
-  // Highest readings over the hour; absent on a stop line when no reading was taken in its hour.
+  // Highest readings for the window; a controlled scenario keeps coverage even without readings.
   MemoryPeak peak = 2;
 
-  // Why and when the engine stopped; present only on the stop line.
+  // Why and when a deployment's engine stopped; present only on the deployment's stop line.
   Stop stop = 3;
+
+  // Present on every controlled scenario line and only on those lines; never sent off the machine.
+  DevelopmentScenario scenario = 4;
 }
 
 // Requests one router served on a launch over about a minute: a load summary of every request and
@@ -224,18 +226,18 @@ message MemoryMethod {
   AttributedScope gpu_scope = 2;
 }
 
-// Engine startup from engine start until ready or failure.
+// Engine startup from launch until readiness, failure, or interruption.
 message Startup {
   // How startup ended.
   StartupOutcome outcome = 1;
 
-  // Time from engine start until startup ended.
+  // Monotonic elapsed time from engine start until startup ended.
   uint64 duration_ms = 2;
 
-  // Highest readings from engine start until startup ended.
+  // Highest startup readings; controlled startup keeps coverage even without readings.
   MemoryPeak start_peak = 3;
 
-  // First reading once ready; absent when the engine never became ready.
+  // First reading once ready; absent if the engine never became ready or no reading was available.
   MemoryReading ready = 4;
 
   // Context the engine reported it started with; absent when none was read.
@@ -260,22 +262,49 @@ message Startup {
   }
 }
 
-// A development tool's measurement of a transient workload.
+// A development tool's local-only measurement of a transient workload.
 message DevelopmentRun {
-  // What the measurement observed.
+  // What a legacy measurement observed; unset for a controlled session.
   DevelopmentObservation observation = 1;
 
-  // Highest readings of the measurement; later measurements of the same launch are memory lines.
+  // Highest readings of a legacy measurement; controlled peaks use startup and scenario lines.
   MemoryPeak peak = 2;
 
-  // Load the run sent while it measured; absent when it recorded none.
+  // Load a legacy measurement sent, if recorded; controlled load belongs to each scenario.
   DevelopmentLoad load = 3;
+
+  // Present on every controlled launch, even if it has no scenarios or known outcome.
+  ControlledDevelopmentRun controlled = 4;
+}
+
+// A measured engine's lifetime, independent of how far its startup or scenarios got.
+message ControlledDevelopmentRun {
+  // How the controlled session ended, including whether its engine stopped as planned.
+  MeasurementOutcome outcome = 1;
+
+  // When it ended, in monotonic milliseconds since launch; absent if the end was not observed.
+  optional uint64 end_since_launch_ms = 2;
+}
+
+// One local load window of a controlled development launch, never a router request batch.
+message DevelopmentScenario {
+  // One-based sequence number, unique within the launch key.
+  uint32 number = 1;
+
+  // Target context and concurrency for this scenario.
+  DevelopmentLoad requested = 2;
+
+  // Counts of direct requests: peak in-flight concurrency and largest reported context, not targets.
+  RequestLoad observed = 3;
+
+  // How the scenario ended, independent of individual request outcomes and sampling coverage.
+  MeasurementOutcome outcome = 4;
 }
 
 // Highest readings over a stretch of time: each value is its own maximum, and the total is the
 // highest sum taken at one instant.
 message MemoryPeak {
-  // Highest values over the stretch.
+  // Highest values over the stretch; absent when no readings were usable.
   MemoryReading highest = 1;
 
   // Time from the stretch's start to the reading with the highest total.
@@ -284,8 +313,39 @@ message MemoryPeak {
   // Readings taken over the stretch; zero when not recorded.
   uint32 reading_count = 3;
 
-  // Interval between readings; zero when not recorded.
+  // Scheduled interval between readings; zero when not recorded.
   uint32 interval_ms = 4;
+
+  // Evidence for a controlled startup or scenario window; absent on records without measured coverage.
+  SamplingCoverage coverage = 5;
+}
+
+// Bounded evidence for a sampled window, using monotonic milliseconds from engine launch.
+// The window starts inclusive, ends exclusive, and can include no usable samples.
+message SamplingCoverage {
+  // Start of the window; zero for startup coverage.
+  uint64 start_since_launch_ms = 1;
+
+  // Actual end of the window, even if the attempt ended early.
+  uint64 end_since_launch_ms = 2;
+
+  // Time of the first usable in-window reading; absent if none were usable.
+  optional uint64 first_sample_since_launch_ms = 3;
+
+  // Time of the last usable in-window reading; absent if none were usable.
+  optional uint64 last_sample_since_launch_ms = 4;
+
+  // Scheduled readings with no usable result inside the window.
+  uint32 missing_samples = 5;
+
+  // Usable readings that arrived inside the window but after their own scheduled interval.
+  uint32 late_samples = 6;
+
+  // Longest gap between usable readings or to a window edge; absent without usable readings.
+  optional uint64 longest_gap_ms = 7;
+
+  // The planned window ended normally with at least one usable reading and no missed or late readings.
+  bool complete = 8;
 }
 
 // Memory of one launch at one reading, or the highest values over a stretch.
@@ -320,9 +380,9 @@ message Stop {
   optional int32 exit_code = 3;
 }
 
-// Every request of a batch counted, whatever thinning kept.
+// Counts of every request in a router batch or a direct development scenario, without thinning.
 message RequestLoad {
-  // Requests started in the batch.
+  // Requests started in the batch or scenario.
   uint32 started = 1;
 
   // Requests that finished with a complete answer.
@@ -346,8 +406,7 @@ message RequestLoad {
   // Most requests running at once on the launch.
   uint32 most_at_once = 6;
 
-  // Largest context one request held, prompt and completion together, among those that reported
-  // usage.
+  // Largest context a request reported using, prompt and completion together; zero without usage.
   uint64 largest_context_tokens = 7;
 
   // Prompt tokens of every request that reported usage.
@@ -556,12 +615,12 @@ message StrataFigures {
   optional uint64 reported_maximum_context_tokens = 1;
 }
 
-// Load a development run sent while it measured.
+// Load a legacy measurement sent, or the target for a controlled development scenario.
 message DevelopmentLoad {
-  // Context each request used.
+  // Context per request; the target rather than observed usage on a controlled scenario.
   uint64 context_tokens = 1;
 
-  // Requests sent at once.
+  // Requests at once; the target rather than observed concurrency on a controlled scenario.
   uint32 parallel_requests = 2;
 }
 
@@ -585,7 +644,7 @@ enum LaunchSource {
   // A model deployment.
   LAUNCH_SOURCE_DEPLOYMENT = 1;
 
-  // Development tooling measuring a transient workload.
+  // Development tooling measuring a transient workload; its lines are never sent off the machine.
   LAUNCH_SOURCE_DEVELOPMENT = 2;
 }
 
@@ -722,6 +781,24 @@ enum DevelopmentObservation {
 
   // The highest readings from engine start through the load the run sent.
   DEVELOPMENT_OBSERVATION_PEAK_UNDER_LOAD = 1;
+}
+
+// How a controlled session or one of its scenarios ended.
+enum MeasurementOutcome {
+  // Missing outcome is not evidence of completion.
+  MEASUREMENT_OUTCOME_UNSPECIFIED = 0;
+
+  // The measurement ran to its planned end.
+  MEASUREMENT_OUTCOME_FINISHED = 1;
+
+  // The measurement was cancelled before its planned end.
+  MEASUREMENT_OUTCOME_INTERRUPTED = 2;
+
+  // An error prevented the measurement from finishing.
+  MEASUREMENT_OUTCOME_FAILED = 3;
+
+  // The end was not observed.
+  MEASUREMENT_OUTCOME_UNKNOWN = 4;
 }
 
 // Why an engine stopped after it became ready.
