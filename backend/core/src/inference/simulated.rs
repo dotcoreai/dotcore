@@ -36,8 +36,9 @@ use tokio::sync::{Notify, mpsc};
 use super::{
     ChatResponse, DecisionResponse, EngineBinding, EngineBindingError, EngineBindingIdentity,
     EngineInvoker, EngineProbeError, EngineReadiness, EngineReadinessProbe, InferenceAttempt,
-    InferenceCancellation, InferenceError, InferenceFuture, NativeInferenceProvider,
-    ReportedContext, StartedContextReadError, decision, unsigned_parameter_value,
+    InferenceCancellation, InferenceCancellationReason, InferenceError, InferenceFuture,
+    NativeInferenceProvider, ReportedContext, StartedContextReadError, decision,
+    unsigned_parameter_value,
 };
 use crate::inference::memory_mode::MemoryMode;
 
@@ -65,6 +66,7 @@ struct SimulatedInferenceAdmission {
     released: AtomicBool,
     admitted_signal: Notify,
     release_signal: Notify,
+    stream_disconnected: Notify,
 
     /// Every Chat request the simulated engine received, in order.
     received: std::sync::Mutex<Vec<ChatRequest>>,
@@ -146,6 +148,12 @@ impl SimulatedInferenceTestSupport {
     pub fn release_blocked_inference(&self) {
         self.admission.released.store(true, Ordering::Release);
         self.admission.release_signal.notify_waiters();
+    }
+
+    /// Waits for a held stream to observe its caller disconnecting.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_for_stream_disconnect(&self) {
+        self.admission.stream_disconnected.notified().await;
     }
 
     /// Every Chat request the simulated engine received, in order, as its binding sent them.
@@ -319,6 +327,9 @@ impl EngineInvoker for SimulatedInvoker {
                         tokio::select! {
                             biased;
                             reason = cancellation.cancelled() => {
+                                if reason == InferenceCancellationReason::ClientDisconnected {
+                                    support.admission.stream_disconnected.notify_one();
+                                }
                                 let _ = sender.send(Err(InferenceError::Cancelled(reason))).await;
                                 return;
                             }
