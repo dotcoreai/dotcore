@@ -90,7 +90,11 @@ while (($# > 0)); do
         usage
         exit 2
       fi
-      share_source="$(absolute_path "$2")"
+      # Command substitution would strip trailing newlines from the validated name.
+      share_source=$2
+      if [[ $share_source != /* ]]; then
+        share_source="$PWD/$share_source"
+      fi
       shift 2
       ;;
     --site-dir)

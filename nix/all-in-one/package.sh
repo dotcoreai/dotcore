@@ -436,12 +436,16 @@ write_share_file() {
   printf '%s\n' "$share_secret" >"$1"
   chmod 600 "$1"
 }
-write_share_file "$work/share-refused"
+# A path ending in a newline must not consume the file beside it.
+printf 'untouched' >"$work/share-refused"
+refused_share="$work/share-refused"$'\n'
+write_share_file "$refused_share"
 status=0
-"$launcher" --add-share-file "$work/share-refused" --site-dir >"$work/share-refused.out" 2>"$work/share-refused.err" ||
+"$launcher" --add-share-file "$refused_share" --site-dir >"$work/share-refused.out" 2>"$work/share-refused.err" ||
   status=$?
 ((status == 2)) || fail "refused arguments with a share file exited with $status, expected 2"
-[[ ! -e "$work/share-refused" ]] || fail 'refused arguments left the share file'
+[[ ! -e "$refused_share" ]] || fail 'refused arguments left the share file'
+[[ $(cat "$work/share-refused") == untouched ]] || fail 'refusal changed the neighboring file'
 ! grep -Fq "$share_secret" "$work/share-refused.out" "$work/share-refused.err" || fail 'a refusal printed the share string'
 
 # A share path that isn't a plain file is refused before the launcher takes it, and stays.
@@ -480,12 +484,12 @@ start_share_manager() {
   local binary=$1 mode=$2
   share_dir="$work/share-add-$mode"
   mkdir -m 700 "$share_dir"
-  write_share_file "$work/share-in"
+  write_share_file "$share_input"
   read -r public inference management < <(ports)
   env -u DOTCORE_CATALOG_DIR -u DOTCORE_PRIVATE_ADDR DOTCORE_SITE_DIR="$port_site" \
     DOTCORE_PACKAGE_SHARE_DIR="$share_dir" DOTCORE_PACKAGE_SHARE_MODE="$mode" \
     "$binary" --public-port "$public" --inference-port "$inference" --management-port "$management" \
-    --private-addr "127.0.0.1:$private_port" --add-share-file "$work/share-in" \
+    --private-addr "127.0.0.1:$private_port" --add-share-file "$share_input" \
     >"$work/share-$mode.out" 2>"$work/share-$mode.err" &
   launcher_pid=$!
 }
@@ -507,6 +511,8 @@ stop_share_manager() {
   [[ -z $(find "$XDG_RUNTIME_DIR" -mindepth 1 -print -quit) ]] || fail 'share manager left a private folder'
 }
 
+printf 'untouched' >"$work/share-in"
+share_input="$work/share-in"$'\n'
 # The add runs after the banner against the launcher's own management address, with the file moved
 # into its private folder; the add prints its own outcome, whatever it is, and Dotcore keeps
 # serving.
@@ -521,7 +527,11 @@ for outcome in 'added:Added' 'already:Already added as friend-model' 'not-ready:
   [[ "$(cat "$share_dir/path")" == "$XDG_RUNTIME_DIR"/dotcore.*/share-string ]] || fail "$mode add file path: $(cat "$share_dir/path")"
   [[ "$(cat "$share_dir/content")" == "$share_secret" && "$(cat "$share_dir/mode")" == 600 ]] ||
     fail "$mode add file content or mode: $(cat "$share_dir/content") $(cat "$share_dir/mode")"
-  [[ ! -e "$work/share-in" ]] || fail "$mode run left the original share file"
+  [[ ! -e "$share_input" ]] || fail "$mode run left the original share file"
+  [[ $(cat "$work/share-in") == untouched ]] || fail "$mode run changed the neighboring file"
+  banner=$(grep -nF 'Dotcore is running' "$work/share-$mode.err")
+  announcement=$(grep -n '^dotcore: adding the shared model$' "$work/share-$mode.err")
+  (( ${banner%%:*} < ${announcement%%:*} )) || fail "$mode run added before the banner"
   curl -fs --max-time 5 "http://127.0.0.1:$public/" >/dev/null || fail "$mode run stopped serving after the add"
   ! grep -Fq "$share_secret" "$work/share-$mode.out" "$work/share-$mode.err" || fail "$mode run printed the share string"
   # The launcher announces the add and adds no outcome line of its own.
@@ -535,7 +545,7 @@ done
 start_share_manager "$launcher" malformed
 wait_until "$work/share-malformed.err" 'the add of the malformed run did not finish' \
   share_add_ended malformed "^the friend's model was not added"
-[[ ! -e "$work/share-in" ]] || fail 'failed add left the original share file'
+[[ ! -e "$share_input" ]] || fail 'failed add left the original share file'
 curl -fs --max-time 5 "http://127.0.0.1:$public/" >/dev/null || fail 'failed add stopped Dotcore'
 ! grep -Fq "$share_secret" "$work/share-malformed.out" "$work/share-malformed.err" || fail 'failed add printed the share string'
 stop_share_manager
@@ -550,4 +560,4 @@ add_command_pid=$(cat "$share_dir/pid")
 kill -0 "$add_command_pid" || fail 'the add is not running'
 stop_share_manager
 ! kill -0 "$add_command_pid" 2>/dev/null || fail 'the add survived the launcher'
-[[ ! -e "$work/share-in" ]] || fail 'interrupted add left the original share file'
+[[ ! -e "$share_input" ]] || fail 'interrupted add left the original share file'
