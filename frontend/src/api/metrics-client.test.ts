@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { createGrpcWebTransport, createClient, metricsService } = vi.hoisted(() => {
-  const metricsService = { listMetricDescriptors: vi.fn(), watchMetrics: vi.fn() };
+  const metricsService = {
+    listMetricDescriptors: vi.fn(),
+    watchMetrics: vi.fn(),
+    watchRecentInferenceRequests: vi.fn(),
+  };
 
   return {
     createGrpcWebTransport: vi.fn(() => ({}) as never),
@@ -37,5 +41,15 @@ describe("Metrics client", () => {
     });
     expect(createClient).toHaveBeenCalledWith(MetricsService, expect.anything());
     expect(metricsService.watchMetrics).toHaveBeenCalledWith(request);
+  });
+
+  it("watches one scope's recent inference requests through the same service", async () => {
+    const { createMetricsClient } = await import("./metrics-client");
+    const client = createMetricsClient("http://100.64.0.7:6207");
+    const request = { scope: { case: "inferenceRouteId", value: "route-a" } };
+    metricsService.watchRecentInferenceRequests.mockReturnValue("requests");
+
+    expect(client.metrics.watchRecentInferenceRequests(request as never)).toBe("requests");
+    expect(metricsService.watchRecentInferenceRequests).toHaveBeenCalledWith(request);
   });
 });

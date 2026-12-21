@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveInferenceOrigin } from "@/api/inference-origin";
@@ -84,6 +85,7 @@ describe("RouteDetails requests", () => {
         metricsClient={metricsClientWith(watchMetrics)}
         view={view()}
       />,
+      { wrapper: MemoryRouter },
     );
 
     expect(
@@ -107,6 +109,10 @@ describe("RouteDetails requests", () => {
       "Wake wait",
     ]);
     expect(within(requests).getByRole("button", { name: /^Requests7/ })).toBeVisible();
+    expect(within(requests).getByRole("link", { name: "Open request stats" })).toHaveAttribute(
+      "href",
+      "/routes/route-7/requests?range=15m",
+    );
     expect(within(requests).getByRole("button", { name: /^Wake wait/ })).toHaveTextContent(
       "0 timed out",
     );

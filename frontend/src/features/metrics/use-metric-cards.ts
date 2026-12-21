@@ -145,6 +145,8 @@ export interface MetricCards {
 export interface MetricCardsOptions {
   /** The range label to start at, such as the range of the page the panel opened from. */
   initialRange?: string;
+  /** The card selected at first, whose chart shows; none by default. */
+  initialSelected?: string;
   initialSplit?: string;
   /** Pauses the panel, such as for a sidebar hidden behind another view. */
   paused?: boolean;
@@ -165,7 +167,7 @@ export function useMetricCards(
   const splits = options.splits ?? noSplits;
   const served = useMetricRanges(client);
   const [rangeLabel, setRange] = useState(options.initialRange);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(options.initialSelected);
   const [split, setSplit] = useState(options.initialSplit);
   const readings = useRef(new Map<string, { answers: unknown[]; reading: MetricCardReading }>());
 

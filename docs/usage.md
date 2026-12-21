@@ -36,6 +36,16 @@ On **Overview**, **Models** and **Routes**, select an inference card to explore 
 
 These averages include only measured requests or attempts, shown beside each value. Traffic counts can be higher: for example, non-streaming responses can count as requests without providing streaming timing measurements.
 
+## Recent requests
+
+On **Routes** or **Models**, open a route or a deployment and select the expand icon beside the range picker. **Show as panel** goes back.
+
+- **Route:** one row per request, including time spent waiting for a sleeping model to wake. A request retried on another model keeps one row.
+- **Model deployment:** one row per attempt, from every route that sent requests to it.
+- **Chart:** select a time slot to list only the requests that finished in it.
+
+The table holds the requests in progress and the latest 100 that finished. It starts empty after Dotcore restarts.
+
 ## Add apps
 
 Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`. [Apps](apps.md) says how to use each one and what to watch for.

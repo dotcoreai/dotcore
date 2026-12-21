@@ -6,7 +6,8 @@ import { RequestCards } from "@/features/metrics/request-cards";
 
 /**
  * The route's `Requests` section: request cards over a selectable range, each charting on a
- * click. Mount it per route, so the range and the selected card start afresh for each one.
+ * click, and the way to the route's request stats page. Mount it per route, so the range and the
+ * selected card start afresh for each one.
  */
 export function RouteRequests({
   client,
@@ -19,10 +20,12 @@ export function RouteRequests({
   routeId: string;
 }) {
   const specs = useMemo(() => routeRequestCards(routeId), [routeId]);
+  const expand = useMemo(() => ({ id: routeId, kind: "route" as const }), [routeId]);
 
   return (
     <RequestCards
       client={client}
+      expand={expand}
       headingId="route-requests-heading"
       initialRange={initialRange}
       specs={specs}

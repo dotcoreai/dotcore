@@ -35,6 +35,8 @@ const testTiming: Timing = Object.freeze({
   recommendationReadMs: 10,
   // An hour, which no test outlives, so the countdown only moves in tests that drive it.
   commandCountdownTickMs: 60 * 60 * 1_000,
+  // An hour, so elapsed times only move in tests that drive them.
+  liveElapsedTickMs: 60 * 60 * 1_000,
 });
 
 setTiming(testTiming);

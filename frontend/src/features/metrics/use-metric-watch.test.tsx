@@ -15,7 +15,13 @@ import { productionTiming, setTiming } from "@/lib/timing";
 
 import { perStepValues } from "./metric-range-values";
 import type { MetricRange } from "./metric-ranges";
-import { distributionPoint, gaugePoint, metricSeries, queryResult } from "./metric-test-support";
+import {
+  distributionPoint,
+  gaugePoint,
+  idleRecentRequestsWatch,
+  metricSeries,
+  queryResult,
+} from "./metric-test-support";
 import { type MetricHistoryQuery, useMetricAnswers, useMetricWatch } from "./use-metric-watch";
 
 const range: MetricRange = { durationMs: 900_000, label: "15m", stepMs: 1000 };
@@ -545,6 +551,7 @@ class FakeWatch {
           this.signals.push(options?.signal ?? new AbortController().signal);
           return this.open();
         },
+        watchRecentInferenceRequests: idleRecentRequestsWatch(),
       },
     };
   }

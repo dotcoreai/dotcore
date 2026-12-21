@@ -1,6 +1,14 @@
 import "uplot/dist/uPlot.min.css";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type uPlot from "uplot";
 
 import { cn } from "@/lib/utils";
@@ -15,6 +23,7 @@ import {
   type ChartUnit,
   formatChartAxisValue,
   formatChartSampleCount,
+  formatChartTimeTick,
   formatChartValue,
   formatTime,
   seriesColorValue,
@@ -31,6 +40,13 @@ export interface TimeSeriesChartProps {
   historyStartMs?: number;
   /** Accessible name of the chart, such as "Host memory". */
   label: string;
+  /**
+   * Makes steps selectable: a click or Enter on a step selects it, again clears it, and Escape
+   * clears it. Without it, the plot only reads steps on hover.
+   */
+  onSelectStep?: (step: number | undefined) => void;
+  /** The selected step, highlighted on the plot and read while no step is hovered. */
+  selectedStep?: number;
   series: readonly ChartSeries[];
   /** Epoch milliseconds of the first grid step. */
   startMs: number;
@@ -45,13 +61,16 @@ export interface TimeSeriesChartProps {
 /**
  * A time chart of lines or bars. Missing values stay blank and open buckets use dashed lines or
  * faded bars. Measured series show their range mean and sample count until a bucket is hovered;
- * other series show their latest reading. Hovering reads each series at the selected time.
+ * other series show their latest reading. Hovering reads each series at the selected time. A chart
+ * with selectable steps also takes keyboard focus, where the arrow keys move between steps.
  */
 export function TimeSeriesChart({
   className,
   height = 144,
   historyStartMs,
   label,
+  onSelectStep,
+  selectedStep,
   series,
   startMs,
   stepCount,
@@ -63,7 +82,12 @@ export function TimeSeriesChart({
   const plotRef = useRef<uPlot>(null);
   const historyStartRef = useRef(historyStartMs);
   const stepMsRef = useRef(stepMs);
+  const selectedRef = useRef(selectedStep);
+  const onSelectRef = useRef(onSelectStep);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+  const hintId = useId();
+  const selectable = onSelectStep !== undefined;
   const dark = useDarkTheme();
   const { colorOf } = useResourceColors();
 
@@ -93,6 +117,14 @@ export function TimeSeriesChart({
   }, [data, historyStartMs, historyStartVisible, stepMs]);
 
   useEffect(() => {
+    onSelectRef.current = onSelectStep;
+    if (selectedRef.current === selectedStep) return;
+
+    selectedRef.current = selectedStep;
+    plotRef.current?.redraw(false);
+  }, [onSelectStep, selectedStep]);
+
+  useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -110,6 +142,7 @@ export function TimeSeriesChart({
           height,
           historyStartMs: () => historyStartRef.current,
           onCursor: setHoverIndex,
+          selectedStep: () => selectedRef.current,
           paths: uPlot.paths,
           series: structure,
           stepMs: () => stepMsRef.current,
@@ -120,6 +153,11 @@ export function TimeSeriesChart({
         container,
       );
       plotRef.current = plot;
+      const select = () => toggleStep(onSelectRef.current, selectedRef.current, plot.cursor.idx);
+      if (selectable) {
+        plot.over.style.cursor = "pointer";
+        plot.over.addEventListener("click", select);
+      }
 
       const observer =
         typeof ResizeObserver === "undefined"
@@ -131,6 +169,7 @@ export function TimeSeriesChart({
 
       teardown = () => {
         observer?.disconnect();
+        if (selectable) plot.over.removeEventListener("click", select);
         plot.destroy();
         plotRef.current = null;
       };
@@ -140,19 +179,49 @@ export function TimeSeriesChart({
       cancelled = true;
       teardown?.();
     };
-  }, [structure, unit, height, dark, colorOf]);
+  }, [structure, unit, height, dark, colorOf, selectable]);
 
-  const readoutIndex = hoverIndex ?? readoutStep(series);
+  const moveTo = (step: number) => {
+    setHoverIndex(step);
+    const plot = plotRef.current;
+    const x = data.x[step];
+    if (plot && x !== undefined) {
+      plot.setCursor({ left: plot.valToPos(x, "x"), top: plot.bbox.height / devicePixelRatio / 2 });
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const last = data.x.length - 1;
+    if (last < 0) return;
+
+    const from = hoverIndex ?? selectedStep ?? readoutStep(series) ?? last;
+    const steps: Record<string, number> = {
+      ArrowLeft: Math.max(0, from - 1),
+      ArrowRight: Math.min(last, from + 1),
+      End: last,
+      Home: 0,
+    };
+    if (event.key in steps) moveTo(steps[event.key]);
+    else if (event.key === "Enter" || event.key === " ")
+      toggleStep(onSelectStep, selectedStep, from);
+    else if (event.key === "Escape" && selectedStep !== undefined) onSelectStep?.(undefined);
+    else return;
+
+    event.preventDefault();
+  };
+
+  // A hovered step reads first, then the selected one.
+  const shownIndex = hoverIndex ?? selectedStep ?? null;
+  const readoutIndex = shownIndex ?? readoutStep(series);
   const readoutSeries = series.map((entry) => {
     const { measurements, values } = entry;
     if (measurements) {
       const { range, counts } = measurements;
-      return hoverIndex === null
+      return shownIndex === null
         ? { entry, ...range }
         : {
             entry,
-            samples: { ...range.samples, count: counts[hoverIndex] ?? 0 },
-            value: values[hoverIndex] ?? null,
+            samples: { ...range.samples, count: counts[shownIndex] ?? 0 },
+            value: values[shownIndex] ?? null,
           };
     }
 
@@ -163,15 +232,19 @@ export function TimeSeriesChart({
     };
   });
   const readoutScope =
-    hoverIndex === null
+    shownIndex === null
       ? series.some((entry) => entry.measurements)
         ? "Range"
         : undefined
-      : formatTime(startMs + hoverIndex * stepMs, withDate);
+      : formatTime(startMs + shownIndex * stepMs, withDate);
 
   return (
     <div className={cn("min-w-0", className)} role="group" aria-label={label}>
-      <div className="mb-1 flex min-h-5 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs tabular-nums">
+      <div
+        // Read aloud only while the keyboard moves between steps, never on pointer hover.
+        aria-live={keyboardFocus ? "polite" : undefined}
+        className="mb-1 flex min-h-5 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs tabular-nums"
+      >
         {readoutScope ? <span className="text-muted-foreground">{readoutScope}</span> : null}
         {readoutSeries.map(({ entry, samples, value }) => (
           <span className="inline-flex items-baseline gap-1.5" key={entry.id}>
@@ -197,13 +270,40 @@ export function TimeSeriesChart({
         ))}
         {series.length || !status ? null : <span className="text-muted-foreground">{status}</span>}
       </div>
-      <div
-        aria-label={`${label} plot`}
-        className="w-full"
-        ref={containerRef}
-        role="img"
-        style={{ minHeight: height }}
-      />
+      {selectable ? (
+        <>
+          {/* The canvas plot has no native control to delegate to, so it handles its own keys. */}
+          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+          <div
+            aria-describedby={hintId}
+            aria-label={`${label} plot`}
+            className="w-full rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            onBlur={() => {
+              setKeyboardFocus(false);
+              setHoverIndex(null);
+            }}
+            onFocus={() => setKeyboardFocus(true)}
+            onKeyDown={onKeyDown}
+            ref={containerRef}
+            role="group"
+            style={{ minHeight: height }}
+            // The plot is the one control for choosing a step, so it takes focus itself.
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            tabIndex={0}
+          />
+          <span className="sr-only" id={hintId}>
+            Arrow keys move between intervals; Enter selects one.
+          </span>
+        </>
+      ) : (
+        <div
+          aria-label={`${label} plot`}
+          className="w-full"
+          ref={containerRef}
+          role="img"
+          style={{ minHeight: height }}
+        />
+      )}
     </div>
   );
 }
@@ -233,6 +333,7 @@ interface ResolvedColors {
   axis: string;
   grid: string;
   marker: string;
+  selection: string;
   series: string[];
 }
 
@@ -244,6 +345,7 @@ interface ChartOptionsInput {
   historyStartMs: () => number | undefined;
   onCursor: (index: number | null) => void;
   paths: uPlot.Series.PathBuilderFactories;
+  selectedStep: () => number | undefined;
   series: readonly ChartStructure[];
   stepMs: () => number;
   unit: ChartUnit;
@@ -257,6 +359,7 @@ function chartOptions({
   historyStartMs,
   onCursor,
   paths,
+  selectedStep,
   series,
   stepMs,
   unit,
@@ -333,7 +436,12 @@ function chartOptions({
       },
     },
     axes: [
-      { ...axisStyle, size: 28 },
+      {
+        ...axisStyle,
+        size: 28,
+        values: (_plot, splits, _axisIdx, _foundSpace, foundIncr) =>
+          splits.map((value) => formatChartTimeTick(value, foundIncr)),
+      },
       {
         ...axisStyle,
         incrs: chartAxisIncrements(unit),
@@ -352,7 +460,10 @@ function chartOptions({
     ],
     hooks: {
       setCursor: [(plot) => onCursor(plot.cursor.idx ?? null)],
-      draw: [(plot) => drawHistoryStart(plot, historyStartMs(), colors)],
+      draw: [
+        (plot) => drawHistoryStart(plot, historyStartMs(), colors),
+        (plot) => drawSelectedStep(plot, selectedStep(), stepMs(), colors),
+      ],
     },
   };
 }
@@ -383,6 +494,43 @@ function drawHistoryStart(plot: uPlot, startMs: number | undefined, colors: Reso
   ctx.restore();
 }
 
+/** Selects `step`, or clears the selection when it is already selected or no step is under it. */
+function toggleStep(
+  onSelect: ((step: number | undefined) => void) | undefined,
+  selected: number | undefined,
+  step: number | null | undefined,
+) {
+  onSelect?.(step === null || step === undefined || step === selected ? undefined : step);
+}
+
+/** Shades the selected step's bucket, centred on its point, and outlines its edges. */
+function drawSelectedStep(
+  plot: uPlot,
+  step: number | undefined,
+  stepMs: number,
+  colors: ResolvedColors,
+) {
+  const x = step === undefined ? undefined : plot.data[0]?.[step];
+  if (x === undefined) return;
+
+  const { ctx, bbox } = plot;
+  const half = stepMs / 2000;
+  const left = Math.max(bbox.left, plot.valToPos(x - half, "x", true));
+  const right = Math.min(bbox.left + bbox.width, plot.valToPos(x + half, "x", true));
+  if (right <= left) return;
+
+  ctx.save();
+  ctx.globalAlpha = 0.15;
+  ctx.fillStyle = colors.selection;
+  ctx.fillRect(left, bbox.top, right - left, bbox.height);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = colors.selection;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.strokeRect(left, bbox.top, right - left, bbox.height);
+  ctx.restore();
+}
+
 function isolatedIndexes(column: ArrayLike<number | null | undefined>): number[] | null {
   const indexes: number[] = [];
   for (let index = 0; index < column.length; index += 1) {
@@ -410,6 +558,7 @@ function resolveColors(
     axis: token("--muted-foreground"),
     grid: token("--border"),
     marker: token("--muted-foreground"),
+    selection: token("--primary"),
     series: seriesColors,
   };
 }

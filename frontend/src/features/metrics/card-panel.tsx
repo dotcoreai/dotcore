@@ -85,15 +85,20 @@ export interface CardChartSplit {
 
 /**
  * The selected card's chart below its cards, titled after the card, with a switch between the
- * whole subject ("Total") and the offered splits when given.
+ * whole subject ("Total") and the offered splits when given. With `onSelectStep`, the chart's steps
+ * are selectable.
  */
 export function CardChartDetail({
   chart,
   height,
+  onSelectStep,
+  selectedStep,
   split,
 }: {
   chart: MetricCardChart;
   height: number;
+  onSelectStep?: (step: number | undefined) => void;
+  selectedStep?: number;
   split?: CardChartSplit;
 }) {
   const offered = split?.options.some((option) => option.value === split.value);
@@ -114,6 +119,8 @@ export function CardChartDetail({
         height={height}
         historyStartMs={chart.historyStartMs}
         label={`${chart.title} history`}
+        onSelectStep={onSelectStep}
+        selectedStep={selectedStep}
         series={chart.series}
         startMs={chart.startMs}
         stepCount={chart.stepCount}

@@ -22,6 +22,7 @@ import { PanelNavigationProvider } from "@/components/ui/panel-navigation-provid
 import {
   counterPoint,
   distributionPoint,
+  idleRecentRequestsWatch,
   metricsClientWith,
   metricSeries,
   queryResult,
@@ -98,6 +99,7 @@ const idleMetricsClient: MetricsClient = {
         }),
       ),
     watchMetrics: staticWatch(() => queryResult({ series: [], stepCount: 1 })),
+    watchRecentInferenceRequests: idleRecentRequestsWatch(),
   },
 };
 

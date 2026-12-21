@@ -281,7 +281,26 @@ export function formatTime(epochMs: number | undefined, withDate: boolean): stri
   return new Date(epochMs).toLocaleString(undefined, {
     ...(withDate ? { day: "numeric", month: "short" } : {}),
     hour: "2-digit",
+    hourCycle: "h23",
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+/**
+ * A time-axis tick on a 24-hour clock, in the browser's time zone. Ticks a day or more apart show
+ * the date, those under a minute apart carry seconds.
+ */
+export function formatChartTimeTick(epochSeconds: number, incrementSeconds: number): string {
+  const options: Intl.DateTimeFormatOptions =
+    incrementSeconds >= 24 * 60 * 60
+      ? { day: "numeric", month: "short" }
+      : {
+          hour: "2-digit",
+          hourCycle: "h23",
+          minute: "2-digit",
+          ...(incrementSeconds < 60 ? { second: "2-digit" } : {}),
+        };
+
+  return new Date(epochSeconds * 1000).toLocaleString(undefined, options);
 }

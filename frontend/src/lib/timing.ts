@@ -55,6 +55,8 @@ export interface Timing {
   recommendationReadMs: number;
   /** How often an open machine dialog redraws its countdown to its command's expiry. */
   commandCountdownTickMs: number;
+  /** How often a list of requests in flight redraws their elapsed time. */
+  liveElapsedTickMs: number;
 }
 
 /** The console's timing in production. */
@@ -74,6 +76,7 @@ export const productionTiming: Timing = Object.freeze({
   profileCompatibilityRefreshMs: 5_000,
   recommendationReadMs: 300,
   commandCountdownTickMs: 1_000,
+  liveElapsedTickMs: 1_000,
 });
 
 /** The timing in effect. */

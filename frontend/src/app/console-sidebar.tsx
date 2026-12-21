@@ -192,10 +192,9 @@ function NavMenuItem({ item, pathname }: { item: NavItem; pathname: string }) {
     <SidebarMenuItem>
       {path ? (
         <SidebarMenuButton
-          isActive={pathname === path}
-          render={
-            <NavLink data-panel-navigation="" end onClick={closeMobileNavigation} to={path} />
-          }
+          // A section stays current on its own pages, such as a route's request stats.
+          isActive={isBranchActive(pathname, path)}
+          render={<NavLink data-panel-navigation="" onClick={closeMobileNavigation} to={path} />}
           tooltip={label}
         >
           <Icon />
