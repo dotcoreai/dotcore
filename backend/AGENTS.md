@@ -22,7 +22,7 @@ backend/
 │   ├── src/inference/      engine-neutral inference contracts: requests, invocation and responses, engine bindings, wire codecs, transport errors, request controls
 │   ├── src/server/         listeners and transport assembly
 │   ├── src/{diagnostic/,deployment_logs/}, management_logs.rs, logging.rs   logs
-│   ├── src/{metrics.rs,metric_stream.rs}   observability transport: management metrics API and node metric bucket streams
+│   ├── src/{metrics/,metric_stream.rs}   observability transport: management metrics API, recent request watches and node metric bucket streams
 │   ├── src/resource_watch/ management resource watches: owner reads published per manager tick
 │   ├── src/telemetry/      workload resource records
 │   ├── src/sizing_fit/     sizing equation fit and check from recorded workload resource use
@@ -34,7 +34,7 @@ backend/
 ├── runtime/           owner-neutral runtime contracts (dotcore-runtime)
 ├── runtime_backends/  Docker, native and simulated backends, backend registry (dotcore-runtime-backends)
 ├── node_hardware/     node hardware facts, signal sampling, declared machines and the hardware simulated inference offers, in `simulated/` (dotcore-node-hardware)
-├── observability/     metric descriptors, time-aligned aggregates, metric store boundary and in-memory store, node metric forwarder and bucket stream ingest (dotcore-observability)
+├── observability/     metric descriptors, time-aligned aggregates, metric store boundary and in-memory store, node metric forwarder and bucket stream ingest, recent request history (dotcore-observability)
 ├── domain/            shared primitives, backend clock and timing policy, fs_sync, shared unit-test support (dotcore-domain)
 ├── host_process/      raw host process facts (dotcore-host-process)
 ├── launcher/          per-workload process holder binary and its supervisor client (dotcore-launcher)

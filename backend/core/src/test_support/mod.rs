@@ -40,6 +40,23 @@ pub(crate) fn upstream_template_catalog() -> dotcore_catalog::Catalog {
         .expect("upstream template catalog")
 }
 
+/// A site repository over [`routed_site`] of `deployment_ids`, and the directory holding its
+/// file, which must outlive the repository.
+pub(crate) fn routed_site_repository(
+    deployment_ids: &[&str],
+) -> (dotcore_site::repository::SiteRepository, tempfile::TempDir) {
+    let directory = canonical_tempdir().expect("site directory");
+    let path = directory.path().join("site.yaml");
+    std::fs::write(
+        &path,
+        dotcore_proto::yaml::to_string(&routed_site(deployment_ids)).expect("site YAML"),
+    )
+    .expect("site fixture");
+    let site = dotcore_site::repository::SiteRepository::load(&path, site_declaration_rules())
+        .expect("site");
+    (site, directory)
+}
+
 /// A single-node site with one local model deployment per id in `deployment_ids`, which routes
 /// may name as members.
 pub(crate) fn routed_site(deployment_ids: &[&str]) -> dotcore_proto::dotcore::site::v1::Site {

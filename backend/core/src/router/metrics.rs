@@ -6,14 +6,21 @@
 //! attempt of that deployment, with its token usage and its decode and prefill speeds; a
 //! decision's input tokens count as prompt tokens.
 //!
-//! Measuring never waits or changes a response: samples go to a non-blocking metric recorder and
-//! are observed at completion on the manager wall clock. These metrics are lossy operational
-//! telemetry, never usage accounting.
+//! Each request whose route resolved is also followed in the recent request history: one row for
+//! the request on its route and one per attempt on its deployment, updated at lifecycle steps
+//! with the same measurements as the metrics.
+//!
+//! Measuring never waits or changes a response: samples and row updates go to non-blocking
+//! recorders, and samples are observed at completion on the manager wall clock. These metrics
+//! and rows are lossy operational telemetry, never usage accounting.
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use dotcore_domain::{
@@ -22,7 +29,8 @@ use dotcore_domain::{
 };
 use dotcore_observability::{
     METRIC_BUCKET_WIDTH, MetricDescriptor, MetricDimension, MetricKind, MetricProvenance,
-    MetricRecord, MetricRecorder, MetricUnit,
+    MetricRecord, MetricRecorder, MetricUnit, RecentRequest, RecentRequestKey,
+    RecentRequestRecorder, RecentRequestState, TrackedRow,
     labels::{self, LabelSet},
 };
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
@@ -102,18 +110,21 @@ pub(crate) struct RouterMetrics {
 }
 
 impl RouterMetrics {
-    /// Starts metering into `recorder` on `clock`, sampling in-flight requests for every route
-    /// `routes` declares, idle ones included, so an idle route reads zero rather than absent.
-    /// Must run inside a Tokio runtime.
+    /// Starts metering into `recorder`, and following request lifecycles into `requests`, on
+    /// `clock`, sampling in-flight requests for every route `routes` declares, idle ones
+    /// included, so an idle route reads zero rather than absent. Must run inside a Tokio runtime.
     pub(crate) fn start(
         recorder: Arc<dyn MetricRecorder>,
+        requests: Arc<dyn RecentRequestRecorder>,
         clock: Arc<dyn Clock>,
         routes: Option<RouteManager>,
     ) -> Self {
         let shared = Arc::new(Shared {
             recorder,
+            requests,
             clock,
             in_flight: Mutex::default(),
+            next_request: AtomicU64::new(1),
         });
         let sampler = tokio::spawn(log_unexpected_loop_end(
             "router_in_flight_sampler",
@@ -125,13 +136,16 @@ impl RouterMetrics {
         }
     }
 
-    /// A meter for one request of `kind` whose route handling starts now.
-    pub(crate) fn meter(&self, kind: InferenceRequestKind) -> RequestMeter {
+    /// A meter for one request of `kind`, answered as a stream when `streaming`, whose route
+    /// handling starts now.
+    pub(crate) fn meter(&self, kind: InferenceRequestKind, streaming: bool) -> RequestMeter {
         RequestMeter {
             started: self.shared.clock.now(),
             shared: Some(Arc::clone(&self.shared)),
             kind,
+            streaming,
             route: None,
+            rows: None,
             held: None,
             admitted: false,
             first_content: None,
@@ -142,14 +156,19 @@ impl RouterMetrics {
     }
 }
 
-/// Measures one request from the start of its route handling, and each of its attempts; dropping
-/// it unfinished records the request and its open attempt as cancelled, so every path that
-/// abandons a request releases its in-flight count.
+/// Measures one request from the start of its route handling, and each of its attempts, and
+/// follows them in the recent request history; dropping it unfinished records the request and
+/// its open attempt as cancelled, so every path that abandons a request releases its in-flight
+/// count and ends its rows.
 pub(crate) struct RequestMeter {
     shared: Option<Arc<Shared>>,
     started: Instant,
     kind: InferenceRequestKind,
+    streaming: bool,
     route: Option<String>,
+
+    /// The request's rows in the recent request history, from the moment its route resolved.
+    rows: Option<RequestRows>,
 
     /// When the request's hold for a waking route member started, while it lasts.
     held: Option<Instant>,
@@ -168,7 +187,9 @@ impl RequestMeter {
             shared: None,
             started: Instant::now(),
             kind,
+            streaming: false,
             route: None,
+            rows: None,
             held: None,
             admitted: false,
             first_content: None,
@@ -178,15 +199,33 @@ impl RequestMeter {
         }
     }
 
-    /// Labels the request with the inference route it resolved to.
+    /// Labels the request with the inference route it resolved to, and gives it the identity
+    /// its rows carry.
     pub(crate) fn resolved(&mut self, route_id: &str) {
         self.route = Some(route_id.to_owned());
+        if let Some(shared) = &self.shared {
+            let request_id = shared.next_request.fetch_add(1, Ordering::Relaxed);
+            self.rows = Some(RequestRows {
+                request: TrackedRow::new(RecentRequest::new(
+                    RecentRequestKey {
+                        request_id: format!("{request_id:016x}"),
+                        attempt: 0,
+                    },
+                    RecentRequestState::Waiting,
+                    self.streaming,
+                    shared.clock.wall_now(),
+                    route_id.to_owned(),
+                )),
+                attempt: None,
+            });
+        }
     }
 
     /// Starts measuring the request's hold while a sleeping member of its resolved route wakes.
     pub(crate) fn hold_started(&mut self) {
         if let Some(shared) = &self.shared {
             self.held = Some(shared.clock.now());
+            self.publish(false);
         }
     }
 
@@ -198,6 +237,10 @@ impl RequestMeter {
         };
         let now = shared.clock.now();
         self.started = now;
+        let waited = now.saturating_duration_since(held);
+        if let Some(rows) = &mut self.rows {
+            rows.request.row.waited = Some(waited);
+        }
         let labels = self
             .route
             .as_ref()
@@ -209,7 +252,7 @@ impl RequestMeter {
             REQUEST_WAIT,
             labels,
             shared.clock.wall_now(),
-            now.saturating_duration_since(held).as_secs_f64(),
+            waited.as_secs_f64(),
         )]);
     }
 
@@ -260,6 +303,29 @@ impl RequestMeter {
             finished: None,
             usage: None,
         });
+        if let Some(rows) = &mut self.rows {
+            let request = &mut rows.request.row;
+            request.attempt_count += 1;
+            request.state = RecentRequestState::Processing;
+            request.model_deployment_id = Some(target.deployment_id().to_owned());
+            let attempt = RecentRequest {
+                model_deployment_id: request.model_deployment_id.clone(),
+                ..RecentRequest::new(
+                    RecentRequestKey {
+                        request_id: request.key.request_id.clone(),
+                        attempt: request.attempt_count,
+                    },
+                    RecentRequestState::Processing,
+                    self.streaming,
+                    shared.clock.wall_now(),
+                    route.clone(),
+                )
+            };
+            // The request's measurements are its current attempt's, none yet.
+            carry_attempt_measurements(request, &attempt);
+            rows.attempt = Some(TrackedRow::new(attempt));
+        }
+        self.publish(true);
     }
 
     /// Notes the generation times and token usage among the stream events handed to the client
@@ -277,14 +343,19 @@ impl RequestMeter {
         if content {
             self.first_content.get_or_insert(now);
         }
+        let mut first_content = false;
         if let Some(attempt) = &mut self.attempt {
             attempt.first_event.get_or_insert(now);
-            if content {
-                attempt.first_content.get_or_insert(now);
+            if content && attempt.first_content.is_none() {
+                attempt.first_content = Some(now);
+                first_content = true;
             }
             if matches!(event.event, Some(Event::Finished(_))) {
                 attempt.finished = Some(now);
             }
+        }
+        if first_content {
+            self.generating();
         }
     }
 
@@ -310,11 +381,26 @@ impl RequestMeter {
     /// Records the current attempt's end with `outcome` and, when unsuccessful, the failure
     /// `stage`.
     pub(crate) fn end_attempt(&mut self, outcome: RequestOutcome, stage: Option<&'static str>) {
-        if let (Some(shared), Some(attempt)) = (&self.shared, self.attempt.take()) {
+        let (Some(shared), Some(attempt)) = (&self.shared, self.attempt.take()) else {
+            return;
+        };
+        let observed_at = shared.clock.wall_now();
+        let measured = attempt.measure(shared.clock.now());
+        if let Some(rows) = &mut self.rows
+            && let Some(mut row) = rows.attempt.take()
+        {
+            row.row.state = outcome.finished_state();
+            row.row.finished_at = Some(observed_at);
+            measured.write_to(&mut row.row);
+            carry_attempt_measurements(&mut rows.request.row, &row.row);
+            // The attempt's row closes once its last update is handed over.
             shared
-                .recorder
-                .record(attempt.records(&*shared.clock, outcome, stage));
+                .requests
+                .publish(vec![row.update(), rows.request.update()]);
         }
+        shared
+            .recorder
+            .record(attempt.records(&measured, observed_at, outcome, stage));
     }
 
     /// Records the request's end with `outcome`.
@@ -335,6 +421,19 @@ impl RequestMeter {
         };
         let ended = shared.clock.now();
         let observed_at = shared.clock.wall_now();
+        let elapsed = ended.saturating_duration_since(self.started);
+        let first_token_latency = self
+            .first_content
+            .map(|first_content| first_content.saturating_duration_since(self.started));
+        // The request's row closes once its last update is handed over.
+        if let Some(mut rows) = self.rows.take() {
+            let row = &mut rows.request.row;
+            row.state = outcome.finished_state();
+            row.finished_at = Some(observed_at);
+            row.elapsed = Some(elapsed);
+            row.first_token_latency = first_token_latency;
+            shared.requests.publish(vec![rows.request.update()]);
+        }
         let route = self
             .route
             .as_ref()
@@ -359,16 +458,14 @@ impl RequestMeter {
                     .with(REQUEST_KIND, kind)
                     .with(OUTCOME, outcome.as_str()),
                 observed_at,
-                ended.saturating_duration_since(self.started).as_secs_f64(),
+                elapsed.as_secs_f64(),
             ));
-            if let Some(first_content) = self.first_content {
+            if let Some(first_token_latency) = first_token_latency {
                 records.push(MetricRecord::distribution(
                     REQUEST_TTFT,
                     route.clone(),
                     observed_at,
-                    first_content
-                        .saturating_duration_since(self.started)
-                        .as_secs_f64(),
+                    first_token_latency.as_secs_f64(),
                 ));
             }
             if self.fallbacks > 0 {
@@ -382,6 +479,39 @@ impl RequestMeter {
             shared.release(self.route.as_deref().unwrap_or_default(), self.kind);
         }
         shared.recorder.record(records);
+    }
+
+    /// Moves the request and its attempt to generating at the attempt's first content, with
+    /// their times to first token.
+    fn generating(&mut self) {
+        let (Some(rows), Some(attempt)) = (&mut self.rows, &self.attempt) else {
+            return;
+        };
+        let request = &mut rows.request.row;
+        request.state = RecentRequestState::Generating;
+        request.first_token_latency = self
+            .first_content
+            .map(|first_content| first_content.saturating_duration_since(self.started));
+        if let Some(row) = &mut rows.attempt {
+            row.row.state = RecentRequestState::Generating;
+            row.row.first_token_latency = attempt
+                .first_content
+                .map(|first_content| first_content.saturating_duration_since(attempt.started));
+        }
+        self.publish(true);
+    }
+
+    /// Hands the history the request's row as it stands, and its open attempt's when `attempt`.
+    fn publish(&mut self, attempt: bool) {
+        let (Some(shared), Some(rows)) = (&self.shared, &mut self.rows) else {
+            return;
+        };
+        let mut updates = Vec::with_capacity(2);
+        if attempt && let Some(row) = &mut rows.attempt {
+            updates.push(row.update());
+        }
+        updates.push(rows.request.update());
+        shared.requests.publish(updates);
     }
 }
 
@@ -418,6 +548,17 @@ impl RequestOutcome {
             Self::Cancelled => "cancelled",
             Self::Rejected => "rejected",
             Self::TimedOutWaiting => "timed_out_waiting",
+        }
+    }
+
+    /// The finished state of a request or attempt row that ended with this outcome.
+    fn finished_state(self) -> RecentRequestState {
+        match self {
+            Self::Success => RecentRequestState::Succeeded,
+            Self::Failed => RecentRequestState::Failed,
+            Self::Cancelled => RecentRequestState::Cancelled,
+            Self::Rejected => RecentRequestState::Rejected,
+            Self::TimedOutWaiting => RecentRequestState::TimedOutWaiting,
         }
     }
 }
@@ -473,17 +614,56 @@ struct AttemptMeter {
 }
 
 impl AttemptMeter {
-    /// The records of the attempt ending now with `outcome`: its count and duration, its time to
-    /// first token when it streamed content, and its tokens and speeds when it reported usage. A
+    /// What the attempt measured by `ended`: its duration, its time to first token when it
+    /// streamed content, and its usage and speeds when it reported usage.
+    fn measure(&self, ended: Instant) -> AttemptMeasurements {
+        let first_token_latency = self
+            .first_content
+            .map(|first| first.saturating_duration_since(self.started));
+        let speed = |count: u64, elapsed: Duration| {
+            (count > 0 && !elapsed.is_zero()).then(|| count as f64 / elapsed.as_secs_f64())
+        };
+        // The first token arrives at the end of prefill, so decoding covers the tokens after it.
+        // It is timed over the whole stream rather than between content deltas: an engine also
+        // generates tokens it never streams as content, such as a tool call's framing.
+        let decode = match (self.usage, self.first_event, self.finished) {
+            (Some(usage), Some(first), Some(finished)) => {
+                let tokens = usage.completion_tokens.saturating_sub(1);
+                let time = finished.saturating_duration_since(first);
+                speed(tokens, time).map(|rate| Decode { tokens, time, rate })
+            }
+            _ => None,
+        };
+        let prefill_rate = self
+            .usage
+            .zip(first_token_latency)
+            .and_then(|(usage, ttft)| {
+                speed(
+                    usage
+                        .prompt_tokens
+                        .saturating_sub(usage.cached_prompt_tokens.unwrap_or(0)),
+                    ttft,
+                )
+            });
+        AttemptMeasurements {
+            duration: ended.saturating_duration_since(self.started),
+            first_token_latency,
+            usage: self.usage,
+            decode,
+            prefill_rate,
+        }
+    }
+
+    /// The records of the attempt that ended with `outcome` and `measured`: its count and
+    /// duration, its time to first token, and its tokens and speeds when it reported usage. A
     /// successful attempt without usage counts as missing usage instead.
     fn records(
         self,
-        clock: &dyn Clock,
+        measured: &AttemptMeasurements,
+        observed_at: SystemTime,
         outcome: RequestOutcome,
         stage: Option<&'static str>,
     ) -> Vec<MetricRecord> {
-        let ended = clock.now();
-        let observed_at = clock.wall_now();
         let counted = self.labels.clone().with(OUTCOME, outcome.as_str());
         let mut records = vec![
             MetricRecord::counter(
@@ -499,13 +679,10 @@ impl AttemptMeter {
                 ATTEMPT_DURATION,
                 counted,
                 observed_at,
-                ended.saturating_duration_since(self.started).as_secs_f64(),
+                measured.duration.as_secs_f64(),
             ),
         ];
-        let ttft = self
-            .first_content
-            .map(|first| first.saturating_duration_since(self.started));
-        if let Some(ttft) = ttft {
+        if let Some(ttft) = measured.first_token_latency {
             records.push(MetricRecord::distribution(
                 ATTEMPT_TTFT,
                 self.labels.clone(),
@@ -514,7 +691,7 @@ impl AttemptMeter {
             ));
         }
 
-        let Some(usage) = self.usage else {
+        let Some(usage) = measured.usage else {
             if outcome == RequestOutcome::Success {
                 records.push(MetricRecord::counter(
                     USAGE_MISSING,
@@ -528,49 +705,82 @@ impl AttemptMeter {
         let tokens = |metric, count: u64| {
             MetricRecord::counter(metric, self.labels.clone(), observed_at, count as f64)
         };
+        let speed = |metric, rate: f64| {
+            MetricRecord::distribution(metric, self.labels.clone(), observed_at, rate)
+        };
         records.push(tokens(TOKENS_PROMPT, usage.prompt_tokens));
         records.push(tokens(TOKENS_COMPLETION, usage.completion_tokens));
         if let Some(cached) = usage.cached_prompt_tokens {
             records.push(tokens(TOKENS_CACHED_PROMPT, cached));
         }
-        let speed = |metric, count: u64, elapsed: Duration| {
-            (count > 0 && !elapsed.is_zero()).then(|| {
-                MetricRecord::distribution(
-                    metric,
-                    self.labels.clone(),
-                    observed_at,
-                    count as f64 / elapsed.as_secs_f64(),
-                )
-            })
-        };
-        // The first token arrives at the end of prefill, so decoding covers the tokens after it.
-        // It is timed over the whole stream rather than between content deltas: an engine also
-        // generates tokens it never streams as content, such as a tool call's framing.
-        if let (Some(first), Some(finished)) = (self.first_event, self.finished) {
-            let decode_tokens = usage.completion_tokens.saturating_sub(1);
-            let decode_time = finished.saturating_duration_since(first);
-            if let Some(rate) = speed(ATTEMPT_DECODE_RATE, decode_tokens, decode_time) {
-                records.push(rate);
-                records.push(tokens(ATTEMPT_DECODE_TOKENS, decode_tokens));
-                records.push(MetricRecord::counter(
-                    ATTEMPT_DECODE_TIME,
-                    self.labels.clone(),
-                    observed_at,
-                    decode_time.as_secs_f64(),
-                ));
-            }
-        }
-        if let Some(ttft) = ttft {
-            records.extend(speed(
-                ATTEMPT_PREFILL_RATE,
-                usage
-                    .prompt_tokens
-                    .saturating_sub(usage.cached_prompt_tokens.unwrap_or(0)),
-                ttft,
+        if let Some(decode) = &measured.decode {
+            records.push(speed(ATTEMPT_DECODE_RATE, decode.rate));
+            records.push(tokens(ATTEMPT_DECODE_TOKENS, decode.tokens));
+            records.push(MetricRecord::counter(
+                ATTEMPT_DECODE_TIME,
+                self.labels.clone(),
+                observed_at,
+                decode.time.as_secs_f64(),
             ));
+        }
+        if let Some(rate) = measured.prefill_rate {
+            records.push(speed(ATTEMPT_PREFILL_RATE, rate));
         }
         records
     }
+}
+
+/// What one attempt measured, by the rules its metrics and its recent request row share.
+struct AttemptMeasurements {
+    /// Time from dispatch until the attempt answered, or until its stream ended.
+    duration: Duration,
+
+    /// Time from dispatch to the first generated content.
+    first_token_latency: Option<Duration>,
+    usage: Option<TokenUsage>,
+
+    /// Generation timing of a streamed attempt that generated more than its first token.
+    decode: Option<Decode>,
+
+    /// Effective prompt processing speed, in tokens per second.
+    prefill_rate: Option<f64>,
+}
+
+impl AttemptMeasurements {
+    /// Writes the measurements onto the attempt's row.
+    fn write_to(&self, row: &mut RecentRequest) {
+        row.elapsed = Some(self.duration);
+        row.first_token_latency = self.first_token_latency;
+        row.input_tokens = self.usage.map(|usage| usage.prompt_tokens);
+        row.cached_input_tokens = self.usage.and_then(|usage| usage.cached_prompt_tokens);
+        row.output_tokens = self.usage.map(|usage| usage.completion_tokens);
+        row.prompt_tokens_per_second = self.prefill_rate;
+        row.generation_tokens_per_second = self.decode.as_ref().map(|decode| decode.rate);
+    }
+}
+
+/// Tokens an attempt generated after its first, the time it took, and their rate per second.
+struct Decode {
+    tokens: u64,
+    time: Duration,
+    rate: f64,
+}
+
+/// A request's rows in the recent request history while it lasts: its own and its open
+/// attempt's.
+struct RequestRows {
+    request: TrackedRow,
+    attempt: Option<TrackedRow>,
+}
+
+/// Copies the token counts and speeds of `attempt` onto `request`, whose row shows its last
+/// attempt's.
+fn carry_attempt_measurements(request: &mut RecentRequest, attempt: &RecentRequest) {
+    request.input_tokens = attempt.input_tokens;
+    request.cached_input_tokens = attempt.cached_input_tokens;
+    request.output_tokens = attempt.output_tokens;
+    request.prompt_tokens_per_second = attempt.prompt_tokens_per_second;
+    request.generation_tokens_per_second = attempt.generation_tokens_per_second;
 }
 
 /// Dimension naming how a request or attempt ended.
@@ -733,7 +943,11 @@ fn kind_label(kind: InferenceRequestKind) -> &'static str {
 
 struct Shared {
     recorder: Arc<dyn MetricRecorder>,
+    requests: Arc<dyn RecentRequestRecorder>,
     clock: Arc<dyn Clock>,
+
+    /// Identity of the next request whose route resolves; never reused within the process.
+    next_request: AtomicU64,
 
     /// Admitted requests in progress by route id and request kind; an entry leaves the map when
     /// it reaches zero.
@@ -828,7 +1042,10 @@ fn is_content(event: &ChatStreamEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use dotcore_domain::clock::{ManualClock, VirtualClock};
-    use dotcore_observability::{RecordValue, test_support::CapturingRecorder};
+    use dotcore_observability::{
+        RecordValue,
+        test_support::{CapturingRecorder, CapturingRequestRecorder},
+    };
     use dotcore_proto::dotcore::inference::v1::{
         ChatReasoningDelta, ChatStreamStarted, ChatTextDelta, ChatToolCallDelta,
     };
@@ -851,10 +1068,11 @@ mod tests {
         let recorder = Arc::new(CapturingRecorder::default());
         let metrics = RouterMetrics::start(
             Arc::clone(&recorder) as Arc<dyn MetricRecorder>,
+            Arc::new(CapturingRequestRecorder::default()),
             Arc::new(clock.clone()),
             None,
         );
-        let mut meter = metrics.meter(InferenceRequestKind::Chat);
+        let mut meter = metrics.meter(InferenceRequestKind::Chat, true);
         meter.resolved("route-id");
         meter.admitted();
 
@@ -877,10 +1095,11 @@ mod tests {
         let recorder = Arc::new(CapturingRecorder::default());
         let metrics = RouterMetrics::start(
             Arc::clone(&recorder) as Arc<dyn MetricRecorder>,
+            Arc::new(CapturingRequestRecorder::default()),
             Arc::new(ManualClock::new()),
             None,
         );
-        let mut meter = metrics.meter(InferenceRequestKind::Decision);
+        let mut meter = metrics.meter(InferenceRequestKind::Decision, false);
         meter.resolved("route-id");
         meter.admitted();
         meter.start_attempt(&SelectedInferenceTarget::Peer(node_target_for_test(
@@ -930,10 +1149,11 @@ mod tests {
         let recorder = Arc::new(CapturingRecorder::default());
         let metrics = RouterMetrics::start(
             Arc::clone(&recorder) as Arc<dyn MetricRecorder>,
+            Arc::new(CapturingRequestRecorder::default()),
             Arc::new(clock.clone()),
             None,
         );
-        let mut held = metrics.meter(InferenceRequestKind::Chat);
+        let mut held = metrics.meter(InferenceRequestKind::Chat, true);
         held.resolved("route-id");
         held.hold_started();
         clock.advance(Duration::from_secs(30));
@@ -952,7 +1172,7 @@ mod tests {
         });
         clock.advance(Duration::from_secs(1));
         held.finish(RequestOutcome::Success);
-        let mut timed_out = metrics.meter(InferenceRequestKind::Chat);
+        let mut timed_out = metrics.meter(InferenceRequestKind::Chat, true);
         timed_out.resolved("route-id");
         timed_out.hold_started();
         clock.advance(Duration::from_secs(20));

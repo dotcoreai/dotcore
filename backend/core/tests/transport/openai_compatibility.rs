@@ -2079,6 +2079,160 @@ async fn image_fixture_router() -> FixtureRouter {
     fixture_router_with(true, false, Some("fixture-route")).await
 }
 
+#[tokio::test]
+async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_attempts() {
+    use dotcore_proto::dotcore::metrics::v1::{
+        RecentInferenceRequest, RecentInferenceRequestState, WatchRecentInferenceRequestsRequest,
+        metrics_service_client::MetricsServiceClient,
+        watch_recent_inference_requests_request::Scope,
+        watch_recent_inference_requests_response::Event,
+    };
+    use prost::Message;
+
+    let router = direct_route_fixture_router("recent-route").await;
+    let route = router
+        .route_client()
+        .list_routes(ListRoutesRequest {})
+        .await
+        .expect("list routes")
+        .into_inner()
+        .routes
+        .into_iter()
+        .next()
+        .and_then(|view| view.route)
+        .expect("exposure route");
+    let route_id = route.inference_route_id.clone();
+    let deployment_id = route.fallback_groups[0].model_deployment_ids[0].clone();
+    let mut metrics = MetricsServiceClient::new(router.management.clone());
+    let watch = |scope| WatchRecentInferenceRequestsRequest { scope: Some(scope) };
+
+    let refused = |code| {
+        move |result: Result<_, tonic::Status>| {
+            result.err().map(|status| status.code()) == Some(code)
+        }
+    };
+    assert!(refused(tonic::Code::InvalidArgument)(
+        metrics
+            .watch_recent_inference_requests(WatchRecentInferenceRequestsRequest { scope: None })
+            .await
+    ));
+    assert!(refused(tonic::Code::NotFound)(
+        metrics
+            .watch_recent_inference_requests(watch(Scope::InferenceRouteId("unknown".to_owned())))
+            .await
+    ));
+    // The inference listener never serves the history.
+    let public = router
+        .request(
+            "POST",
+            "/dotcore.metrics.v1.MetricsService/WatchRecentInferenceRequests",
+            &WatchRecentInferenceRequestsRequest {
+                scope: Some(Scope::InferenceRouteId(route_id.clone())),
+            }
+            .encode_to_vec(),
+        )
+        .await
+        .expect("inference listener request");
+    assert_eq!(public.status, 404);
+
+    let mut route_watch = metrics
+        .watch_recent_inference_requests(watch(Scope::InferenceRouteId(route_id.clone())))
+        .await
+        .expect("route watch")
+        .into_inner();
+    let mut deployment_watch = metrics
+        .watch_recent_inference_requests(watch(Scope::ModelDeploymentId(deployment_id.clone())))
+        .await
+        .expect("deployment watch")
+        .into_inner();
+    for stream in [&mut route_watch, &mut deployment_watch] {
+        let (Event::Snapshot(snapshot), _) = next_recent_request_event(stream).await else {
+            panic!("a watch opens with a snapshot");
+        };
+        assert_eq!(snapshot.requests, []);
+        assert_eq!(snapshot.coverage.expect("coverage").lost_updates, 0);
+    }
+
+    let prompt = "recent-request-prompt-sentinel";
+    let answer = router
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            format!(
+                r#"{{"model":"recent-route","messages":[{{"role":"user","content":"{prompt}"}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("chat request");
+    assert_eq!(answer.status, 200);
+
+    // Each watch sees only its own scope's rows, until the row finishes, and never the content.
+    let mut finished = Vec::new();
+    for (stream, attempt) in [(&mut route_watch, 0), (&mut deployment_watch, 1)] {
+        let row: RecentInferenceRequest = loop {
+            let (event, encoded) = next_recent_request_event(stream).await;
+            assert!(
+                !String::from_utf8_lossy(&encoded).contains(prompt),
+                "a row carries no request content"
+            );
+            let Event::Upsert(row) = event else {
+                continue;
+            };
+            assert_eq!(row.key.as_ref().map(|key| key.attempt), Some(attempt));
+            if row.state() != RecentInferenceRequestState::Processing
+                && row.state() != RecentInferenceRequestState::Generating
+            {
+                break row;
+            }
+        };
+        assert_eq!(row.state(), RecentInferenceRequestState::Succeeded);
+        assert!(!row.streaming);
+        assert_eq!(row.inference_route_id, route_id);
+        assert_eq!(row.model_deployment_id, deployment_id);
+        assert!(row.elapsed.is_some() && row.finished_at.is_some());
+        finished.push(row);
+    }
+    assert_eq!(finished[0].attempt_count, 1);
+    assert_eq!(
+        finished[0].key.as_ref().map(|key| &key.request_id),
+        finished[1].key.as_ref().map(|key| &key.request_id)
+    );
+
+    // A watch dropped mid-stream frees its place, and a reopened one replaces everything with a
+    // snapshot of the scope's rows.
+    drop(route_watch);
+    let mut reopened = metrics
+        .watch_recent_inference_requests(watch(Scope::InferenceRouteId(route_id.clone())))
+        .await
+        .expect("reopened route watch")
+        .into_inner();
+    let (Event::Snapshot(snapshot), _) = next_recent_request_event(&mut reopened).await else {
+        panic!("a reopened watch starts with a snapshot");
+    };
+    assert_eq!(snapshot.requests, [finished[0].clone()]);
+
+    router.stop().await;
+}
+
+/// The next event of a recent inference requests watch, with the message's encoded bytes.
+async fn next_recent_request_event(
+    stream: &mut tonic::Streaming<
+        dotcore_proto::dotcore::metrics::v1::WatchRecentInferenceRequestsResponse,
+    >,
+) -> (
+    dotcore_proto::dotcore::metrics::v1::watch_recent_inference_requests_response::Event,
+    Vec<u8>,
+) {
+    let response = tokio::time::timeout(support::CONVERGENCE_DEADLINE, stream.message())
+        .await
+        .expect("watch message deadline")
+        .expect("watch message")
+        .expect("open watch");
+    let encoded = prost::Message::encode_to_vec(&response);
+    (response.event.expect("event"), encoded)
+}
+
 async fn direct_route_fixture_router(route_name: &str) -> FixtureRouter {
     fixture_router_with(false, false, Some(route_name)).await
 }

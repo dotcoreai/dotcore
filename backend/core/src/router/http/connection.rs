@@ -196,7 +196,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         InferenceRequest::Chat(request) => request.include_stream_usage.unwrap_or(false),
         InferenceRequest::Decision(_) => false,
     };
-    let mut meter = router.meter(request.kind());
+    let mut meter = router.meter(&request);
     let selector = scope.selector();
     let admission = match span.in_scope(|| router.resolve_route(&request, selector)) {
         Ok((routes, resolved)) => {

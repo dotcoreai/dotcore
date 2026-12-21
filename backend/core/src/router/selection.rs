@@ -76,6 +76,9 @@ pub(crate) struct RouterDependencies {
     /// Receives every request's metrics.
     pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
 
+    /// Receives every request's lifecycle, once its route resolves.
+    pub(crate) requests: Arc<dyn dotcore_observability::RecentRequestRecorder>,
+
     /// The clock request metrics are measured on.
     pub(crate) clock: Arc<dyn dotcore_domain::clock::Clock>,
 }
@@ -83,8 +86,8 @@ pub(crate) struct RouterDependencies {
 impl RouterDependencies {
     /// Real parts over `serving_targets`, `routes` and `activity`: a scheduler end of the wake
     /// channel that wakes nothing, as one without scheduling rules answers, a peer client that
-    /// reaches no other node, and metrics on system time into a capturing recorder. Must run
-    /// inside a Tokio runtime.
+    /// reaches no other node, and metrics and request lifecycles on system time into capturing
+    /// recorders. Must run inside a Tokio runtime.
     #[cfg(test)]
     pub(crate) fn for_test(
         serving_targets: ServingTargetsSource,
@@ -108,6 +111,9 @@ impl RouterDependencies {
             peers: PeerInferenceClient::for_test(),
             upstream_transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
+            requests: Arc::new(
+                dotcore_observability::test_support::CapturingRequestRecorder::default(),
+            ),
             clock,
         }
     }
@@ -209,11 +215,12 @@ impl InferenceRouter {
             peers,
             upstream_transport,
             recorder,
+            requests,
             clock,
         } = dependencies;
         let (changed, target_changes) = watch::channel(());
         serving_targets.register_change_observer(Arc::new(move || changed.send_replace(())));
-        let metrics = RouterMetrics::start(recorder, clock, Some(routes.clone()));
+        let metrics = RouterMetrics::start(recorder, requests, clock, Some(routes.clone()));
         Self {
             source: serving_targets,
             routes,
@@ -230,9 +237,9 @@ impl InferenceRouter {
         }
     }
 
-    /// A meter for one request of `kind` whose route handling starts now.
-    pub(crate) fn meter(&self, kind: InferenceRequestKind) -> RequestMeter {
-        self.metrics.meter(kind)
+    /// A meter for `request`, whose route handling starts now.
+    pub(crate) fn meter(&self, request: &InferenceRequest) -> RequestMeter {
+        self.metrics.meter(request.kind(), request.streams())
     }
 
     /// Returns the private peer client used to reach node-hosted targets.

@@ -5,7 +5,10 @@ use std::{sync::Arc, time::Duration};
 use dotcore_domain::clock::Clock;
 use dotcore_domain::test_support::tracing::{Record, capture_records, capture_records_async};
 use dotcore_observability::{
-    MetricRecord, RecordValue, labels::LabelSet, test_support::CapturingRecorder,
+    MetricRecord, RecentRequest, RecentRequestHistory, RecentRequestHistoryConfig,
+    RecentRequestKey, RecentRequestRecorder, RecentRequestScope, RecentRequestState, RecordValue,
+    labels::LabelSet,
+    test_support::{CapturingRecorder, CapturingRequestRecorder},
 };
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::v1::{
@@ -1400,6 +1403,8 @@ async fn per_request_samples_follow_adjacent_activity_and_leave_quiet_slots_empt
             1.0,
         )]
     );
+    // Each of the five requests and five attempts shows the values its metrics recorded.
+    assert_eq!(assert_rows_match_metrics(&router).await, 10);
 }
 
 #[tokio::test]
@@ -2151,6 +2156,399 @@ async fn a_request_arriving_after_an_idle_close_gets_the_unavailable_answer() {
     );
 }
 
+#[tokio::test]
+async fn a_streamed_request_and_its_attempt_move_through_their_states_with_the_metric_values() {
+    let router = MeteredRouter::start().await;
+    let route = RecentRequestScope::Route(router.chat.clone());
+    let deployment = RecentRequestScope::Deployment(UPSTREAM_DEPLOYMENT.to_owned());
+    let state = |rows: Vec<RecentRequest>| {
+        rows.iter()
+            .map(|row| (row.state, row.first_token_latency))
+            .collect::<Vec<_>>()
+    };
+    let mut client = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    let processing = vec![(RecentRequestState::Processing, None)];
+    assert_eq!(state(router.rows(route.clone()).await), processing);
+    assert_eq!(state(router.rows(deployment.clone()).await), processing);
+
+    router.clock.advance(Duration::from_secs(2));
+    upstream.open_stream().await;
+    client.read_until("assistant").await;
+    router.clock.advance(Duration::from_secs(2));
+    upstream.delta("Hi").await;
+    client.read_until("Hi").await;
+    let generating = vec![(RecentRequestState::Generating, Some(Duration::from_secs(4)))];
+    assert_eq!(state(router.rows(route.clone()).await), generating);
+    assert_eq!(state(router.rows(deployment.clone()).await), generating);
+    router.clock.advance(Duration::from_secs(3));
+    upstream.delta(" there").await;
+    client.read_until(" there").await;
+    router.clock.advance(Duration::from_secs(1));
+    upstream
+        .finish_stream_with_usage(Some(serde_json::json!({
+            "prompt_tokens": 12, "completion_tokens": 13, "total_tokens": 25,
+            "prompt_tokens_details": {"cached_tokens": 4},
+        })))
+        .await;
+    client.read_to_end().await;
+    router.finish(client).await;
+
+    // The same values as the attempt's metrics: eight uncached prompt tokens over 4s to the first
+    // content, and twelve tokens after the first over the 6s from the stream's opening.
+    let measured = RecentRequest {
+        state: RecentRequestState::Succeeded,
+        finished_at: Some(FrozenClock::wall_start() + Duration::from_secs(8)),
+        model_deployment_id: Some(UPSTREAM_DEPLOYMENT.to_owned()),
+        elapsed: Some(Duration::from_secs(8)),
+        first_token_latency: Some(Duration::from_secs(4)),
+        input_tokens: Some(12),
+        cached_input_tokens: Some(4),
+        output_tokens: Some(13),
+        prompt_tokens_per_second: Some(2.0),
+        generation_tokens_per_second: Some(2.0),
+        ..row(&router.chat, 1, 0, true, 0)
+    };
+    assert_eq!(
+        router.rows(route).await,
+        [RecentRequest {
+            attempt_count: 1,
+            ..measured.clone()
+        }]
+    );
+    assert_eq!(
+        router.rows(deployment).await,
+        [RecentRequest {
+            key: request_key(1, 1),
+            ..measured
+        }]
+    );
+    // Updates come at lifecycle steps, not per token, and each row finishes once.
+    assert_eq!(
+        router
+            .published
+            .rows()
+            .iter()
+            .map(|row| (row.key.attempt, row.state))
+            .collect::<Vec<_>>(),
+        [
+            (1, RecentRequestState::Processing),
+            (0, RecentRequestState::Processing),
+            (1, RecentRequestState::Generating),
+            (0, RecentRequestState::Generating),
+            (1, RecentRequestState::Succeeded),
+            (0, RecentRequestState::Generating),
+            (0, RecentRequestState::Succeeded),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn whole_answers_decisions_and_missing_usage_leave_unmeasured_values_absent() {
+    let router = MeteredRouter::start_with(Script::Complete).await;
+    let mut whole = router.send("chat", false).await;
+    let mut upstream = router.next_upstream_call().await;
+    router.clock.advance(Duration::from_secs(4));
+    upstream.complete(None).await;
+    whole.read_to_end().await;
+    router.finish(whole).await;
+    let mut missing = router.send("chat", true).await;
+    let mut upstream = router.next_upstream_call().await;
+    router.clock.advance(Duration::from_secs(1));
+    upstream.start_stream("Hi").await;
+    missing.read_until("Hi").await;
+    upstream.finish_stream().await;
+    missing.read_to_end().await;
+    router.finish(missing).await;
+    client_received(&router, SYSTEM_ONE_REQUEST).await;
+
+    let measured = |rows: Vec<RecentRequest>| {
+        rows.iter()
+            .map(|row| {
+                (
+                    row.state,
+                    row.streaming,
+                    row.first_token_latency,
+                    [row.input_tokens, row.cached_input_tokens, row.output_tokens],
+                    [
+                        row.prompt_tokens_per_second,
+                        row.generation_tokens_per_second,
+                    ],
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let success = RecentRequestState::Succeeded;
+    assert_eq!(
+        measured(
+            router
+                .rows(RecentRequestScope::Route(router.chat.clone()))
+                .await
+        ),
+        [
+            (
+                success,
+                true,
+                Some(Duration::from_secs(1)),
+                [None; 3],
+                [None; 2]
+            ),
+            (success, false, None, [Some(21), None, Some(7)], [None; 2]),
+        ]
+    );
+    assert_eq!(
+        measured(
+            router
+                .rows(RecentRequestScope::Route(router.decision.clone()))
+                .await
+        ),
+        [(success, false, None, [Some(4), None, Some(0)], [None; 2])]
+    );
+}
+
+#[tokio::test]
+async fn a_request_keeps_its_row_through_fallback_while_each_attempt_keeps_its_own_outcome() {
+    let router = MeteredRouter::start().await;
+    let mut client = router.send("fallback", true).await;
+
+    router.node.invoker.invoked.notified().await;
+    router.clock.advance(Duration::from_secs(2));
+    router.release_refusal.notify_one();
+    let mut upstream = router.next_upstream_call().await;
+    router.clock.advance(Duration::from_secs(1));
+    upstream.start_stream("Hi").await;
+    client.read_until("Hi").await;
+    router.clock.advance(Duration::from_secs(1));
+    upstream.finish_stream().await;
+    client.read_to_end().await;
+    router.finish(client).await;
+
+    let at = |seconds| Some(FrozenClock::wall_start() + Duration::from_secs(seconds));
+    // The request's first token counts the failed attempt; the second attempt's starts at its
+    // own dispatch.
+    assert_eq!(
+        router
+            .rows(RecentRequestScope::Route(router.fallback.clone()))
+            .await,
+        [RecentRequest {
+            state: RecentRequestState::Succeeded,
+            finished_at: at(4),
+            model_deployment_id: Some(UPSTREAM_DEPLOYMENT.to_owned()),
+            attempt_count: 2,
+            elapsed: Some(Duration::from_secs(4)),
+            first_token_latency: Some(Duration::from_secs(3)),
+            ..row(&router.fallback, 1, 0, true, 0)
+        }]
+    );
+    assert_eq!(
+        router
+            .rows(RecentRequestScope::Deployment(DEPLOYMENT.to_owned()))
+            .await,
+        [RecentRequest {
+            state: RecentRequestState::Failed,
+            finished_at: at(2),
+            model_deployment_id: Some(DEPLOYMENT.to_owned()),
+            elapsed: Some(Duration::from_secs(2)),
+            ..row(&router.fallback, 1, 1, true, 0)
+        }]
+    );
+    assert_eq!(
+        router
+            .rows(RecentRequestScope::Deployment(
+                UPSTREAM_DEPLOYMENT.to_owned()
+            ))
+            .await,
+        [RecentRequest {
+            state: RecentRequestState::Succeeded,
+            finished_at: at(4),
+            model_deployment_id: Some(UPSTREAM_DEPLOYMENT.to_owned()),
+            elapsed: Some(Duration::from_secs(2)),
+            first_token_latency: Some(Duration::from_secs(1)),
+            ..row(&router.fallback, 1, 2, true, 2)
+        }]
+    );
+    assert_each_row_finishes_once(&router.published.rows());
+}
+
+#[tokio::test]
+async fn requests_refused_before_their_route_resolves_have_no_rows_and_later_refusals_end_once() {
+    let router = MeteredRouter::start().await;
+    let mut missing = router.send("missing", true).await;
+    missing.read_to_end().await;
+    router.finish(missing).await;
+    assert_eq!(router.published.rows(), []);
+
+    let mut unserved = router.send("unserved", true).await;
+    unserved.read_to_end().await;
+    router.finish(unserved).await;
+
+    assert_eq!(
+        router
+            .rows(RecentRequestScope::Route(router.unserved.clone()))
+            .await,
+        [RecentRequest {
+            state: RecentRequestState::Rejected,
+            finished_at: Some(FrozenClock::wall_start()),
+            waited: Some(Duration::ZERO),
+            elapsed: Some(Duration::ZERO),
+            ..row(&router.unserved, 1, 0, true, 0)
+        }]
+    );
+    assert_each_row_finishes_once(&router.published.rows());
+}
+
+#[tokio::test]
+async fn a_cancelled_or_timed_out_attempt_ends_its_request_and_attempt_rows_cancelled() {
+    for reason in [
+        RequestCancellationReason::RouteRevoked,
+        RequestCancellationReason::RequestTimedOut,
+    ] {
+        let router = MeteredRouter::start_with(Script::CancelledBy(reason)).await;
+        let mut client = router.send("fallback", false).await;
+        client.read_to_end().await;
+        router.finish(client).await;
+
+        let states = |rows: Vec<RecentRequest>| {
+            rows.iter()
+                .map(|row| (row.key.attempt, row.state))
+                .collect::<Vec<_>>()
+        };
+        let cancelled = RecentRequestState::Cancelled;
+        assert_eq!(
+            states(
+                router
+                    .rows(RecentRequestScope::Route(router.fallback.clone()))
+                    .await
+            ),
+            [(0, cancelled)],
+            "{reason:?}"
+        );
+        assert_eq!(
+            states(
+                router
+                    .rows(RecentRequestScope::Deployment(DEPLOYMENT.to_owned()))
+                    .await
+            ),
+            [(1, cancelled)],
+            "{reason:?}"
+        );
+        assert_each_row_finishes_once(&router.published.rows());
+    }
+}
+
+/// Asserts every row in `published` reached a finished state exactly once, and was never
+/// updated after it.
+fn assert_each_row_finishes_once(published: &[RecentRequest]) {
+    let mut finished = std::collections::BTreeSet::new();
+    for row in published {
+        assert!(
+            !finished.contains(&row.key),
+            "{:?} updated after it finished",
+            row.key
+        );
+        if row.state.is_finished() {
+            finished.insert(row.key.clone());
+        }
+    }
+    let keys: std::collections::BTreeSet<_> = published.iter().map(|row| &row.key).collect();
+    assert_eq!(finished.len(), keys.len(), "every row finishes");
+}
+
+/// Asserts every finished row of the router's routes and deployments carries exactly the values
+/// its request or attempt metrics recorded at its finish, and returns how many rows it checked.
+async fn assert_rows_match_metrics(router: &MeteredRouter) -> usize {
+    let records = router.recorder.records();
+    let recorded = |metric: &str, label: &str, value: &str, at| {
+        records
+            .iter()
+            .find(|record| {
+                record.metric == metric
+                    && record.observed_at == at
+                    && record.labels.get(label) == Some(value)
+            })
+            .map(|record| match record.value {
+                RecordValue::Counter(value) | RecordValue::Distribution(value) => value,
+                ref other => panic!("router metrics record counters and distributions: {other:?}"),
+            })
+    };
+    let seconds = |duration: Option<Duration>| duration.map(|duration| duration.as_secs_f64());
+    let count = |tokens: Option<u64>| tokens.map(|tokens| tokens as f64);
+    let scopes = [
+        RecentRequestScope::Route(router.chat.clone()),
+        RecentRequestScope::Route(router.decision.clone()),
+        RecentRequestScope::Route(router.fallback.clone()),
+        RecentRequestScope::Deployment(DEPLOYMENT.to_owned()),
+        RecentRequestScope::Deployment(UPSTREAM_DEPLOYMENT.to_owned()),
+    ];
+    let mut checked = 0;
+    for scope in scopes {
+        for row in router.rows(scope).await {
+            let at = row.finished_at.expect("finished row");
+            checked += 1;
+            if row.key.attempt == 0 {
+                let route = |metric| recorded(metric, "route", &row.inference_route_id, at);
+                assert_eq!(seconds(row.elapsed), route(REQUEST_DURATION), "{row:?}");
+                assert_eq!(
+                    seconds(row.first_token_latency),
+                    route(REQUEST_TTFT),
+                    "{row:?}"
+                );
+                continue;
+            }
+            let deployment_id = row.model_deployment_id.as_deref().expect("deployment");
+            let attempt = |metric| recorded(metric, "deployment", deployment_id, at);
+            assert_eq!(seconds(row.elapsed), attempt(ATTEMPT_DURATION), "{row:?}");
+            assert_eq!(
+                seconds(row.first_token_latency),
+                attempt(ATTEMPT_TTFT),
+                "{row:?}"
+            );
+            assert_eq!(count(row.input_tokens), attempt(TOKENS_PROMPT), "{row:?}");
+            assert_eq!(
+                count(row.cached_input_tokens),
+                attempt(TOKENS_CACHED_PROMPT),
+                "{row:?}"
+            );
+            assert_eq!(
+                count(row.output_tokens),
+                attempt(TOKENS_COMPLETION),
+                "{row:?}"
+            );
+            assert_eq!(
+                row.prompt_tokens_per_second,
+                attempt(ATTEMPT_PREFILL_RATE),
+                "{row:?}"
+            );
+            assert_eq!(
+                row.generation_tokens_per_second,
+                attempt(ATTEMPT_DECODE_RATE),
+                "{row:?}"
+            );
+        }
+    }
+    checked
+}
+
+/// Key of request `ordinal`, the order its route resolved in, and of its `attempt`.
+fn request_key(ordinal: u64, attempt: u32) -> RecentRequestKey {
+    RecentRequestKey {
+        request_id: format!("{ordinal:016x}"),
+        attempt,
+    }
+}
+
+/// A processing row of request `ordinal` on `route`, of its `attempt` when non-zero, started
+/// `seconds` after the clock's start.
+fn row(route: &str, ordinal: u64, attempt: u32, streaming: bool, seconds: u64) -> RecentRequest {
+    RecentRequest::new(
+        request_key(ordinal, attempt),
+        RecentRequestState::Processing,
+        streaming,
+        FrozenClock::wall_start() + Duration::from_secs(seconds),
+        route.to_owned(),
+    )
+}
+
 /// Asserts `received` is a complete streamed answer carrying every delta.
 fn assert_full_stream(received: &str) {
     assert!(received.starts_with("HTTP/1.1 200"), "{received}");
@@ -2158,14 +2556,19 @@ fn assert_full_stream(received: &str) {
     assert!(received.ends_with("data: [DONE]\n\n"), "{received}");
 }
 
-/// A router metering into a capturing recorder on a clock that moves only when advanced, with
-/// routes `chat` (one upstream target), `fallback` (an in-process target that refuses when
-/// released, then the upstream target) and `unserved` (a deployment without a target).
+/// A router metering into a capturing recorder, and following requests into a recent request
+/// history, on a clock that moves only when advanced, with routes `chat` (one upstream target),
+/// `fallback` (an in-process target that refuses when released, then the upstream target) and
+/// `unserved` (a deployment without a target).
 struct MeteredRouter {
     router: crate::router::InferenceRouter,
     clock: FrozenClock,
     activity: ActivityTracker,
     recorder: Arc<CapturingRecorder>,
+    history: RecentRequestHistory,
+
+    /// Every row update the router published, in order.
+    published: Arc<CapturingRequestRecorder>,
     node: crate::router::peer_service::test_support::Fixture,
     release_refusal: Arc<tokio::sync::Notify>,
     upstream_calls: tokio::sync::Mutex<mpsc::Receiver<tokio::net::TcpStream>>,
@@ -2306,6 +2709,13 @@ impl MeteredRouter {
 
         let clock = FrozenClock::new();
         let recorder = Arc::new(CapturingRecorder::default());
+        let history = RecentRequestHistory::start(
+            RecentRequestHistoryConfig::default(),
+            dotcore_domain::timing::Timing::test().metrics,
+            dotcore_domain::timing::Timing::test().watch,
+            Arc::new(clock.clone()),
+        );
+        let published = Arc::new(CapturingRequestRecorder::default());
         let activity = ActivityTracker::new(Arc::new(clock.clone()));
         activity.follow_serving_targets(&targets);
         let router = crate::router::InferenceRouter::new(crate::router::RouterDependencies {
@@ -2316,6 +2726,10 @@ impl MeteredRouter {
                 node.admission(),
             ),
             recorder: recorder.clone(),
+            requests: Arc::new(TeeRecorder {
+                history: history.recorder(),
+                captured: Arc::clone(&published),
+            }),
             clock: Arc::new(clock.clone()),
             ..crate::router::RouterDependencies::for_test(targets, routes, activity.clone())
         });
@@ -2324,6 +2738,8 @@ impl MeteredRouter {
             clock,
             activity,
             recorder,
+            history,
+            published,
             node,
             release_refusal,
             upstream_calls: tokio::sync::Mutex::new(upstream_calls),
@@ -2459,6 +2875,11 @@ impl MeteredRouter {
             .into_iter()
             .filter(|record| !is_request_record(record))
             .collect()
+    }
+
+    /// Rows the history holds for `scope` now, newest start first.
+    async fn rows(&self, scope: RecentRequestScope) -> Vec<RecentRequest> {
+        self.history.snapshot(&scope).await.requests
     }
 
     /// The `chat` route's chat in-flight sample observed `seconds` after the clock started, waiting
@@ -2684,6 +3105,20 @@ impl UpstreamCall {
             .write_all(bytes.as_bytes())
             .await
             .expect("upstream response");
+    }
+}
+
+/// Request recorder handing every update to a history and keeping a copy, so a test sees each
+/// update the router published as well as the rows the history keeps.
+struct TeeRecorder {
+    history: Arc<dyn RecentRequestRecorder>,
+    captured: Arc<CapturingRequestRecorder>,
+}
+
+impl RecentRequestRecorder for TeeRecorder {
+    fn publish(&self, updates: Vec<dotcore_observability::RecentRequestUpdate>) {
+        self.captured.publish(updates.clone());
+        self.history.publish(updates);
     }
 }
 
