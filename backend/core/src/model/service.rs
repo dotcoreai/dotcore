@@ -24,14 +24,15 @@ use dotcore_domain::inference_route::is_valid_route_name;
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::UseCase;
 use dotcore_proto::dotcore::model::v1::{
-    AlreadyAddedSharedModel, CheckSharedModelRequest, CheckSharedModelResponse,
-    CreateModelDeploymentRequest, CreateModelDeploymentResponse,
-    EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
-    FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
-    ListCatalogSupportResponse, ListModelDeploymentsRequest, ListModelDeploymentsResponse,
-    ListModelProfileCompatibilityRequest, ListModelProfileCompatibilityResponse,
-    ListModelRecommendationsRequest, ListModelRecommendationsResponse, PauseModelRequest,
-    PauseModelResponse, PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
+    AlreadyAddedSharedModel, CheckSharedModelAddSupportRequest, CheckSharedModelAddSupportResponse,
+    CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
+    CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
+    EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    ListCatalogSupportRequest, ListCatalogSupportResponse, ListModelDeploymentsRequest,
+    ListModelDeploymentsResponse, ListModelProfileCompatibilityRequest,
+    ListModelProfileCompatibilityResponse, ListModelRecommendationsRequest,
+    ListModelRecommendationsResponse, PauseModelRequest, PauseModelResponse,
+    PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
@@ -295,6 +296,13 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         .await;
         record_model_result(&span, &result, "model_lifecycle");
         result
+    }
+
+    async fn check_shared_model_add_support(
+        &self,
+        _request: Request<CheckSharedModelAddSupportRequest>,
+    ) -> Result<Response<CheckSharedModelAddSupportResponse>, Status> {
+        Ok(Response::new(CheckSharedModelAddSupportResponse {}))
     }
 
     async fn check_shared_model(

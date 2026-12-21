@@ -429,6 +429,50 @@ fn add_says_the_model_was_not_added_when_the_manager_refuses_it() {
 }
 
 #[test]
+fn add_does_not_claim_refusal_when_the_create_reply_is_lost() {
+    let manager = FakeManager::start(FakeState::default());
+    manager.state().catalog.lose_create_response = true;
+    let before = manager.state().model_deployments.len();
+
+    let output = run(&manager, &["add", &friend_share_string()]);
+
+    assert_eq!(manager.state().model_deployments.len(), before + 1);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "could not confirm whether the friend's model was added; check Models or safely retry the same share: cannot add a friend's model: the manager returned Unavailable: response lost\n"
+    );
+}
+
+#[test]
+fn add_waits_for_a_capable_manager_after_an_update() {
+    let manager = FakeManager::start(FakeState::default());
+    manager.state().scripted.insert(
+        Rpc::CheckSharedModelAddSupport,
+        Scripted::Fail(Status::unimplemented("unknown method")),
+    );
+    let file = share_string_file();
+    let args = ["add", "--share-string-file", file.path().to_str().unwrap()];
+
+    for _ in 0..2 {
+        let output = run(&manager, &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            text(&output.stderr),
+            "the friend's model was not added: restart Dotcore to enable adding shared models, then try again\n"
+        );
+        assert_eq!(manager.state().catalog.create_requests, []);
+    }
+
+    manager.state().scripted.clear();
+    manager.state().catalog.already_added_route = Some(Some("friend-model".into()));
+    let output = run(&manager, &args);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(manager.state().catalog.create_requests.len(), 1);
+}
+
+#[test]
 fn add_exits_69_when_no_site_manager_answers() {
     let closed = dotcore::testing::reserve_port();
     let address = format!("127.0.0.1:{}", closed.port());

@@ -126,7 +126,7 @@ fn share_add_failure(error: &ShareAddError) -> Failure {
     facts.extend(behind.facts);
     let mut next = behind.next;
     match &error.outcome {
-        ShareAddOutcome::ManagerUnreachable => {}
+        ShareAddOutcome::ManagerUnreachable | ShareAddOutcome::Unconfirmed => {}
         ShareAddOutcome::NotAdded => next.push(NextStep::new(
             "Add it in the console instead: Models > Catalog, Add from a friend",
         )),
