@@ -30,7 +30,7 @@ futures-util.workspace = true
 getifaddrs = "0.6.2"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 thiserror.workspace = true
 time.workspace = true
 tonic.workspace = true

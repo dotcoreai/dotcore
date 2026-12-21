@@ -32,7 +32,15 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
         .expect("published endpoint")
         .url;
 
-    let list = run(&manager, &["list"]);
+    // The workspace supplies a host name through the environment, without a numeric override.
+    let list = manager
+        .dotc("application", &["list"])
+        .env(
+            "DOTCORE_MANAGEMENT_ADDR",
+            format!("localhost:{}", manager.address().port()),
+        )
+        .output()
+        .expect("list applications through the configured host name");
     assert_eq!(text(&list.stderr), "");
     assert_eq!(list.status.code(), Some(0));
     assert_eq!(text(&list.stdout), list_row(&id, "Ready"));
