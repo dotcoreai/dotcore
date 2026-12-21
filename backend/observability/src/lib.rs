@@ -48,10 +48,10 @@ pub use query::{
     QueryResult, Reduce, ResultSeries, SeriesAggregate, StoreIncarnation,
 };
 pub use recent_requests::{
-    MAX_FINISHED_ROWS, MAX_IN_FLIGHT_ROWS, RecentRequest, RecentRequestEvent, RecentRequestHistory,
-    RecentRequestHistoryConfig, RecentRequestKey, RecentRequestMessage, RecentRequestRecorder,
-    RecentRequestScope, RecentRequestState, RecentRequestUpdate, RecentRequestWatch,
-    RecentRequestWatchError, RecentRequestsCoverage, RecentRequestsSnapshot, TrackedRow,
+    RecentRequest, RecentRequestEvent, RecentRequestHistory, RecentRequestHistoryConfig,
+    RecentRequestKey, RecentRequestMessage, RecentRequestRecorder, RecentRequestScope,
+    RecentRequestState, RecentRequestUpdate, RecentRequestWatch, RecentRequestWatchError,
+    RecentRequestsCoverage, RecentRequestsSnapshot, TrackedRow,
 };
 pub use record::{MetricRecord, RecordValue};
 pub use retention::{RetentionConfig, RetentionError, RetentionTier, aligned_bucket_start};

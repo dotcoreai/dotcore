@@ -106,14 +106,29 @@ async fn retire_removed_scopes(
 ) {
     loop {
         changes.notified().await;
-        match declared_scopes(&site).await {
-            Ok(declared) => history.retain_scopes(|scope| declared.contains(scope)),
-            Err(error) => warn!(
-                event_kind = "recent_request_scopes_unread",
-                error = %error,
-                "site routes and deployments could not be read; recent request rows kept"
-            ),
+        retire_absent_scopes(&history, declared_scopes(&site)).await;
+    }
+}
+
+/// Runs one retirement pass against a fresh read of the site.
+async fn retire_absent_scopes(
+    history: &RecentRequestHistory,
+    read_declared: impl Future<Output = Result<BTreeSet<RecentRequestScope>, anyhow::Error>>,
+) {
+    // Scopes that start being tracked during the site read may not be in its snapshot.
+    let candidates = history.tracked_scopes();
+    match read_declared.await {
+        Ok(declared) => {
+            let removed = candidates
+                .into_iter()
+                .filter(|scope| !declared.contains(scope));
+            history.retire_scopes(removed);
         }
+        Err(error) => warn!(
+            event_kind = "recent_request_scopes_unread",
+            error = %error,
+            "site routes and deployments could not be read; recent request rows kept"
+        ),
     }
 }
 
@@ -288,7 +303,7 @@ mod tests {
         fixture
             .recorder
             .publish(vec![attempt.update(), request.update()]);
-        let mut watch = fixture.watch_route().await;
+        let mut watch = fixture.watch_route(&fixture.route_id).await;
 
         let snapshot = watch.next_event().await.expect("snapshot");
         assert_eq!(
@@ -321,8 +336,21 @@ mod tests {
                 }),
             })
         );
-        // The attempt's change never reaches the route's watch; the route's next one does.
-        attempt.row.state = RecentRequestState::Failed;
+        let mut deployment_watch = fixture
+            .watch_scope(Scope::ModelDeploymentId(DEPLOYMENT.to_owned()))
+            .await;
+        assert!(matches!(
+            deployment_watch.next_event().await,
+            Ok(Event::Snapshot(snapshot)) if snapshot.requests == [recent_request(attempt.row.clone())]
+        ));
+        let mut fresh_attempt = TrackedRow::new(RecentRequest {
+            key: RecentRequestKey {
+                request_id: "next".to_owned(),
+                attempt: 1,
+            },
+            state: RecentRequestState::Failed,
+            ..attempt.row.clone()
+        });
         let mut next = TrackedRow::new(RecentRequest {
             key: RecentRequestKey {
                 request_id: "next".to_owned(),
@@ -332,11 +360,15 @@ mod tests {
         });
         fixture
             .recorder
-            .publish(vec![attempt.update(), next.update()]);
-        assert!(matches!(
-            watch.next_event().await,
-            Ok(Event::Upsert(row)) if row.key.as_ref().is_some_and(|key| key.request_id == "next")
-        ));
+            .publish(vec![fresh_attempt.update(), next.update()]);
+        assert_eq!(
+            deployment_watch.next_event().await.expect("attempt update"),
+            Event::Upsert(recent_request(fresh_attempt.row.clone()))
+        );
+        assert_eq!(
+            watch.next_event().await.expect("route update"),
+            Event::Upsert(recent_request(next.row.clone()))
+        );
 
         fixture
             .routes
@@ -362,13 +394,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retirement_keeps_a_route_added_after_the_site_read() {
+        let fixture = Fixture::start(RecentRequestHistoryConfig::default());
+        // Drive one pass directly so the background loop cannot retire the deleted route first.
+        fixture.requests._retirement.0.abort();
+        let old_route_id = "retiring-route";
+        // Seed an identity the route allocator will not reuse after deletion.
+        fixture
+            .requests
+            .site
+            .mutate_inference_routes(|site| {
+                site.routes[0].inference_route_id = old_route_id.to_owned();
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .expect("seed route identity");
+        let mut old_row = TrackedRow::new(measured_row(old_route_id));
+        fixture.recorder.publish(vec![old_row.update()]);
+        let mut old_watch = fixture.watch_route(old_route_id).await;
+        assert!(matches!(
+            old_watch.next_event().await,
+            Ok(Event::Snapshot(snapshot)) if snapshot.requests == [recent_request(old_row.row.clone())]
+        ));
+        fixture
+            .routes
+            .delete(DeleteRouteRequest {
+                inference_route_id: old_route_id.to_owned(),
+                expected_generation: 1,
+            })
+            .expect("deleted route");
+
+        let mut created = None;
+        retire_absent_scopes(&fixture.history, async {
+            let declared = declared_scopes(&fixture.requests.site).await?;
+            let route_id = create_route(&fixture.routes, "replacement");
+            let mut row = TrackedRow::new(RecentRequest::new(
+                RecentRequestKey {
+                    request_id: "request".to_owned(),
+                    attempt: 0,
+                },
+                RecentRequestState::Processing,
+                true,
+                origin(),
+                route_id.clone(),
+            ));
+            fixture.recorder.publish(vec![row.update()]);
+            let watch = fixture.watch_route(&route_id).await;
+            created = Some((route_id, row, watch));
+            Ok(declared)
+        })
+        .await;
+
+        assert_eq!(
+            old_watch.next_event().await.map_err(|status| status.code()),
+            Err(tonic::Code::NotFound)
+        );
+        let old_scope = RecentRequestScope::Route(old_route_id.to_owned());
+        assert_eq!(fixture.history.snapshot(&old_scope).await.requests, []);
+
+        let (route_id, mut row, mut watch) = created.expect("replacement route and watch");
+        let scope = RecentRequestScope::Route(route_id.clone());
+        assert_eq!(
+            fixture.history.snapshot(&scope).await.requests,
+            [row.row.clone()]
+        );
+        assert!(matches!(
+            watch.next_event().await,
+            Ok(Event::Snapshot(snapshot)) if snapshot.requests == [recent_request(row.row.clone())]
+        ));
+        row.row = measured_row(&route_id);
+        fixture.recorder.publish(vec![row.update()]);
+        assert_eq!(
+            watch.next_event().await.expect("replacement row finished"),
+            Event::Upsert(recent_request(row.row.clone()))
+        );
+    }
+
+    #[tokio::test]
     async fn a_slow_watcher_ends_aborted_and_an_ended_watch_frees_its_place() {
         let fixture = Fixture::start(RecentRequestHistoryConfig {
             changes_capacity: 2,
             max_watches: 1,
             ..RecentRequestHistoryConfig::default()
         });
-        let mut slow = fixture.watch_route().await;
+        let mut slow = fixture.watch_route(&fixture.route_id).await;
         assert!(matches!(slow.next_event().await, Ok(Event::Snapshot(_))));
         assert_eq!(
             fixture
@@ -400,7 +508,7 @@ mod tests {
             Err(tonic::Code::Aborted)
         );
         drop(slow);
-        let mut reopened = fixture.watch_route().await;
+        let mut reopened = fixture.watch_route(&fixture.route_id).await;
         let Ok(Event::Snapshot(snapshot)) = reopened.next_event().await else {
             panic!("a reopened watch starts with a snapshot");
         };
@@ -428,20 +536,7 @@ mod tests {
                 crate::route_manager::RouteAvailabilityTargetsSource::new(targets),
             )
             .expect("route manager");
-            let route_id = routes
-                .create(CreateRouteRequest {
-                    name: "route".to_owned(),
-                    enabled: true,
-                    fallback_groups: vec![FallbackGroup {
-                        selection: FallbackGroupSelection::Single as i32,
-                        model_deployment_ids: vec![DEPLOYMENT.to_owned()],
-                    }],
-                    ..Default::default()
-                })
-                .expect("created route")
-                .route
-                .expect("route declaration")
-                .inference_route_id;
+            let route_id = create_route(&routes, "route");
             let history = Arc::new(RecentRequestHistory::start(
                 config,
                 Timing::test().metrics,
@@ -458,14 +553,17 @@ mod tests {
             }
         }
 
-        async fn watch_route(&self) -> Watch {
+        async fn watch_route(&self, route_id: &str) -> Watch {
+            self.watch_scope(Scope::InferenceRouteId(route_id.to_owned()))
+                .await
+        }
+
+        async fn watch_scope(&self, scope: Scope) -> Watch {
             Watch(
                 self.requests
-                    .watch(WatchRecentInferenceRequestsRequest {
-                        scope: Some(Scope::InferenceRouteId(self.route_id.clone())),
-                    })
+                    .watch(WatchRecentInferenceRequestsRequest { scope: Some(scope) })
                     .await
-                    .expect("route watch"),
+                    .expect("recent requests watch"),
             )
         }
     }
@@ -480,6 +578,23 @@ mod tests {
                 .expect("watch message")
                 .map(|response| response.event.expect("event"))
         }
+    }
+
+    fn create_route(routes: &crate::route_manager::RouteManager, name: &str) -> String {
+        routes
+            .create(CreateRouteRequest {
+                name: name.to_owned(),
+                enabled: true,
+                fallback_groups: vec![FallbackGroup {
+                    selection: FallbackGroupSelection::Single as i32,
+                    model_deployment_ids: vec![DEPLOYMENT.to_owned()],
+                }],
+                ..Default::default()
+            })
+            .expect("created route")
+            .route
+            .expect("route declaration")
+            .inference_route_id
     }
 
     fn origin() -> SystemTime {

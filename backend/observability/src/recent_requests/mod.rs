@@ -1,20 +1,11 @@
-//! Keeps the recent inference requests of each inference route, and the recent attempts of each
-//! model deployment, in process memory apart from the metric store, and follows one of them live.
+//! Keeps and follows recent inference requests and attempts in memory.
 //!
-//! Writers hand row updates through a bounded queue and never wait: an update that doesn't fit
-//! is dropped and counted against its scope, so a read shows that rows may be missing or stale.
-//! A background task applies updates in order. Each scope keeps its rows in flight, up to a bound,
-//! and its latest finished rows by the order they finished, so a busy scope never pushes out a
-//! quiet one's rows. A periodic sweep ends, as unknown, every row whose request or attempt is
-//! over but whose last update never arrived, so no row stays in flight forever. Rows of a scope
-//! that no longer exists are dropped on request, and the history starts empty with each process.
-//!
-//! Memory is bounded by scope: at most the in-flight bound plus the finished bound of rows, a few
-//! hundred bytes each, per route and deployment, plus the queue and the change buffer.
+//! Each route and deployment keeps bounded live rows and the latest finished rows by finish time,
+//! apart from aggregate metrics. Writers never wait: the history counts dropped updates and ends
+//! rows whose last update never arrived. Each watched scope has its own bounded change feed, so
+//! traffic elsewhere cannot make a watch fall behind.
 
 mod row;
-#[cfg(test)]
-mod tests;
 mod watch;
 
 use std::{
@@ -49,10 +40,10 @@ pub use self::watch::{
 use self::row::RowTracker;
 
 /// Most rows in flight one scope keeps; updates of more are dropped and counted.
-pub const MAX_IN_FLIGHT_ROWS: usize = 256;
+const MAX_IN_FLIGHT_ROWS: usize = 256;
 
-/// Most finished rows one scope keeps, the latest by finish order.
-pub const MAX_FINISHED_ROWS: usize = 100;
+/// Most finished rows one scope keeps, newest by finish time.
+const MAX_FINISHED_ROWS: usize = 100;
 
 /// Recent requests and attempts for one process lifetime.
 pub struct RecentRequestHistory {
@@ -77,18 +68,18 @@ impl RecentRequestHistory {
             changes_capacity,
             max_watches,
         } = config;
-        let (changes, _) = broadcast::channel(changes_capacity);
+        assert!(
+            changes_capacity > 0,
+            "recent request watch buffer must be positive"
+        );
         let shared = Arc::new(Shared {
             retained_since: clock.wall_now(),
             clock,
             sweep_interval: metrics.store_sweep_interval,
             heartbeat_interval: watch.heartbeat_interval,
+            changes_capacity,
             state: Mutex::new(State {
                 scopes: HashMap::new(),
-                changes: Changes {
-                    version: 0,
-                    sender: Some(changes),
-                },
             }),
             dropped: Mutex::default(),
             has_dropped: AtomicBool::new(false),
@@ -133,26 +124,37 @@ impl RecentRequestHistory {
         })
     }
 
-    /// Drops the rows of every scope `keep` refuses, such as a deleted route or deployment, and
-    /// ends its watches. Identities are never reused, so a scope comes back only through a new
-    /// request or attempt that was never recorded before.
-    pub fn retain_scopes(&self, keep: impl Fn(&RecentRequestScope) -> bool) {
+    /// Identities with rows, recorded losses or open watches in the history. These can be checked
+    /// for removal without holding the history lock.
+    pub fn tracked_scopes(&self) -> Vec<RecentRequestScope> {
+        self.shared.state().scopes.keys().cloned().collect()
+    }
+
+    /// Drops the rows of scopes confirmed removed and ends their watches. A scope the history no
+    /// longer tracks is ignored.
+    pub fn retire_scopes(&self, removed: impl IntoIterator<Item = RecentRequestScope>) {
         let mut state = self.shared.state();
-        let State { scopes, changes } = &mut *state;
-        let retired: Vec<_> = scopes
-            .keys()
-            .filter(|scope| !keep(scope))
-            .cloned()
-            .collect();
-        for scope in retired {
-            scopes.remove(&scope);
-            changes.emit(&scope, || ScopeEvent::Retired);
+        for scope in removed {
+            let Some(rows) = state.scopes.remove(&scope) else {
+                continue;
+            };
+            rows.emit(|| ScopeEvent::Retired);
             debug!(
                 event_kind = "recent_request_scope_retired",
                 scope = ?scope,
                 "recent request scope retired"
             );
         }
+    }
+
+    /// Waits until every update handed to a recorder before this call is applied.
+    async fn drain(&self) -> Result<(), RecentRequestWatchError> {
+        let (done, drained) = oneshot::channel();
+        self.ingest
+            .send(Ingest::Drain(done))
+            .await
+            .map_err(|_| RecentRequestWatchError::Stopped)?;
+        drained.await.map_err(|_| RecentRequestWatchError::Stopped)
     }
 
     /// Every row `scope` holds now and its coverage, including every update handed to a
@@ -169,23 +171,15 @@ impl RecentRequestHistory {
     pub fn open_watches(&self) -> usize {
         self.shared.max_watches - self.shared.watches.available_permits()
     }
-
-    /// Waits until every update handed to a recorder before this call is applied.
-    async fn drain(&self) -> Result<(), RecentRequestWatchError> {
-        let (done, drained) = oneshot::channel();
-        self.ingest
-            .send(Ingest::Drain(done))
-            .await
-            .map_err(|_| RecentRequestWatchError::Stopped)?;
-        drained.await.map_err(|_| RecentRequestWatchError::Stopped)
-    }
 }
 
 impl Drop for RecentRequestHistory {
     fn drop(&mut self) {
         self.task.abort();
-        // Dropping the only change sender ends every open watch.
-        self.shared.state().changes.sender = None;
+        // Closing the feeds ends all open watches, even when recorders still share the history.
+        for rows in self.shared.state().scopes.values_mut() {
+            rows.feed = None;
+        }
     }
 }
 
@@ -202,7 +196,7 @@ pub struct RecentRequestHistoryConfig {
     /// Lifecycle steps queued toward the history before recorders start dropping them.
     pub queue_capacity: usize,
 
-    /// Row changes a watch may trail behind before it ends as fallen behind.
+    /// Size of the change buffer for each watched scope. A watch that falls behind it ends.
     pub changes_capacity: usize,
 
     /// Watches open at once across the history.
@@ -242,6 +236,7 @@ struct Shared {
     sweep_interval: Duration,
     heartbeat_interval: Duration,
     retained_since: SystemTime,
+    changes_capacity: usize,
     state: Mutex<State>,
 
     /// Updates recorders dropped on a full queue, by scope, until the task counts them.
@@ -284,10 +279,9 @@ impl Shared {
     }
 }
 
-/// Rows of every scope, and the change feed of watches.
+/// Recent request history by route or deployment.
 struct State {
     scopes: HashMap<RecentRequestScope, ScopeRows>,
-    changes: Changes,
 }
 
 impl State {
@@ -300,8 +294,7 @@ impl State {
     ) {
         let RecentRequestUpdate { row, step, tracker } = update;
         let scope = row.scope();
-        let Self { scopes, changes } = self;
-        if let Some(rows) = scopes.get_mut(&scope)
+        if let Some(rows) = self.scopes.get_mut(&scope)
             && let Some(live) = rows.live.get_mut(&row.key)
         {
             if step <= live.step {
@@ -310,23 +303,22 @@ impl State {
             if !row.state.is_finished() {
                 live.row = row.clone();
                 live.step = step;
-                changes.emit(&scope, || ScopeEvent::Upsert(Box::new(row)));
+                rows.emit(|| ScopeEvent::Upsert(Box::new(row)));
                 return;
             }
-            rows.live.remove(&row.key);
-            rows.finish(changes, &scope, row);
+            rows.finish(row);
             return;
         }
         if tracker.mark_recorded() {
             return;
         }
 
-        let rows = scopes.entry(scope.clone()).or_default();
+        let rows = self.scopes.entry(scope).or_default();
         if row.state.is_finished() {
-            rows.finish(changes, &scope, row);
+            rows.finish(row);
         } else if rows.live.len() >= MAX_IN_FLIGHT_ROWS {
             tracker.unmark_recorded();
-            rows.lose(changes, &scope, 1, &coverage);
+            rows.lose(1, &coverage);
         } else {
             rows.live.insert(
                 row.key.clone(),
@@ -336,7 +328,7 @@ impl State {
                     tracker,
                 },
             );
-            changes.emit(&scope, || ScopeEvent::Upsert(Box::new(row)));
+            rows.emit(|| ScopeEvent::Upsert(Box::new(row)));
         }
     }
 }
@@ -346,45 +338,74 @@ impl State {
 struct ScopeRows {
     live: HashMap<RecentRequestKey, LiveRow>,
 
-    /// Finished rows, oldest finish first.
+    /// Finished rows, ordered by finish time and then key, oldest first.
     finished: VecDeque<RecentRequest>,
     lost_updates: u64,
 
-    /// Watches reading the scope; a scope with neither rows, losses nor watches is forgotten.
-    watchers: usize,
+    /// Created on the first watch and released when the last one closes.
+    feed: Option<broadcast::Sender<Arc<ScopeEvent>>>,
 }
 
 impl ScopeRows {
-    /// Keeps `row` as the scope's latest finished one, dropping the oldest past the bound.
-    fn finish(&mut self, changes: &mut Changes, scope: &RecentRequestScope, row: RecentRequest) {
-        let evicted = (self.finished.len() >= MAX_FINISHED_ROWS)
-            .then(|| self.finished.pop_front())
-            .flatten();
-        self.finished.push_back(row.clone());
-        changes.emit(scope, || ScopeEvent::Upsert(Box::new(row)));
+    /// Keeps the latest finished rows by timestamp, and ends the live row if one was shown.
+    fn finish(&mut self, row: RecentRequest) {
+        let was_live = self.live.remove(&row.key).is_some();
+        let order = finish_order(&row);
+        let full = self.finished.len() == MAX_FINISHED_ROWS;
+        if full
+            && self
+                .finished
+                .front()
+                .is_some_and(|old| finish_order(old) >= order)
+        {
+            if was_live {
+                // Readers following the live row still see its outcome before it leaves the table.
+                let key = row.key.clone();
+                self.emit(|| ScopeEvent::Upsert(Box::new(row)));
+                self.emit(|| ScopeEvent::Removed(key));
+            }
+            return;
+        }
+
+        let evicted = full.then(|| self.finished.pop_front()).flatten();
+        let index = self
+            .finished
+            .partition_point(|old| finish_order(old) < order);
+        self.finished.insert(index, row.clone());
+        self.emit(|| ScopeEvent::Upsert(Box::new(row)));
         if let Some(evicted) = evicted {
-            changes.emit(scope, || ScopeEvent::Removed(evicted.key));
+            self.emit(|| ScopeEvent::Removed(evicted.key));
         }
     }
 
     /// Counts `count` updates of the scope the history could not record.
-    fn lose(
-        &mut self,
-        changes: &mut Changes,
-        scope: &RecentRequestScope,
-        count: u64,
-        coverage: impl Fn(u64) -> RecentRequestsCoverage,
-    ) {
+    fn lose(&mut self, count: u64, coverage: impl Fn(u64) -> RecentRequestsCoverage) {
         self.lost_updates += count;
         let coverage = coverage(self.lost_updates);
-        changes.emit(scope, || ScopeEvent::Coverage(coverage));
+        self.emit(|| ScopeEvent::Coverage(coverage));
     }
 
     fn is_idle(&self) -> bool {
         self.live.is_empty()
             && self.finished.is_empty()
             && self.lost_updates == 0
-            && self.watchers == 0
+            && self.feed.is_none()
+    }
+
+    fn subscribe(&mut self, capacity: usize) -> broadcast::Receiver<Arc<ScopeEvent>> {
+        if let Some(feed) = &self.feed {
+            return feed.subscribe();
+        }
+        let (feed, receiver) = broadcast::channel(capacity);
+        self.feed = Some(feed);
+        receiver
+    }
+
+    /// Builds a change only if a watch of this scope can receive it.
+    fn emit(&self, event: impl FnOnce() -> ScopeEvent) {
+        if let Some(feed) = self.feed.as_ref().filter(|feed| feed.receiver_count() > 0) {
+            let _ = feed.send(Arc::new(event()));
+        }
     }
 }
 
@@ -393,40 +414,6 @@ struct LiveRow {
     row: RecentRequest,
     step: u32,
     tracker: Arc<RowTracker>,
-}
-
-/// Numbers every change and hands it to the open watches.
-struct Changes {
-    version: u64,
-
-    /// Feed of the open watches; gone once the history is dropped.
-    sender: Option<broadcast::Sender<Arc<Change>>>,
-}
-
-impl Changes {
-    /// Records one change of `scope`, building its event only when a watch is open.
-    fn emit(&mut self, scope: &RecentRequestScope, event: impl FnOnce() -> ScopeEvent) {
-        self.version += 1;
-        if let Some(sender) = self
-            .sender
-            .as_ref()
-            .filter(|sender| sender.receiver_count() > 0)
-        {
-            // Sending fails only when every watch closed meanwhile.
-            let _ = sender.send(Arc::new(Change {
-                version: self.version,
-                scope: scope.clone(),
-                event: event(),
-            }));
-        }
-    }
-}
-
-/// One change of one scope, numbered in the order the history made it.
-struct Change {
-    version: u64,
-    scope: RecentRequestScope,
-    event: ScopeEvent,
 }
 
 enum ScopeEvent {
@@ -540,15 +527,14 @@ fn sweep(shared: &Shared, receiver: &mut mpsc::Receiver<Ingest>) {
 
     let ended_at = shared.clock.wall_now();
     let mut state = shared.state();
-    let State { scopes, changes } = &mut *state;
     for (scope, key) in closed {
-        let Some(rows) = scopes.get_mut(&scope) else {
+        let Some(rows) = state.scopes.get_mut(&scope) else {
             continue;
         };
-        let Some(live) = rows.live.remove(&key) else {
+        let Some(live) = rows.live.get(&key) else {
             continue;
         };
-        let mut row = live.row;
+        let mut row = live.row.clone();
         row.state = RecentRequestState::Unknown;
         row.finished_at = Some(ended_at);
         debug!(
@@ -556,7 +542,7 @@ fn sweep(shared: &Shared, receiver: &mut mpsc::Receiver<Ingest>) {
             scope = ?scope,
             "recent request row ended without its last update"
         );
-        rows.finish(changes, &scope, row);
+        rows.finish(row);
     }
 }
 
@@ -572,16 +558,609 @@ fn count_dropped(shared: &Shared) {
             .unwrap_or_else(|value| value.into_inner()),
     );
     let mut state = shared.state();
-    let State { scopes, changes } = &mut *state;
     for (scope, count) in dropped {
-        scopes
-            .entry(scope.clone())
+        state
+            .scopes
+            .entry(scope)
             .or_default()
-            .lose(changes, &scope, count, |lost| shared.coverage(lost));
+            .lose(count, |lost| shared.coverage(lost));
     }
+}
+
+/// Retention order, with untimed finishes before timed ones and stable keys breaking ties.
+fn finish_order(row: &RecentRequest) -> (Option<SystemTime>, &RecentRequestKey) {
+    (row.finished_at, &row.key)
 }
 
 /// Sort key of a row: start time, then request identity, then attempt.
 fn display_order(row: &RecentRequest) -> (SystemTime, &str, u32) {
     (row.started_at, row.key.request_id.as_str(), row.key.attempt)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use dotcore_domain::{clock::VirtualClock, timing::Timing};
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_busy_scope_never_pushes_out_a_quiet_scopes_finished_rows() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        for index in 0..150 {
+            history.finish(&route_row("busy", &format!("busy-{index:03}"), index));
+            if index % 50 == 0 {
+                history.finish(&route_row("quiet", &format!("quiet-{index:03}"), index));
+            }
+        }
+
+        assert_eq!(
+            ids(&history.snapshot(&route("quiet")).await),
+            ["quiet-100", "quiet-050", "quiet-000"]
+        );
+        let busy = ids(&history.snapshot(&route("busy")).await);
+        let expected: Vec<_> = (50..150)
+            .rev()
+            .map(|index| format!("busy-{index:03}"))
+            .collect();
+        assert_eq!(busy, expected);
+    }
+
+    #[tokio::test]
+    async fn the_101st_finish_removes_the_earliest_finished_row_whatever_its_start() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut watch = history.watch(route("route")).await;
+        assert_eq!(watch.snapshot().await.requests, []);
+
+        // The first row to start finishes last, so it outlives rows that started after it.
+        let mut first_started = TrackedRow::new(route_row("route", "a-first-started", 0));
+        history.publish(&mut first_started);
+        assert_eq!(watch.upsert().await.key, first_started.row.key);
+        for index in 1..=100 {
+            history.finish(&route_row("route", &format!("b-{index:03}"), index));
+            assert_eq!(watch.upsert().await.key.request_id, format!("b-{index:03}"));
+        }
+        finish(&mut first_started.row, 101);
+        history.publish(&mut first_started);
+
+        assert_eq!(watch.upsert().await.key.request_id, "a-first-started");
+        assert_eq!(watch.removed().await, key("b-001", 0));
+        let kept = ids(&history.snapshot(&route("route")).await);
+        assert_eq!(kept.len(), MAX_FINISHED_ROWS);
+        assert_eq!(kept.first().map(String::as_str), Some("b-100"));
+        assert_eq!(kept.last().map(String::as_str), Some("a-first-started"));
+    }
+
+    #[tokio::test]
+    async fn late_completions_keep_the_latest_finish_times_in_snapshots_and_changes() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let scope = deployment("deployment");
+        let finished_attempt = |id: &str, attempt, started_at, finished_at| {
+            let mut row = attempt_row("deployment", id, attempt, started_at);
+            finish(&mut row, finished_at);
+            row
+        };
+
+        let mut old = TrackedRow::new(attempt_row("deployment", "old-live", 1, 0));
+        history.publish(&mut old);
+        for index in 0..MAX_FINISHED_ROWS - 2 {
+            let id = format!("newer-{index:03}");
+            history.finish(&finished_attempt(&id, 1, 1, 20 + index as u64));
+        }
+        // The oldest finishes arrive last, in reverse order of their keys.
+        history.finish(&finished_attempt("b", 1, 1, 10));
+        history.finish(&finished_attempt("a", 1, 8, 10));
+        let mut watch = history.watch(scope.clone()).await;
+        let mut client: BTreeMap<_, _> = watch
+            .snapshot()
+            .await
+            .requests
+            .into_iter()
+            .map(|row| (row.key.clone(), row))
+            .collect();
+
+        let second_attempt = finished_attempt("b", 2, 1, 10);
+        let third_attempt = finished_attempt("b", 3, 1, 10);
+        history.finish(&second_attempt);
+        history.finish(&third_attempt);
+        history.finish(&finished_attempt("z-unseen", 1, 0, 9));
+        finish(&mut old.row, 9);
+        history.publish(&mut old);
+
+        for expected in [
+            RecentRequestEvent::Upsert(second_attempt),
+            RecentRequestEvent::Removed(key("a", 1)),
+            RecentRequestEvent::Upsert(third_attempt),
+            RecentRequestEvent::Removed(key("b", 1)),
+            RecentRequestEvent::Upsert(old.row.clone()),
+            RecentRequestEvent::Removed(old.row.key.clone()),
+        ] {
+            let event = watch.next().await.event;
+            assert_eq!(event, expected);
+            match event {
+                RecentRequestEvent::Upsert(row) => {
+                    client.insert(row.key.clone(), row);
+                }
+                RecentRequestEvent::Removed(key) => {
+                    assert!(client.remove(&key).is_some(), "missing row {key:?}");
+                }
+                other => panic!("unexpected change: {other:?}"),
+            }
+        }
+
+        let reopened = history.watch(scope).await.snapshot().await;
+        assert_eq!(reopened.requests.len(), MAX_FINISHED_ROWS);
+        assert_eq!(
+            reopened
+                .requests
+                .into_iter()
+                .map(|row| (row.key.clone(), row))
+                .collect::<BTreeMap<_, _>>(),
+            client
+        );
+    }
+
+    #[tokio::test]
+    async fn rows_starting_together_order_by_request_then_attempt_and_never_move() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut rows: Vec<_> = ["a", "c", "b"]
+            .into_iter()
+            .map(|id| TrackedRow::new(route_row("route", id, 0)))
+            .collect();
+        for row in &mut rows {
+            history.publish(row);
+        }
+        let mut attempts: Vec<_> = [1, 2]
+            .into_iter()
+            .map(|attempt| TrackedRow::new(attempt_row("deployment", "a", attempt, 0)))
+            .collect();
+        for attempt in &mut attempts {
+            history.publish(attempt);
+        }
+        assert_eq!(
+            ids(&history.snapshot(&route("route")).await),
+            ["c", "b", "a"]
+        );
+
+        finish(&mut rows[2].row, 5);
+        history.publish(&mut rows[2]);
+
+        let snapshot = history.snapshot(&route("route")).await;
+        assert_eq!(ids(&snapshot), ["c", "b", "a"]);
+        assert_eq!(snapshot.requests[1].state, RecentRequestState::Succeeded);
+        let deployment = history.snapshot(&deployment("deployment")).await;
+        assert_eq!(
+            deployment
+                .requests
+                .iter()
+                .map(|row| row.key.clone())
+                .collect::<Vec<_>>(),
+            [key("a", 2), key("a", 1)]
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_rows_past_the_bound_are_counted_lost_and_can_still_finish() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut rows: Vec<_> = (0..=MAX_IN_FLIGHT_ROWS)
+            .map(|index| TrackedRow::new(route_row("route", &format!("{index:03}"), 0)))
+            .collect();
+        for row in &mut rows {
+            history.publish(row);
+        }
+
+        let snapshot = history.snapshot(&route("route")).await;
+        assert_eq!(snapshot.requests.len(), MAX_IN_FLIGHT_ROWS);
+        assert!(!ids(&snapshot).contains(&"256".to_owned()));
+        assert_eq!(snapshot.coverage.lost_updates, 1);
+
+        // Once room frees, a later update of the row that didn't fit records it.
+        finish(&mut rows[0].row, 1);
+        history.publish(&mut rows[0]);
+        finish(&mut rows[256].row, 1);
+        history.publish(&mut rows[256]);
+
+        let snapshot = history.snapshot(&route("route")).await;
+        let overflowed = snapshot
+            .requests
+            .iter()
+            .find(|row| row.key.request_id == "256")
+            .expect("the overflowed row after it finished");
+        assert_eq!(overflowed.state, RecentRequestState::Succeeded);
+        assert_eq!(snapshot.requests.len(), MAX_IN_FLIGHT_ROWS + 1);
+        assert_eq!(snapshot.coverage.lost_updates, 1);
+    }
+
+    #[tokio::test]
+    async fn late_and_repeated_updates_never_move_a_row_back_or_finish_it_twice() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut watch = history.watch(route("route")).await;
+        watch.snapshot().await;
+        let mut tracked = TrackedRow::new(route_row("route", "request", 0));
+        let processing = tracked.update();
+        tracked.row.state = RecentRequestState::Generating;
+        let generating = tracked.update();
+        finish(&mut tracked.row, 3);
+        let finished = tracked.update();
+
+        for update in [
+            &processing,
+            &generating,
+            &processing,
+            &finished,
+            &generating,
+            &finished,
+        ] {
+            history.recorder.publish(vec![update.clone()]);
+        }
+        let states = [
+            watch.upsert().await.state,
+            watch.upsert().await.state,
+            watch.upsert().await.state,
+        ];
+
+        assert_eq!(
+            states,
+            [
+                RecentRequestState::Processing,
+                RecentRequestState::Generating,
+                RecentRequestState::Succeeded
+            ]
+        );
+        // Evicted by later rows, the request's stale updates still never bring it back.
+        for index in 0..MAX_FINISHED_ROWS {
+            history.finish(&route_row("route", &format!("later-{index:03}"), 4));
+        }
+        history.recorder.publish(vec![generating, finished]);
+        let snapshot = history.snapshot(&route("route")).await;
+        assert!(!ids(&snapshot).contains(&"request".to_owned()));
+        assert_eq!(snapshot.requests.len(), MAX_FINISHED_ROWS);
+    }
+
+    #[tokio::test]
+    async fn a_retired_scope_drops_its_rows_and_ends_its_watches_and_a_new_one_starts_empty() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut live = TrackedRow::new(route_row("route-a", "live", 0));
+        history.publish(&mut live);
+        history.finish(&route_row("route-a", "finished", 0));
+        let mut watch = history.watch(route("route-a")).await;
+        assert_eq!(ids(&watch.snapshot().await), ["live", "finished"]);
+
+        history.history.retire_scopes([route("route-a")]);
+
+        assert_eq!(watch.error().await, RecentRequestWatchError::ScopeRetired);
+        // The request still going on the removed route never brings its rows back.
+        finish(&mut live.row, 1);
+        history.publish(&mut live);
+        assert_eq!(history.snapshot(&route("route-a")).await.requests, []);
+        // A route created since has its own identity and starts empty.
+        assert_eq!(history.snapshot(&route("route-b")).await.requests, []);
+        history.finish(&route_row("route-b", "new", 2));
+        assert_eq!(ids(&history.snapshot(&route("route-b")).await), ["new"]);
+    }
+
+    #[tokio::test]
+    async fn a_restarted_history_starts_empty_from_its_own_start() {
+        let clock = VirtualClock::starting_at(origin());
+        let history = History::start_on(RecentRequestHistoryConfig::default(), clock.clone());
+        history.finish(&route_row("route", "before", 0));
+        let mut watch = history.watch(route("route")).await;
+        watch.snapshot().await;
+
+        drop(history);
+        assert_eq!(watch.error().await, RecentRequestWatchError::Stopped);
+        clock.advance(Duration::from_secs(60));
+        let restarted = History::start_on(RecentRequestHistoryConfig::default(), clock.clone());
+
+        assert_eq!(
+            restarted.snapshot(&route("route")).await,
+            RecentRequestsSnapshot {
+                requests: Vec::new(),
+                coverage: RecentRequestsCoverage {
+                    retained_since: origin() + Duration::from_secs(60),
+                    lost_updates: 0,
+                },
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_watch_gets_a_snapshot_of_everything_that_changed_while_away() {
+        let history = History::start(RecentRequestHistoryConfig::default());
+        let mut running = TrackedRow::new(route_row("route", "running", 0));
+        history.publish(&mut running);
+        let scope = route("route");
+        let mut watch = history.watch(scope.clone()).await;
+        let mut other = history.watch(scope.clone()).await;
+        assert_eq!(watch.snapshot().await, other.snapshot().await);
+
+        drop(watch);
+        let receivers = history.history.shared.state().scopes[&scope]
+            .feed
+            .as_ref()
+            .map(broadcast::Sender::receiver_count);
+        assert_eq!(receivers, Some(1));
+        drop(other);
+        assert!(history.history.shared.state().scopes[&scope].feed.is_none());
+        assert_eq!(history.history.open_watches(), 0);
+
+        running.row.state = RecentRequestState::Generating;
+        history.publish(&mut running);
+        for index in 0..=MAX_FINISHED_ROWS {
+            history.finish(&route_row("route", &format!("{index:03}"), 1));
+        }
+
+        let mut reopened = history.watch(scope.clone()).await;
+        let snapshot = reopened.snapshot().await;
+        assert_eq!(snapshot, history.snapshot(&scope).await);
+        assert_eq!(snapshot.requests.len(), MAX_FINISHED_ROWS + 1);
+        assert_eq!(snapshot.requests[100].state, RecentRequestState::Generating);
+    }
+
+    #[tokio::test]
+    async fn an_end_dropped_on_a_full_queue_is_counted_and_its_row_ends_unknown_at_the_sweep() {
+        let clock = VirtualClock::starting_at(origin());
+        let history = History::start_on(
+            RecentRequestHistoryConfig {
+                queue_capacity: 1,
+                ..RecentRequestHistoryConfig::default()
+            },
+            clock.clone(),
+        );
+        let mut ending = TrackedRow::new(route_row("route", "ending", 0));
+        let mut going_on = TrackedRow::new(route_row("route", "going-on", 0));
+        // Nothing runs the history in between, so only the first update fits the queue.
+        history.publish(&mut ending);
+        finish(&mut ending.row, 1);
+        history.publish(&mut ending);
+        drop(ending);
+
+        let snapshot = history.snapshot(&route("route")).await;
+        assert_eq!(ids(&snapshot), ["ending"]);
+        assert_eq!(snapshot.coverage.lost_updates, 1);
+        assert_eq!(snapshot.requests[0].state, RecentRequestState::Processing);
+
+        history.publish(&mut going_on);
+        clock.advance(Timing::test().metrics.store_sweep_interval);
+        let snapshot = history.snapshot(&route("route")).await;
+
+        let ended = &snapshot.requests[1];
+        assert_eq!(
+            (ended.state, ended.finished_at),
+            (
+                RecentRequestState::Unknown,
+                Some(origin() + Timing::test().metrics.store_sweep_interval)
+            )
+        );
+        assert_eq!(snapshot.requests[0].state, RecentRequestState::Processing);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_watch_never_holds_back_recording_and_ends_behind() {
+        let history = History::start(RecentRequestHistoryConfig {
+            changes_capacity: 4,
+            ..RecentRequestHistoryConfig::default()
+        });
+        let busy = deployment("busy");
+        let mut stalled = history.watch(busy.clone()).await;
+        assert_eq!(stalled.snapshot().await.requests, []);
+        let mut quiet = history.watch(route("quiet")).await;
+        assert_eq!(quiet.snapshot().await.requests, []);
+
+        for index in 0..20 {
+            history.finish(&attempt_row("busy", &format!("{index:02}"), 1, index));
+        }
+
+        let snapshot = history.snapshot(&busy).await;
+        assert_eq!(snapshot.requests.len(), 20);
+        assert_eq!(snapshot.coverage.lost_updates, 0);
+        assert_eq!(stalled.error().await, RecentRequestWatchError::Lagged);
+        assert!(stalled.0.next().await.is_none());
+
+        let update = route_row("quiet", "quiet-request", 1);
+        history.finish(&update);
+        assert_eq!(quiet.upsert().await.key, update.key);
+    }
+
+    #[tokio::test]
+    async fn watches_past_the_cap_are_refused_and_an_ended_one_frees_its_place() {
+        let history = History::start(RecentRequestHistoryConfig {
+            max_watches: 1,
+            ..RecentRequestHistoryConfig::default()
+        });
+        let first = history.history.watch(route("route")).await;
+
+        assert_eq!(
+            history.history.watch(route("other")).await.err(),
+            Some(RecentRequestWatchError::TooManyWatches { limit: 1 })
+        );
+        drop(first);
+        assert_eq!(history.history.open_watches(), 0);
+        assert!(history.history.watch(route("other")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_idle_watch_beats_and_never_sees_another_scopes_rows() {
+        let clock = VirtualClock::starting_at(origin());
+        let history = History::start_on(RecentRequestHistoryConfig::default(), clock.clone());
+        let mut watch = history.watch(route("route-a")).await;
+        watch.snapshot().await;
+
+        history.finish(&route_row("route-b", "other", 0));
+        history.snapshot(&route("route-b")).await;
+        clock.advance(Timing::test().watch.heartbeat_interval);
+
+        let message = watch.next().await;
+        assert_eq!(
+            message,
+            RecentRequestMessage {
+                sent_at: origin() + Timing::test().watch.heartbeat_interval,
+                event: RecentRequestEvent::Heartbeat,
+            }
+        );
+    }
+
+    /// A history on a virtual clock, with a recorder handing it updates as the router does.
+    struct History {
+        history: RecentRequestHistory,
+        recorder: Arc<dyn RecentRequestRecorder>,
+    }
+
+    impl History {
+        fn start(config: RecentRequestHistoryConfig) -> Self {
+            Self::start_on(config, VirtualClock::starting_at(origin()))
+        }
+
+        fn start_on(config: RecentRequestHistoryConfig, clock: VirtualClock) -> Self {
+            let history = RecentRequestHistory::start(
+                config,
+                Timing::test().metrics,
+                Timing::test().watch,
+                Arc::new(clock),
+            );
+            Self {
+                recorder: history.recorder(),
+                history,
+            }
+        }
+
+        /// Hands the history `row` as it stands now.
+        fn publish(&self, row: &mut TrackedRow) {
+            self.recorder.publish(vec![row.update()]);
+        }
+
+        /// Hands the history `row` as one finished update, finishing it when it isn't.
+        fn finish(&self, row: &RecentRequest) {
+            let mut row = TrackedRow::new(row.clone());
+            if !row.row.state.is_finished() {
+                let started = row.row.started_at;
+                finish(&mut row.row, unix_seconds(started));
+            }
+            self.publish(&mut row);
+        }
+
+        async fn snapshot(&self, scope: &RecentRequestScope) -> RecentRequestsSnapshot {
+            self.history.snapshot(scope).await
+        }
+
+        async fn watch(&self, scope: RecentRequestScope) -> Watch {
+            Watch(self.history.watch(scope).await.expect("watch opens"))
+        }
+    }
+
+    struct Watch(RecentRequestWatch);
+
+    impl Watch {
+        async fn next(&mut self) -> RecentRequestMessage {
+            dotcore_domain::real_time::bound(Duration::from_secs(10), self.0.next())
+                .await
+                .expect("watch message deadline")
+                .expect("watch message")
+                .expect("watch continues")
+        }
+
+        async fn snapshot(&mut self) -> RecentRequestsSnapshot {
+            match self.next().await.event {
+                RecentRequestEvent::Snapshot(snapshot) => snapshot,
+                other => panic!("expected a snapshot, got {other:?}"),
+            }
+        }
+
+        async fn upsert(&mut self) -> RecentRequest {
+            match self.next().await.event {
+                RecentRequestEvent::Upsert(row) => row,
+                other => panic!("expected an upsert, got {other:?}"),
+            }
+        }
+
+        async fn removed(&mut self) -> RecentRequestKey {
+            match self.next().await.event {
+                RecentRequestEvent::Removed(key) => key,
+                other => panic!("expected a removal, got {other:?}"),
+            }
+        }
+
+        async fn error(&mut self) -> RecentRequestWatchError {
+            let mut last_event = None;
+            dotcore_domain::real_time::bound(Duration::from_secs(10), async {
+                loop {
+                    match self.0.next().await.expect("watch ended without an error") {
+                        Ok(message) => last_event = Some(message.event),
+                        Err(error) => return error,
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("watch error deadline; last event: {last_event:?}"))
+        }
+    }
+
+    fn origin() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    fn unix_seconds(at: SystemTime) -> u64 {
+        at.duration_since(origin()).expect("after origin").as_secs()
+    }
+
+    fn route(id: &str) -> RecentRequestScope {
+        RecentRequestScope::Route(id.to_owned())
+    }
+
+    fn deployment(id: &str) -> RecentRequestScope {
+        RecentRequestScope::Deployment(id.to_owned())
+    }
+
+    fn key(request_id: &str, attempt: u32) -> RecentRequestKey {
+        RecentRequestKey {
+            request_id: request_id.to_owned(),
+            attempt,
+        }
+    }
+
+    /// A processing request on `route` started `seconds` after the origin.
+    fn route_row(route: &str, request_id: &str, seconds: u64) -> RecentRequest {
+        RecentRequest::new(
+            key(request_id, 0),
+            RecentRequestState::Processing,
+            true,
+            origin() + Duration::from_secs(seconds),
+            route.to_owned(),
+        )
+    }
+
+    /// A processing attempt on `deployment` started `seconds` after the origin.
+    fn attempt_row(
+        deployment: &str,
+        request_id: &str,
+        attempt: u32,
+        seconds: u64,
+    ) -> RecentRequest {
+        RecentRequest {
+            model_deployment_id: Some(deployment.to_owned()),
+            ..RecentRequest::new(
+                key(request_id, attempt),
+                RecentRequestState::Processing,
+                true,
+                origin() + Duration::from_secs(seconds),
+                "route".to_owned(),
+            )
+        }
+    }
+
+    /// Finishes `row` successfully `seconds` after the origin.
+    fn finish(row: &mut RecentRequest, seconds: u64) {
+        row.state = RecentRequestState::Succeeded;
+        row.finished_at = Some(origin() + Duration::from_secs(seconds));
+    }
+
+    fn ids(snapshot: &RecentRequestsSnapshot) -> Vec<String> {
+        snapshot
+            .requests
+            .iter()
+            .map(|row| row.key.request_id.clone())
+            .collect()
+    }
 }

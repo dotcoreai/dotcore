@@ -496,12 +496,22 @@ where
             CompositionError::composition_with_source("start the metric store", error)
         })?,
     );
-    let recent_requests = Arc::new(RecentRequestHistory::start(
-        RecentRequestHistoryConfig::default(),
-        timing.metrics,
-        timing.watch,
-        Arc::clone(&clock),
-    ));
+    let start_recent_requests = || {
+        Arc::new(RecentRequestHistory::start(
+            RecentRequestHistoryConfig::default(),
+            timing.metrics,
+            timing.watch,
+            Arc::clone(&clock),
+        ))
+    };
+    #[cfg(not(feature = "test-support"))]
+    let recent_requests = start_recent_requests();
+    #[cfg(feature = "test-support")]
+    let recent_requests = settings
+        .overrides
+        .recent_request_history
+        .clone()
+        .unwrap_or_else(start_recent_requests);
     let metric_buckets = Arc::new(MetricBucketIngest::new(
         metric_store.ingestor(),
         timing.metrics,

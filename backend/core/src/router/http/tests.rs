@@ -1083,7 +1083,7 @@ async fn a_fallback_counts_and_its_refused_attempt_is_part_of_time_to_first_toke
     let router = MeteredRouter::start().await;
     let mut client = router.send("fallback", true).await;
 
-    router.node.invoker.invoked.notified().await;
+    router.wait_for_local_invocation().await;
     router.clock.advance(Duration::from_secs(2));
     router.release_refusal.notify_one();
     let mut upstream = router.next_upstream_call().await;
@@ -1492,7 +1492,7 @@ async fn a_refused_attempt_counts_against_its_deployment_and_the_next_times_its_
     let router = MeteredRouter::start().await;
     let mut client = router.send("fallback", true).await;
 
-    router.node.invoker.invoked.notified().await;
+    router.wait_for_local_invocation().await;
     router.clock.advance(Duration::from_secs(2));
     router.release_refusal.notify_one();
     let mut upstream = router.next_upstream_call().await;
@@ -1953,7 +1953,7 @@ async fn a_fallback_moves_the_request_in_flight_from_the_refusing_member_to_the_
     let started = router.clock.now();
     let mut client = router.send("fallback", true).await;
 
-    router.node.invoker.invoked.notified().await;
+    router.wait_for_local_invocation().await;
     assert_eq!(
         router
             .activity
@@ -2232,6 +2232,7 @@ async fn a_streamed_request_and_its_attempt_move_through_their_states_with_the_m
             .map(|row| (row.key.attempt, row.state))
             .collect::<Vec<_>>(),
         [
+            (0, RecentRequestState::Waiting),
             (1, RecentRequestState::Processing),
             (0, RecentRequestState::Processing),
             (1, RecentRequestState::Generating),
@@ -2311,7 +2312,7 @@ async fn a_request_keeps_its_row_through_fallback_while_each_attempt_keeps_its_o
     let router = MeteredRouter::start().await;
     let mut client = router.send("fallback", true).await;
 
-    router.node.invoker.invoked.notified().await;
+    router.wait_for_local_invocation().await;
     router.clock.advance(Duration::from_secs(2));
     router.release_refusal.notify_one();
     let mut upstream = router.next_upstream_call().await;
@@ -2839,6 +2840,12 @@ impl MeteredRouter {
             received: Vec::new(),
             handler,
         }
+    }
+
+    async fn wait_for_local_invocation(&self) {
+        tokio::time::timeout(WAIT_DEADLINE, self.node.invoker.invoked.notified())
+            .await
+            .expect("local inference invocation deadline");
     }
 
     async fn next_upstream_call(&self) -> UpstreamCall {

@@ -14,7 +14,7 @@ use tokio::{
 use tracing::debug;
 
 use super::{
-    Change, RecentRequest, RecentRequestKey, RecentRequestScope, RecentRequestsCoverage,
+    RecentRequest, RecentRequestKey, RecentRequestScope, RecentRequestsCoverage,
     RecentRequestsSnapshot, ScopeEvent, Shared,
 };
 
@@ -72,21 +72,15 @@ pub(super) fn open(
     scope: RecentRequestScope,
     permit: OwnedSemaphorePermit,
 ) -> RecentRequestWatch {
-    let (snapshot, changes, version) = {
+    let (snapshot, changes) = {
         let mut state = shared.state();
-        // Subscribing under the lock that orders changes means the snapshot holds every change
-        // up to `version`, and the feed every one after it.
+        // One lock covers subscribing and taking the snapshot, so every later change goes to the feed.
         let changes = state
-            .changes
-            .sender
-            .as_ref()
-            .map(broadcast::Sender::subscribe);
-        state.scopes.entry(scope.clone()).or_default().watchers += 1;
-        (
-            shared.snapshot(&state, &scope),
-            changes,
-            state.changes.version,
-        )
+            .scopes
+            .entry(scope.clone())
+            .or_default()
+            .subscribe(shared.changes_capacity);
+        (shared.snapshot(&state, &scope), changes)
     };
     debug!(
         event_kind = "recent_request_watch_opened",
@@ -105,7 +99,6 @@ pub(super) fn open(
             _permit: permit,
         },
         changes,
-        version,
     };
     let live = futures_util::stream::unfold(Some(follower), |follower| async move {
         let mut follower = follower?;
@@ -129,13 +122,9 @@ pub(super) fn open(
 
 /// Live state of one watch after its snapshot.
 struct Follower {
+    // Drop the receiver first so registration cleanup can detect the last watch.
+    changes: broadcast::Receiver<Arc<ScopeEvent>>,
     registration: Registration,
-
-    /// Feed of the history's changes; none once the history stopped.
-    changes: Option<broadcast::Receiver<Arc<Change>>>,
-
-    /// Last change the watch holds.
-    version: u64,
     next_heartbeat: Instant,
 }
 
@@ -143,37 +132,25 @@ impl Follower {
     /// The next change of the watched scope, or a heartbeat once none came for an interval.
     async fn next(&mut self) -> Result<RecentRequestMessage, RecentRequestWatchError> {
         let shared = Arc::clone(&self.registration.shared);
-        let changes = self
-            .changes
-            .as_mut()
-            .ok_or(RecentRequestWatchError::Stopped)?;
-        let event = loop {
-            tokio::select! {
-                received = changes.recv() => {
-                    let change = match received {
-                        Ok(change) => change,
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            return Err(RecentRequestWatchError::Lagged);
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            return Err(RecentRequestWatchError::Stopped);
-                        }
-                    };
-                    if change.version <= self.version || change.scope != self.registration.scope {
-                        continue;
+        let event = tokio::select! {
+            received = self.changes.recv() => {
+                let change = match received {
+                    Ok(change) => change,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        return Err(RecentRequestWatchError::Lagged);
                     }
-                    self.version = change.version;
-                    break match &change.event {
-                        ScopeEvent::Upsert(row) => RecentRequestEvent::Upsert((**row).clone()),
-                        ScopeEvent::Removed(key) => RecentRequestEvent::Removed(key.clone()),
-                        ScopeEvent::Coverage(coverage) => RecentRequestEvent::Coverage(*coverage),
-                        ScopeEvent::Retired => return Err(RecentRequestWatchError::ScopeRetired),
-                    };
-                }
-                () = shared.clock.sleep_until(self.next_heartbeat) => {
-                    break RecentRequestEvent::Heartbeat;
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(RecentRequestWatchError::Stopped);
+                    }
+                };
+                match &*change {
+                    ScopeEvent::Upsert(row) => RecentRequestEvent::Upsert((**row).clone()),
+                    ScopeEvent::Removed(key) => RecentRequestEvent::Removed(key.clone()),
+                    ScopeEvent::Coverage(coverage) => RecentRequestEvent::Coverage(*coverage),
+                    ScopeEvent::Retired => return Err(RecentRequestWatchError::ScopeRetired),
                 }
             }
+            () = shared.clock.sleep_until(self.next_heartbeat) => RecentRequestEvent::Heartbeat,
         };
         self.next_heartbeat = shared.clock.now() + shared.heartbeat_interval;
         Ok(RecentRequestMessage {
@@ -197,7 +174,13 @@ impl Drop for Registration {
         let Some(rows) = state.scopes.get_mut(&self.scope) else {
             return;
         };
-        rows.watchers = rows.watchers.saturating_sub(1);
+        if rows
+            .feed
+            .as_ref()
+            .is_some_and(|feed| feed.receiver_count() == 0)
+        {
+            rows.feed = None;
+        }
         if rows.is_idle() {
             state.scopes.remove(&self.scope);
         }

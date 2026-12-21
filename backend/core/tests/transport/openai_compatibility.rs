@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use dotcore::{composition::model_service_for, testing::SimulatedInferenceTestSupport};
+use dotcore::{
+    composition::{BackendOptions, BackendTestOverrides, model_service_for},
+    testing::SimulatedInferenceTestSupport,
+};
+use dotcore_observability::{RecentRequestHistory, RecentRequestHistoryConfig};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         ModelInputModality, UpstreamModelBoundary, UpstreamModelDataEgressClass,
@@ -21,6 +25,13 @@ use dotcore_proto::dotcore::{
         InferenceRouteMemberExclusionReason, InferenceRouteUnavailabilityReason, ListRoutesRequest,
         ReplaceRouteRequest,
     },
+    metrics::v1::{
+        RecentInferenceRequest, RecentInferenceRequestState, RecentInferenceRequestsSnapshot,
+        WatchRecentInferenceRequestsRequest, WatchRecentInferenceRequestsResponse,
+        metrics_service_client::MetricsServiceClient,
+        watch_recent_inference_requests_request::Scope,
+        watch_recent_inference_requests_response::Event,
+    },
     model::v1::{
         CreateModelDeploymentRequest, CreateUpstreamModelDeploymentRequest, DirectRouteExposure,
         ModelDeploymentExposure, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
@@ -29,6 +40,7 @@ use dotcore_proto::dotcore::{
         model_deployment_service_server::ModelDeploymentService as ModelServiceContract,
     },
 };
+use prost::Message as _;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::oneshot,
@@ -53,6 +65,7 @@ const PRIVATE_FIELD_NAMES: &[&str] = &[
 struct FixtureRouter {
     _root: support::TemporaryFixture,
     address: SocketAddr,
+    management_address: SocketAddr,
     management: tonic::transport::Channel,
     shutdown: oneshot::Sender<()>,
     server: JoinHandle<dotcore::composition::CompositionResult<()>>,
@@ -2081,15 +2094,23 @@ async fn image_fixture_router() -> FixtureRouter {
 
 #[tokio::test]
 async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_attempts() {
-    use dotcore_proto::dotcore::metrics::v1::{
-        RecentInferenceRequest, RecentInferenceRequestState, WatchRecentInferenceRequestsRequest,
-        metrics_service_client::MetricsServiceClient,
-        watch_recent_inference_requests_request::Scope,
-        watch_recent_inference_requests_response::Event,
-    };
-    use prost::Message;
+    const WATCH_WINDOW_BYTES: u32 = 32;
 
-    let router = direct_route_fixture_router("recent-route").await;
+    let options = BackendOptions::test_development();
+    let mut overrides = BackendTestOverrides::test();
+    let history = Arc::new(RecentRequestHistory::start(
+        RecentRequestHistoryConfig::default(),
+        options.timing.metrics,
+        options.timing.watch,
+        overrides.clock.clone().expect("fixture clock"),
+    ));
+    overrides.recent_request_history = Some(Arc::clone(&history));
+    let router = serve_fixture_router(
+        support::temporary_fast_fixture(),
+        Some("recent-route"),
+        overrides,
+    )
+    .await;
     let route = router
         .route_client()
         .list_routes(ListRoutesRequest {})
@@ -2103,7 +2124,18 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
         .expect("exposure route");
     let route_id = route.inference_route_id.clone();
     let deployment_id = route.fallback_groups[0].model_deployment_ids[0].clone();
-    let mut metrics = MetricsServiceClient::new(router.management.clone());
+    let channel = tokio::time::timeout(
+        support::CONVERGENCE_DEADLINE,
+        tonic::transport::Endpoint::from_shared(format!("http://{}", router.management_address))
+            .expect("management endpoint")
+            .initial_stream_window_size(WATCH_WINDOW_BYTES)
+            .http2_adaptive_window(false)
+            .connect(),
+    )
+    .await
+    .expect("management connection deadline")
+    .expect("management connection");
+    let mut metrics = MetricsServiceClient::new(channel);
     let watch = |scope| WatchRecentInferenceRequestsRequest { scope: Some(scope) };
 
     let refused = |code| {
@@ -2135,34 +2167,27 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
         .expect("inference listener request");
     assert_eq!(public.status, 404);
 
-    let mut route_watch = metrics
-        .watch_recent_inference_requests(watch(Scope::InferenceRouteId(route_id.clone())))
-        .await
-        .expect("route watch")
-        .into_inner();
-    let mut deployment_watch = metrics
-        .watch_recent_inference_requests(watch(Scope::ModelDeploymentId(deployment_id.clone())))
-        .await
-        .expect("deployment watch")
-        .into_inner();
-    for stream in [&mut route_watch, &mut deployment_watch] {
-        let (Event::Snapshot(snapshot), _) = next_recent_request_event(stream).await else {
-            panic!("a watch opens with a snapshot");
-        };
+    let route_scope = Scope::InferenceRouteId(route_id.clone());
+    let mut route_watch = open_recent_request_watch(&mut metrics, route_scope.clone()).await;
+    let mut deployment_watch = open_recent_request_watch(
+        &mut metrics,
+        Scope::ModelDeploymentId(deployment_id.clone()),
+    )
+    .await;
+    let mut stalled_watch = open_recent_request_watch(&mut metrics, route_scope.clone()).await;
+    for stream in [&mut route_watch, &mut deployment_watch, &mut stalled_watch] {
+        let snapshot = recent_request_snapshot(stream).await;
         assert_eq!(snapshot.requests, []);
         assert_eq!(snapshot.coverage.expect("coverage").lost_updates, 0);
     }
+    assert_eq!(history.open_watches(), 3);
 
     let prompt = "recent-request-prompt-sentinel";
+    let body = format!(
+        r#"{{"model":"recent-route","messages":[{{"role":"user","content":"{prompt}"}}]}}"#
+    );
     let answer = router
-        .request(
-            "POST",
-            "/v1/chat/completions",
-            format!(
-                r#"{{"model":"recent-route","messages":[{{"role":"user","content":"{prompt}"}}]}}"#
-            )
-            .as_bytes(),
-        )
+        .request("POST", "/v1/chat/completions", body.as_bytes())
         .await
         .expect("chat request");
     assert_eq!(answer.status, 200);
@@ -2170,22 +2195,11 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
     // Each watch sees only its own scope's rows, until the row finishes, and never the content.
     let mut finished = Vec::new();
     for (stream, attempt) in [(&mut route_watch, 0), (&mut deployment_watch, 1)] {
-        let row: RecentInferenceRequest = loop {
-            let (event, encoded) = next_recent_request_event(stream).await;
-            assert!(
-                !String::from_utf8_lossy(&encoded).contains(prompt),
-                "a row carries no request content"
-            );
-            let Event::Upsert(row) = event else {
-                continue;
-            };
-            assert_eq!(row.key.as_ref().map(|key| key.attempt), Some(attempt));
-            if row.state() != RecentInferenceRequestState::Processing
-                && row.state() != RecentInferenceRequestState::Generating
-            {
-                break row;
-            }
-        };
+        let (row, message_bytes) = finished_recent_request(stream, attempt, prompt).await;
+        if attempt == 0 {
+            // The unread stream cannot accept even one full terminal message in its receive window.
+            assert!(message_bytes > WATCH_WINDOW_BYTES as usize);
+        }
         assert_eq!(row.state(), RecentInferenceRequestState::Succeeded);
         assert!(!row.streaming);
         assert_eq!(row.inference_route_id, route_id);
@@ -2199,38 +2213,114 @@ async fn the_management_api_alone_follows_a_routes_requests_and_its_deployments_
         finished[1].key.as_ref().map(|key| &key.request_id)
     );
 
-    // A watch dropped mid-stream frees its place, and a reopened one replaces everything with a
-    // snapshot of the scope's rows.
-    drop(route_watch);
-    let mut reopened = metrics
-        .watch_recent_inference_requests(watch(Scope::InferenceRouteId(route_id.clone())))
-        .await
-        .expect("reopened route watch")
-        .into_inner();
-    let (Event::Snapshot(snapshot), _) = next_recent_request_event(&mut reopened).await else {
-        panic!("a reopened watch starts with a snapshot");
-    };
-    assert_eq!(snapshot.requests, [finished[0].clone()]);
+    // The stalled stream stays open without reading past its snapshot. With its receive window
+    // exhausted, another inference and a watch on the same connection still make progress.
+    let answer = tokio::time::timeout(
+        support::CONVERGENCE_DEADLINE,
+        router.request("POST", "/v1/chat/completions", body.as_bytes()),
+    )
+    .await
+    .expect("inference deadline with a stalled watch")
+    .expect("chat request with a stalled watch");
+    assert_eq!(answer.status, 200);
+    let (fresh, _) = finished_recent_request(&mut route_watch, 0, prompt).await;
+    assert_eq!(fresh.state(), RecentInferenceRequestState::Succeeded);
+    assert_eq!(fresh.inference_route_id, route_id);
+    assert_ne!(fresh.key, finished[0].key);
+    assert_eq!(history.open_watches(), 3);
 
+    // Cancelling only the stalled RPC returns its permit without closing the other watches.
+    drop(stalled_watch);
+    let mut open = history.open_watches();
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        while open != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            open = history.open_watches();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("cancelled watch did not release its permit; {open} watches open"));
+
+    let mut reopened = open_recent_request_watch(&mut metrics, route_scope).await;
+    let snapshot = recent_request_snapshot(&mut reopened).await;
+    assert_eq!(snapshot.requests, [fresh, finished.remove(0)]);
+
+    drop((route_watch, deployment_watch, reopened));
     router.stop().await;
 }
 
-/// The next event of a recent inference requests watch, with the message's encoded bytes.
-async fn next_recent_request_event(
-    stream: &mut tonic::Streaming<
-        dotcore_proto::dotcore::metrics::v1::WatchRecentInferenceRequestsResponse,
-    >,
-) -> (
-    dotcore_proto::dotcore::metrics::v1::watch_recent_inference_requests_response::Event,
-    Vec<u8>,
-) {
+async fn open_recent_request_watch(
+    metrics: &mut MetricsServiceClient<tonic::transport::Channel>,
+    scope: Scope,
+) -> tonic::Streaming<WatchRecentInferenceRequestsResponse> {
+    tokio::time::timeout(
+        support::CONVERGENCE_DEADLINE,
+        metrics.watch_recent_inference_requests(WatchRecentInferenceRequestsRequest {
+            scope: Some(scope),
+        }),
+    )
+    .await
+    .expect("watch open deadline")
+    .expect("watch opens")
+    .into_inner()
+}
+
+async fn recent_request_snapshot(
+    stream: &mut tonic::Streaming<WatchRecentInferenceRequestsResponse>,
+) -> RecentInferenceRequestsSnapshot {
     let response = tokio::time::timeout(support::CONVERGENCE_DEADLINE, stream.message())
         .await
-        .expect("watch message deadline")
-        .expect("watch message")
-        .expect("open watch");
-    let encoded = prost::Message::encode_to_vec(&response);
-    (response.event.expect("event"), encoded)
+        .expect("watch snapshot deadline")
+        .expect("watch snapshot")
+        .expect("watch stays open");
+    match response.event {
+        Some(Event::Snapshot(snapshot)) => snapshot,
+        other => panic!("a watch opens with a snapshot, got {other:?}"),
+    }
+}
+
+async fn finished_recent_request(
+    stream: &mut tonic::Streaming<WatchRecentInferenceRequestsResponse>,
+    attempt: u32,
+    prompt: &str,
+) -> (RecentInferenceRequest, usize) {
+    let mut last_state = None;
+    let mut messages = 0;
+    tokio::time::timeout(support::CONVERGENCE_DEADLINE, async {
+        loop {
+            let response = stream
+                .message()
+                .await
+                .expect("watch message")
+                .expect("watch stays open");
+            messages += 1;
+            let encoded = response.encode_to_vec();
+            assert!(
+                !String::from_utf8_lossy(&encoded).contains(prompt),
+                "a row carries no request content"
+            );
+            let Some(Event::Upsert(row)) = response.event else {
+                continue;
+            };
+            assert_eq!(row.key.as_ref().map(|key| key.attempt), Some(attempt));
+            let state = row.state();
+            last_state = Some(state);
+            if !matches!(
+                state,
+                RecentInferenceRequestState::Waiting
+                    | RecentInferenceRequestState::Processing
+                    | RecentInferenceRequestState::Generating
+            ) {
+                return (row, encoded.len());
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "watch attempt {attempt} did not finish after {messages} messages; last state: {last_state:?}"
+        )
+    })
 }
 
 async fn direct_route_fixture_router(route_name: &str) -> FixtureRouter {
@@ -2284,7 +2374,7 @@ async fn fixture_router_with(
             );
         std::fs::write(path, model).expect("write image fixture model");
     }
-    serve_fixture_router(root, direct_route_name, None).await
+    serve_fixture_router(root, direct_route_name, BackendTestOverrides::test()).await
 }
 
 /// A router whose only route, `route_name`, is served by a simulated deployment whose
@@ -2304,16 +2394,20 @@ async fn thinking_fixture_router(
     )
     .expect("write thinking fixture model");
     let inference = SimulatedInferenceTestSupport::default();
-    let router = serve_fixture_router(root, Some(route_name), Some(inference.clone())).await;
+    let overrides = BackendTestOverrides {
+        simulated_inference: Some(inference.clone()),
+        ..BackendTestOverrides::test()
+    };
+    let router = serve_fixture_router(root, Some(route_name), overrides).await;
     (router, inference)
 }
 
 /// Serves the fixture catalog at `root` through one simulated deployment, exposed directly as
-/// `direct_route_name` or hidden, whose engine runs under `inference` when given.
+/// `direct_route_name` or hidden. The test can supply controls for its backend.
 async fn serve_fixture_router(
     root: support::TemporaryFixture,
     direct_route_name: Option<&str>,
-    inference: Option<SimulatedInferenceTestSupport>,
+    overrides: BackendTestOverrides,
 ) -> FixtureRouter {
     let configuration = support::configuration(&root);
     let model_service = model_service_for(&configuration)
@@ -2361,17 +2455,13 @@ async fn serve_fixture_router(
     let shutdown_signal = async move {
         let _ = shutdown_signal.await;
     };
-    let backend = match inference {
-        Some(inference) => {
-            support::prepare_backend_with_simulated_inference(
-                configuration,
-                inference,
-                shutdown_signal,
-            )
-            .await
-        }
-        None => support::prepare_backend(configuration, shutdown_signal).await,
-    }
+    let backend = support::prepare_backend_with_overrides(
+        configuration,
+        shutdown_signal,
+        BackendOptions::test_development(),
+        overrides,
+    )
+    .await
     .expect("prepared backend");
     let address = backend.addresses().inference.expect("inference listener");
     let management_address = backend.addresses().management.expect("management listener");
@@ -2381,6 +2471,7 @@ async fn serve_fixture_router(
     let mut router = FixtureRouter {
         _root: root,
         address,
+        management_address,
         management,
         shutdown,
         server,

@@ -704,9 +704,8 @@ impl BackendOptions {
     }
 }
 
-/// Test replacements of a composed backend's parts: simulation controls, fixture launch
-/// identities, the native launcher, the Docker factory, the clock and the metric recorder. Each
-/// `None` or empty value keeps the production part.
+/// Test replacements and controls for a composed backend's parts. Unset controls keep the
+/// production behavior.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 #[derive(Clone, Default)]
@@ -732,6 +731,9 @@ pub struct BackendTestOverrides {
     /// Receives the site manager's metric recorder, so a test records metrics into the served
     /// history as in-process writers do.
     pub metric_recorder: Option<MetricRecorderSlot>,
+
+    /// Recent request history the manager serves, so a test can observe its watch permits.
+    pub recent_request_history: Option<Arc<dotcore_observability::RecentRequestHistory>>,
 
     /// Upstream transport reaching tailcat addresses through tunnels the test controls, instead
     /// of a site without tailcat.

@@ -152,7 +152,7 @@ impl RecentRequest {
     }
 
     /// The scope keeping the row: its route for a request, its deployment for an attempt.
-    pub fn scope(&self) -> RecentRequestScope {
+    pub(super) fn scope(&self) -> RecentRequestScope {
         match self.key.attempt {
             0 => RecentRequestScope::Route(self.inference_route_id.clone()),
             _ => {
@@ -213,7 +213,8 @@ pub struct RecentRequestUpdate {
 
 impl RecentRequestUpdate {
     /// The row this update carries.
-    pub fn row(&self) -> &RecentRequest {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn row(&self) -> &RecentRequest {
         &self.row
     }
 }

@@ -199,8 +199,7 @@ impl RequestMeter {
         }
     }
 
-    /// Labels the request with the inference route it resolved to, and gives it the identity
-    /// its rows carry.
+    /// Associates the request with its resolved route. Publishes its waiting row before admission.
     pub(crate) fn resolved(&mut self, route_id: &str) {
         self.route = Some(route_id.to_owned());
         if let Some(shared) = &self.shared {
@@ -218,6 +217,7 @@ impl RequestMeter {
                 )),
                 attempt: None,
             });
+            self.publish(false);
         }
     }
 
@@ -225,7 +225,6 @@ impl RequestMeter {
     pub(crate) fn hold_started(&mut self) {
         if let Some(shared) = &self.shared {
             self.held = Some(shared.clock.now());
-            self.publish(false);
         }
     }
 
@@ -1058,6 +1057,36 @@ mod tests {
         for descriptor in router_metric_descriptors() {
             assert_eq!(descriptor.validate(), Ok(()), "{}", descriptor.name);
         }
+    }
+
+    #[tokio::test]
+    async fn a_resolved_request_publishes_its_waiting_row_before_admission_or_dispatch() {
+        let start = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let requests = Arc::new(CapturingRequestRecorder::default());
+        let metrics = RouterMetrics::start(
+            Arc::new(CapturingRecorder::default()),
+            Arc::clone(&requests) as Arc<dyn RecentRequestRecorder>,
+            Arc::new(VirtualClock::starting_at(start)),
+            None,
+        );
+        let mut meter = metrics.meter(InferenceRequestKind::Chat, true);
+        assert_eq!(requests.rows(), []);
+
+        meter.resolved("route-id");
+
+        assert_eq!(
+            requests.rows(),
+            [RecentRequest::new(
+                RecentRequestKey {
+                    request_id: "0000000000000001".to_owned(),
+                    attempt: 0,
+                },
+                RecentRequestState::Waiting,
+                true,
+                start,
+                "route-id".to_owned(),
+            )]
+        );
     }
 
     #[tokio::test]
