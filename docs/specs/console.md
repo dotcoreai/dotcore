@@ -11,8 +11,8 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
   ([access](access.md#signing-in)).
 - Manage and observe the site, its machines, deployments and routes, through the management API.
 - Create, list and revoke API keys for inference ([access](access.md#calling-a-model)).
-- See when the console's connection to the site isn't encrypted, and when the site runs without
-  sign-in for development ([security](security.md)).
+- See when the console's connection to the site isn't encrypted, and when site authentication is
+  disabled ([security](security.md)).
 - See live updates as the site changes.
 - Add a machine: start a join, show the command that installs Dotcore if needed and joins, then
   review the joining machine and approve or reject it
@@ -72,7 +72,8 @@ flowchart LR
   CHAT -->|"decision drafts, saved question sets"| BS["Browser storage"]
 ```
 
-- The chat is an ordinary inference client of the inference API, calling with your session.
+- The chat is an ordinary inference client of the inference API, calling with your session when
+  authentication is enabled ([access](access.md#calling-a-model)).
 - Conversations last for the browser session. Decision drafts and saved question sets are kept in
   browser storage.
 
@@ -82,6 +83,9 @@ flowchart LR
 
 #### Responsibilities
 
+- Always show when site authentication is disabled at the top right. Never offer a setup screen for
+  a missing administrator; local stopped-site administration handles it
+  ([access](access.md#setting-up-the-administrator)).
 - Draw what the server answers: owner reads, capacity verdicts, previews, recommendations and
   metrics.
 - Offer one size control for the context and for engine memory parameters. The box holds the size

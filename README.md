@@ -14,6 +14,7 @@ Dotcore runs AI on hardware you own. Its models come from a vetted catalog, meas
 - **Many machines, working as one.** Start on one machine, then add more.
 - **Share models with friends.** Let a friend's Dotcore use one of your models, and use theirs. Sites connect through tailcat tunnels, so there's nothing to set up.
 - **Apps next to your models.** Run apps on the same machines, for example Open WebUI for chat or ComfyUI for images.
+- **Protected site management.** Create an administrator during setup and sign in to the console. Model calls remain open to anyone who can reach them; see [Security](SECURITY.md).
 
 > [!IMPORTANT]
 > Dotcore is in alpha. Expect breaking changes, including to saved sites. Security is best effort for now. See [SECURITY.md](SECURITY.md).
@@ -39,7 +40,7 @@ See [docs/install.md](docs/install.md) for the full steps, then [Run your first 
 
 ## Roadmap
 
-- **Authentication** Sign in and control who can reach your site.
+- **More access controls** Protect model calls and control access for more users and apps.
 - **Sizing from more machines** Opt in to share how models perform and how much memory they use on your hardware, so the catalog covers more machines.
 - **Memory budget** Set how much GPU memory a model may use, and it fits itself in that.
 - **Models across GPUs and machines** Split one model over several GPUs, or several machines.

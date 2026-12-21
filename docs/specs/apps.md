@@ -152,8 +152,9 @@ What an application deployment keeps from creation:
 - Own app configuration resolution and endpoint projection, including the site inference base URL
   and optional route links.
 - Own typed app parameter resolution, including generating secret parameters at creation.
-- Turn on an app's own login by default where the app offers one, except on a site running without
-  sign-in for development ([security](security.md#developing-without-signing-in)). The console and
+- Turn on an app's own login by default where the app offers one, except on a development site
+  running without authentication. This development exception is separate from the site authentication
+  policy: disabling authentication on a release site doesn't turn off an app's login. The console and
   `dotc` warn before you deploy an app that has no login of its own.
 - Answer an advisory read of the application targets that can run an app now, best first
   ([recommendations](recommendations.md#proposing-an-app)).

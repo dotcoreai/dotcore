@@ -12,7 +12,8 @@ Code: `backend/cli/`.
   the removed machine from that machine.
 - Manage the site on the site manager node's machine without signing in, as the user who owns the
   site folder ([access](access.md#managing-from-the-site-managers-machine)).
-- Create the site's administrator during setup ([access](access.md#setting-up-the-administrator)).
+- Set up the administrator or explicitly choose no authentication at site creation or reset
+  ([access](access.md#setting-up-the-administrator)).
 - Create, list and revoke API keys for inference ([access](access.md#calling-a-model)).
 - Manage model and application deployments, the scheduling rules that pause and wake models, and
   model shares with friends' sites, through the management API, from scripts, checking a model
