@@ -4,17 +4,19 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { RecentInferenceRequest, RecentInferenceRequestKey, RecentInferenceRequestsCoverage, RecentInferenceRequestsSnapshot } from "./inference_request_pb";
+import { file_dotcore_metrics_v1_inference_request } from "./inference_request_pb";
 import type { MetricDescriptor, MetricQuery, MetricQueryResult } from "./metric_pb";
 import { file_dotcore_metrics_v1_metric } from "./metric_pb";
-import type { Duration, Empty } from "@bufbuild/protobuf/wkt";
-import { file_google_protobuf_duration, file_google_protobuf_empty } from "@bufbuild/protobuf/wkt";
+import type { Duration, Empty, Timestamp } from "@bufbuild/protobuf/wkt";
+import { file_google_protobuf_duration, file_google_protobuf_empty, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file dotcore/metrics/v1/service.proto.
  */
 export const file_dotcore_metrics_v1_service: GenFile = /*@__PURE__*/
-  fileDesc("CiBkb3Rjb3JlL21ldHJpY3MvdjEvc2VydmljZS5wcm90bxISZG90Y29yZS5tZXRyaWNzLnYxIh4KHExpc3RNZXRyaWNEZXNjcmlwdG9yc1JlcXVlc3QilQEKHUxpc3RNZXRyaWNEZXNjcmlwdG9yc1Jlc3BvbnNlEjkKC2Rlc2NyaXB0b3JzGAEgAygLMiQuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY0Rlc2NyaXB0b3ISOQoLcmVzb2x1dGlvbnMYAiADKAsyJC5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUmVzb2x1dGlvbiJpChBNZXRyaWNSZXNvbHV0aW9uEicKBHN0ZXAYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SLAoJcmV0ZW50aW9uGAIgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uIkUKE1F1ZXJ5TWV0cmljc1JlcXVlc3QSLgoFcXVlcnkYASABKAsyHy5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUXVlcnkiTQoUUXVlcnlNZXRyaWNzUmVzcG9uc2USNQoGcmVzdWx0GAEgASgLMiUuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY1F1ZXJ5UmVzdWx0IkwKE1dhdGNoTWV0cmljc1JlcXVlc3QSNQoHcXVlcmllcxgBIAMoCzIkLmRvdGNvcmUubWV0cmljcy52MS5LZXllZE1ldHJpY1F1ZXJ5IpIBChRXYXRjaE1ldHJpY3NSZXNwb25zZRI8CgZ1cHNlcnQYASABKAsyKi5kb3Rjb3JlLm1ldHJpY3MudjEuS2V5ZWRNZXRyaWNRdWVyeVJlc3VsdEgAEjMKEWJhY2tmaWxsX2NvbXBsZXRlGAIgASgLMhYuZ29vZ2xlLnByb3RvYnVmLkVtcHR5SABCBwoFZXZlbnQiTwoQS2V5ZWRNZXRyaWNRdWVyeRILCgNrZXkYASABKAkSLgoFcXVlcnkYAiABKAsyHy5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUXVlcnkiXAoWS2V5ZWRNZXRyaWNRdWVyeVJlc3VsdBILCgNrZXkYASABKAkSNQoGcmVzdWx0GAIgASgLMiUuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY1F1ZXJ5UmVzdWx0MtYCCg5NZXRyaWNzU2VydmljZRJ8ChVMaXN0TWV0cmljRGVzY3JpcHRvcnMSMC5kb3Rjb3JlLm1ldHJpY3MudjEuTGlzdE1ldHJpY0Rlc2NyaXB0b3JzUmVxdWVzdBoxLmRvdGNvcmUubWV0cmljcy52MS5MaXN0TWV0cmljRGVzY3JpcHRvcnNSZXNwb25zZRJhCgxRdWVyeU1ldHJpY3MSJy5kb3Rjb3JlLm1ldHJpY3MudjEuUXVlcnlNZXRyaWNzUmVxdWVzdBooLmRvdGNvcmUubWV0cmljcy52MS5RdWVyeU1ldHJpY3NSZXNwb25zZRJjCgxXYXRjaE1ldHJpY3MSJy5kb3Rjb3JlLm1ldHJpY3MudjEuV2F0Y2hNZXRyaWNzUmVxdWVzdBooLmRvdGNvcmUubWV0cmljcy52MS5XYXRjaE1ldHJpY3NSZXNwb25zZTABYgZwcm90bzM", [file_dotcore_metrics_v1_metric, file_google_protobuf_duration, file_google_protobuf_empty]);
+  fileDesc("CiBkb3Rjb3JlL21ldHJpY3MvdjEvc2VydmljZS5wcm90bxISZG90Y29yZS5tZXRyaWNzLnYxIh4KHExpc3RNZXRyaWNEZXNjcmlwdG9yc1JlcXVlc3QilQEKHUxpc3RNZXRyaWNEZXNjcmlwdG9yc1Jlc3BvbnNlEjkKC2Rlc2NyaXB0b3JzGAEgAygLMiQuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY0Rlc2NyaXB0b3ISOQoLcmVzb2x1dGlvbnMYAiADKAsyJC5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUmVzb2x1dGlvbiJpChBNZXRyaWNSZXNvbHV0aW9uEicKBHN0ZXAYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24SLAoJcmV0ZW50aW9uGAIgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uIkUKE1F1ZXJ5TWV0cmljc1JlcXVlc3QSLgoFcXVlcnkYASABKAsyHy5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUXVlcnkiTQoUUXVlcnlNZXRyaWNzUmVzcG9uc2USNQoGcmVzdWx0GAEgASgLMiUuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY1F1ZXJ5UmVzdWx0IkwKE1dhdGNoTWV0cmljc1JlcXVlc3QSNQoHcXVlcmllcxgBIAMoCzIkLmRvdGNvcmUubWV0cmljcy52MS5LZXllZE1ldHJpY1F1ZXJ5IpIBChRXYXRjaE1ldHJpY3NSZXNwb25zZRI8CgZ1cHNlcnQYASABKAsyKi5kb3Rjb3JlLm1ldHJpY3MudjEuS2V5ZWRNZXRyaWNRdWVyeVJlc3VsdEgAEjMKEWJhY2tmaWxsX2NvbXBsZXRlGAIgASgLMhYuZ29vZ2xlLnByb3RvYnVmLkVtcHR5SABCBwoFZXZlbnQiTwoQS2V5ZWRNZXRyaWNRdWVyeRILCgNrZXkYASABKAkSLgoFcXVlcnkYAiABKAsyHy5kb3Rjb3JlLm1ldHJpY3MudjEuTWV0cmljUXVlcnkiXAoWS2V5ZWRNZXRyaWNRdWVyeVJlc3VsdBILCgNrZXkYASABKAkSNQoGcmVzdWx0GAIgASgLMiUuZG90Y29yZS5tZXRyaWNzLnYxLk1ldHJpY1F1ZXJ5UmVzdWx0ImsKI1dhdGNoUmVjZW50SW5mZXJlbmNlUmVxdWVzdHNSZXF1ZXN0EhwKEmluZmVyZW5jZV9yb3V0ZV9pZBgBIAEoCUgAEh0KE21vZGVsX2RlcGxveW1lbnRfaWQYAiABKAlIAEIHCgVzY29wZSKbAwokV2F0Y2hSZWNlbnRJbmZlcmVuY2VSZXF1ZXN0c1Jlc3BvbnNlEisKB3NlbnRfYXQYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEkcKCHNuYXBzaG90GAIgASgLMjMuZG90Y29yZS5tZXRyaWNzLnYxLlJlY2VudEluZmVyZW5jZVJlcXVlc3RzU25hcHNob3RIABI8CgZ1cHNlcnQYAyABKAsyKi5kb3Rjb3JlLm1ldHJpY3MudjEuUmVjZW50SW5mZXJlbmNlUmVxdWVzdEgAEkAKB3JlbW92ZWQYBCABKAsyLS5kb3Rjb3JlLm1ldHJpY3MudjEuUmVjZW50SW5mZXJlbmNlUmVxdWVzdEtleUgAEkcKCGNvdmVyYWdlGAUgASgLMjMuZG90Y29yZS5tZXRyaWNzLnYxLlJlY2VudEluZmVyZW5jZVJlcXVlc3RzQ292ZXJhZ2VIABIrCgloZWFydGJlYXQYBiABKAsyFi5nb29nbGUucHJvdG9idWYuRW1wdHlIAEIHCgVldmVudDLsAwoOTWV0cmljc1NlcnZpY2USfAoVTGlzdE1ldHJpY0Rlc2NyaXB0b3JzEjAuZG90Y29yZS5tZXRyaWNzLnYxLkxpc3RNZXRyaWNEZXNjcmlwdG9yc1JlcXVlc3QaMS5kb3Rjb3JlLm1ldHJpY3MudjEuTGlzdE1ldHJpY0Rlc2NyaXB0b3JzUmVzcG9uc2USYQoMUXVlcnlNZXRyaWNzEicuZG90Y29yZS5tZXRyaWNzLnYxLlF1ZXJ5TWV0cmljc1JlcXVlc3QaKC5kb3Rjb3JlLm1ldHJpY3MudjEuUXVlcnlNZXRyaWNzUmVzcG9uc2USYwoMV2F0Y2hNZXRyaWNzEicuZG90Y29yZS5tZXRyaWNzLnYxLldhdGNoTWV0cmljc1JlcXVlc3QaKC5kb3Rjb3JlLm1ldHJpY3MudjEuV2F0Y2hNZXRyaWNzUmVzcG9uc2UwARKTAQocV2F0Y2hSZWNlbnRJbmZlcmVuY2VSZXF1ZXN0cxI3LmRvdGNvcmUubWV0cmljcy52MS5XYXRjaFJlY2VudEluZmVyZW5jZVJlcXVlc3RzUmVxdWVzdBo4LmRvdGNvcmUubWV0cmljcy52MS5XYXRjaFJlY2VudEluZmVyZW5jZVJlcXVlc3RzUmVzcG9uc2UwAWIGcHJvdG8z", [file_dotcore_metrics_v1_inference_request, file_dotcore_metrics_v1_metric, file_google_protobuf_duration, file_google_protobuf_empty, file_google_protobuf_timestamp]);
 
 /**
  * Requests every declared metric and the resolutions the store serves.
@@ -254,8 +256,110 @@ export const KeyedMetricQueryResultSchema: GenMessage<KeyedMetricQueryResult> = 
   messageDesc(file_dotcore_metrics_v1_service, 8);
 
 /**
- * Management read API for the metric history the site's metric store retains.
- * Metrics are operational telemetry, not usage accounting.
+ * Selects the one scope whose recent requests to watch; there is no site-wide scope.
+ *
+ * @generated from message dotcore.metrics.v1.WatchRecentInferenceRequestsRequest
+ */
+export type WatchRecentInferenceRequestsRequest = Message<"dotcore.metrics.v1.WatchRecentInferenceRequestsRequest"> & {
+  /**
+   * @generated from oneof dotcore.metrics.v1.WatchRecentInferenceRequestsRequest.scope
+   */
+  scope: {
+    /**
+     * Inference route whose public requests to watch, one row per request.
+     *
+     * @generated from field: string inference_route_id = 1;
+     */
+    value: string;
+    case: "inferenceRouteId";
+  } | {
+    /**
+     * Model deployment whose attempts to watch, one row per attempt, across every route that dispatched to it.
+     *
+     * @generated from field: string model_deployment_id = 2;
+     */
+    value: string;
+    case: "modelDeploymentId";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.metrics.v1.WatchRecentInferenceRequestsRequest.
+ * Use `create(WatchRecentInferenceRequestsRequestSchema)` to create a new message.
+ */
+export const WatchRecentInferenceRequestsRequestSchema: GenMessage<WatchRecentInferenceRequestsRequest> = /*@__PURE__*/
+  messageDesc(file_dotcore_metrics_v1_service, 9);
+
+/**
+ * One message of a recent inference requests watch. The first is always a snapshot; later events apply to the rows it replaced, in stream order.
+ *
+ * @generated from message dotcore.metrics.v1.WatchRecentInferenceRequestsResponse
+ */
+export type WatchRecentInferenceRequestsResponse = Message<"dotcore.metrics.v1.WatchRecentInferenceRequestsResponse"> & {
+  /**
+   * Site manager wall clock when the event was sent, so clients can count live elapsed time without trusting their own clock.
+   *
+   * @generated from field: google.protobuf.Timestamp sent_at = 1;
+   */
+  sentAt?: Timestamp | undefined;
+
+  /**
+   * @generated from oneof dotcore.metrics.v1.WatchRecentInferenceRequestsResponse.event
+   */
+  event: {
+    /**
+     * Every row the scope holds and its coverage, replacing everything the client held.
+     *
+     * @generated from field: dotcore.metrics.v1.RecentInferenceRequestsSnapshot snapshot = 2;
+     */
+    value: RecentInferenceRequestsSnapshot;
+    case: "snapshot";
+  } | {
+    /**
+     * One row to insert, or to replace whole by its key.
+     *
+     * @generated from field: dotcore.metrics.v1.RecentInferenceRequest upsert = 3;
+     */
+    value: RecentInferenceRequest;
+    case: "upsert";
+  } | {
+    /**
+     * A finished row that fell out of the latest finished rows kept for the scope; drop it by its key.
+     *
+     * @generated from field: dotcore.metrics.v1.RecentInferenceRequestKey removed = 4;
+     */
+    value: RecentInferenceRequestKey;
+    case: "removed";
+  } | {
+    /**
+     * The scope's coverage changed, replacing the one held.
+     *
+     * @generated from field: dotcore.metrics.v1.RecentInferenceRequestsCoverage coverage = 5;
+     */
+    value: RecentInferenceRequestsCoverage;
+    case: "coverage";
+  } | {
+    /**
+     * Keeps an idle stream alive, sent after 15 s without any other event.
+     *
+     * @generated from field: google.protobuf.Empty heartbeat = 6;
+     */
+    value: Empty;
+    case: "heartbeat";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.metrics.v1.WatchRecentInferenceRequestsResponse.
+ * Use `create(WatchRecentInferenceRequestsResponseSchema)` to create a new message.
+ */
+export const WatchRecentInferenceRequestsResponseSchema: GenMessage<WatchRecentInferenceRequestsResponse> = /*@__PURE__*/
+  messageDesc(file_dotcore_metrics_v1_service, 10);
+
+/**
+ * Management read API for the metric history the site's metric store retains, and for the recent
+ * inference requests the site manager keeps in memory. Both are operational telemetry, not usage
+ * accounting.
  *
  * @generated from service dotcore.metrics.v1.MetricsService
  */
@@ -283,6 +387,25 @@ export const MetricsService: GenService<{
     methodKind: "server_streaming";
     input: typeof WatchMetricsRequestSchema;
     output: typeof WatchMetricsResponseSchema;
+  },
+  /**
+   * Streams the recent requests of one inference route, or the recent attempts of one model
+   * deployment, kept in the site manager's memory apart per scope: every row in flight, up to 256,
+   * and the latest 100 finished by finish time. The stream opens with a snapshot replacing every row
+   * a client holds, then sends each change as the history records it, at lifecycle steps rather
+   * than per token. Events are never resent: a client recovers by reopening, which sends a fresh
+   * snapshot. A site manager restart ends the stream and starts the history empty. Errors end the
+   * stream: INVALID_ARGUMENT (no scope or an empty identity), NOT_FOUND (the route or deployment
+   * doesn't exist, or is deleted while watched), RESOURCE_EXHAUSTED (the site manager's open watch
+   * cap is reached), ABORTED (the watcher fell behind), UNAVAILABLE (shutdown). A slow watcher
+   * never delays inference.
+   *
+   * @generated from rpc dotcore.metrics.v1.MetricsService.WatchRecentInferenceRequests
+   */
+  watchRecentInferenceRequests: {
+    methodKind: "server_streaming";
+    input: typeof WatchRecentInferenceRequestsRequestSchema;
+    output: typeof WatchRecentInferenceRequestsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_dotcore_metrics_v1_service, 0);
