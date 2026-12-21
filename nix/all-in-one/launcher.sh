@@ -365,8 +365,8 @@ print_banner() {
     2. Point any OpenAI-compatible client at the API URL above
     3. Add a machine: run ${bold}${cyan}dotc node add${reset}
 
-  ${yellow}Warning: no login or TLS yet. Anyone who can reach $url_host
-  can use your models and change your site.${reset}
+  ${yellow}Warning: HTTP is not encrypted. Anyone who can reach $url_host
+  can use your models. If authentication is disabled, they can also change your site.${reset}
 
   ${dim}Site folder: $site_display - Ctrl+C to stop${reset}
 

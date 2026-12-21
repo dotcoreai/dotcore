@@ -84,8 +84,7 @@ holds the build code. These rules cover what agents get wrong.
     `nix flake check` skips, and catches builds that read source metadata.
 - No check covers Caddy forwarding SSE and gRPC-Web: test it by hand after changing the ingress.
 
-- The package never has the backend's `development-no-auth` feature; `all-in-one/package.sh`
-  checks that asking for the mode stops startup.
+- `all-in-one/package.sh` checks packaged management with authentication enabled and disabled.
 
 ## Environment
 

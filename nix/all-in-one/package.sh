@@ -156,7 +156,7 @@ expect_init_env '0.0.0.0:50053 unset unset' "${inherited[@]}" "$init_fixture" \
   --private-addr 0.0.0.0:50053 --management-port 6101 --inference-port 6102
 rm -rf -- "$markers"
 # A manager always serves its private listener, so the site needs the trust `site init` creates.
-# A site without an administrator refuses every management call, so each site gets one.
+# Protected setup requires an administrator; authentication can only be disabled explicitly.
 administrator_password='package smoke administrator password'
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "${DOTCORE_PACKAGE_BACKEND_COMMAND:?backend command is required}" site init --non-interactive \
@@ -166,13 +166,6 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
 site_before=$(sha256sum "$DOTCORE_SITE_DIR/site.yaml" "$DOTCORE_SITE_DIR/node.yaml")
 cp -R "$DOTCORE_SITE_DIR" "$work/site-before"
 
-# The package has no development no-auth mode: asking for it stops startup instead of being ignored.
-status=0
-DOTCORE_DEVELOPMENT_NO_AUTH=1 DOTCORE_CATALOG_DIR="${DOTCORE_PACKAGE_CATALOG:?Catalog is required}" \
-  "$DOTCORE_PACKAGE_BACKEND_COMMAND" server start >"$work/no-auth.out" 2>"$work/no-auth.err" || status=$?
-((status != 0)) || fail 'the package started in the development no-auth mode'
-grep -Fq 'DOTCORE_DEVELOPMENT_NO_AUTH is set, but this build has no development no-auth mode' \
-  "$work/no-auth.err" || fail "no-auth refusal diagnostic: $(cat "$work/no-auth.err")"
 
 # Asks the management listener on a loopback port for the catalog over gRPC-Web, as the console
 # does through Caddy, with the local credential of the running site in the folder $2.
@@ -218,8 +211,8 @@ assert_banner() {
   [[ -n "$banner" ]] || fail "no startup banner: $(tail -n 20 "$log")"
   for line in "  Dotcore is running" "  Console     http://$host:$public" \
     "  OpenAI API  http://$host:$public/v1" \
-    "  Warning: no login or TLS yet. Anyone who can reach $host" \
-    "  can use your models and change your site."; do
+    "  Warning: HTTP is not encrypted. Anyone who can reach $host" \
+    "  can use your models. If authentication is disabled, they can also change your site."; do
     grep -Fxq -- "$line" <<< "$banner" || fail "banner lacks '$line': $banner"
   done
   ! grep -q $'\e' <<< "$banner" || fail "redirected banner has color codes: $banner"
@@ -353,6 +346,7 @@ read -r private_port node_private_port _ < <(ports)
 # only loopback address macOS configures by default. A diagnosed bind collision retries.
 bound_port=''
 port_management=''
+port_public=''
 start_port_manager() {
   local mode=$1 keep=${2:-} log="$work/port-$1.err" public inference management bound='' ready retry
   local -a run
@@ -402,15 +396,18 @@ start_port_manager() {
       fail 'inherited DOTCORE_PUBLIC_PORT does not serve the console'
     curl -fsS --max-time 5 "http://127.0.0.1:$inference/v1/models" >/dev/null ||
       fail 'inherited DOTCORE_INFERENCE_ADDR does not serve inference'
-    list_models "$public" "$port_site" | grep -aqE 'grpc-status: ?0' ||
-      fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
-    list_models "$management" "$port_site" | grep -aqE 'grpc-status: ?0' ||
-      fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
+    if [[ ${3:-} != open ]]; then
+      list_models "$public" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+        fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
+      list_models "$management" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+        fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
+    fi
     assert_banner "$log" 127.0.0.1 "$public"
   fi
 
   bound_port=$bound
   port_management=$management
+  port_public=$public
   if [[ "$keep" == keep ]]; then return; fi
   kill -TERM "$launcher_pid"
   wait "$launcher_pid" || fail "$mode manager did not stop normally"
@@ -607,3 +604,37 @@ kill -0 "$add_command_pid" || fail 'the add is not running'
 stop_share_manager
 ! kill -0 "$add_command_pid" 2>/dev/null || fail 'the add survived the launcher'
 [[ ! -e "$share_input" ]] || fail 'interrupted add left the original share file'
+
+# Explicitly disabled authentication survives restarts and is restored by creating an administrator.
+port_site="$work/open-site"
+if env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
+  "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
+  --inference simulated --applications simulated >"$work/default-init.out" 2>"$work/default-init.err"; then
+  fail 'non-interactive setup disabled authentication without an explicit choice'
+fi
+env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
+  "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
+  --inference simulated --applications simulated --no-auth >"$work/open-init.out" 2>"$work/open-init.err" ||
+  fail "open site init failed: $(cat "$work/open-init.err")"
+for iteration in 1 2; do
+  start_port_manager inherited keep open
+  for port in "$port_public" "$port_management"; do
+    list_models_anonymously "$port" | tr -d '\r' | grep -aqiE 'grpc-status: ?0' ||
+      fail "open management on port $port refused an anonymous call (start $iteration)"
+  done
+  kill -TERM "$launcher_pid"
+  wait "$launcher_pid" || fail 'open manager did not stop normally'
+  launcher_pid=''
+done
+"$dotc" site administrator --site-dir "$port_site" --administrator-password-stdin <<<"$administrator_password" \
+  >"$work/administrator.out" 2>"$work/administrator.err" || fail "administrator setup failed: $(cat "$work/administrator.err")"
+start_port_manager inherited keep
+for port in "$port_public" "$port_management"; do
+  list_models_anonymously "$port" | tr -d '\r' | grep -aqiE '^grpc-status: ?16$' ||
+    fail "management on port $port remained open after administrator setup"
+  list_models "$port" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+    fail "management on port $port refused the local credential"
+done
+kill -TERM "$launcher_pid"
+wait "$launcher_pid" || fail 'protected manager did not stop normally'
+launcher_pid=''

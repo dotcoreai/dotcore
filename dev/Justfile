@@ -165,13 +165,9 @@ site-init inference="" applications="":
   fi
 
   cd ../
-  # No administrator: the development server runs in the no-auth mode, which refuses a site with one.
-  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_args[@]}" ${native_args[@]+"${native_args[@]}"} --no-administrator
-  if [ "${DOTCORE_BACKEND_RUN_MODE:-dev}" = nix ]; then
-    echo 'The packaged Nix backend requires an administrator. If the site has none, before starting it run: just dev::site-sign-in'
-  fi
+  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_args[@]}" ${native_args[@]+"${native_args[@]}"} --no-auth
 
-# Give the stopped development site an administrator, asking for the password in a terminal, so the backend starts with sign-in instead of the development no-auth mode; `site-reset` goes back to no-auth.
+# Give the stopped development site an administrator to enable sign-in; `site-reset` disables authentication again.
 site-sign-in:
   cd .. && dotc site administrator --site-dir "$DOTCORE_SITE_DIR"
 
@@ -340,7 +336,4 @@ site-reset inference="" applications="":
   if test -n "$(recorded_targets)"; then
     echo "the reset keeps this cluster's workers on: $(recorded_targets | tr '\n' ' '); remove them with just dev::cluster::clean" >&2
   fi
-  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_args[@]}" ${native_args[@]+"${native_args[@]}"} --no-administrator ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
-  if [ "${DOTCORE_BACKEND_RUN_MODE:-dev}" = nix ]; then
-    echo 'The packaged Nix backend requires an administrator. If the site has none, before starting it run: just dev::site-sign-in'
-  fi
+  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_args[@]}" ${native_args[@]+"${native_args[@]}"} --no-auth ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
