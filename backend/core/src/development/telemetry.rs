@@ -158,6 +158,7 @@ fn select_record(mut line: RecordLine, recorded: bool) -> Option<RecordLine> {
             hour_since_ready: 0,
             peak: run.peak,
             stop: None,
+            scenario: None,
         }));
     }
     Some(line)
@@ -173,7 +174,7 @@ fn key(owner_id: &str, telemetry_generation: u64) -> LaunchKey {
 
 /// A development launch's eligibility. The catalog that declared the model may be the master
 /// catalog or a development one, so its origin stays unknown.
-fn eligibility() -> Eligibility {
+pub(super) fn eligibility() -> Eligibility {
     Eligibility {
         source: LaunchSource::Development.into(),
         catalog_origin: CatalogOrigin::Unspecified.into(),
@@ -260,6 +261,7 @@ fn launch_line(
             observation: DevelopmentObservation::PeakUnderLoad.into(),
             peak,
             load: None,
+            controlled: None,
         }),
         ..LaunchLine::default()
     }
@@ -495,8 +497,10 @@ mod tests {
                         highest_total_offset_ms: 0,
                         reading_count: 2,
                         interval_ms: 25,
+                        coverage: None,
                     }),
                     load: None,
+                    controlled: None,
                 }),
                 ..LaunchLine::default()
             }))
@@ -553,6 +557,7 @@ mod tests {
                 highest_total_offset_ms: 0,
                 reading_count: 1,
                 interval_ms: 25,
+                coverage: None,
             })
         );
     }
@@ -596,6 +601,7 @@ mod tests {
                 observation: DevelopmentObservation::PeakUnderLoad.into(),
                 peak: None,
                 load: None,
+                controlled: None,
             })
         );
     }

@@ -230,6 +230,7 @@ impl PeakReadings {
     /// The peak of the readings taken, or `None` before the first one.
     pub(crate) fn peak(&self, interval: Duration) -> Option<MemoryPeak> {
         (self.reading_count > 0).then(|| MemoryPeak {
+            coverage: None,
             highest: Some(self.highest.clone()),
             highest_total_offset_ms: self.highest_total_offset_ms,
             reading_count: self.reading_count,

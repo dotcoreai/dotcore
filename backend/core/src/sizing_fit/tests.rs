@@ -70,6 +70,827 @@ fn recovers_known_constants_from_synthetic_records() {
 }
 
 #[test]
+fn controlled_fit_and_check_keep_startup_readiness_and_two_scenarios_distinct() {
+    let catalog = catalog("${base} + ${perToken} * ${total-context}", None);
+    let first_context = 8_192;
+    let next_context = 16_384;
+    let first_bytes = BASE + PER_TOKEN * first_context;
+    let records = controlled_records(first_context, first_bytes);
+    let mut lines = records.clone();
+    lines.extend(records);
+    lines.push(record(
+        "legacy",
+        "legacy-owner",
+        Kind::Measurement,
+        next_context,
+        BASE + PER_TOKEN * next_context,
+    ));
+    lines.push(record(
+        "hourly",
+        "controlled-owner",
+        Kind::Peak,
+        0,
+        9_000_000_000,
+    ));
+
+    let fit = fit(&catalog, &estimate_request(), &lines).expect("fit");
+    assert_eq!(fit.point_count, 2);
+    assert_eq!(
+        fit.joint.parameters,
+        BTreeMap::from([
+            ("base".to_owned(), BASE),
+            ("perToken".to_owned(), PER_TOKEN),
+        ])
+    );
+    assert_eq!(
+        fit.joint
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.observed,
+                point.fitted,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("controlled", "start-peak", first_bytes + 40, false),
+            ("controlled", "ready", first_bytes - 20, false),
+            ("scenario-1", "scenario", first_bytes, true),
+            ("scenario-2", "scenario", first_bytes + 100, false),
+            (
+                "legacy",
+                "measurement",
+                BASE + PER_TOKEN * next_context,
+                true
+            ),
+        ],
+    );
+    assert_eq!(
+        fit.joint
+            .points
+            .iter()
+            .filter_map(|point| {
+                let scenario = point.scenario.as_ref()?;
+                Some((
+                    scenario.number,
+                    point.total_context,
+                    scenario.observed.as_ref()?.largest_context_tokens,
+                ))
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            (1, Some(first_context), 4100),
+            (2, Some(first_context), 4200)
+        ]
+    );
+    assert_eq!(fit.proposal.margin, Some(100));
+    assert_eq!(fit.warm_growth.maximum_growth_bytes, 100);
+    assert_eq!(fit.skipped.len(), 1);
+    assert_eq!(fit.skipped[0].record_id, "hourly");
+    assert!(fit.skipped[0].reason.contains("hourly"));
+
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check");
+    assert_eq!(checked.start_peaks[0].observed, first_bytes + 40);
+    assert_eq!(
+        checked
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.observed,
+                point.total_context,
+                point.scenario.as_ref().map(|scenario| {
+                    let requested = scenario.requested.as_ref().unwrap();
+                    let observed = scenario.observed.as_ref().unwrap();
+                    (
+                        scenario.number,
+                        requested.context_tokens,
+                        requested.parallel_requests,
+                        observed.largest_context_tokens,
+                        observed.most_at_once,
+                        observed.succeeded,
+                    )
+                }),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "controlled",
+                "ready",
+                first_bytes - 20,
+                Some(first_context),
+                None
+            ),
+            (
+                "scenario-1",
+                "scenario",
+                first_bytes,
+                Some(first_context),
+                Some((1, 4096, 2, 4100, 2, 2))
+            ),
+            (
+                "scenario-2",
+                "scenario",
+                first_bytes + 100,
+                Some(first_context),
+                Some((2, 4096, 2, 4200, 2, 2))
+            ),
+            (
+                "legacy",
+                "measurement",
+                BASE + PER_TOKEN * next_context,
+                Some(next_context),
+                None
+            ),
+        ],
+    );
+    assert_eq!(checked.skipped, fit.skipped);
+}
+
+#[test]
+fn partial_conflicting_and_unpaired_scenarios_never_count_as_load() {
+    use record::MeasurementOutcome;
+
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    type DamageRecord = fn(&mut [RecordLine]);
+    let cases: [(&str, DamageRecord); 16] = [
+        ("launch did not finish", |lines| {
+            launch_mut(&mut lines[0])
+                .development
+                .as_mut()
+                .unwrap()
+                .controlled
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Interrupted.into();
+        }),
+        ("controlled launch end was not observed", |lines| {
+            launch_mut(&mut lines[0])
+                .development
+                .as_mut()
+                .unwrap()
+                .controlled
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Unknown.into();
+        }),
+        ("launch end is missing", |lines| {
+            launch_mut(&mut lines[0])
+                .development
+                .as_mut()
+                .unwrap()
+                .controlled
+                .as_mut()
+                .unwrap()
+                .end_since_launch_ms = None;
+        }),
+        ("missing sampling coverage", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage = None;
+        }),
+        ("partial sampling coverage", |lines| {
+            let coverage = scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage
+                .as_mut()
+                .unwrap();
+            coverage.missing_samples = 1;
+        }),
+        (
+            "reading count does not cover the scheduled window",
+            |lines| {
+                scenario_line_mut(&mut lines[1])
+                    .peak
+                    .as_mut()
+                    .unwrap()
+                    .reading_count = 1;
+            },
+        ),
+        ("overlap", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage = Some(controlled_coverage(350, 550));
+        }),
+        ("duplicate scenario number", |lines| {
+            scenario_line_mut(&mut lines[2])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .number = 1;
+        }),
+        ("scenario did not finish", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Interrupted.into();
+        }),
+        ("scenario end was not observed", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Unknown.into();
+        }),
+        ("did not reach the requested context", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap()
+                .largest_context_tokens = 4095;
+        }),
+        ("did not reach the requested concurrency", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap()
+                .most_at_once = 1;
+        }),
+        ("achieved context or concurrency is missing", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap()
+                .largest_context_tokens = 0;
+        }),
+        ("not all started requests succeeded", |lines| {
+            let observed = scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap();
+            observed.succeeded = 1;
+            observed.other_errors = 1;
+        }),
+        ("valid per-GPU memory", |lines| {
+            reading_mut(&mut lines[1]).gpus.clear();
+        }),
+        ("has no matching controlled launch", |lines| {
+            lines[1].key.as_mut().unwrap().engine_start = 2;
+        }),
+    ];
+    let catalog = catalog(LINEAR_EQUATION, None);
+    for (reason, damage) in cases {
+        let mut lines = controlled_records(context, bytes);
+        damage(&mut lines);
+        for (id, actual_context) in [("legacy-a", 16_384), ("legacy-b", 32_768)] {
+            lines.push(record(
+                id,
+                id,
+                Kind::Measurement,
+                actual_context,
+                BASE + PER_TOKEN * actual_context,
+            ));
+        }
+        let fit = fit(&catalog, &estimate_request(), &lines).expect("legacy points can still fit");
+        let check = check(&catalog, &estimate_request(), &lines)
+            .expect("legacy points can still be checked");
+        assert_eq!(fit.skipped, check.skipped, "{reason}");
+        let skipped = fit
+            .skipped
+            .iter()
+            .find(|line| line.record_id == "scenario-1")
+            .unwrap();
+        assert!(
+            skipped.reason.contains(reason),
+            "wanted {reason:?}, got {skipped:?}"
+        );
+        assert!(
+            !fit.joint
+                .points
+                .iter()
+                .any(|point| point.record_id == "scenario-1"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_later_scenario_cannot_prove_disjointness_when_an_earlier_number_is_missing() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let mut lines = controlled_records(context, BASE + PER_TOKEN * context);
+    lines.remove(1);
+    let request = estimate_request();
+
+    let check = check(&catalog, &request, &lines).expect("startup and readiness still diagnose");
+    assert_eq!(check.start_peaks[0].record_id, "controlled");
+    assert_eq!(
+        check
+            .points
+            .iter()
+            .map(|point| point.kind)
+            .collect::<Vec<_>>(),
+        ["ready"]
+    );
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &lines) else {
+        panic!("no scenario can fit when a numbered window is missing");
+    };
+    assert_eq!(skipped, check.skipped);
+    assert_eq!(
+        skipped,
+        [SkippedRecord {
+            record_id: "scenario-2".to_owned(),
+            reason: "scenario: controlled launch is missing an earlier scenario number".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn short_scenarios_need_a_usable_sample_in_their_scheduled_window() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let first = scenario_line_mut(&mut lines[1])
+        .peak
+        .as_mut()
+        .expect("scenario peak");
+    first.reading_count = 1;
+    first.coverage = Some(record::SamplingCoverage {
+        start_since_launch_ms: 190,
+        end_since_launch_ms: 215,
+        first_sample_since_launch_ms: Some(204),
+        last_sample_since_launch_ms: Some(204),
+        longest_gap_ms: Some(14),
+        complete: true,
+        ..record::SamplingCoverage::default()
+    });
+    let second = scenario_line_mut(&mut lines[2]);
+    second.peak = Some(MemoryPeak {
+        interval_ms: 100,
+        coverage: Some(record::SamplingCoverage {
+            start_since_launch_ms: 401,
+            end_since_launch_ms: 450,
+            ..record::SamplingCoverage::default()
+        }),
+        ..MemoryPeak::default()
+    });
+
+    let report = check(&catalog, &estimate_request(), &lines).expect("one qualifying scenario");
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.kind, point.observed))
+            .collect::<Vec<_>>(),
+        [("ready", bytes - 20), ("scenario", bytes)]
+    );
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].record_id, "scenario-2");
+    assert!(
+        report.skipped[0]
+            .reason
+            .contains("partial sampling coverage")
+    );
+}
+
+#[test]
+fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let launch = launch_mut(&mut lines[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    launch.memory_method = Some(record::MemoryMethod {
+        host: record::HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: record::AttributedScope::Accelerator.into(),
+    });
+    let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
+    ready.host_bytes = Some(0);
+    ready.total_bytes = Some(ready.gpus[0].bytes);
+    let coverage = record::SamplingCoverage {
+        start_since_launch_ms: 0,
+        end_since_launch_ms: 100,
+        first_sample_since_launch_ms: Some(51),
+        last_sample_since_launch_ms: Some(76),
+        longest_gap_ms: Some(51),
+        missing_samples: 2,
+        late_samples: 0,
+        complete: false,
+    };
+    let incomplete = MemoryPeak {
+        highest: Some(MemoryReading {
+            host_bytes: Some(1),
+            total_bytes: Some(bytes + 1),
+            host_used_increase_bytes: Some(bytes + HOST_BASE + 5_000),
+            ..controlled_memory(bytes)
+        }),
+        highest_total_offset_ms: 51,
+        interval_ms: 25,
+        reading_count: 2,
+        coverage: Some(coverage),
+    };
+    launch.startup.as_mut().unwrap().start_peak = Some(incomplete.clone());
+    for line in &mut lines[1..] {
+        let reading = reading_mut(line);
+        reading.host_bytes = Some(0);
+        reading.total_bytes = Some(reading.gpus[0].bytes);
+    }
+
+    let request = FitRequest {
+        parameters: vec!["base".to_owned()],
+        observed: ObservedQuantity::TotalMemoryUse,
+        ..estimate_request()
+    };
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check scenarios");
+    assert_eq!(checked.failure(), None);
+    assert!(checked.start_peaks.is_empty());
+    assert_eq!(checked.incomplete_start_peaks[0].sampled_peak, incomplete);
+    assert_eq!(
+        checked.incomplete_start_peaks[0].above_unified_estimate_by_bytes,
+        None
+    );
+    assert_eq!(
+        checked_record_ids(&checked.points),
+        ["controlled", "scenario-1", "scenario-2"]
+    );
+
+    let mut high = incomplete.clone();
+    let attributed = high.highest.as_mut().unwrap();
+    attributed.host_bytes = Some(HOST_BASE + 123);
+    attributed.total_bytes = Some(bytes + HOST_BASE + 123);
+    launch_mut(&mut lines[0])
+        .startup
+        .as_mut()
+        .unwrap()
+        .start_peak = Some(high.clone());
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check lower bound");
+    assert_eq!(
+        checked.incomplete_start_peaks[0].above_unified_estimate_by_bytes,
+        Some(123)
+    );
+    assert!(
+        checked
+            .failure()
+            .unwrap()
+            .contains("incomplete unified startup")
+    );
+    let fitted = fit(&catalog, &request, &lines).expect("fit complete scenarios only");
+    assert_eq!(fitted.incomplete_start_peaks[0].sampled_peak, high);
+    assert_eq!(fitted_record_ids(&fitted.joint.points), ["scenario-1"]);
+    assert_eq!(fitted.proposal.margin, Some(100));
+
+    for invalid in [
+        MemoryPeak {
+            coverage: None,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: None,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest_total_offset_ms: 25,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                missing_samples: 1,
+                ..coverage
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                complete: true,
+                ..coverage
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading {
+                total_bytes: Some(bytes + 2),
+                ..incomplete.highest.clone().unwrap()
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading::default()),
+            ..incomplete
+        },
+    ] {
+        launch_mut(&mut lines[0])
+            .startup
+            .as_mut()
+            .unwrap()
+            .start_peak = Some(invalid);
+        let checked =
+            check(&catalog, &estimate_request(), &lines).expect("check complete scenarios");
+        assert!(checked.start_peaks.is_empty());
+        assert!(checked.incomplete_start_peaks.is_empty());
+        assert!(checked.skipped.iter().any(
+            |point| point.record_id == "controlled" && point.reason.starts_with("start-peak:")
+        ));
+        let fitted = fit(&catalog, &request, &lines).expect("fit complete scenarios");
+        assert!(fitted.incomplete_start_peaks.is_empty());
+        assert_eq!(fitted_record_ids(&fitted.joint.points), ["scenario-1"]);
+    }
+}
+
+#[test]
+fn conflicting_controlled_record_ids_cannot_take_the_first_copy() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let mut lines = controlled_records(context, BASE + PER_TOKEN * context);
+    let mut copy = lines[0].clone();
+    launch_mut(&mut copy)
+        .development
+        .as_mut()
+        .unwrap()
+        .controlled = None;
+    lines.insert(0, copy);
+    let error = fit(&catalog, &estimate_request(), &lines).expect_err("ambiguous launch");
+    let FitError::NoUsableRecords { skipped } = error else {
+        panic!("{error:?}")
+    };
+    assert!(
+        skipped.iter().any(
+            |line| line.record_id == "scenario-1" && line.reason.contains("conflicting launch")
+        )
+    );
+}
+
+#[test]
+fn a_conflicting_controlled_id_cannot_become_legacy_evidence_under_another_key() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    lines.push(record(
+        "controlled",
+        "other-key",
+        Kind::Startup,
+        context,
+        bytes,
+    ));
+    lines.push(record(
+        "other-key-peak",
+        "other-key",
+        Kind::Peak,
+        context,
+        bytes,
+    ));
+    lines.push(record(
+        "unrelated",
+        "unrelated",
+        Kind::Startup,
+        context,
+        bytes,
+    ));
+
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("unrelated evidence still checks");
+    assert_eq!(checked_record_ids(&report.points), ["unrelated"]);
+    let skipped = report
+        .skipped
+        .iter()
+        .find(|line| line.record_id == "other-key-peak")
+        .expect("peak rejected with its ambiguous launch");
+    assert_eq!(
+        skipped.reason,
+        "conflicting copies of a controlled telemetry record share this reading's identity or launch"
+    );
+}
+
+#[test]
+fn an_unknown_controlled_run_never_falls_back_to_its_legacy_peak() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let mut launch = record("mixed", "controlled-owner", Kind::Measurement, 8192, 1000);
+    let run = launch_mut(&mut launch).development.as_mut().unwrap();
+    run.controlled = Some(record::ControlledDevelopmentRun::default());
+    let request = FitRequest {
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &[launch]) else {
+        panic!("legacy peak must not replace a controlled session");
+    };
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|line| line.reason.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "start-peak: controlled launch outcome is missing",
+            "ready: controlled launch outcome is missing",
+            "scenario: controlled launch has no scenario lines",
+        ]
+    );
+}
+#[test]
+fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_alone() {
+    use record::{AttributedScope, HostMemoryMethod, MemoryMethod};
+
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let launch = launch_mut(&mut lines[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    launch.memory_method = Some(MemoryMethod {
+        host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: AttributedScope::Accelerator.into(),
+    });
+    let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
+    ready.host_bytes = Some(200);
+    ready.total_bytes = Some(bytes + 180);
+    let first = reading_mut(&mut lines[1]);
+    first.host_bytes = Some(300);
+    first.total_bytes = Some(bytes + 300);
+    first.host_used_increase_bytes = Some(bytes + 310);
+    reading_mut(&mut lines[2]).host_used_increase_bytes = Some(bytes + 1000);
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("check attributed unified memory");
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (
+                point.kind,
+                point.reading.as_str(),
+                point.observed,
+                point.host_estimate,
+                point.headroom,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "ready",
+                "total-memory-use",
+                bytes + 180,
+                Some(HOST_BASE),
+                HOST_BASE as i64 - 180
+            ),
+            (
+                "scenario",
+                "host-used-increase",
+                bytes + 310,
+                Some(HOST_BASE),
+                HOST_BASE as i64 - 310
+            ),
+        ]
+    );
+    assert_eq!(
+        report
+            .skipped
+            .iter()
+            .map(|line| line.record_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["controlled", "scenario-2"]
+    );
+    assert!(report.skipped.iter().all(|line| {
+        line.reason
+            .contains("unified memory requires valid total memory")
+    }));
+    assert_eq!(report.failure(), None);
+    let request = FitRequest {
+        observed: ObservedQuantity::TotalMemoryUse,
+        equation: FitEquation::Inline("${base}".to_owned()),
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    let total = fit(&catalog, &request, &lines).expect("fit controlled unified memory");
+    assert_eq!(
+        total.joint.parameters,
+        BTreeMap::from([("base".to_owned(), bytes + 310)])
+    );
+    let attributed = FitRequest {
+        observed: ObservedQuantity::AttributedBytes,
+        ..request
+    };
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &attributed, &lines) else {
+        panic!("accelerator-only bytes must not fit controlled unified memory");
+    };
+    assert!(skipped.iter().any(|line| {
+        line.record_id == "scenario-1"
+            && line
+                .reason
+                .contains("accelerator-only bytes do not measure controlled unified memory")
+    }));
+
+    let launch = launch_mut(&mut lines[0]);
+    launch.memory_method = Some(MemoryMethod {
+        host: HostMemoryMethod::NotApplicable.into(),
+        gpu_scope: AttributedScope::ProcessTree.into(),
+    });
+    // An unrelated host-wide delta must not replace the measured process-tree footprint.
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("check process-tree footprint");
+    assert_eq!(report.start_peaks[0].observed, bytes + 40);
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.kind, point.reading.as_str(), point.observed,))
+            .collect::<Vec<_>>(),
+        vec![
+            ("ready", "process-tree-footprint", bytes - 20),
+            ("scenario", "process-tree-footprint", bytes),
+            ("scenario", "process-tree-footprint", bytes + 100),
+        ]
+    );
+    assert_eq!(report.skipped, vec![]);
+}
+
+#[test]
+fn a_controlled_scenario_cannot_substitute_another_release_or_hardware_class() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let request = estimate_request();
+    for (change_release, reason) in [
+        (true, "engine release \"other-release\" shares no sizing"),
+        (false, "hardware class \"other-hardware\" does not match"),
+    ] {
+        let mut records = controlled_records(context, BASE + PER_TOKEN * context);
+        let inputs = inputs_mut(&mut records[0]);
+        if change_release {
+            inputs.engine_release_id = "other-release".to_owned();
+        } else {
+            inputs.hardware_class_id = "other-hardware".to_owned();
+        }
+        for result in [
+            fit(&catalog, &request, &records).map(|_| ()),
+            check(&catalog, &request, &records).map(|_| ()),
+        ] {
+            let Err(FitError::NoUsableRecords { skipped }) = result else {
+                panic!("{result:?}")
+            };
+            assert_eq!(
+                skipped
+                    .iter()
+                    .map(|line| line.record_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["controlled", "controlled", "scenario-1", "scenario-2"]
+            );
+            assert!(skipped.iter().all(|line| line.reason.contains(reason)));
+        }
+    }
+}
+
+#[test]
+fn a_controlled_scenario_does_not_make_a_growing_engine_sizable() {
+    use crate::model::engine::test_support::strata::{CATALOG_ENGINE, load_catalog};
+
+    let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
+    let context = 8192;
+    let mut records = controlled_records(context, BASE + PER_TOKEN * context);
+    let inputs = inputs_mut(&mut records[0]);
+    inputs.model_id = "fixture-strata-model".to_owned();
+    inputs.configuration_id = "strata-inkling".to_owned();
+    inputs.model_artifact_id = "fixture-inkling-pack".to_owned();
+    inputs.auxiliary_artifact_ids = vec!["fixture-tokenizer".to_owned()];
+    inputs.engine_release_id = "fixture-strata".to_owned();
+    inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+    let request = FitRequest {
+        model_id: inputs.model_id.clone(),
+        configuration_id: inputs.configuration_id.clone(),
+        binding_id: inputs.model_artifact_id.clone(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+    let error = fit(&catalog, &request, &records)
+        .expect_err("memory that grows after ready is unsupported");
+    let FitError::NoUsableRecords { skipped } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|line| line.record_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["controlled", "controlled", "scenario-1", "scenario-2"]
+    );
+    assert!(
+        skipped
+            .iter()
+            .all(|line| line.reason.contains("takes more memory after it is ready"))
+    );
+}
+#[test]
 fn recovers_one_slope_per_kv_cache_precision_from_mixed_records() {
     let catalog = catalog_with_kv_cache_option();
     let records = [
@@ -656,6 +1477,7 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         .expect("quantity");
     assert_eq!(
         readings::launch_readings(&records)
+            .0
             .iter()
             .map(|reading| total_memory_use.value(reading))
             .collect::<Vec<_>>(),
@@ -1393,6 +2215,7 @@ fn a_unified_launch_without_a_total_reading_is_unread_never_zero() {
     );
     assert_eq!(
         readings::launch_readings(&[records[0].clone(), dedicated_total])
+            .0
             .iter()
             .map(|reading| total_memory_use.value(reading))
             .collect::<Vec<_>>(),
@@ -2727,6 +3550,7 @@ fn record(
                     ..MemoryPeak::default()
                 }),
                 load: None,
+                controlled: None,
             }),
             ..launch_template(LaunchSource::Development, context_size)
         }),
@@ -2739,6 +3563,112 @@ fn record(
             engine_start: 1,
         }),
         line: Some(line),
+    }
+}
+
+fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
+    use record::{
+        AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentScenario,
+        MeasurementOutcome, MemoryMethod, RequestLoad,
+    };
+
+    let mut launch = by_context(record(
+        "controlled",
+        "controlled-owner",
+        Kind::Startup,
+        context,
+        bytes - 20,
+    ));
+    let launch_id = launch_mut(&mut launch);
+    launch_id
+        .eligibility
+        .as_mut()
+        .unwrap()
+        .set_source(LaunchSource::Development);
+    launch_id.memory_method = Some(MemoryMethod {
+        gpu_scope: AttributedScope::Accelerator.into(),
+        ..MemoryMethod::default()
+    });
+    launch_id.development = Some(DevelopmentRun {
+        controlled: Some(ControlledDevelopmentRun {
+            outcome: MeasurementOutcome::Finished.into(),
+            end_since_launch_ms: Some(700),
+        }),
+        ..DevelopmentRun::default()
+    });
+    let startup = launch_id.startup.as_mut().unwrap();
+    startup.duration_ms = 100;
+    startup.start_peak = Some(MemoryPeak {
+        highest: Some(controlled_memory(bytes + 40)),
+        interval_ms: 100,
+        reading_count: 1,
+        coverage: Some(controlled_coverage(0, 100)),
+        ..MemoryPeak::default()
+    });
+
+    let scenario = |number: u32, start, largest_context_tokens, most_at_once, memory| {
+        let mut line = record(
+            &format!("scenario-{number}"),
+            "controlled-owner",
+            Kind::Peak,
+            0,
+            memory,
+        );
+        let peak = scenario_line_mut(&mut line).peak.as_mut().unwrap();
+        peak.reading_count = 2;
+        peak.interval_ms = 100;
+        peak.coverage = Some(controlled_coverage(start, start + 200));
+        peak.highest_total_offset_ms = start.next_multiple_of(100) - start;
+        scenario_line_mut(&mut line).scenario = Some(DevelopmentScenario {
+            number,
+            requested: Some(DevelopmentLoad {
+                context_tokens: 4096,
+                parallel_requests: 2,
+            }),
+            observed: Some(RequestLoad {
+                started: 2,
+                succeeded: 2,
+                largest_context_tokens,
+                most_at_once,
+                ..RequestLoad::default()
+            }),
+            outcome: MeasurementOutcome::Finished.into(),
+        });
+        line
+    };
+    vec![
+        launch,
+        scenario(1, 150, 4100, 2, bytes),
+        scenario(2, 400, 4200, 2, bytes + 100),
+    ]
+}
+
+fn controlled_memory(bytes: u64) -> MemoryReading {
+    MemoryReading {
+        gpus: vec![GpuReading {
+            bytes,
+            ..GpuReading::default()
+        }],
+        ..MemoryReading::default()
+    }
+}
+
+fn controlled_coverage(start: u64, end: u64) -> record::SamplingCoverage {
+    record::SamplingCoverage {
+        start_since_launch_ms: start,
+        end_since_launch_ms: end,
+        first_sample_since_launch_ms: Some(start.next_multiple_of(100)),
+        last_sample_since_launch_ms: Some((end - 1) / 100 * 100),
+        longest_gap_ms: Some(100),
+        complete: true,
+        ..record::SamplingCoverage::default()
+    }
+}
+
+fn scenario_line_mut(record: &mut RecordLine) -> &mut MemoryLine {
+    match record.line.as_mut() {
+        Some(Line::Memory(memory)) => memory,
+        other => panic!("expected a memory line, got {other:?}"),
     }
 }
 

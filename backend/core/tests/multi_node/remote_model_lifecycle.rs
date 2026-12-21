@@ -1428,6 +1428,7 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
     assert_eq!(
         stop_lines(&stopped, &key),
         [MemoryLine {
+            scenario: None,
             hour_since_ready: u32::try_from(hours.len()).expect("hour count"),
             peak: None,
             stop: Some(Stop {

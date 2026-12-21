@@ -201,6 +201,7 @@ mod tests {
                 highest_total_offset_ms: 25,
                 reading_count: 2,
                 interval_ms: 25,
+                coverage: None,
             })
         );
         assert_eq!(

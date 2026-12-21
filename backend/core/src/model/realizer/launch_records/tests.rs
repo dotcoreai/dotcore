@@ -92,6 +92,7 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                     outcome: StartupOutcome::Ready.into(),
                     duration_ms: 350,
                     start_peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(MemoryReading {
                             gpus: vec![GpuReading {
                                 bytes: 3_000 * MIB,
@@ -530,6 +531,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
             outcome: StartupOutcome::Failed.into(),
             duration_ms: 400,
             start_peak: Some(MemoryPeak {
+                coverage: None,
                 highest: Some(reading(1_000, 100)),
                 highest_total_offset_ms: 0,
                 reading_count: 2,
@@ -742,8 +744,10 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 0,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(MemoryReading {
                             gpus: vec![GpuReading {
                                 bytes: 3_000 * MIB,
@@ -766,8 +770,10 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 1,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(1_500, 300)),
                         highest_total_offset_ms: 0,
                         reading_count: 3,
@@ -823,8 +829,10 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
             [(
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 0,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(1_000, 100)),
                         highest_total_offset_ms: 0,
                         reading_count: 2,
@@ -893,8 +901,10 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 0,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(1_000, 100)),
                         highest_total_offset_ms: 0,
                         reading_count: 1,
@@ -906,8 +916,10 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 1,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(2_000, 100)),
                         highest_total_offset_ms: 30 * 60 * 1_000,
                         reading_count: 1,
@@ -919,8 +931,10 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 2,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(2_000, 100)),
                         highest_total_offset_ms: 0,
                         reading_count: 1,
@@ -988,8 +1002,10 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 0,
                     peak: Some(MemoryPeak {
+                        coverage: None,
                         highest: Some(reading(1_000, 100)),
                         highest_total_offset_ms: 0,
                         reading_count: 1,
@@ -1001,6 +1017,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
             (
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 1,
                     // Nothing was read since the last line, and when it ended is unknown.
                     peak: None,
@@ -1053,6 +1070,7 @@ async fn an_engine_seen_running_after_a_restart_is_closed_when_dotcore_stops_it(
             [(
                 "2026-12-17".to_owned(),
                 MemoryLine {
+                    scenario: None,
                     hour_since_ready: 0,
                     peak: None,
                     stop: Some(Stop {

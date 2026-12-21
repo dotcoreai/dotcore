@@ -242,9 +242,9 @@ Operator-triggered cleanup of one machine's disk.
 - A node-local dataset of record lines written through observability's telemetry sink, one file per
   day. Lines carry identifiers, sizes, typed reasons and masked launch arguments, never log text,
   paths, image references or protected values. An unknown value stays absent, never zero.
-- Two kinds of writer share it: the hosting node writes its engine starts and their memory, and the
-  site manager's inference router writes request batches into the manager's own records, beside
-  its node's lines ([inference](inference.md#inference-router)).
+- The hosting node writes its engine starts and their memory, development tooling writes its own
+  measurements, and the site manager's inference router writes request batches into the manager's
+  own records, beside its node's lines ([telemetry](telemetry.md)).
 - The hosting node writes one launch line per engine start of its local deployments: the resolved
   launch inputs, the machine, the start peak of its memory readings from the start, and how the
   start ended. A failed or stopped start is recorded with its figures, not only a ready one.
@@ -255,7 +255,7 @@ Operator-triggered cleanup of one machine's disk.
   Only the node's own site folder is pruned; a folder that development measurements write to by
   choice or that sizing reads is never pruned.
 - Development measurements recorded in the site folder are kept: a day file holding a development
-  launch line, or a later memory line of one, is never removed and doesn't count toward the size.
+  launch line or any later measurement of it is never removed and doesn't count toward the size.
   A file too damaged to tell is kept too.
 - The current day's file and the two newest files are never removed, even when they alone exceed
   the size, so a running engine's repeated line always stays. Each engine start number is kept as
@@ -274,8 +274,9 @@ Operator-triggered cleanup of one machine's disk.
   stop or a request. Request measurement does no disk work on the request path and holds bounded
   memory; under pressure it drops samples, never counts. A clean shutdown writes the open batches,
   and a crash loses at most them.
-- Development tooling records its own workload measurements.
-- They have no query, export or console surface. They're read only to fit catalog sizing constants
+- Controlled development sessions and their scenario measurements follow
+  [telemetry](telemetry.md#controlled-development-measurements).
+- Telemetry records have no query, export or console surface. They're read only to fit catalog sizing constants
   per hardware class. A configuration's fit uses the records of its own release and of releases its
   engine line says hold memory the same way, except for configurations it names.
 

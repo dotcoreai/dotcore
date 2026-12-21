@@ -33,6 +33,9 @@ fn golden_record_lines_cover_every_line_kind_and_engine_figures() {
                 Line::Launch(launch) => {
                     let startup = launch.startup.expect("every golden launch has a startup");
                     match (startup.engine_figures, launch.development) {
+                        (None, Some(development)) if development.controlled.is_some() => {
+                            "launch controlled"
+                        }
                         (Some(EngineFigures::LlamaCpp(_)), _) => "launch llama.cpp",
                         (Some(EngineFigures::Vllm(_)), _) => "launch vllm",
                         (Some(EngineFigures::Basalt(_)), _) => "launch basalt",
@@ -42,6 +45,7 @@ fn golden_record_lines_cover_every_line_kind_and_engine_figures() {
                     }
                 }
                 Line::Memory(memory) => match memory.stop {
+                    _ if memory.scenario.is_some() => "memory scenario",
                     Some(stop) if stop.since_ready_ms.is_none() => "memory stop backend down",
                     Some(_) => "memory stop",
                     None => "memory",
@@ -63,8 +67,97 @@ fn golden_record_lines_cover_every_line_kind_and_engine_figures() {
             ("r-0006".to_owned(), "launch"),
             ("r-0007".to_owned(), "launch development"),
             ("r-0008".to_owned(), "memory stop backend down"),
+            ("r-0009".to_owned(), "launch controlled"),
+            ("r-0010".to_owned(), "memory scenario"),
+            ("r-0011".to_owned(), "memory scenario"),
+            ("r-0012".to_owned(), "launch controlled"),
         ]
     );
+}
+
+#[test]
+fn golden_controlled_measurements_preserve_scenarios_and_coverage() {
+    let lines = golden_fixture()
+        .lines()
+        .map(|line| serde_json::from_str::<RecordLine>(line).expect("golden line must decode"))
+        .map(|line| serde_json::to_value(line).expect("decoded line must encode"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        lines[8]["launch"]["development"],
+        serde_json::json!({
+            "controlled": {"outcome": "MEASUREMENT_OUTCOME_INTERRUPTED", "endSinceLaunchMs": "2250"}
+        })
+    );
+    assert_eq!(
+        lines[8]["launch"]["startup"]["startPeak"]["coverage"],
+        serde_json::json!({
+            "endSinceLaunchMs": "500", "firstSampleSinceLaunchMs": "25",
+            "lastSampleSinceLaunchMs": "275", "longestGapMs": "250", "complete": true
+        })
+    );
+    assert_eq!(
+        lines[9]["memory"]["scenario"],
+        serde_json::json!({
+            "number": 1, "requested": {"contextTokens": "4096", "parallelRequests": 2},
+            "observed": {"started": 2, "succeeded": 2, "mostAtOnce": 2,
+                "largestContextTokens": "4050", "promptTokens": "7700", "completionTokens": "350",
+                "drafts": {"proposedTokens": "400", "acceptedTokens": "320"}},
+            "outcome": "MEASUREMENT_OUTCOME_FINISHED"
+        })
+    );
+    assert_eq!(
+        lines[9]["memory"]["peak"]["coverage"],
+        serde_json::json!({
+            "startSinceLaunchMs": "600", "endSinceLaunchMs": "1600",
+            "firstSampleSinceLaunchMs": "625", "lastSampleSinceLaunchMs": "1375",
+            "longestGapMs": "250", "complete": true
+        })
+    );
+    assert_eq!(
+        lines[10]["memory"]["scenario"],
+        serde_json::json!({
+            "number": 2, "requested": {"contextTokens": "4096", "parallelRequests": 4},
+            "observed": {"started": 3, "succeeded": 1, "cancelled": 1, "mostAtOnce": 3,
+                "largestContextTokens": "3900", "promptTokens": "3800", "completionTokens": "100"},
+            "outcome": "MEASUREMENT_OUTCOME_INTERRUPTED"
+        })
+    );
+    assert_eq!(
+        lines[10]["memory"]["peak"]["coverage"],
+        serde_json::json!({
+            "startSinceLaunchMs": "1650", "endSinceLaunchMs": "2200",
+            "firstSampleSinceLaunchMs": "1920", "lastSampleSinceLaunchMs": "1920",
+            "missingSamples": 2, "lateSamples": 1, "longestGapMs": "280"
+        })
+    );
+    assert_eq!(
+        lines[11]["launch"]["development"],
+        serde_json::json!({
+            "controlled": {"outcome": "MEASUREMENT_OUTCOME_FAILED", "endSinceLaunchMs": "100"}
+        })
+    );
+    assert_eq!(
+        lines[11]["launch"]["startup"]["startPeak"],
+        serde_json::json!({
+            "intervalMs": 250, "coverage": {"endSinceLaunchMs": "100", "missingSamples": 1}
+        })
+    );
+    assert!(lines[8]["launch"]["development"].get("peak").is_none());
+    assert!(lines[9]["memory"].get("stop").is_none());
+    assert!(lines[10]["memory"].get("stop").is_none());
+    assert!(
+        lines[11]["launch"]["startup"]["startPeak"]
+            .get("highest")
+            .is_none()
+    );
+    assert!(
+        lines[6]["launch"]["development"]
+            .get("controlled")
+            .is_none()
+    );
+    assert!(lines[2]["memory"].get("scenario").is_none());
+    assert!(lines[2]["memory"]["peak"].get("coverage").is_none());
 }
 
 #[test]

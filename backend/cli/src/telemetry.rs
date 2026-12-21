@@ -35,12 +35,15 @@ pub(crate) struct TelemetryCommand {
 #[derive(Debug, Subcommand)]
 enum TelemetryAction {
     /// Fit a model binding's sizing constants from recorded launch and memory lines
+    ///
+    /// A controlled development launch contributes at most one finished scenario to the fitted
+    /// equation. Startup, readiness and additional scenarios are reported separately.
     Fit(FitArgs),
 
     /// Check a model binding's sizing constants against recorded launch and memory lines
     ///
     /// Fails when a record reads above the estimate, a unified memory record has no total memory use
-    /// reading, or no record is checked.
+    /// reading, or no usable sizing evidence is found.
     Check(CheckArgs),
 }
 
@@ -90,6 +93,8 @@ struct SelectionArgs {
     #[arg(long, default_value = "acceleratorMemory")]
     estimate: String,
     /// Value to predict: attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>.
+    /// Use total-memory-use to fit controlled unified memory when the GPU reading measures only
+    /// accelerator allocations.
     #[arg(long, default_value = "attributed-bytes")]
     observed: String,
     /// Series of the binding to read: `none`, `all`, or comma-separated auxiliary artifact ids.

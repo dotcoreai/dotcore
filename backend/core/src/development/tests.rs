@@ -441,6 +441,689 @@ async fn a_full_gpu_launch_on_the_line_candidate_reaches_the_engine_with_no_cont
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
+mod controlled_measurement {
+    use std::time::Instant;
+
+    use dotcore_catalog::ACCELERATOR_MEMORY_RESOURCE;
+    use dotcore_domain::clock::{Clock, VirtualClock};
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        DevelopmentLoad, MeasurementOutcome, RecordLine, RequestLoad, SamplingCoverage,
+        StartupOutcome, record_line::Line,
+    };
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+    use crate::{
+        sizing_fit::{self, FitEquation, FitError, FitRequest, ObservedQuantity, SeriesSelection},
+        telemetry::RecordLines,
+    };
+
+    #[tokio::test]
+    async fn controlled_scenarios_round_trip_into_fit_and_check() {
+        let readiness = Arc::new(Notify::new());
+        let (port, mut server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((3 * GIB, 0)),
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::with_create_gate()
+        });
+        let create = runtime.create_gate();
+        let (mut facade, mut request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-scenarios", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-scenarios").expect("scope");
+        let hardware = controlled_hardware();
+        facade.hardware = hardware.clone();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        facade.sample_clock = Arc::new(clock.clone());
+        let origin = clock.now();
+        request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        request.configuration.custom_argument_tokens.clear();
+        request.configuration.option_overrides = vec![ModelOptionValues {
+            option_id: "vision".to_owned(),
+            values: vec![ModelOptionParameterValue {
+                parameter_id: "enabled".to_owned(),
+                value: Some(ModelOptionValue::Boolean(false)),
+            }],
+        }];
+        let directory = root.join("telemetry");
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(directory.clone());
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), async {
+                create.entered.notified().await;
+                // The clock passes its first two slots before a container can be attributed.
+                assert_eq!(
+                    clock.advance_to_next_wake().await - origin,
+                    Duration::from_millis(25)
+                );
+                clock.next_wake().await;
+                create.release.notify_one();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = runtime.wait_for_measurement_reads(1) => break,
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                readiness.notify_one();
+            })
+            .await
+            .expect("startup sample after initial attribution gap");
+            let ready = real_time::bound(Duration::from_secs(4), async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        event = event(&mut events) => break event,
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+            })
+            .await
+            .expect("measured workload readiness");
+            match ready {
+                MeasurementEvent::Ready(endpoints) => assert_eq!(endpoints[0].host_port, port),
+                _ => panic!("ready before scenarios"),
+            }
+            let mut expected = Vec::new();
+            for (number, gpu_gib) in [(1, 12), (2, 13)] {
+                hardware.samples.lock().expect("hardware samples")[0] = memory_sample(
+                    32 * GIB,
+                    Some(19 * GIB),
+                    &[(42, 1, gpu_gib * GIB), (77, 3, 4 * GIB)],
+                );
+                clock.advance(Duration::from_millis(1));
+                let start = (clock.now() - origin).as_micros().div_ceil(1000) as u64;
+                let requested = DevelopmentLoad {
+                    context_tokens: u64::from(number) * 100,
+                    parallel_requests: number,
+                };
+                commands
+                    .send(Some(MeasurementControl::Begin { number, requested }))
+                    .await
+                    .expect("begin");
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::Began(value) if value == number)
+                );
+                let (first, last) = real_time::bound(Duration::from_secs(4), async {
+                    let first = clock.advance_to_next_wake().await;
+                    clock.advance_to_next_wake().await;
+                    let last = clock.advance_to_next_wake().await;
+                    clock.next_wake().await;
+                    (
+                        (first - origin).as_millis() as u64,
+                        (last - origin).as_millis() as u64,
+                    )
+                })
+                .await
+                .expect("three completed memory readings");
+                // End after the last sample, but within the same recorded millisecond.
+                clock.advance(Duration::from_micros(100));
+                let observed = RequestLoad {
+                    started: number,
+                    succeeded: number,
+                    most_at_once: number,
+                    largest_context_tokens: u64::from(number) * 120,
+                    prompt_tokens: u64::from(number).pow(2) * 112,
+                    completion_tokens: u64::from(number).pow(2) * 8,
+                    ..RequestLoad::default()
+                };
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number,
+                        observed,
+                        outcome: MeasurementOutcome::Finished,
+                    }))
+                    .await
+                    .expect("end");
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::Ended(value) if value == number)
+                );
+                expected.push((
+                    requested,
+                    observed,
+                    gpu_gib,
+                    SamplingCoverage {
+                        start_since_launch_ms: start,
+                        end_since_launch_ms: last + 1,
+                        first_sample_since_launch_ms: Some(first),
+                        last_sample_since_launch_ms: Some(last),
+                        longest_gap_ms: Some(25),
+                        complete: true,
+                        ..SamplingCoverage::default()
+                    },
+                ));
+            }
+            // Startup context must be captured before the endpoint disappears after load.
+            server.abort();
+            assert!(
+                (&mut server)
+                    .await
+                    .expect_err("server aborted")
+                    .is_cancelled()
+            );
+            commands
+                .send(Some(MeasurementControl::Finish))
+                .await
+                .expect("finish");
+            expected
+        };
+        let (result, expected) = tokio::join!(facade.measure(request, control), driver);
+        assert_eq!(
+            (
+                result.outcome,
+                result.reason,
+                result.scenarios,
+                result.cleanup_confirmed
+            ),
+            (MeasurementOutcome::Finished, "finished", 2, true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            facade.inspect_handle(&handle).await.expect("inspect").state,
+            DevelopmentInspectionState::Removed
+        );
+
+        let lines = read_measurement(directory);
+        let [first, second, launch] = lines.as_slice() else {
+            panic!("expected two scenarios and their launch");
+        };
+        assert_eq!(
+            result.launch_record_id.as_deref(),
+            Some(launch.record_id.as_str())
+        );
+        let Some(Line::Launch(facts)) = &launch.line else {
+            panic!("launch completion must follow both scenario records");
+        };
+        let startup = facts.startup.as_ref().expect("startup");
+        assert_eq!(startup.outcome(), StartupOutcome::Ready);
+        assert_eq!(
+            startup
+                .ready
+                .as_ref()
+                .and_then(|reading| reading.total_bytes),
+            Some(15 * GIB)
+        );
+        assert_eq!(
+            startup
+                .started_context
+                .as_ref()
+                .and_then(|context| context.total_context_tokens),
+            Some(90_112)
+        );
+        let startup_coverage = startup
+            .start_peak
+            .as_ref()
+            .unwrap()
+            .coverage
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                startup_coverage.start_since_launch_ms,
+                startup_coverage.end_since_launch_ms
+            ),
+            (0, startup.duration_ms)
+        );
+        assert!(!startup_coverage.complete);
+        assert!(startup_coverage.missing_samples >= 2);
+        assert!(startup_coverage.first_sample_since_launch_ms.unwrap() >= 50);
+        assert!(startup_coverage.longest_gap_ms >= startup_coverage.first_sample_since_launch_ms);
+        let run = facts
+            .development
+            .as_ref()
+            .unwrap()
+            .controlled
+            .as_ref()
+            .unwrap();
+        assert_eq!(run.outcome(), MeasurementOutcome::Finished);
+        assert_eq!(
+            run.end_since_launch_ms,
+            Some(expected[1].3.end_since_launch_ms)
+        );
+        for (index, (line, (requested, observed, gpu_gib, coverage))) in
+            [first, second].into_iter().zip(expected).enumerate()
+        {
+            assert_eq!(line.key, launch.key);
+            let Some(Line::Memory(memory)) = &line.line else {
+                panic!("expected numbered scenario evidence");
+            };
+            let scenario = memory.scenario.as_ref().expect("scenario");
+            assert_eq!(scenario.number as usize, index + 1);
+            assert_eq!(scenario.outcome(), MeasurementOutcome::Finished);
+            assert_eq!(scenario.requested.as_ref(), Some(&requested));
+            assert_eq!(scenario.observed.as_ref(), Some(&observed));
+            let peak = memory.peak.as_ref().expect("peak");
+            assert_eq!((peak.interval_ms, peak.reading_count), (25, 3));
+            assert_eq!(peak.coverage.as_ref(), Some(&coverage));
+            assert_eq!(
+                peak.highest
+                    .as_ref()
+                    .and_then(|reading| reading.total_bytes),
+                Some((gpu_gib + 3) * GIB)
+            );
+        }
+
+        let selection = fit_request();
+        let fit =
+            sizing_fit::fit(&facade.catalog, &selection, &lines).expect("fit recorded scenarios");
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("check recorded scenarios");
+        assert!(checked.start_peaks.is_empty());
+        for diagnostics in [&fit.incomplete_start_peaks, &checked.incomplete_start_peaks] {
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected one incomplete start: {diagnostics:?}");
+            };
+            assert_eq!(diagnostic.record_id, launch.record_id);
+            assert_eq!(Some(&diagnostic.sampled_peak), startup.start_peak.as_ref());
+            assert_eq!(
+                diagnostic
+                    .sampled_peak
+                    .highest
+                    .as_ref()
+                    .unwrap()
+                    .total_bytes,
+                Some(15 * GIB)
+            );
+        }
+        assert_eq!(fit.point_count, 1);
+        assert_eq!(fit.joint.parameters["base"], 12 * GIB);
+        assert_eq!(fit.proposal.margin, Some(GIB));
+        assert_eq!(fit.warm_growth.maximum_growth_bytes, GIB);
+        assert_eq!(
+            fit.joint
+                .points
+                .iter()
+                .filter_map(|point| Some((
+                    point.scenario.as_ref()?.number,
+                    point.observed,
+                    point.total_context,
+                    point.fitted
+                )))
+                .collect::<Vec<_>>(),
+            [
+                (1, 12 * GIB, Some(90_112), true),
+                (2, 13 * GIB, Some(90_112), false)
+            ]
+        );
+        assert_eq!(
+            checked
+                .points
+                .iter()
+                .filter_map(|point| Some((
+                    point.scenario.as_ref()?.number,
+                    point.observed,
+                    point.headroom
+                )))
+                .collect::<Vec<_>>(),
+            [(1, 12 * GIB, (2 * GIB) as i64), (2, 13 * GIB, GIB as i64)]
+        );
+        assert_eq!(checked.failure(), None);
+
+        let partial = root.join("partial");
+        let partial_records = partial.join("records");
+        std::fs::create_dir_all(&partial_records).expect("partial records directory");
+        let path = result.record_path.expect("published record file");
+        let bytes = std::fs::read(&path).expect("published records");
+        let prefix = bytes.split_inclusive(|&byte| byte == b'\n').next().unwrap();
+        std::fs::write(partial_records.join(path.file_name().unwrap()), prefix)
+            .expect("partial append");
+        let partial_lines = read_measurement(partial);
+        assert_eq!(partial_lines, std::slice::from_ref(first));
+        for error in [
+            sizing_fit::fit(&facade.catalog, &selection, &partial_lines).unwrap_err(),
+            sizing_fit::check(&facade.catalog, &selection, &partial_lines).unwrap_err(),
+        ] {
+            let FitError::NoUsableRecords { skipped } = error else {
+                panic!("{error}")
+            };
+            assert_eq!(skipped.len(), 1);
+            assert_eq!(skipped[0].record_id, first.record_id);
+            assert_eq!(
+                skipped[0].reason,
+                "scenario has no matching controlled launch"
+            );
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn sampling_starts_during_native_create_and_eof_cleans_up_only_the_owner() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((3 * GIB, 12 * GIB)),
+            starts_on_create: true,
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::with_create_gate()
+        });
+        let (mut facade, mut request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-eof", true);
+        facade.namespace = DevelopmentRuntimeNamespace::derive("controlled-eof").expect("scope");
+        facade.hardware = controlled_hardware();
+        request.configuration.custom_argument_tokens.clear();
+        let gate = runtime.create_gate();
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), gate.entered.notified())
+                .await
+                .expect("runtime create entered");
+            assert!(handle.is_file());
+            assert!(
+                ScopeLock::try_acquire(&facade.namespace.runtime_scope)
+                    .expect("scope lock status")
+                    .is_none()
+            );
+            assert!(matches!(
+                events.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            runtime.wait_for_measurement_reads(3).await;
+            gate.release.notify_one();
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ready(_)
+            ));
+            commands.send(Some(begin(1))).await.expect("begin");
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Began(1)
+            ));
+            drop(commands);
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (
+                result.outcome,
+                result.reason,
+                result.scenarios,
+                result.cleanup_confirmed
+            ),
+            (MeasurementOutcome::Interrupted, "input_closed", 1, true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+        let lines = read_measurement(root.join("records"));
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            match line.line.as_ref().expect("record") {
+                Line::Launch(launch) => {
+                    let startup = launch.startup.as_ref().expect("startup");
+                    let peak = startup.start_peak.as_ref().expect("startup peak");
+                    assert!(
+                        peak.reading_count >= 2,
+                        "startup must sample before native create returns"
+                    );
+                    assert_eq!(
+                        peak.highest
+                            .as_ref()
+                            .and_then(|reading| reading.total_bytes),
+                        Some(if cfg!(target_os = "macos") { 12 } else { 15 } * GIB)
+                    );
+                }
+                Line::Memory(memory) => {
+                    let scenario = memory.scenario.as_ref().expect("open scenario recorded");
+                    assert_eq!(
+                        (
+                            scenario.number,
+                            scenario.outcome(),
+                            scenario.observed.as_ref()
+                        ),
+                        (1, MeasurementOutcome::Interrupted, None)
+                    );
+                    assert!(
+                        !memory
+                            .peak
+                            .as_ref()
+                            .and_then(|peak| peak.coverage.as_ref())
+                            .expect("coverage")
+                            .complete
+                    );
+                }
+                _ => panic!("no router records in a controlled launch"),
+            }
+        }
+        let selection = fit_request();
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&facade.catalog, &selection, &lines)
+        else {
+            panic!("interrupted session must not fit");
+        };
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("interrupted session is reported");
+        assert_eq!(checked.skipped, skipped);
+        assert_eq!(checked.failure().as_deref(), Some("no record was checked"));
+        assert_eq!(skipped[0].record_id, lines[0].record_id);
+        assert_eq!(
+            skipped[0].reason,
+            "scenario: controlled launch did not finish: interrupted"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn blocked_sampling_and_output_ack_do_not_hold_cleanup() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+        let (mut facade, request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-blocked-output", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-blocked-output").expect("scope");
+        let sample_entered = Arc::new(Notify::new());
+        let (release, blocked) = std::sync::mpsc::channel();
+        facade.hardware = Arc::new(StalledHardware {
+            entered: sample_entered.clone(),
+            blocked: Mutex::new(blocked),
+        });
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let cancellation = control.cancellation.clone();
+        let keep_output_blocked = async {
+            let (event, ack) = real_time::bound(Duration::from_secs(4), events.recv())
+                .await
+                .expect("ready event deadline")
+                .expect("ready event");
+            assert!(matches!(event, MeasurementEvent::Ready(_)));
+            real_time::bound(Duration::from_secs(4), sample_entered.notified())
+                .await
+                .expect("blocked sample entered");
+            cancellation.cancel();
+            (commands, events, ack)
+        };
+        let (result, pipes) = tokio::join!(facade.measure(request, control), keep_output_blocked);
+        release
+            .send(())
+            .expect("release sampler only after cleanup returned");
+        drop(pipes);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Interrupted, "cancelled", true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            facade.inspect_handle(&handle).await.expect("inspect").state,
+            DevelopmentInspectionState::Removed
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_end_closes_the_open_scenario_without_claiming_observed_load() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+        let (mut facade, request, root, _) =
+            direct_fixture(runtime.clone(), "controlled-mismatch", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-mismatch").expect("scope");
+        facade.hardware = controlled_hardware();
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let driver = async {
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ready(_)
+            ));
+            commands.send(Some(begin(1))).await.expect("begin");
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Began(1)
+            ));
+            commands
+                .send(Some(MeasurementControl::End {
+                    number: 2,
+                    observed: RequestLoad::default(),
+                    outcome: MeasurementOutcome::Finished,
+                }))
+                .await
+                .expect("mismatched end");
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Failed, "invalid_end", true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        let read = RecordLines::read(&[root.join("records")]).expect("controlled records");
+        let scenario = read
+            .lines
+            .iter()
+            .find_map(|record| match record.line.line.as_ref() {
+                Some(Line::Memory(memory)) => memory.scenario.as_ref(),
+                _ => None,
+            })
+            .expect("open scenario recorded");
+        assert_eq!(
+            (
+                scenario.number,
+                scenario.outcome(),
+                scenario.observed.as_ref()
+            ),
+            (1, MeasurementOutcome::Failed, None)
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    fn read_measurement(directory: PathBuf) -> Vec<RecordLine> {
+        let read = RecordLines::read_launches_and_memory(&[directory]).expect("controlled records");
+        assert!(read.malformed.is_empty(), "{:?}", read.malformed);
+        read.lines.into_iter().map(|record| record.line).collect()
+    }
+
+    fn fit_request() -> FitRequest {
+        FitRequest {
+            model_id: FIXTURE_MODEL_ID.to_owned(),
+            configuration_id: "fixture-configuration".to_owned(),
+            hardware_class_id: "fixture-nvidia".to_owned(),
+            binding_id: "fixture-artifact".to_owned(),
+            equation: FitEquation::Estimate(ACCELERATOR_MEMORY_RESOURCE.to_owned()),
+            parameters: Vec::new(),
+            observed: ObservedQuantity::AttributedBytes,
+            series: SeriesSelection::AllRealizable,
+            include_custom_argument_records: false,
+            include_simulated_records: false,
+        }
+    }
+    struct ControlFixture {
+        control: ControlledMeasurement,
+        commands: mpsc::Sender<Option<MeasurementControl>>,
+        events: mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+    }
+
+    impl ControlFixture {
+        fn new(directory: PathBuf) -> Self {
+            let (commands, input) = mpsc::channel(1);
+            let (output, events) = mpsc::channel(1);
+            let control = ControlledMeasurement {
+                interval_ms: 25,
+                deadline: Instant::now() + Duration::from_secs(8),
+                directory,
+                input,
+                output,
+                cancellation: CancellationToken::new(),
+            };
+            Self {
+                control,
+                commands,
+                events,
+            }
+        }
+    }
+
+    struct StalledHardware {
+        entered: Arc<Notify>,
+        blocked: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HardwareSnapshotSource for StalledHardware {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            machine_snapshot()
+        }
+
+        fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+            dotcore_domain::hardware_observation::HardwareSample::default()
+        }
+
+        fn sample_memory(&self) -> MemorySample {
+            self.entered.notify_one();
+            self.blocked
+                .lock()
+                .expect("blocked sampler receiver")
+                .recv()
+                .expect("release sample");
+            memory_sample(32 * GIB, None, &[])
+        }
+    }
+    fn controlled_hardware() -> Arc<FixedHardware> {
+        Arc::new(FixedHardware {
+            snapshot: machine_snapshot(),
+            samples: Mutex::new(
+                [memory_sample(
+                    32 * GIB,
+                    Some(19 * GIB),
+                    &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)],
+                )]
+                .into(),
+            ),
+        })
+    }
+
+    fn begin(number: u32) -> MeasurementControl {
+        MeasurementControl::Begin {
+            number,
+            requested: DevelopmentLoad {
+                context_tokens: 4096,
+                parallel_requests: 4,
+            },
+        }
+    }
+
+    async fn event(
+        events: &mut mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+    ) -> MeasurementEvent {
+        let (event, ack) = real_time::bound(Duration::from_secs(4), events.recv())
+            .await
+            .expect("event deadline")
+            .expect("measurement event");
+        ack.send(()).expect("acknowledge event");
+        event
+    }
+}
 #[tokio::test]
 async fn the_started_context_read_reports_the_mode_the_claim_and_what_the_engine_picked() {
     let (port, server) = engine_server(true, 90_112).await;
@@ -2655,6 +3338,14 @@ fn seed_selected_artifacts(
 /// Serves a llama.cpp loopback service, still loading or ready, whose properties give each slot
 /// `slot_context` tokens, until the returned task is aborted.
 async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::JoinHandle<()>) {
+    gated_engine_server(ready, slot_context, None).await
+}
+
+async fn gated_engine_server(
+    ready: bool,
+    slot_context: u64,
+    mut ready_gate: Option<Arc<Notify>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -2668,6 +3359,11 @@ async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::Joi
             let read = stream.read(&mut request).await.unwrap_or_default();
             let request = String::from_utf8_lossy(&request[..read]);
             let path = request.split_whitespace().nth(1).unwrap_or_default();
+            if path == "/health"
+                && let Some(gate) = ready_gate.take()
+            {
+                gate.notified().await;
+            }
             let (status, body) = match path {
                 "/health" if ready => ("200 OK", r#"{"status":"ok"}"#.to_owned()),
                 "/health" => (
@@ -2770,6 +3466,9 @@ struct RecordingDevelopmentRuntime {
     process_override: Mutex<Option<DevelopmentProcessFacts>>,
     create_gate: Mutex<Option<Arc<CreateGate>>>,
     namespace_checks: AtomicUsize,
+    measurement_reads: AtomicUsize,
+    measurement_changed: Notify,
+    measurement_bytes: Option<(u64, u64)>,
     cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
     removed_storage: Mutex<Vec<WorkloadStorageKey>>,
     /// Whether creating also starts the workload and reports its command, as a native runtime
@@ -2843,6 +3542,38 @@ impl RecordingDevelopmentRuntime {
         self.failure.lock().expect("failure").take();
     }
 
+    fn measurement_reading(&self) -> Option<dotcore_runtime::ProcessMemoryObservation> {
+        let (host, footprint) = self.measurement_bytes?;
+        if !*self.running.lock().expect("running") {
+            return None;
+        }
+        self.measurement_reads.fetch_add(1, Ordering::SeqCst);
+        self.measurement_changed.notify_one();
+        Some(dotcore_runtime::ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: if self.starts_on_create {
+                dotcore_runtime::ProcessMemory::Available { bytes: footprint }
+            } else {
+                dotcore_runtime::ProcessMemory::NotReported
+            },
+            host: dotcore_runtime::HostMemory::ControlGroup { bytes: host },
+            process: Some(HostProcessIdentity {
+                managed_node_id: SiteNodeId::for_test("development-node"),
+                process_id: 42,
+                process_start_token: 1,
+            }),
+        })
+    }
+
+    async fn wait_for_measurement_reads(&self, count: usize) {
+        real_time::bound(Duration::from_secs(4), async {
+            while self.measurement_reads.load(Ordering::SeqCst) < count {
+                self.measurement_changed.notified().await;
+            }
+        })
+        .await
+        .expect("controlled memory reads");
+    }
     fn injected_failure(&self, boundary: &str) -> Option<RuntimeBackendError> {
         (*self.failure.lock().expect("failure") == Some(boundary))
             .then(|| RuntimeBackendError::invalid_launch(format!("injected {boundary} failure")))
@@ -2854,6 +3585,15 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
         RuntimeBackendId("runtime/docker".to_owned())
     }
 
+    fn observe_process_memory<'a>(
+        &'a self,
+        _: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, dotcore_runtime::ProcessMemoryObservation> {
+        Box::pin(ready(
+            self.measurement_reading()
+                .ok_or_else(RuntimeBackendError::workload_not_created),
+        ))
+    }
     fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
         use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
 
@@ -3004,7 +3744,8 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
         Box::pin(async move {
             self.mutations.lock().expect("mutations").push("create");
             let gate = self.create_gate.lock().expect("create gate").clone();
-            if let Some(gate) = gate {
+            let hold_running_create = self.starts_on_create && self.measurement_bytes.is_some();
+            if !hold_running_create && let Some(gate) = &gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
             }
@@ -3014,6 +3755,10 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 .push(workload.clone());
             *self.running.lock().expect("running") = self.starts_on_create;
             *self.present.lock().expect("present") = true;
+            if hold_running_create && let Some(gate) = &gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             if let Some(error) = self.injected_failure("create") {
                 return Err(error);
             }
@@ -3025,6 +3770,23 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
         })
     }
 
+    fn observe_creating_memory<'a>(
+        &'a self,
+        correlation: &'a dotcore_runtime::WorkloadCorrelation,
+        fingerprint: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<dotcore_runtime::ProcessMemoryObservation>>
+    {
+        let owned = self
+            .launches
+            .lock()
+            .expect("launches")
+            .last()
+            .is_some_and(|launch| {
+                &launch.correlation == correlation
+                    && launch.exact_intent_fingerprint() == fingerprint
+            });
+        Box::pin(ready(owned.then(|| self.measurement_reading()).flatten()))
+    }
     fn inspect_process<'a>(
         &'a self,
         workload_id: &'a WorkloadId,

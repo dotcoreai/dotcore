@@ -13,4 +13,5 @@ mod ninfer_nvidia_docker_integration;
 mod node_hardware_sampling;
 mod nvidia_docker_integration;
 mod nvidia_qualification;
+mod telemetry_assertions;
 mod vllm_nvidia_docker_integration;

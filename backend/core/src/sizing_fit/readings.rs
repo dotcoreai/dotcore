@@ -1,89 +1,145 @@
 //! Joins telemetry record lines into the memory readings a sizing fit and check evaluate.
 //!
-//! Each reading is paired with the launch line of its engine start, which says what ran and on
-//! which machine: a launch's reading at ready, a development measurement's peak under load, or a
-//! memory line's highest readings. A launch's highest readings while it started are a reading of
-//! their own, which only a check reads. A line that can't give a usable reading, such as a failed start
-//! or a stop line taken with no reading, still yields one with the reason, so a fit names it. A
-//! memory line whose launch line isn't among the lines can't be matched to any selection.
+//! Each reading is paired with the engine start that identifies what ran. Controlled launches
+//! keep startup, readiness and every scenario separate from deployment hours and legacy
+//! measurements. A line that cannot give a usable reading is named with its reason.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    AttributedScope, DevelopmentObservation, LaunchInputs, LaunchKey, LaunchLine, LaunchSource,
-    MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading, RecordLine, StartupOutcome,
-    VllmFigures, record_line::Line, startup::EngineFigures,
+    AttributedScope, DevelopmentObservation, DevelopmentScenario, LaunchInputs, LaunchKey,
+    LaunchLine, LaunchSource, MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading,
+    RecordLine, StartupOutcome, VllmFigures, record_line::Line, startup::EngineFigures,
 };
 
-/// Joins the lines into readings, in line order. Lines of a launch key held by more than one
-/// launch line can't be told apart, so their readings carry that reason; memory lines with no
-/// launch line among the lines yield none.
-pub(super) fn launch_readings(lines: &[RecordLine]) -> Vec<LaunchReading<'_>> {
+use super::{SkippedRecord, controlled};
+
+/// The paired readings and the controlled scenario lines no launch can identify.
+pub(super) fn launch_readings(
+    lines: &[RecordLine],
+) -> (Vec<LaunchReading<'_>>, Vec<SkippedRecord>) {
+    let mut identities = BTreeMap::<&str, Vec<&RecordLine>>::new();
+    let mut unique = Vec::new();
+    for line in lines {
+        let copies = identities.entry(&line.record_id).or_default();
+        if !copies.contains(&line) {
+            copies.push(line);
+            unique.push(line);
+        }
+    }
+
+    let conflicting_ids = identities
+        .iter()
+        .filter_map(|(id, copies)| {
+            (copies.len() > 1 && copies.iter().any(|line| controlled_payload(line))).then_some(*id)
+        })
+        .collect();
+    let controlled = controlled::Sessions::of(&unique, &conflicting_ids);
     let launches = launch_lines(lines);
     let mut readings = Vec::new();
-    for line in lines {
-        let Some(key) = line.key.as_ref() else {
-            continue;
-        };
-        let Some(launch_lines) = launches.get(&key_of(key)) else {
-            continue;
-        };
-        let launch = launch_lines[0].1;
-        let shared = (launch_lines.len() > 1).then(|| {
+    let mut unpaired = Vec::new();
+    for line in unique {
+        let key = line.key.as_ref().map(key_of);
+        if let Some(session) = key.as_ref().and_then(|key| controlled.get(key)) {
+            let ambiguous_id =
+                line.record_id.is_empty() || conflicting_ids.contains(line.record_id.as_str());
+            readings.extend(session.readings(line, ambiguous_id));
+        } else if matches!(&line.line, Some(Line::Memory(memory)) if memory.scenario.is_some()) {
+            unpaired.push(SkippedRecord {
+                record_id: line.record_id.clone(),
+                reason: "scenario has no matching controlled launch".to_owned(),
+            });
+        } else if key.is_none()
+            && matches!(&line.line, Some(Line::Launch(launch)) if launch.development.as_ref().is_some_and(|run| run.controlled.is_some()))
+        {
+            unpaired.push(SkippedRecord {
+                record_id: line.record_id.clone(),
+                reason: "controlled launch is missing its launch key".to_owned(),
+            });
+        } else {
+            readings.extend(legacy_reading(line, &launches, &conflicting_ids));
+        }
+    }
+    (readings, unpaired)
+}
+
+fn legacy_reading<'a>(
+    line: &'a RecordLine,
+    launches: &BTreeMap<KeyOf, Vec<(&str, &'a LaunchLine)>>,
+    conflicting_ids: &BTreeSet<&str>,
+) -> Option<LaunchReading<'a>> {
+    let key = line.key.as_ref()?;
+    let launch_lines = launches.get(&key_of(key))?;
+    let launch = launch_lines[0].1;
+    let shared = if conflicting_ids.contains(line.record_id.as_str())
+        || launch_lines
+            .iter()
+            .any(|(id, _)| conflicting_ids.contains(id))
+    {
+        Some("conflicting copies of a controlled telemetry record share this reading's identity or launch".to_owned())
+    } else {
+        (launch_lines.len() > 1).then(|| {
             format!(
                 "{} launch lines share the launch key of deployment {:?}, generation {}, engine start {}, so their readings can't be told apart",
-                launch_lines.len(),
-                key.deployment_id,
-                key.lifecycle_generation,
-                key.engine_start
+                launch_lines.len(), key.deployment_id, key.lifecycle_generation, key.engine_start,
             )
-        });
-        let development = launch.development.as_ref();
-        let (kind, on_launch_line, reading) = match &line.line {
-            Some(Line::Launch(own)) => match development {
-                Some(run) => (
-                    ReadingKind::Measurement,
-                    true,
-                    development_reading(run.observation(), run.peak.as_ref()),
-                ),
-                None => match own.startup.as_ref() {
-                    // A launch line that says nothing of its startup holds no reading.
-                    None => continue,
-                    Some(startup) => (
-                        ReadingKind::Startup,
-                        true,
-                        ready_reading(startup.outcome(), startup.ready.as_ref()),
-                    ),
-                },
-            },
-            Some(Line::Memory(memory)) => (
-                if development.is_some() {
-                    ReadingKind::Measurement
-                } else {
-                    ReadingKind::Peak
-                },
-                false,
-                memory
-                    .peak
-                    .as_ref()
-                    .and_then(|peak| peak.highest.as_ref())
-                    .ok_or_else(|| "stop line has no reading of its last hour".to_owned()),
+        })
+    };
+    let development = launch.development.as_ref();
+    let (kind, on_launch_line, reading) = match &line.line {
+        Some(Line::Launch(own)) => match development {
+            Some(run) => (
+                ReadingKind::Measurement,
+                true,
+                development_reading(run.observation(), run.peak.as_ref()),
             ),
-            Some(Line::Requests(_)) | None => continue,
-        };
-        readings.push(LaunchReading {
-            record_id: &line.record_id,
-            key,
-            launch,
-            kind,
-            on_launch_line,
-            reading: match shared {
-                Some(reason) => Err(reason),
-                None => reading,
+            None => {
+                let startup = own.startup.as_ref()?;
+                (
+                    ReadingKind::Startup,
+                    true,
+                    ready_reading(startup.outcome(), startup.ready.as_ref()),
+                )
+            }
+        },
+        Some(Line::Memory(memory)) => (
+            if development.is_some() {
+                ReadingKind::Measurement
+            } else {
+                ReadingKind::Peak
             },
-        });
+            false,
+            memory
+                .peak
+                .as_ref()
+                .and_then(|peak| peak.highest.as_ref())
+                .ok_or_else(|| "stop line has no reading of its last hour".to_owned()),
+        ),
+        Some(Line::Requests(_)) | None => return None,
+    };
+    Some(LaunchReading {
+        record_id: &line.record_id,
+        key,
+        launch,
+        kind,
+        on_launch_line,
+        scenario: None,
+        reading: match shared {
+            Some(reason) => Err(reason),
+            None => reading,
+        },
+    })
+}
+
+fn controlled_payload(line: &RecordLine) -> bool {
+    match &line.line {
+        Some(Line::Launch(launch)) => launch
+            .development
+            .as_ref()
+            .is_some_and(|run| run.controlled.is_some()),
+        Some(Line::Memory(memory)) => memory.scenario.is_some(),
+        Some(Line::Requests(_)) | None => false,
     }
-    readings
 }
 
 /// Counts the memory lines whose launch line isn't among the lines, which no selection can match.
@@ -110,6 +166,7 @@ pub(super) struct LaunchReading<'a> {
 
     /// Whether the reading is the launch line's own, which a fit may take as its point.
     pub(super) on_launch_line: bool,
+    pub(super) scenario: Option<&'a DevelopmentScenario>,
 
     /// The reading, or why its line holds none a fit can use.
     pub(super) reading: Result<&'a MemoryReading, String>,
@@ -130,6 +187,15 @@ pub(super) enum ReadingKind {
     /// The highest readings of a deployment's engine from its start until it was ready, which can
     /// hold warm-up memory an engine takes only when it is free.
     StartPeak,
+
+    /// The first reading after a controlled launch became ready.
+    Ready,
+
+    /// The highest readings of a controlled scenario.
+    Scenario,
+
+    /// An hourly memory line that cannot describe a controlled scenario.
+    Unsupported,
 }
 
 impl ReadingKind {
@@ -139,13 +205,31 @@ impl ReadingKind {
             Self::Peak => "peak",
             Self::Measurement => "measurement",
             Self::StartPeak => "start-peak",
+            Self::Ready => "ready",
+            Self::Scenario => "scenario",
+            Self::Unsupported => "unsupported",
         }
     }
 }
 
 impl<'a> LaunchReading<'a> {
+    pub(super) fn controlled(&self) -> bool {
+        self.launch
+            .development
+            .as_ref()
+            .is_some_and(|run| run.controlled.is_some())
+    }
     pub(super) fn inputs(&self) -> Option<&'a LaunchInputs> {
         self.launch.inputs.as_ref()
+    }
+
+    /// A validated controlled startup peak whose window was not fully sampled.
+    pub(super) fn incomplete_start_peak(&self) -> Option<&'a MemoryPeak> {
+        if self.kind != ReadingKind::StartPeak || !self.controlled() || self.reading.is_err() {
+            return None;
+        }
+        let peak = self.launch.startup.as_ref()?.start_peak.as_ref()?;
+        (!peak.coverage.as_ref()?.complete).then_some(peak)
     }
 
     /// The highest readings of this launch line's engine while it started, as a reading of their
@@ -165,6 +249,7 @@ impl<'a> LaunchReading<'a> {
             launch: self.launch,
             kind: ReadingKind::StartPeak,
             on_launch_line: true,
+            scenario: None,
             reading: Ok(highest),
         })
     }
@@ -286,6 +371,11 @@ impl<'a> LaunchReading<'a> {
             return None;
         }
         let reading = self.reading.as_ref().ok()?;
+        if self.controlled() {
+            // A host-wide delta cannot establish a startup lower bound for the owned workload.
+            let allow_host_increase = self.incomplete_start_peak().is_none();
+            return controlled::total_memory_use(self.launch, reading, allow_host_increase);
+        }
         let whole_tree = self
             .launch
             .memory_method
@@ -322,9 +412,9 @@ pub(super) struct TotalMemoryUseReading {
 }
 
 /// Launch key as an ordered map key.
-type KeyOf = (String, u64, u64);
+pub(super) type KeyOf = (String, u64, u64);
 
-fn key_of(key: &LaunchKey) -> KeyOf {
+pub(super) fn key_of(key: &LaunchKey) -> KeyOf {
     (
         key.deployment_id.clone(),
         key.lifecycle_generation,

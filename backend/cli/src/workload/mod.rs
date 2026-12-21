@@ -46,6 +46,7 @@ use crate::{
     output::OutputFormat,
 };
 
+mod measurement;
 mod teardown_all;
 
 const FORMAT_VERSION: u32 = 2;
@@ -80,6 +81,9 @@ struct WorkloadCommand {
 enum WorkloadAction {
     /// Resolve and launch a workload
     Launch(Box<LaunchArgs>),
+
+    /// Record startup and caller-controlled load windows, then remove the workload
+    Measure(Box<measurement::MeasureArgs>),
 
     /// Inspect an ownership handle and its runtime namespace
     Inspect(InspectArgs),
@@ -266,12 +270,19 @@ impl DevCommand {
 
 impl WorkloadCommand {
     async fn dispatch(self, paths: &RootPathArgs) -> Result<()> {
+        if matches!(self.command, Some(WorkloadAction::Measure(_))) {
+            let Some(WorkloadAction::Measure(args)) = self.command else {
+                unreachable!()
+            };
+            return measurement::measure(paths, *args).await;
+        }
         // Folder problems are argument errors of every action, reported before it starts.
         if self.command.is_some()
             && let Err(error) = paths.master_catalog().and_then(|_| paths.cache_root())
         {
             let operation = match &self.command {
                 Some(WorkloadAction::Launch(_)) => "launch",
+                Some(WorkloadAction::Measure(_)) => unreachable!(),
                 Some(WorkloadAction::Inspect(_)) => "inspect",
                 Some(WorkloadAction::Teardown(_)) => "teardown",
                 Some(WorkloadAction::Logs(_)) => "logs",
@@ -285,6 +296,7 @@ impl WorkloadCommand {
         }
         let (operation, result): (&str, Result<()>) = match self.command {
             Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, *args).await),
+            Some(WorkloadAction::Measure(_)) => unreachable!(),
             Some(WorkloadAction::Inspect(args)) => ("inspect", inspect(paths, args).await),
             Some(WorkloadAction::Teardown(args)) => ("teardown", teardown(paths, args).await),
             Some(WorkloadAction::Logs(args)) => ("logs", logs(paths, args).await),
@@ -298,7 +310,10 @@ impl WorkloadCommand {
     }
 }
 
-async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
+async fn launch_request(
+    paths: &RootPathArgs,
+    args: LaunchArgs,
+) -> Result<(DirectWorkloadFacade, DirectWorkloadLaunchRequest)> {
     let model_id = CatalogModelId(args.model_id);
     let facade = connect(paths, &args.common).await?;
     let facade = match &args.engine_release_id {
@@ -361,6 +376,12 @@ async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
         configuration,
         execution_target,
     };
+    Ok((facade, request))
+}
+
+async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
+    let (facade, request) = launch_request(paths, args).await?;
+    let handle_path = request.handle_path.clone();
     let cancellation = CancellationToken::new();
     let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal_cancellation = cancellation.clone();
