@@ -32,7 +32,7 @@ For coding, `dotc code` starts a coding agent already set up with your models. I
 
 ## Inference metrics
 
-On **Overview**, **Models** and **Routes**, select an inference card to explore its history. Choose a time range and split the chart by model or route. For **Prompt processing**, **Time to first token** and **Token generation**, the readout shows the range average until you hover over a time slot, when it shows that slot's value.
+On **Overview**, **Models** and **Routes**, select an inference card to explore its history. Choose a time range and split the chart by model or route. For **Prompt processing**, **Time to first token** and **Token generation**, the readout shows the range average until you hover over a time slot, when it shows that slot's value. Select a slot to keep its value after moving the pointer away; clear the selection to return to the range average.
 
 These averages include only measured requests or attempts, shown beside each value. Traffic counts can be higher: for example, non-streaming responses can count as requests without providing streaming timing measurements.
 

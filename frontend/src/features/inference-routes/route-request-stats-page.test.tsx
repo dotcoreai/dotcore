@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { MetricsClient } from "@/api/metrics-client";
 import {
@@ -29,26 +29,21 @@ import {
 import { RecentInferenceRequestState } from "@/gen/dotcore/metrics/v1/inference_request_pb";
 import { ModelDeploymentSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ListModelDeploymentsResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
-import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
-import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 
-import { RouteRequestStatsPage } from "./route-request-stats-page";
+vi.mock("uplot", async () => ({ default: (await import("@/test/fake-uplot")).FakeUPlot }));
 
-vi.mock("uplot", () => ({
-  default: class {
-    bbox = { height: 100, left: 0, top: 0, width: 600 };
-    cursor = { idx: null };
-    over = document.createElement("div");
-    setData = vi.fn();
-    redraw = vi.fn();
-    setCursor = vi.fn();
-    setSize = vi.fn();
-    valToPos = vi.fn(() => 0);
-    destroy = vi.fn();
-  },
-}));
+let RouteRequestStatsPage: typeof import("./route-request-stats-page").RouteRequestStatsPage;
+let ResourceWatchProvider: typeof import("@/resource-watch/resource-watch-provider").ResourceWatchProvider;
+let renderWithClients: typeof import("@/test/render-with-clients").renderWithClients;
+
+beforeAll(async () => {
+  vi.resetModules();
+  ({ RouteRequestStatsPage } = await import("./route-request-stats-page"));
+  ({ ResourceWatchProvider } = await import("@/resource-watch/resource-watch-provider"));
+  ({ renderWithClients } = await import("@/test/render-with-clients"));
+});
 
 /** Seconds from the rows' epoch to the chart grid's start, so rows land on chart steps. */
 const grid = gridStartSeconds - recentEpochMs / 1000;
@@ -88,6 +83,7 @@ const sentAtMs = gridMs + 225_000;
 
 describe("RouteRequestStatsPage", () => {
   it("lists the route's requests, newest first, with their deployment and measurements", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(recentEpochMs);
     const recent = new FakeRecentRequestsWatch();
     renderPage({ recent });
 
@@ -113,7 +109,7 @@ describe("RouteRequestStatsPage", () => {
         clock(waiting),
         "Waiting",
         "Pending",
-        "1.92 min",
+        "Pending",
         "Pending/Pending/Pending",
         "Not measured",
         "Not measured",
@@ -152,6 +148,21 @@ describe("RouteRequestStatsPage", () => {
     ]);
     expect(screen.getByRole("radio", { name: "15m" })).toBeChecked();
     expect(screen.queryByRole("button", { name: /^Out of date/ })).not.toBeInTheDocument();
+
+    const waitingRow = screen.getAllByRole("row")[1];
+    recent.push(
+      upsertEvent(
+        recentRequest("r3", grid + 110, {
+          modelDeploymentId: "dep-a",
+          streaming: false,
+          waited: duration(113_000),
+        }),
+        sentAtMs,
+      ),
+    );
+
+    expect(await within(waitingRow).findByText("Processing")).toBeVisible();
+    expect(spokenText(cellsOf(waitingRow)[3])).toBe("2 s");
   });
 
   it("marks its kept requests out of date while the watch reconnects", async () => {
@@ -271,19 +282,20 @@ describe("RouteRequestStatsPage", () => {
     expect(screen.getByRole("button", { name: /^Incomplete/ })).toBeVisible();
   });
 
-  it("shows a long route name whole in its heading and truncates long deployment names", async () => {
+  it("truncates long route and deployment names", async () => {
     const recent = new FakeRecentRequestsWatch();
     const name = "a-route-name-that-goes-on-well-past-the-width-of-a-narrow-screen";
-    renderPage({ recent, routeName: name });
+    const deploymentName = "a-deployment-name-that-goes-on-well-past-the-width-of-a-narrow-screen";
+    renderPage({ recent, routeName: name, deploymentName });
     expect(await screen.findByText(name)).toHaveClass("truncate");
 
     await waitFor(() => expect(recent.requests).toHaveLength(1));
     recent.push(snapshotEvent([succeeded], { coverage: retained, sentAtMs }));
     const row = (await screen.findAllByRole("row"))[1];
-    expect(within(cellsOf(row)[2]).getByText("Cedar A")).toHaveClass("truncate");
+    expect(within(cellsOf(row)[2]).getByText(deploymentName)).toHaveClass("truncate");
   });
 
-  it("states a route that no longer exists, and stops watching it", async () => {
+  it("states a route that is initially absent", async () => {
     const recent = new FakeRecentRequestsWatch();
     renderPage({ path: "/routes/route-gone/requests", recent });
 
@@ -292,9 +304,21 @@ describe("RouteRequestStatsPage", () => {
     expect(screen.queryByRole("button", { name: /^Time to first token/ })).not.toBeInTheDocument();
   });
 
+  it("stops the active watch when its route is removed", async () => {
+    const recent = new FakeRecentRequestsWatch();
+    const { watch } = renderPage({ recent });
+    await waitFor(() => expect(recent.signals).toHaveLength(1));
+    expect(recent.signals[0].aborted).toBe(false);
+
+    watch.payload("routes", create(ListRoutesResponseSchema, { routes: [] }));
+
+    expect(await screen.findByText("This route no longer exists.")).toBeVisible();
+    await waitFor(() => expect(recent.signals[0].aborted).toBe(true));
+  });
+
   it("switches route without showing the previous route's requests", async () => {
     const recent = new FakeRecentRequestsWatch();
-    const router = renderPage({ recent });
+    const { router } = renderPage({ recent });
     await waitFor(() => expect(recent.requests).toHaveLength(1));
     recent.push(snapshotEvent(rows, { coverage: retained, sentAtMs }));
     await rowTexts();
@@ -322,11 +346,13 @@ function emptyAnswer() {
 }
 
 function renderPage({
+  deploymentName = "Cedar A",
   metricsClient,
   path = "/routes/route-a/requests",
   recent,
   routeName = "desk-assistant",
 }: {
+  deploymentName?: string;
   metricsClient?: MetricsClient;
   path?: string;
   recent: FakeRecentRequestsWatch;
@@ -340,7 +366,7 @@ function renderPage({
             deployments: [
               create(ModelDeploymentSchema, {
                 modelDeploymentId: "dep-a",
-                modelDeploymentName: "Cedar A",
+                modelDeploymentName: deploymentName,
               }),
             ],
           }),
@@ -365,7 +391,7 @@ function renderPage({
     { metricsClient: metricsClient ?? metricsClientWith(staticWatch(emptyAnswer), recent.watch()) },
   );
 
-  return router;
+  return { router, watch };
 }
 
 function route(inferenceRouteId: string, name: string) {

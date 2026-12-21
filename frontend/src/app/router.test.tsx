@@ -16,7 +16,13 @@ import {
   queryResult,
   staticWatch,
 } from "@/features/metrics/metric-test-support";
-import { FakeRecentRequestsWatch } from "@/features/metrics/recent-requests/recent-requests-test-support";
+import { RecentRequestsTable } from "@/features/metrics/recent-requests/recent-requests-table";
+import {
+  FakeRecentRequestsWatch,
+  recentEpochMs,
+  recentRequest,
+  timestamp,
+} from "@/features/metrics/recent-requests/recent-requests-test-support";
 import {
   catalogModel,
   localDeployment,
@@ -45,6 +51,7 @@ import {
   InferenceRouteViewSchema,
   ListRoutesResponseSchema,
 } from "@/gen/dotcore/inference/v1/routes_pb";
+import { RecentInferenceRequestState } from "@/gen/dotcore/metrics/v1/inference_request_pb";
 import { ModelDeploymentIntentSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ListModelDeploymentsResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
@@ -440,6 +447,20 @@ describe("application router", () => {
     expect(screen.getByRole("link", { name: "Routes" })).toHaveAttribute("data-active", "");
     expect(screen.queryByTestId("route-inspector")).not.toBeInTheDocument();
 
+    const plot = await screen.findByRole("group", { name: "Time to first token history plot" });
+    act(() => plot.focus());
+    await user.keyboard("{Home}{Enter}");
+    expect(await screen.findByRole("button", { name: "Show every request again" })).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: "6h" }));
+    expect(router.state.location.search).toBe("?range=6h");
+    expect(
+      screen.queryByRole("button", { name: "Show every request again" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "15m" }));
+    expect(
+      screen.queryByRole("button", { name: "Show every request again" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "6h" }));
     await user.click(screen.getByRole("button", { name: "Show as panel" }));
 
     await waitFor(() =>
@@ -454,6 +475,81 @@ describe("application router", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Request stats" })).toBeVisible();
     await act(() => router.navigate(-1));
     expect(await screen.findByTestId("route-inspector")).toBeVisible();
+  });
+
+  it("returns to the deployment inspector after changing the request stats range", async () => {
+    const user = setupUser();
+    const modelClient: ModelClient = {
+      ...deterministicModelClient,
+      model: {
+        ...deterministicModelClient.model,
+        listModelDeployments: () =>
+          Promise.resolve(
+            create(ListModelDeploymentsResponseSchema, {
+              deployments: [
+                localDeployment("dep-1", catalogModel("qwen", "Qwen", []), {
+                  status: ModelDeploymentStatus.READY,
+                }),
+              ],
+            }),
+          ),
+      },
+    };
+    const { router } = renderAt(
+      "/models?panel=models%2Fdeployment%3Adep-1",
+      undefined,
+      deterministicSiteClient,
+      deterministicRouteClient,
+      modelClient,
+      {},
+      requestStatsMetricsClient(),
+    );
+
+    await user.click(await screen.findByRole("link", { name: "Open request stats" }));
+    await user.click(await screen.findByRole("radio", { name: "6h" }));
+    expect(router.state.location.search).toBe("?range=6h");
+    await user.click(screen.getByRole("button", { name: "Show as panel" }));
+    await waitFor(() =>
+      expect(router.state.location.search).toBe("?panel=models%2Fdeployment%3Adep-1"),
+    );
+    expect(router.state.historyAction).toBe("POP");
+  });
+
+  it("exposes local dates for request starts and both interval bounds", () => {
+    const first = recentEpochMs;
+    const second = first + 86_400_000;
+    const format = (epochMs: number) =>
+      new Date(epochMs).toLocaleString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        hourCycle: "h23",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    const rows = [0, 86_400].map((offset) =>
+      recentRequest(String(offset), offset, {
+        finishedAt: timestamp(first + offset * 1000 + 1000),
+        state: RecentInferenceRequestState.SUCCEEDED,
+      }),
+    );
+    renderWithClients(
+      <RecentRequestsTable
+        counterpart={() => "Deployment"}
+        interval={{ startMs: first, endMs: second + 60_000 }}
+        onClearInterval={() => {}}
+        read={{ connection: "live", requests: { clockOffsetMs: 0, coverage: undefined, rows } }}
+        scope={{ id: "route-a", kind: "route" }}
+        serverNowMs={second}
+      />,
+    );
+
+    expect(screen.getByRole("cell", { name: format(first) })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: format(second) })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Show every request again" }),
+    ).toHaveAccessibleDescription(`Finished ${format(first)}–${format(second + 60_000)}`);
   });
 
   it("loads a deployment's request stats directly and opens its inspector in place as a panel", async () => {

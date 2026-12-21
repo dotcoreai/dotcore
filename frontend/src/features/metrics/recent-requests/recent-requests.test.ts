@@ -112,6 +112,16 @@ describe("applyRecentRequestsEvent", () => {
 });
 
 describe("rowElapsedMs", () => {
+  it("leaves elapsed pending until admission, then counts only processing and generation", () => {
+    const waiting = recentRequest("waiting", 10, { state: RecentInferenceRequestState.WAITING });
+    const processing = recentRequest("waiting", 10, { waited: duration(20_000) });
+    const generating = { ...processing, state: RecentInferenceRequestState.GENERATING };
+
+    expect(rowElapsedMs(waiting, recentEpochMs + 29_000)).toBeUndefined();
+    expect(rowElapsedMs(processing, recentEpochMs + 30_000)).toBe(0);
+    expect(rowElapsedMs(generating, recentEpochMs + 34_000)).toBe(4_000);
+  });
+
   it("counts an in-flight row from its start after any wait, and a finished row by its elapsed", () => {
     const now = recentEpochMs + 30_000;
 

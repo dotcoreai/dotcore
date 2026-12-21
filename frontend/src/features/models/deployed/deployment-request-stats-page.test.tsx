@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   metricsClientWith,
@@ -22,21 +22,20 @@ import {
 import { RecentInferenceRequestState } from "@/gen/dotcore/metrics/v1/inference_request_pb";
 import { ModelDeploymentSchema } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ListModelDeploymentsResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
-import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
-import { renderWithClients } from "@/test/render-with-clients";
 
-import { DeploymentRequestStatsPage } from "./deployment-request-stats-page";
+vi.mock("uplot", async () => ({ default: (await import("@/test/fake-uplot")).FakeUPlot }));
 
-vi.mock("uplot", () => ({
-  default: class {
-    over = document.createElement("div");
-    setData = vi.fn();
-    redraw = vi.fn();
-    setSize = vi.fn();
-    destroy = vi.fn();
-  },
-}));
+let DeploymentRequestStatsPage: typeof import("./deployment-request-stats-page").DeploymentRequestStatsPage;
+let ResourceWatchProvider: typeof import("@/resource-watch/resource-watch-provider").ResourceWatchProvider;
+let renderWithClients: typeof import("@/test/render-with-clients").renderWithClients;
+
+beforeAll(async () => {
+  vi.resetModules();
+  ({ DeploymentRequestStatsPage } = await import("./deployment-request-stats-page"));
+  ({ ResourceWatchProvider } = await import("@/resource-watch/resource-watch-provider"));
+  ({ renderWithClients } = await import("@/test/render-with-clients"));
+});
 
 describe("DeploymentRequestStatsPage", () => {
   it("lists the deployment's attempts, each naming the route that sent it", async () => {
@@ -56,7 +55,7 @@ describe("DeploymentRequestStatsPage", () => {
           modelDeploymentId: "dep-a",
           state: RecentInferenceRequestState.SUCCEEDED,
         }),
-        recentRequest("r1", 10, {
+        recentRequest("r2", 10, {
           attempt: 1,
           elapsed: duration(500),
           inferenceRouteId: "route-gone",

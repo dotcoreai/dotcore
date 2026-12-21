@@ -29,8 +29,9 @@ export interface RecentRequestsRead {
 /**
  * Watches one scope's recent requests while mounted, in one stream. Each open starts with a
  * snapshot that replaces every row held, so a reconnect never keeps rows the server dropped. A
- * dropped stream reopens with backoff and closes while the page is hidden; a rejected scope or an
- * unserved read stops for good. Changing the scope drops the previous scope's rows at once.
+ * dropped stream reopens with backoff and closes while the page is hidden. Retained rows stay out
+ * of date until the next snapshot. A rejected scope or an unserved read stops for good, and
+ * changing the scope drops the previous scope's rows at once.
  */
 export function useRecentRequests(
   client: MetricsClient,
@@ -42,6 +43,7 @@ export function useRecentRequests(
 
   useEffect(() => {
     let held: RecentRequests | undefined;
+    let awaitingSnapshot = true;
     let disposed = false;
     const publish = (connection: RecentRequestsConnection) => {
       if (!disposed) setState({ connection, requests: held, scopeKey });
@@ -50,12 +52,20 @@ export function useRecentRequests(
     const stop = runStreamLoop<WatchRecentInferenceRequestsResponse>({
       onFailure: (_error, terminal) => publish(terminal ? "unavailable" : "reconnecting"),
       onMessage: (response, markLive) => {
-        if (response.event.case === "snapshot") markLive();
+        if (response.event.case === "snapshot") {
+          awaitingSnapshot = false;
+          markLive();
+        }
+        if (awaitingSnapshot) return;
+
         held = applyRecentRequestsEvent(held, response, Date.now());
         if (held) publish("live");
       },
-      open: (signal) =>
-        client.metrics.watchRecentInferenceRequests(
+      open: (signal) => {
+        awaitingSnapshot = true;
+        if (held) publish("reconnecting");
+
+        return client.metrics.watchRecentInferenceRequests(
           {
             scope: {
               case: kind === "route" ? "inferenceRouteId" : "modelDeploymentId",
@@ -63,7 +73,8 @@ export function useRecentRequests(
             },
           },
           { signal },
-        ),
+        );
+      },
       terminalCodes,
     });
 

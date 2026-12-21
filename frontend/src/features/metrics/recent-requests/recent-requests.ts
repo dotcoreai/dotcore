@@ -124,8 +124,9 @@ export function isFinished(row: RecentInferenceRequest): boolean {
   return !inFlightStates.has(row.state);
 }
 
-/** The row's duration so far: its final elapsed time once finished, else the time since its start. */
+/** The duration after admission, using the reported measurement once available. */
 export function rowElapsedMs(row: RecentInferenceRequest, serverNowMs: number): number | undefined {
+  if (row.state === RecentInferenceRequestState.WAITING) return undefined;
   if (row.elapsed) return durationMs(row.elapsed);
   if (isFinished(row) || !row.startedAt) return undefined;
 

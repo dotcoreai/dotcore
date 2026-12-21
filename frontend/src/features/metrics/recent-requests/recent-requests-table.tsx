@@ -43,8 +43,8 @@ export interface FinishedInterval {
 /**
  * The scope's requests, or a deployment's attempts, in one list: those in flight and the latest
  * finished ones, newest start first, so a row keeps its place when it finishes. With an interval,
- * only the rows that finished in it. In-flight rows count their elapsed time from `serverNowMs`,
- * and fields they have yet to report read as pending, apart from fields that are absent.
+ * only the rows that finished in it. In-flight elapsed time counts from admission, and fields
+ * that an in-flight row can report but has not reported yet read as pending.
  */
 export function RecentRequestsTable({
   counterpart,
@@ -98,6 +98,7 @@ export function RecentRequestsTable({
         </div>
         {interval ? (
           <Button
+            aria-description={`Finished ${formatDateTime(interval.startMs)}–${formatDateTime(interval.endMs)}`}
             aria-label={`Show every ${words.singular} again`}
             onClick={showEveryRow}
             size="sm"
@@ -254,8 +255,16 @@ function RequestRow({
 
   return (
     <TableRow>
-      <TableCell className={cn(cell, "text-muted-foreground tabular-nums")}>
-        {formatClock(timestampMs(row.startedAt))}
+      <TableCell
+        aria-label={formatDateTime(timestampMs(row.startedAt))}
+        className={cn(cell, "text-muted-foreground tabular-nums")}
+      >
+        <time
+          dateTime={new Date(timestampMs(row.startedAt)).toISOString()}
+          title={formatDateTime(timestampMs(row.startedAt))}
+        >
+          {formatClock(timestampMs(row.startedAt))}
+        </time>
       </TableCell>
       <TableCell className={cell}>
         <StatusBadge status={recentRequestStatus(row.state)} />
@@ -386,6 +395,19 @@ function intervalNoLongerKept(
 /** A clock time with seconds, in the browser's time zone on a 24-hour clock. */
 function formatClock(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+/** A local date and 24-hour time, including seconds. */
+function formatDateTime(epochMs: number): string {
+  return new Date(epochMs).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
     hour: "2-digit",
     hourCycle: "h23",
     minute: "2-digit",

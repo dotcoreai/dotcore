@@ -117,6 +117,8 @@ function RequestStatsBody({
 }) {
   const { metricsClient } = useClients();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const locationState: unknown = location.state;
   const metrics = useMetricCards(metricsClient, specs, {
     initialRange: searchParams.get(requestStatsRangeParameter) ?? undefined,
     initialSelected: requestCardIds.ttft,
@@ -135,6 +137,7 @@ function RequestStatsBody({
   const trendsId = useId();
 
   const setRange = (label: string) => {
+    setSelected(undefined);
     metrics.setRange(label);
     setSearchParams(
       (params) => {
@@ -142,7 +145,7 @@ function RequestStatsBody({
         next.set(requestStatsRangeParameter, label);
         return next;
       },
-      { replace: true },
+      { replace: true, state: locationState },
     );
   };
   const selectStep = (step: number | undefined) => {

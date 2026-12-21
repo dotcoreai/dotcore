@@ -9,6 +9,7 @@ import { idleMetricsClient } from "../metric-test-support";
 import { type RecentRequestsScope, rowKey } from "./recent-requests";
 import {
   FakeRecentRequestsWatch,
+  heartbeatEvent,
   recentEpochMs,
   recentRequest,
   snapshotEvent,
@@ -101,6 +102,13 @@ describe("useRecentRequests", () => {
     setVisibility("visible");
     await flush();
     expect(watch.requests).toHaveLength(2);
+    expect(probe()).toBe("reconnecting|a#0");
+
+    watch.push(heartbeatEvent(recentEpochMs));
+    watch.push(upsertEvent(recentRequest("uninitialized", 25)));
+    await flush();
+    expect(probe()).toBe("reconnecting|a#0");
+
     watch.push(snapshotEvent([recentRequest("b", 20)]));
     await flush();
     expect(probe()).toBe("live|b#0");
@@ -115,7 +123,59 @@ describe("useRecentRequests", () => {
     expect(watch.signals[0].aborted).toBe(true);
   });
 
-  it("drops the previous scope's rows at once and ignores its late messages", async () => {
+  it("rejects a response delivered by an aborted stream after the replacement snapshot", async () => {
+    const watch = new FakeRecentRequestsWatch();
+    const replacement = watch.watch();
+    const nextPending = vi.fn();
+    const delivered = vi.fn();
+    const closed = vi.fn();
+    const initial = snapshotEvent([recentRequest("a", 10)]);
+    const late = snapshotEvent([recentRequest("old", 5)]);
+    let release!: (message: typeof late) => void;
+    const pending = new Promise<typeof late>((resolve) => (release = resolve));
+    let initialSignal: AbortSignal | undefined;
+    const watched = client(watch);
+    watched.metrics.watchRecentInferenceRequests = (request, options) => {
+      if (initialSignal) return replacement(request, options);
+      initialSignal = options?.signal;
+      // This iterator intentionally resolves a pending read even if its signal was aborted.
+      return (async function* () {
+        try {
+          yield initial;
+          nextPending();
+          const response = await pending;
+          delivered(response, initialSignal?.aborted);
+          yield response;
+        } finally {
+          closed();
+        }
+      })();
+    };
+    render(<Probe client={watched} scope={routeA} />);
+    await flush();
+    expect(nextPending).toHaveBeenCalledOnce();
+    expect(probe()).toBe("live|a#0");
+
+    setVisibility("hidden");
+    await flush();
+    expect(initialSignal?.aborted).toBe(true);
+    expect(delivered).not.toHaveBeenCalled();
+
+    setVisibility("visible");
+    await flush();
+    expect(watch.requests).toHaveLength(1);
+    watch.push(snapshotEvent([recentRequest("b", 20)]));
+    await flush();
+    expect(probe()).toBe("live|b#0");
+
+    release(late);
+    await flush();
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(late, true);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(probe()).toBe("live|b#0");
+  });
+
+  it("drops the previous scope's rows at once and opens the new scope", async () => {
     const watch = new FakeRecentRequestsWatch();
     const watched = client(watch);
     const { rerender } = render(<Probe client={watched} scope={routeA} />);
@@ -128,11 +188,6 @@ describe("useRecentRequests", () => {
     await flush();
     expect(watch.signals[0].aborted).toBe(true);
     expect(watch.requests[1].scope).toEqual({ case: "inferenceRouteId", value: "route-b" });
-
-    watch.push(upsertEvent(recentRequest("late", 15)), 0);
-    watch.push(snapshotEvent([recentRequest("old", 5)]), 0);
-    await flush();
-    expect(probe()).toBe("connecting|none");
 
     watch.push(snapshotEvent([recentRequest("b", 20)]), 1);
     await flush();
