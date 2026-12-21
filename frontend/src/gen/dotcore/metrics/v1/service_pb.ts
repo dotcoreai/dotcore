@@ -357,9 +357,8 @@ export const WatchRecentInferenceRequestsResponseSchema: GenMessage<WatchRecentI
   messageDesc(file_dotcore_metrics_v1_service, 10);
 
 /**
- * Management read API for the metric history the site's metric store retains, and for the recent
- * inference requests the site manager keeps in memory. Both are operational telemetry, not usage
- * accounting.
+ * Lets management clients read metric history and watch recent inference requests.
+ * Both reads provide operational telemetry, not usage accounting.
  *
  * @generated from service dotcore.metrics.v1.MetricsService
  */
@@ -391,7 +390,7 @@ export const MetricsService: GenService<{
   /**
    * Streams the recent requests of one inference route, or the recent attempts of one model
    * deployment, kept in the site manager's memory apart per scope: every row in flight, up to 256,
-   * and the latest 100 finished by finish time. The stream opens with a snapshot replacing every row
+   * and the latest 100 by finish timestamp. The stream opens with a snapshot replacing every row
    * a client holds, then sends each change as the history records it, at lifecycle steps rather
    * than per token. Events are never resent: a client recovers by reopening, which sends a fresh
    * snapshot. A site manager restart ends the stream and starts the history empty. Errors end the
