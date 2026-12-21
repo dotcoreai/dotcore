@@ -96,6 +96,41 @@ const PLACEHOLDER_STORE_PATH: &str = "/nix/store/0000000000000000000000000000000
 const LOCKED_FLAKE: &str = "github:dotcoreai/dotcore/0123456789abcdef0123456789abcdef01234567";
 
 #[test]
+fn repository_catalog_defaults_to_at_most_two_parallel_requests() {
+    use dotcore_catalog::context_behavior::ContextValues;
+
+    let catalog = repository_catalog();
+    for release in catalog.list_engine_releases() {
+        let schema = release.parameter_schema.expect("engine parameter schema");
+        let defaults = ContextValues::read(&schema, &Default::default());
+        assert!(
+            (1..=2).contains(&defaults.parallel_requests),
+            "engine release {:?} defaults to {} parallel requests",
+            release.engine_release_id,
+            defaults.parallel_requests,
+        );
+    }
+
+    for model in catalog.list_model_releases() {
+        for profile in &model.profiles {
+            let (_, schema) = profile_engine_schema(&catalog, &model, &profile.profile_id);
+            let defaults = profile
+                .engine_parameter_defaults
+                .clone()
+                .unwrap_or_default();
+            let defaults = ContextValues::read(&schema, &defaults);
+            assert!(
+                (1..=2).contains(&defaults.parallel_requests),
+                "model {:?} profile {:?} defaults to {} parallel requests",
+                model.model_id,
+                profile.profile_id,
+                defaults.parallel_requests,
+            );
+        }
+    }
+}
+
+#[test]
 fn repository_catalog_profiles_resolve_their_declared_defaults() {
     let catalog = repository_catalog();
     let models = catalog.list_model_releases();
@@ -2921,6 +2956,28 @@ fn omlx_launch_holds_the_context_per_request_for_each_parallel_request_on_a_mac(
             })
             .collect::<Vec<_>>()
     };
+
+    for (supplied, parallel_requests, total_context) in [
+        (&[][..], 2, 65_536),
+        (&[("parallel-requests", 4)][..], 4, 131_072),
+    ] {
+        let snapshot = launch(supplied).expect("a default or explicit parallel request count");
+        let values = snapshot
+            .engine_parameter_values
+            .expect("resolved engine parameter values");
+        for expected in unsigned_values(&[
+            ("context-per-request", 32_768),
+            ("parallel-requests", parallel_requests),
+            ("total-context", total_context),
+        ])
+        .values
+        {
+            assert!(
+                values.values.contains(&expected),
+                "{expected:?}: {values:?}"
+            );
+        }
+    }
 
     let derived_total = launch(&[
         ("context-per-request", 16_384),
