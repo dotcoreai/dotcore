@@ -52,7 +52,7 @@ use dotcore_proto::dotcore::{
         execution_target::RuntimeBinding, model_runtime_binding,
     },
     telemetry::record::v1::{
-        Build, EngineCacheState, LaunchInputs, Machine, PoolBytes, RecordLine,
+        Build, EngineCacheState, LaunchInputs, LaunchKey, Machine, PoolBytes, RecordLine,
         startup::EngineFigures,
     },
 };
@@ -86,7 +86,7 @@ use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
 pub use readings::MeasurementReadings;
-pub use telemetry::{Measurement, launch_key, measurement_line};
+pub use telemetry::{Measurement, append_development_telemetry, launch_key, measurement_line};
 
 const LAUNCH_FACTS_FORMAT_VERSION: u32 = 2;
 
@@ -591,7 +591,7 @@ impl DirectWorkloadFacade {
             launch.exact_intent_fingerprint(),
             launch_inputs,
             Some(handle::started_context_snapshot(&resolved.snapshot)),
-        );
+        )?;
         // A measurement without the baseline still records the workload's own readings.
         prepared.host_used_before_launch_bytes =
             dotcore_node_hardware::vram::host_used_bytes().ok();
@@ -885,13 +885,15 @@ impl DirectWorkloadFacade {
         Ok(history)
     }
 
-    /// Reads engine-reported startup memory facts from the owned workload's log history.
+    /// Reads engine-reported startup memory facts for the launch of a measurement.
     /// Returns none when the workload's engine has no startup fact extractor.
     pub async fn read_engine_startup_facts(
         &self,
         handle_path: &Path,
+        measured_launch: &LaunchKey,
     ) -> Result<Option<EngineFigures>, DirectWorkloadTeardownError> {
         let (scope, transaction, workload_id) = self.prove_log_custody(handle_path).await?;
+        confirm_measured_launch(transaction.handle(), measured_launch)?;
         let engine_release_id = &transaction.handle().launch_inputs.engine_release_id;
         let Some(kind) = self
             .catalog
@@ -1009,8 +1011,30 @@ impl DirectWorkloadFacade {
         &self,
         handle_path: &Path,
     ) -> Result<DevelopmentStartedContext, DirectWorkloadTeardownError> {
+        self.read_started_context_under_custody(handle_path, None)
+            .await
+    }
+
+    /// Reads started context only from the launch the measurement belongs to.
+    pub async fn read_measured_started_context(
+        &self,
+        handle_path: &Path,
+        measured_launch: &LaunchKey,
+    ) -> Result<DevelopmentStartedContext, DirectWorkloadTeardownError> {
+        self.read_started_context_under_custody(handle_path, Some(measured_launch))
+            .await
+    }
+
+    async fn read_started_context_under_custody(
+        &self,
+        handle_path: &Path,
+        measured_launch: Option<&LaunchKey>,
+    ) -> Result<DevelopmentStartedContext, DirectWorkloadTeardownError> {
         let (scope, mut transaction, observation) =
             self.prove_inspection_custody(handle_path).await?;
+        if let Some(measured_launch) = measured_launch {
+            confirm_measured_launch(transaction.handle(), measured_launch)?;
+        }
         let Some((WorkloadObservation::Running(workload), _)) = observation else {
             return Err(DirectWorkloadTeardownError::Dirty(
                 "ownership handle has no live running runtime workload".to_owned(),
@@ -1610,6 +1634,8 @@ pub struct DevelopmentWorkloadProcessIdentity {
     pub runtime_backend_id: String,
     pub owner_id: String,
     pub generation: u64,
+    /// Independent of the workload's runtime generation; one value per development launch.
+    pub telemetry_generation: u64,
     pub launch_fingerprint: String,
     pub workload_id: WorkloadId,
     pub runtime_process_id: String,
@@ -2007,6 +2033,7 @@ fn live_process_identity(
         runtime_backend_id: handle.runtime_backend_id.clone(),
         owner_id: handle.owner_id.clone(),
         generation: handle.generation,
+        telemetry_generation: handle.telemetry_generation(),
         launch_fingerprint: handle.launch_fingerprint.clone(),
         workload_id: process.workload_id,
         runtime_process_id: process.runtime_process_id,
@@ -2015,6 +2042,18 @@ fn live_process_identity(
         host_used_before_launch_bytes: handle.host_used_before_launch_bytes,
         build: handle.build.clone(),
     })
+}
+
+fn confirm_measured_launch(
+    handle: &DevelopmentOwnershipHandle,
+    measured_launch: &LaunchKey,
+) -> Result<(), DirectWorkloadTeardownError> {
+    if telemetry::handle_launch_key(handle) != *measured_launch {
+        return Err(DirectWorkloadTeardownError::Dirty(
+            "ownership handle no longer describes the measured launch".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn transition(

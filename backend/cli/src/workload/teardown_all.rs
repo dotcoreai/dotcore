@@ -48,7 +48,7 @@ pub(super) async fn teardown_all(
             let handle_path = handle.path;
             async move {
                 let facade = connect(paths, &scoped).await?;
-                record_failed_start(paths, &facade, &handle_path).await;
+                record_failed_start(paths, &facade, &scoped.runtime_scope, &handle_path).await;
                 facade
                     .teardown(&handle_path)
                     .await

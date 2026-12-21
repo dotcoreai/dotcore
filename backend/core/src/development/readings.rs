@@ -336,6 +336,7 @@ mod tests {
                 .to_owned(),
             owner_id: "runner-owner".to_owned(),
             generation: 7,
+            telemetry_generation: 71,
             launch_fingerprint: "a".repeat(64),
             workload_id: WorkloadId("workload".to_owned()),
             runtime_process_id: "container".to_owned(),

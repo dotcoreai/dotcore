@@ -1179,6 +1179,14 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
     restart.key.as_mut().expect("key").engine_start = 2;
     let mut requests = record("requests", "d0", Kind::Peak, 8_192, 0);
     requests.line = Some(Line::Requests(Default::default()));
+    let mut warm_launch = record(
+        "warm-launch",
+        "m0",
+        Kind::Measurement,
+        16_384,
+        BASE + PER_TOKEN * 16_384,
+    );
+    warm_launch.key.as_mut().expect("key").lifecycle_generation = 2;
     let records = vec![
         record(
             "peak",
@@ -1210,6 +1218,7 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
             16_384,
             BASE + PER_TOKEN * 16_384 + 200,
         ),
+        warm_launch,
         record("no-launch", "x0", Kind::Peak, 8_192, 1),
     ];
 
@@ -1233,6 +1242,7 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
             ("restart", "startup", false, 300),
             ("measurement", "measurement", true, 0),
             ("later-measurement", "measurement", false, 200),
+            ("warm-launch", "measurement", true, 0),
         ]
     );
     assert_eq!(report.skipped, []);
@@ -1241,7 +1251,7 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
             report.warm_growth.maximum_growth_bytes,
             report.warm_growth.realizations.len()
         ),
-        (500, 2)
+        (500, 3)
     );
     assert_eq!(memory_lines_without_launch(&records), 1);
 }

@@ -11,6 +11,7 @@
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
+    num::NonZeroU64,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -24,7 +25,8 @@ use dotcore_proto::dotcore::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-const HANDLE_FORMAT_VERSION: u32 = 6;
+const HANDLE_FORMAT_VERSION: u32 = 7;
+const LEGACY_HANDLE_FORMAT_VERSION: u32 = 6;
 const MAX_HANDLE_BYTES: u64 = 1024 * 1024;
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -45,6 +47,8 @@ pub struct DevelopmentOwnershipHandle {
     pub runtime_backend_id: String,
     pub owner_id: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    telemetry_generation: Option<NonZeroU64>,
     pub launch_fingerprint: String,
     pub workload_id: Option<String>,
     pub runtime_process_id: Option<String>,
@@ -82,14 +86,18 @@ impl DevelopmentOwnershipHandle {
         launch_fingerprint: String,
         launch_inputs: LaunchInputs,
         launch_snapshot: Option<ResolvedLocalModelDeploymentSnapshot>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, OwnershipHandleError> {
+        let telemetry_generation =
+            getrandom::u64().map_err(OwnershipHandleError::TelemetryGeneration)?;
+        let telemetry_generation = NonZeroU64::new(telemetry_generation).unwrap_or(NonZeroU64::MIN);
+        Ok(Self {
             format_version: HANDLE_FORMAT_VERSION,
             state: DevelopmentOwnershipState::Prepared,
             runtime_scope,
             runtime_backend_id,
             owner_id,
             generation,
+            telemetry_generation: Some(telemetry_generation),
             launch_fingerprint,
             workload_id: None,
             runtime_process_id: None,
@@ -101,14 +109,23 @@ impl DevelopmentOwnershipHandle {
             build: None,
             machine: None,
             ready_observed: false,
-        }
+        })
+    }
+
+    /// The launch's telemetry generation, which is not part of runtime ownership.
+    pub(super) fn telemetry_generation(&self) -> u64 {
+        // An older handle keeps joining records written before it had a separate generation.
+        self.telemetry_generation
+            .map_or(self.generation, NonZeroU64::get)
     }
 
     pub(super) fn validate(&self) -> Result<(), OwnershipHandleError> {
-        if self.format_version != HANDLE_FORMAT_VERSION {
-            return Err(OwnershipHandleError::UnsupportedVersion(
-                self.format_version,
-            ));
+        match (self.format_version, self.telemetry_generation) {
+            (HANDLE_FORMAT_VERSION, Some(_)) | (LEGACY_HANDLE_FORMAT_VERSION, None) => {}
+            (HANDLE_FORMAT_VERSION | LEGACY_HANDLE_FORMAT_VERSION, _) => {
+                return Err(OwnershipHandleError::InvalidContents);
+            }
+            (version, _) => return Err(OwnershipHandleError::UnsupportedVersion(version)),
         }
         if self.runtime_scope.is_empty()
             || self.runtime_backend_id.is_empty()
@@ -220,10 +237,14 @@ pub(super) struct ScopeLock {
 
 impl ScopeLock {
     pub(super) async fn acquire(runtime_scope: &str) -> Result<Self, OwnershipHandleError> {
-        let lock_path = scope_lock_path(runtime_scope);
-        tokio::task::spawn_blocking(move || acquire_scope_lock(&lock_path))
+        let runtime_scope = runtime_scope.to_owned();
+        tokio::task::spawn_blocking(move || Self::acquire_blocking(&runtime_scope))
             .await
             .map_err(|source| OwnershipHandleError::LockTask(source.to_string()))?
+    }
+
+    pub(super) fn acquire_blocking(runtime_scope: &str) -> Result<Self, OwnershipHandleError> {
+        acquire_scope_lock(&scope_lock_path(runtime_scope))
     }
 
     pub(super) async fn acquire_cancellable(
@@ -236,6 +257,17 @@ impl ScopeLock {
         })
         .await
         .map_err(|source| OwnershipHandleError::LockTask(source.to_string()))?
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_acquire(runtime_scope: &str) -> Result<Option<Self>, OwnershipHandleError> {
+        let path = scope_lock_path(runtime_scope);
+        let file = open_scope_lock(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(scope_lock_error(&path, error)),
+        }
     }
 }
 
@@ -333,6 +365,9 @@ pub enum OwnershipHandleError {
 
     #[error("development ownership handle does not belong to this runtime namespace")]
     NamespaceMismatch,
+
+    #[error("could not assign a telemetry generation to the development launch")]
+    TelemetryGeneration(#[source] getrandom::Error),
 
     #[error("development ownership handle JSON is invalid: {0}")]
     Json(#[source] serde_json::Error),
@@ -908,13 +943,33 @@ mod tests {
         assert_eq!(fs::read(&path).expect("unchanged handle"), before);
 
         persist(DevelopmentOwnershipState::Removed, "development-scope");
-        let created = OwnershipHandleFile::create(&path, handle()).expect("replace removed handle");
-        assert_eq!(created.handle(), &handle());
+        let replacement = handle();
+        let created = OwnershipHandleFile::create(&path, replacement.clone())
+            .expect("replace removed handle");
+        assert_eq!(created.handle(), &replacement);
         drop(created);
         let reopened = OwnershipHandleFile::open(&path).expect("open handle");
-        assert_eq!(reopened.handle().state, DevelopmentOwnershipState::Prepared);
-        assert_eq!(reopened.handle(), &handle());
+        assert_eq!(reopened.handle(), &replacement);
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_legacy_handle_keeps_its_key_but_a_new_handle_requires_its_own_generation() {
+        let mut legacy = handle();
+        legacy.format_version = LEGACY_HANDLE_FORMAT_VERSION;
+        legacy.telemetry_generation = None;
+        let json = serde_json::to_value(legacy).expect("legacy handle JSON");
+        assert!(json.get("telemetry_generation").is_none());
+        let mut reopened: DevelopmentOwnershipHandle =
+            serde_json::from_value(json).expect("read legacy handle");
+        reopened.validate().expect("legacy handle is still owned");
+        assert_eq!(reopened.telemetry_generation(), reopened.generation);
+
+        reopened.format_version = HANDLE_FORMAT_VERSION;
+        assert!(matches!(
+            reopened.validate(),
+            Err(OwnershipHandleError::InvalidContents)
+        ));
     }
 
     fn handle() -> DevelopmentOwnershipHandle {
@@ -929,7 +984,8 @@ mod tests {
                 ..LaunchInputs::default()
             },
             None,
-        );
+        )
+        .expect("prepared handle");
         handle.host_used_before_launch_bytes = Some(42_000_000_000);
         handle
     }

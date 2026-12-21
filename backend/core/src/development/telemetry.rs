@@ -10,9 +10,10 @@
 //! host instead of a site node, since development workloads run outside any site, and has no
 //! ready time.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
-use dotcore_domain::ExecutionPlatform;
+use anyhow::Context;
+use dotcore_domain::{ExecutionPlatform, real_time};
 use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
 use dotcore_proto::dotcore::{
     model::v1::StartedContext as ModelStartedContext,
@@ -25,8 +26,11 @@ use dotcore_proto::dotcore::{
 };
 use sysinfo::System;
 
+use crate::telemetry::{FileTelemetrySink, TelemetrySink, record_day};
+
 use super::{
-    DevelopmentOwnershipHandle, DevelopmentWorkloadProcessIdentity, readings::MeasurementReadings,
+    DevelopmentOwnershipHandle, DevelopmentRuntimeNamespace, DevelopmentWorkloadProcessIdentity,
+    handle::ScopeLock, readings::MeasurementReadings,
 };
 
 /// Engine start number of a development launch: each generation starts its engine once.
@@ -47,19 +51,43 @@ pub struct Measurement<'a> {
     pub engine_figures: Option<EngineFigures>,
 }
 
-/// Builds the record line of one development measurement on this host: the launch's line when
-/// `launch_recorded` is false, else a memory line of the launch already recorded.
+/// Appends the launch's first record, or keeps a later measurement as a memory line.
+/// Returns no path for a refusal whose launch line already exists.
+pub async fn append_development_telemetry(
+    runtime_scope: &str,
+    directory: PathBuf,
+    line: RecordLine,
+) -> anyhow::Result<Option<PathBuf>> {
+    let namespace = DevelopmentRuntimeNamespace::derive(runtime_scope)?;
+    tokio::task::spawn_blocking(move || {
+        let key = line
+            .key
+            .clone()
+            .context("development telemetry has no launch key")?;
+        append_for_launch(&namespace.runtime_scope, directory, &key, |recorded| {
+            select_record(line, recorded)
+        })
+    })
+    .await
+    .context("join development telemetry append")?
+}
+
+/// Builds the candidate launch line of a development measurement taken on this host.
 pub fn measurement_line(
     identity: &DevelopmentWorkloadProcessIdentity,
     measurement: Measurement<'_>,
-    launch_recorded: bool,
 ) -> RecordLine {
-    host_measurement_line(&HostFacts::read(), identity, measurement, launch_recorded)
+    host_measurement_line(&HostFacts::read(), identity, measurement)
 }
 
 /// The launch key of a development workload's measurements.
 pub fn launch_key(identity: &DevelopmentWorkloadProcessIdentity) -> LaunchKey {
-    key(&identity.owner_id, identity.generation)
+    key(&identity.owner_id, identity.telemetry_generation)
+}
+
+/// The launch key stored with an owned workload, including a workload that never became ready.
+pub(super) fn handle_launch_key(handle: &DevelopmentOwnershipHandle) -> LaunchKey {
+    key(&handle.owner_id, handle.telemetry_generation())
 }
 
 /// The launch line of a development launch whose engine refused to start, with the inputs, build
@@ -70,7 +98,7 @@ pub(super) fn failed_start_line(
 ) -> RecordLine {
     RecordLine {
         record_id: crate::telemetry::new_record_id(),
-        key: Some(key(&handle.owner_id, handle.generation)),
+        key: Some(handle_launch_key(handle)),
         line: Some(Line::Launch(LaunchLine {
             started_at_unix_ms: None,
             eligibility: Some(eligibility()),
@@ -94,10 +122,51 @@ pub(super) fn host_name() -> String {
     System::host_name().unwrap_or_default()
 }
 
-fn key(owner_id: &str, generation: u64) -> LaunchKey {
+fn append_for_launch(
+    runtime_scope: &str,
+    directory: PathBuf,
+    key: &LaunchKey,
+    select: impl FnOnce(bool) -> Option<RecordLine>,
+) -> anyhow::Result<Option<PathBuf>> {
+    // Measurements and teardown refusals must decide and append under the same scope custody.
+    let _scope = ScopeLock::acquire_blocking(runtime_scope)?;
+    let sink = FileTelemetrySink::new(directory);
+    let recorded = sink
+        .recorded_launches_and_memory()
+        .lines
+        .iter()
+        .any(|record| {
+            record.line.key.as_ref() == Some(key)
+                && matches!(record.line.line, Some(Line::Launch(_)))
+        });
+    select(recorded)
+        .map(|line| sink.append(&line, &record_day(real_time::wall_now())))
+        .transpose()
+        .map_err(anyhow::Error::new)
+}
+
+fn select_record(mut line: RecordLine, recorded: bool) -> Option<RecordLine> {
+    if recorded {
+        let Some(Line::Launch(LaunchLine {
+            development: Some(run),
+            ..
+        })) = line.line
+        else {
+            return None;
+        };
+        line.line = Some(Line::Memory(MemoryLine {
+            hour_since_ready: 0,
+            peak: run.peak,
+            stop: None,
+        }));
+    }
+    Some(line)
+}
+
+fn key(owner_id: &str, telemetry_generation: u64) -> LaunchKey {
     LaunchKey {
         deployment_id: owner_id.to_owned(),
-        lifecycle_generation: generation,
+        lifecycle_generation: telemetry_generation,
         engine_start: DEVELOPMENT_ENGINE_START,
     }
 }
@@ -138,23 +207,13 @@ fn host_measurement_line(
     host: &HostFacts,
     identity: &DevelopmentWorkloadProcessIdentity,
     measurement: Measurement<'_>,
-    launch_recorded: bool,
 ) -> RecordLine {
     let interval = u64::try_from(measurement.observation.interval_millis).unwrap_or(u64::MAX);
     let peak = measurement.readings.peak(Duration::from_millis(interval));
-    let line = if launch_recorded {
-        Line::Memory(MemoryLine {
-            hour_since_ready: 0,
-            peak,
-            stop: None,
-        })
-    } else {
-        Line::Launch(launch_line(host, identity, measurement, peak))
-    };
     RecordLine {
         record_id: crate::telemetry::new_record_id(),
         key: Some(launch_key(identity)),
-        line: Some(line),
+        line: Some(Line::Launch(launch_line(host, identity, measurement, peak))),
     }
 }
 
@@ -263,6 +322,74 @@ mod tests {
     use crate::development::tests::{GIB, memory_sample, readings_on};
 
     #[test]
+    fn concurrent_first_writes_share_one_launch_line() {
+        use crate::telemetry::RecordLines;
+
+        let namespace = DevelopmentRuntimeNamespace::derive(&format!(
+            "telemetry-first-write-{}",
+            std::process::id()
+        ))
+        .expect("runtime scope");
+        let scope = &namespace.runtime_scope;
+        let key = launch_key(&identity());
+        for (first_measurement, second_measurement) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let directory = crate::test_support::canonical_tempdir().expect("telemetry directory");
+            let path = directory.path().to_path_buf();
+            let line = |id: &str, measurement: bool| RecordLine {
+                key: Some(key.clone()),
+                record_id: id.to_owned(),
+                line: Some(Line::Launch(LaunchLine {
+                    development: measurement.then(DevelopmentRun::default),
+                    ..LaunchLine::default()
+                })),
+            };
+            let write_second = || {
+                append_for_launch(scope, path.clone(), &key, |recorded| {
+                    select_record(line("second", second_measurement), recorded)
+                })
+                .expect("second append")
+            };
+
+            let mut second = None;
+            append_for_launch(scope, path.clone(), &key, |recorded| {
+                // Force the competing check between the first check and append if the scope
+                // permits it. No scheduling delay is needed to expose the unlocked interleaving.
+                if let Some(available) = ScopeLock::try_acquire(scope).expect("probe scope lock") {
+                    drop(available);
+                    second = Some(write_second());
+                }
+                select_record(line("first", first_measurement), recorded)
+            })
+            .expect("first append")
+            .expect("first launch line written");
+            assert_eq!(
+                second.unwrap_or_else(write_second).is_some(),
+                second_measurement
+            );
+
+            let read = RecordLines::read(&[path]).expect("telemetry records");
+            let lines = read
+                .lines
+                .iter()
+                .map(|record| {
+                    assert_eq!(record.line.key.as_ref(), Some(&key));
+                    (
+                        record.line.record_id.as_str(),
+                        matches!(record.line.line, Some(Line::Launch(_))),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut expected = vec![("first", true)];
+            if second_measurement {
+                expected.push(("second", false));
+            }
+            assert_eq!(lines, expected);
+        }
+    }
+
+    #[test]
     fn first_unified_measurement_is_the_launch_line_with_its_peak_context_and_figures() {
         let identity = identity();
         let figures = EngineFigures::Vllm(VllmFigures {
@@ -297,7 +424,6 @@ mod tests {
                 }),
                 engine_figures: Some(figures),
             },
-            false,
         );
 
         assert_eq!(line.record_id.len(), 32);
@@ -305,7 +431,7 @@ mod tests {
             line.key,
             Some(LaunchKey {
                 deployment_id: "runner-owner".to_owned(),
-                lifecycle_generation: 7,
+                lifecycle_generation: 71,
                 engine_start: 1,
             })
         );
@@ -401,8 +527,8 @@ mod tests {
                 started_context: None,
                 engine_figures: None,
             },
-            true,
         );
+        let line = select_record(line, true).expect("later measurement recorded");
 
         assert_eq!(line.key, Some(launch_key(&identity())));
         let Some(Line::Memory(memory)) = line.line else {
@@ -450,7 +576,6 @@ mod tests {
                 started_context: None,
                 engine_figures: None,
             },
-            false,
         );
 
         let Some(Line::Launch(launch)) = line.line else {
@@ -491,7 +616,8 @@ mod tests {
             "a".repeat(64),
             identity().launch_inputs,
             None,
-        );
+        )
+        .expect("prepared handle");
         handle.build = Some(build());
         handle.machine = Some(machine.clone());
         let failure = StartupFailure {
@@ -505,7 +631,11 @@ mod tests {
         let line = failed_start_line(&handle, failure);
 
         assert_eq!(line.record_id.len(), 32);
-        assert_eq!(line.key, Some(launch_key(&identity())));
+        let identity = DevelopmentWorkloadProcessIdentity {
+            telemetry_generation: handle.telemetry_generation(),
+            ..identity()
+        };
+        assert_eq!(line.key, Some(launch_key(&identity)));
         assert_eq!(
             line.line,
             Some(Line::Launch(LaunchLine {
@@ -516,7 +646,7 @@ mod tests {
                     simulated: false,
                 }),
                 build: Some(build()),
-                inputs: Some(identity().launch_inputs),
+                inputs: Some(identity.launch_inputs),
                 machine: Some(machine),
                 memory_method: None,
                 startup: Some(Startup {
@@ -540,7 +670,8 @@ mod tests {
             "a".repeat(64),
             LaunchInputs::default(),
             None,
-        );
+        )
+        .expect("prepared handle");
 
         let line = failed_start_line(&handle, StartupFailure::default());
 
@@ -565,6 +696,7 @@ mod tests {
                 .to_owned(),
             owner_id: "runner-owner".to_owned(),
             generation: 7,
+            telemetry_generation: 71,
             launch_fingerprint: "a".repeat(64),
             workload_id: WorkloadId("workload".to_owned()),
             runtime_process_id: "container".to_owned(),
