@@ -81,7 +81,12 @@ pub struct SimulatedManager {
 impl SimulatedManager {
     /// Initializes a fresh site and starts its manager on free loopback ports.
     pub fn start() -> Self {
-        let root = initialize_site();
+        Self::start_with_authentication(true)
+    }
+
+    /// Starts a fresh fixture site with the given authentication requirement.
+    pub fn start_with_authentication(required: bool) -> Self {
+        let root = initialize_site(required);
         let server = ManagerServer::start(
             &root,
             SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -268,7 +273,7 @@ impl Drop for SimulatedManager {
 /// Creates the site with `dotc site init`, then replaces its declarations with one node on the
 /// fixture's declared machine, one simulated application target and one simulated model target,
 /// and the synthetic catalog application and fixture model.
-fn initialize_site() -> PathBuf {
+fn initialize_site(authentication_required: bool) -> PathBuf {
     let root = super::canonical_temp_dir().join(format!(
         "dotc-simulated-manager-{}-{}",
         std::process::id(),
@@ -276,7 +281,7 @@ fn initialize_site() -> PathBuf {
     ));
     let site = root.join("site");
     let initialized = dotc_with_certificates()
-        .args(["site", "init", "--no-administrator", "--site-dir"])
+        .args(["site", "init", "--no-auth", "--site-dir"])
         .arg(&site)
         .args([
             "--inference",
@@ -299,14 +304,15 @@ fn initialize_site() -> PathBuf {
         "{}",
         String::from_utf8_lossy(&initialized.stderr)
     );
-    // The manager refuses every management call on a site without an administrator.
-    dotcore::StoppedSiteAccess::open(&site)
-        .expect("open the fixture's access store")
-        .set_administrator(
-            "fixture-admin",
-            &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
-        )
-        .expect("fixture administrator");
+    if authentication_required {
+        dotcore::StoppedSiteAccess::open(&site)
+            .expect("open the fixture's access store")
+            .set_administrator(
+                "fixture-admin",
+                &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+            )
+            .expect("fixture administrator");
+    }
     // `site init` leaves its advisory lock file behind; drop it so the server starts unlocked.
     let _ = std::fs::remove_file(format!("{}.lock", site.display()));
 

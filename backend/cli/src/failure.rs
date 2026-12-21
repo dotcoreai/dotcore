@@ -25,7 +25,7 @@ use tonic::Code;
 use crate::{
     code::{CodeError, CodingAgent},
     hint,
-    management::{CREATE_ADMINISTRATOR_COMMAND, DeploymentGroup, ManagementError, WaitError},
+    management::{DeploymentGroup, ManagementError, WaitError},
     model::share::{ShareAddError, ShareAddOutcome},
     node::RejoinNameMismatch,
     reference::{Candidate, ReferenceError, ReferenceKind},
@@ -600,10 +600,6 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             let next = match code {
                 Code::NotFound => vec![list_step(*group)],
-                _ if error.is_missing_administrator() => vec![
-                    NextStep::new("Create it on the site's machine, with the site stopped:")
-                        .with_command(CREATE_ADMINISTRATOR_COMMAND),
-                ],
                 _ => Vec::new(),
             };
             (verdict, manager_message(message), next)

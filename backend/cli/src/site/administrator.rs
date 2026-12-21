@@ -1,5 +1,5 @@
-//! The site's administrator on its own machine: created during setup, offered when an existing
-//! site has none, and given a new password with the site stopped.
+//! Site authentication on the site's own machine. Setup saves the policy, and the operator can
+//! create or reset the administrator with the site stopped.
 //!
 //! Passwords come from a hidden prompt or from standard input, never from an argument. The access
 //! store is written under the exclusive site lock, so a running site is never changed.
@@ -53,11 +53,11 @@ pub struct SiteAdministratorArgs {
     pub administrator: AdministratorArgs,
 }
 
-/// How setup obtains the administrator.
+/// How setup configures site authentication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum AdministratorPlan {
-    /// Creates no administrator, as the operator asked.
-    Skip,
+    /// Saves the operator's choice to run without authentication.
+    DisableAuthentication,
 
     /// Reads the password from standard input.
     Stdin { name: Option<String> },
@@ -73,8 +73,8 @@ impl AdministratorPlan {
         yaml: bool,
     ) -> Option<Self> {
         let name = arguments.administrator.name.clone();
-        if arguments.no_administrator {
-            Some(Self::Skip)
+        if arguments.no_auth {
+            Some(Self::DisableAuthentication)
         } else if arguments.administrator.password_stdin {
             Some(Self::Stdin { name })
         } else if can_ask(arguments, yaml) {
@@ -88,7 +88,7 @@ impl AdministratorPlan {
 /// What setup did to the administrator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SetupOutcome {
-    Skipped,
+    AuthenticationDisabled,
 
     /// The site already had an administrator, which setup keeps.
     Kept,
@@ -96,29 +96,33 @@ pub(super) enum SetupOutcome {
     Created,
 }
 
-/// Creates the administrator of the stopped site at `site_dir` as `plan` says, unless the site
-/// already has one.
+/// Records the authentication choice on the stopped site. Keeps an existing administrator.
 pub(super) fn setup(
     site_dir: &Path,
     plan: &AdministratorPlan,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<SetupOutcome> {
-    let (name, stdin) = match plan {
-        AdministratorPlan::Skip => return Ok(SetupOutcome::Skipped),
-        AdministratorPlan::Stdin { name } => (name.as_deref(), true),
-        AdministratorPlan::Ask { name } => (name.as_deref(), false),
-    };
     let mut access = open(site_dir)?;
     if access.has_administrator() {
         return Ok(SetupOutcome::Kept);
     }
+    let (name, stdin) = match plan {
+        AdministratorPlan::DisableAuthentication => {
+            access
+                .disable_authentication()
+                .map_err(|error| access_failure(error, site_dir))?;
+            return Ok(SetupOutcome::AuthenticationDisabled);
+        }
+        AdministratorPlan::Stdin { name } => (name.as_deref(), true),
+        AdministratorPlan::Ask { name } => (name.as_deref(), false),
+    };
     set_password(&mut access, site_dir, name, stdin, terminal, input)?;
     Ok(SetupOutcome::Created)
 }
 
-/// Creates the administrator right after setup wrote the site, on the process terminal and
-/// standard input. A failure says the site exists without one and names the command.
+/// Saves authentication setup after creating the site. On failure, names how to set up
+/// the administrator before starting it.
 pub(super) fn setup_after_write(site_dir: &Path, plan: &AdministratorPlan) -> anyhow::Result<()> {
     setup(
         site_dir,
@@ -132,8 +136,8 @@ pub(super) fn setup_after_write(site_dir: &Path, plan: &AdministratorPlan) -> an
     })
 }
 
-/// Offers to create the administrator of an existing site that has none, in a terminal when one
-/// can ask, else names the command. A site that runs or can't be opened is left alone.
+/// Offers to set up a stopped, protected site with no administrator. Without a terminal, names
+/// the command instead. An already opted-out site is left alone.
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,
@@ -152,12 +156,12 @@ pub(super) fn offer(
             return Ok(());
         }
     };
-    if access.has_administrator() {
+    if access.authentication_disabled() || access.has_administrator() {
         return Ok(());
     }
     let create = can_ask
         && terminal.confirm(&ConfirmPrompt::new(
-            "This site has no administrator, so no one can manage it. Create one now?",
+            "This site cannot start without an administrator. Create one now?",
             true,
         ))?;
     if create {
@@ -165,14 +169,12 @@ pub(super) fn offer(
     }
     notify_stderr(
         &[
-            Message::Warning(
-                "The site has no administrator, so it refuses every management call".to_owned(),
-            ),
+            Message::Warning("The site cannot start without an administrator".to_owned()),
             Message::Info("Create one on this machine, with the site stopped:".to_owned()),
             Message::Command(SET_COMMAND.to_owned()),
         ],
         &format!(
-            "Warning: the site has no administrator, so it refuses every management call; create one on this machine with the site stopped: {SET_COMMAND}"
+            "Warning: the site cannot start without an administrator; create one on this machine with the site stopped: {SET_COMMAND}"
         ),
     );
     Ok(())
@@ -326,8 +328,9 @@ fn access_failure(error: AccessStoreError, site_dir: &Path) -> anyhow::Error {
             "the site at {} is running; stop it first, then run {SET_COMMAND}",
             site_dir.display()
         ),
-        AccessStoreError::Damaged { path, .. } => format!(
-            "{} is damaged, so the site refuses every sign-in and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
+        AccessStoreError::Damaged { path, .. }
+        | AccessStoreError::InvalidAdministrator { path } => format!(
+            "{} is damaged, so the site cannot start and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
             path.display()
         ),
         AccessStoreError::NotOwnerOnly { path } => format!(
@@ -460,20 +463,22 @@ mod tests {
     }
 
     #[test]
-    fn no_administrator_creates_none() {
+    fn opting_out_records_that_authentication_is_disabled() {
         let site = SiteRoot::new();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
 
         let outcome = setup(
             &site.root,
-            &AdministratorPlan::Skip,
+            &AdministratorPlan::DisableAuthentication,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
         )
-        .expect("skip");
+        .expect("disable authentication");
 
-        assert_eq!(outcome, SetupOutcome::Skipped);
-        assert_eq!(administrator_of(&site), (false, None));
+        assert_eq!(outcome, SetupOutcome::AuthenticationDisabled);
+        let access = StoppedSiteAccess::open(&site.root).expect("reopen");
+        assert!(access.authentication_disabled());
+        assert!(!access.has_administrator());
     }
 
     #[test]

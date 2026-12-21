@@ -1,14 +1,10 @@
 //! The management API's admission: which calls need a credential, and who each call comes from.
 //!
-//! Every management method needs a console session or the local credential, except reading the
-//! sign-in status and signing in, so a method nobody classified is refused. A site without an
-//! administrator refuses everything else, whatever the credential. A caller's address never
-//! grants anything. In the development no-auth mode a call with no credential is the
-//! administrator, a wrong credential is still refused, and a call must name one of the
-//! development stack's own addresses, so a web page elsewhere can't reach the site through a
-//! browser.
+//! With authentication enabled, management calls require a session or local credential, except
+//! for sign-in and status. With authentication disabled, anonymous calls can manage the site,
+//! but a supplied invalid credential, a foreign host, or a foreign browser origin is refused.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use http::{
     HeaderMap, HeaderValue, Uri,
@@ -29,45 +25,45 @@ pub(crate) const PUBLIC_METHODS: [&str; 2] = [
 pub(crate) struct ManagementAdmission {
     sign_in: SignInManager,
 
-    /// What calls may name in the development no-auth mode, when the site runs in it.
-    development: Option<Arc<DevelopmentAddresses>>,
+    /// The allowed hosts and origins, checked only when authentication is disabled.
+    addresses: Option<Arc<ManagementAddresses>>,
 }
 
 impl ManagementAdmission {
-    /// Admits management calls for the site whose sign-in is `sign_in`, served at `management`.
-    pub(crate) fn new(sign_in: SignInManager, management: &[SocketAddr]) -> Self {
-        let development = sign_in
-            .development_no_auth()
-            .map(|mode| Arc::new(DevelopmentAddresses::new(mode, management)));
-        Self {
-            sign_in,
-            development,
-        }
+    /// Admits management calls to the site's listener and approved console origins.
+    pub(crate) fn new(
+        sign_in: SignInManager,
+        management_hosts: impl IntoIterator<Item = String>,
+        console_origins: &[HeaderValue],
+    ) -> Self {
+        let addresses = sign_in
+            .authentication_disabled()
+            .then(|| Arc::new(ManagementAddresses::new(management_hosts, console_origins)));
+        Self { sign_in, addresses }
     }
 
-    /// Admits a call to `uri` with `headers`: a public method as is, anything else with the
-    /// caller its credential is. Refuses a missing or wrong credential as unauthenticated, any
-    /// other call to a site without an administrator as a failed precondition, and in the
-    /// development no-auth mode a call naming an address of another site as denied.
+    /// Checks the request's address when authentication is disabled, then admits public methods
+    /// or resolves the caller. An invalid presented credential never grants management access.
     pub(crate) fn admit(&self, uri: &Uri, headers: &HeaderMap) -> Result<Admitted, Status> {
-        if let Some(development) = &self.development {
-            development.check(uri, headers)?;
+        if let Some(addresses) = &self.addresses {
+            addresses.check(uri, headers)?;
         }
         if PUBLIC_METHODS.contains(&uri.path()) {
             return Ok(Admitted::Public);
         }
-        // Outside the development no-auth mode, a site nobody set up yet is managed by nobody,
-        // the local credential included, until its administrator is created on the machine.
-        if self.development.is_none() && !self.sign_in.has_administrator() {
-            return Err(administrator_missing());
-        }
-        let Some(authorization) = headers.get(AUTHORIZATION) else {
-            return match self.development {
-                Some(_) => Ok(Admitted::Caller(self.sign_in.development_administrator())),
-                None => Err(not_signed_in()),
+        let values = headers.get_all(AUTHORIZATION);
+        let mut authorization = values.iter();
+        let Some(value) = authorization.next() else {
+            return if self.sign_in.authentication_disabled() {
+                Ok(Admitted::Caller(self.sign_in.anonymous_administrator()))
+            } else {
+                Err(not_signed_in())
             };
         };
-        authorization
+        if authorization.next().is_some() {
+            return Err(not_signed_in());
+        }
+        value
             .to_str()
             .ok()
             .and_then(bearer_token)
@@ -86,43 +82,24 @@ pub(crate) enum Admitted {
     Caller(Caller),
 }
 
-/// The development no-auth mode: a management call with no credential is the site's
-/// administrator. Only development builds turn it on, and only for a site without an
-/// administrator.
-///
-/// Browsers may call only from the development stack's own origins, and a call must name one of
-/// them or the management address as its host, so a web page elsewhere can't reach the site.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevelopmentNoAuth {
-    origins: Vec<String>,
-}
-
-impl DevelopmentNoAuth {
-    /// The mode for a development stack serving its console from `origins`, each an HTTP origin
-    /// with a host and a port.
-    pub fn new(origins: impl IntoIterator<Item = String>) -> Self {
-        Self {
-            origins: origins
-                .into_iter()
-                .map(|origin| origin.to_ascii_lowercase())
-                .collect(),
-        }
-    }
-}
-
-/// The hosts and origins calls may name in the development no-auth mode.
-struct DevelopmentAddresses {
+/// The hosts and origins calls may name when authentication is disabled.
+struct ManagementAddresses {
     hosts: Vec<String>,
     origins: Vec<String>,
 }
 
-impl DevelopmentAddresses {
-    fn new(mode: &DevelopmentNoAuth, management: &[SocketAddr]) -> Self {
-        let management_origins = management.iter().map(|address| format!("http://{address}"));
-        let origins: Vec<String> = mode
-            .origins
+impl ManagementAddresses {
+    fn new(
+        management_hosts: impl IntoIterator<Item = String>,
+        console_origins: &[HeaderValue],
+    ) -> Self {
+        let management_origins = management_hosts
+            .into_iter()
+            .map(|host| format!("http://{host}"));
+        let origins: Vec<String> = console_origins
             .iter()
-            .cloned()
+            .filter_map(|origin| origin.to_str().ok())
+            .map(str::to_owned)
             .chain(management_origins)
             .collect();
         let hosts = origins
@@ -133,11 +110,10 @@ impl DevelopmentAddresses {
         Self { hosts, origins }
     }
 
-    /// Refuses a call that names no host, a host other than the stack's, or a browser origin
-    /// other than the stack's, `null` included.
+    /// Requires a known host and, if supplied, a known origin. A null origin is never accepted.
     fn check(&self, uri: &Uri, headers: &HeaderMap) -> Result<(), Status> {
         let authority = uri.authority().map(|authority| authority.as_str());
-        let host = headers.get(HOST).map(header_text).transpose()?;
+        let host = one_header(headers, HOST)?;
         if authority.is_none() && host.is_none() {
             return Err(foreign_address());
         }
@@ -149,7 +125,7 @@ impl DevelopmentAddresses {
         if !authority.into_iter().chain(host).all(known_host) {
             return Err(foreign_address());
         }
-        if let Some(origin) = headers.get(ORIGIN).map(header_text).transpose()? {
+        if let Some(origin) = one_header(headers, ORIGIN)? {
             let known = self
                 .origins
                 .iter()
@@ -169,29 +145,31 @@ pub(super) fn bearer_token(authorization: &str) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn header_text(value: &HeaderValue) -> Result<&str, Status> {
-    value.to_str().map_err(|_| foreign_address())
+fn one_header(headers: &HeaderMap, name: http::HeaderName) -> Result<Option<&str>, Status> {
+    let values = headers.get_all(name);
+    let mut values = values.iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(foreign_address());
+    }
+    first
+        .map(|value| value.to_str().map_err(|_| foreign_address()))
+        .transpose()
 }
 
 fn not_signed_in() -> Status {
     Status::unauthenticated("Sign in to manage this site")
 }
 
-fn administrator_missing() -> Status {
-    Status::failed_precondition(
-        "This site has no administrator yet; create one on the site's machine",
-    )
-}
-
 fn foreign_address() -> Status {
     Status::permission_denied(
-        "This development site accepts calls only from its own console and management address",
+        "This site accepts calls only from its own console and management addresses when authentication is disabled",
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+    use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 
     use dotcore_domain::{clock::VirtualClock, deployment::secret::SecretValue, timing::Timing};
     use tonic::Code;
@@ -199,7 +177,6 @@ mod tests {
     use super::*;
     use crate::access::sign_in::{
         CallerCredential, LocalCredential, LocalCredentialFile, StoppedSiteAccess,
-        manager::SignInOpenError,
     };
 
     const MANAGEMENT: &str = "192.0.2.10:50051";
@@ -209,7 +186,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_sign_in_status_and_signing_in_need_no_credential() {
-        let fixture = Fixture::new(None);
+        let fixture = Fixture::new(false);
         let admission = fixture.admission();
 
         for public in PUBLIC_METHODS {
@@ -227,7 +204,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_local_credential_is_a_caller_and_anything_else_is_refused() {
-        let fixture = Fixture::new(None);
+        let fixture = Fixture::new(false);
         let admission = fixture.admission();
 
         let local = admission
@@ -247,8 +224,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn development_no_auth_makes_a_call_without_credential_the_administrator() {
-        let fixture = Fixture::opened(Some(DevelopmentNoAuth::new([CONSOLE.to_owned()])), false);
+    async fn opting_out_admits_anonymous_management_but_refuses_invalid_credentials() {
+        let fixture = Fixture::new(true);
         let admission = fixture.admission();
 
         let anonymous = admission
@@ -256,7 +233,7 @@ mod tests {
             .expect("no credential admitted");
         assert_eq!(
             credential(anonymous),
-            CallerCredential::DevelopmentAdministrator
+            CallerCredential::AnonymousAdministrator
         );
         let local = admission
             .admit(
@@ -265,17 +242,24 @@ mod tests {
             )
             .expect("local credential admitted");
         assert_eq!(credential(local), CallerCredential::LocalCredential);
-        let wrong = refusal(
-            &admission,
-            &stack_uri(SITE_SERVICE),
-            &bearer("local.not-the-secret"),
+        let mut duplicate = bearer(&fixture.local_credential());
+        duplicate.append(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer local.invalid"),
         );
-        assert_eq!(wrong.code(), Code::Unauthenticated);
+        for invalid in [
+            bearer("local.invalid"),
+            HeaderMap::from_iter([(AUTHORIZATION, HeaderValue::from_static(""))]),
+            duplicate,
+        ] {
+            let wrong = refusal(&admission, &stack_uri(SITE_SERVICE), &invalid);
+            assert_eq!(wrong.code(), Code::Unauthenticated);
+        }
     }
 
     #[tokio::test]
-    async fn development_no_auth_admits_only_the_stack_s_own_hosts_and_origins() {
-        let fixture = Fixture::opened(Some(DevelopmentNoAuth::new([CONSOLE.to_owned()])), false);
+    async fn opting_out_admits_only_the_site_s_own_hosts_and_origins() {
+        let fixture = Fixture::new(true);
         let admission = fixture.admission();
         let console_host = CONSOLE.trim_start_matches("http://");
         let browser = |host: &str, origin: Option<&str>| {
@@ -323,88 +307,47 @@ mod tests {
         assert_eq!(no_host.code(), Code::PermissionDenied);
     }
 
-    #[tokio::test]
-    async fn a_site_without_an_administrator_refuses_every_call_but_the_public_ones() {
-        let fixture = Fixture::opened(None, false);
-        let admission = fixture.admission();
-
-        for headers in [HeaderMap::new(), bearer(&fixture.local_credential())] {
-            let status = refusal(&admission, &uri(SITE_SERVICE), &headers);
-            assert_eq!(status.code(), Code::FailedPrecondition);
-            assert_eq!(
-                status.message(),
-                "This site has no administrator yet; create one on the site's machine"
-            );
-        }
-        assert!(matches!(
-            admission.admit(&uri(PUBLIC_METHODS[0]), &HeaderMap::new()),
-            Ok(Admitted::Public)
-        ));
-    }
-
-    #[tokio::test]
-    async fn development_no_auth_refuses_a_site_with_an_administrator() {
-        let fixture = Fixture::new(None);
-
-        let opened = SignInManager::open(
-            &fixture.site_root,
-            Arc::new(fixture.clock.clone()),
-            Timing::test().sign_in,
-            Some(DevelopmentNoAuth::new([CONSOLE.to_owned()])),
-        );
-
-        assert!(matches!(
-            opened,
-            Err(SignInOpenError::DevelopmentSiteHasAdministrator)
-        ));
-    }
-
     struct Fixture {
         _folder: tempfile::TempDir,
         site_root: PathBuf,
-        clock: VirtualClock,
         sign_in: SignInManager,
         _local: LocalCredentialFile,
     }
 
     impl Fixture {
-        /// A site with an administrator, as setup leaves it.
-        fn new(development: Option<DevelopmentNoAuth>) -> Self {
-            Self::opened(development, true)
-        }
-
-        fn opened(development: Option<DevelopmentNoAuth>, administrator: bool) -> Self {
+        fn new(authentication_disabled: bool) -> Self {
             let folder = tempfile::tempdir().expect("folder");
             let site_root = folder.path().join("site");
             fs::create_dir(&site_root).expect("site folder");
-            if administrator {
-                StoppedSiteAccess::open(&site_root)
-                    .expect("stopped site")
+            let mut access = StoppedSiteAccess::open(&site_root).expect("stopped site");
+            if authentication_disabled {
+                access.disable_authentication().expect("opt out");
+            } else {
+                access
                     .set_administrator("admin", &SecretValue::new(PASSWORD))
                     .expect("administrator");
             }
+            drop(access);
             let clock = VirtualClock::starting_at(UNIX_EPOCH);
-            let sign_in = SignInManager::open(
-                &site_root,
-                Arc::new(clock.clone()),
-                Timing::test().sign_in,
-                development,
-            )
-            .expect("sign-in");
+            let sign_in = SignInManager::open(&site_root, Arc::new(clock), Timing::test().sign_in)
+                .expect("sign-in");
             let local = sign_in
                 .publish_local_credential(vec![management()])
                 .expect("local credential");
             Self {
                 _folder: folder,
                 site_root,
-                clock,
                 sign_in,
                 _local: local,
             }
         }
 
         fn admission(&self) -> ManagementAdmission {
-            ManagementAdmission::new(self.sign_in.clone(), &[management()])
+            ManagementAdmission::new(
+                self.sign_in.clone(),
+                [MANAGEMENT.to_owned()],
+                &[HeaderValue::from_static(CONSOLE)],
+            )
         }
 
         fn local_credential(&self) -> String {

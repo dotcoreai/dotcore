@@ -53,8 +53,7 @@ impl SessionServiceContract for SessionService {
             .is_some_and(|caller| matches!(caller.credential(), CallerCredential::Session { .. }));
         Ok(Response::new(GetSignInStatusResponse {
             signed_in,
-            development_no_auth: self.sign_in.development_no_auth().is_some(),
-            administrator_missing: !self.sign_in.has_administrator(),
+            authentication_disabled: self.sign_in.authentication_disabled(),
         }))
     }
 
@@ -132,9 +131,9 @@ fn counted_source(peer: Option<IpAddr>, local: Option<IpAddr>, forwarded: Option
 fn sign_in_status(error: SignInError) -> Status {
     match error {
         SignInError::WrongCredentials => Status::unauthenticated("Wrong username or password"),
-        SignInError::AdministratorMissing => Status::failed_precondition(
-            "This site has no administrator yet; create one on the site's machine",
-        ),
+        SignInError::AuthenticationDisabled => {
+            Status::failed_precondition("Authentication is disabled for this site")
+        }
         SignInError::SlowDown { retry_after } => Status::resource_exhausted(format!(
             "Too many failed sign-ins from this address; try again in {}s",
             retry_after.as_secs().max(1)

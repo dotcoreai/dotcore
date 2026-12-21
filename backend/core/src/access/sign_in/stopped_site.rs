@@ -12,16 +12,13 @@ use dotcore_site::initial::input_store::{SiteInputLock, try_acquire_exclusive_si
 use super::{
     manager::random_identity,
     password,
-    store::{AccessStore, AccessStoreError, StoredUser},
+    store::{AccessStore, AccessStoreError, StoredAccount, StoredUser, is_valid_username},
 };
 
-/// Longest a username may be, in characters.
-const MAX_USERNAME_CHARS: usize = 64;
-
-/// A stopped site's access store, opened to set up its administrator.
+/// A stopped site's access store, opened to set up authentication.
 pub struct StoppedSiteAccess {
     store: AccessStore,
-    users: Vec<StoredUser>,
+    account: StoredAccount,
     _lock: SiteInputLock,
 }
 
@@ -34,7 +31,7 @@ impl StoppedSiteAccess {
             .ok_or(AccessStoreError::SiteRunning)?;
         let store = AccessStore::open(site_root)?;
         Ok(Self {
-            users: store.users()?,
+            account: store.account()?,
             store,
             _lock: lock,
         })
@@ -42,16 +39,39 @@ impl StoppedSiteAccess {
 
     /// Whether the site has an administrator.
     pub fn has_administrator(&self) -> bool {
-        !self.users.is_empty()
+        !self.account.users.is_empty()
+    }
+
+    /// Whether setup explicitly disabled authentication for this site.
+    pub fn authentication_disabled(&self) -> bool {
+        self.account.authentication_disabled
+    }
+
+    /// Records the decision to leave a newly created site open.
+    /// Refuses a site with an administrator.
+    pub fn disable_authentication(&mut self) -> Result<(), AccessStoreError> {
+        if self.has_administrator() {
+            return Err(AccessStoreError::AdministratorExists);
+        }
+        let account = StoredAccount {
+            authentication_disabled: true,
+            users: Vec::new(),
+        };
+        self.store.write_account(&account)?;
+        self.account = account;
+        Ok(())
     }
 
     /// The administrator's username, when the site has one.
     pub fn administrator_username(&self) -> Option<&str> {
-        self.users.first().map(|user| user.username.as_str())
+        self.account
+            .users
+            .first()
+            .map(|user| user.username.as_str())
     }
 
-    /// Makes `username` the site's administrator with `password`, keeping the administrator's
-    /// identity when there is one, and ends every session.
+    /// Sets the administrator's password and enables authentication. Keeps the administrator's
+    /// existing identity, if any, and ends every session.
     pub fn set_administrator(
         &mut self,
         username: &str,
@@ -63,7 +83,7 @@ impl StoppedSiteAccess {
         if !password::is_valid(password) {
             return Err(AccessStoreError::InvalidPassword);
         }
-        let user_id = match self.users.first() {
+        let user_id = match self.account.users.first() {
             Some(administrator) => administrator.user_id.clone(),
             None => random_identity().map_err(AccessStoreError::Randomness)?,
         };
@@ -75,16 +95,12 @@ impl StoppedSiteAccess {
         // Sessions end first, so a failure in between never leaves an old session with a new
         // password.
         self.store.write_sessions(Vec::new())?;
-        self.store.write_users(vec![administrator.clone()])?;
-        self.users = vec![administrator];
+        let account = StoredAccount {
+            authentication_disabled: false,
+            users: vec![administrator],
+        };
+        self.store.write_account(&account)?;
+        self.account = account;
         Ok(())
     }
-}
-
-fn is_valid_username(username: &str) -> bool {
-    let length = username.chars().count();
-    (1..=MAX_USERNAME_CHARS).contains(&length)
-        && !username
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
 }

@@ -18,6 +18,17 @@ pub(crate) fn host_process_load_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Sets up the administrator on a fixture site that will compose a manager.
+pub(crate) fn set_up_site_administrator(root: &std::path::Path) {
+    crate::StoppedSiteAccess::open(root)
+        .expect("stopped fixture site")
+        .set_administrator(
+            "fixture-admin",
+            &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+        )
+        .expect("fixture administrator");
+}
+
 /// Loads the simulated-site fixture catalog with its engine image declared by tag only, the
 /// shape of a locally built development image.
 pub(crate) fn tag_only_engine_catalog() -> dotcore_catalog::Catalog {

@@ -12,7 +12,7 @@ use std::sync::{
 
 use argon2::{
     Algorithm, Argon2, Params, Version,
-    password_hash::{PasswordHasher, PasswordVerifier},
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use dotcore_domain::{deployment::secret::SecretValue, timing::SignInTiming};
 use tokio::sync::Semaphore;
@@ -44,6 +44,23 @@ pub(super) fn hash(password: &SecretValue) -> Result<String, PasswordError> {
         .hash_password_with_salt(password.expose().as_bytes(), &salt)
         .map_err(PasswordError::Hash)?;
     Ok(hash.to_string())
+}
+
+/// Checks that a stored password hash uses the site's supported format and work parameters.
+pub(super) fn is_stored_hash(encoded: &str) -> bool {
+    PasswordHash::new(encoded).is_ok_and(|hash| {
+        hash.algorithm == Algorithm::Argon2id.ident()
+            && hash.version == Some(Version::V0x13 as u32)
+            && hash.salt.is_some_and(|salt| salt.len() == SALT_BYTES)
+            && hash
+                .hash
+                .is_some_and(|output| output.len() == Params::DEFAULT_OUTPUT_LEN)
+            && Params::try_from(&hash).is_ok_and(|params| {
+                params.m_cost() == MEMORY_KIB
+                    && params.t_cost() == ITERATIONS
+                    && params.p_cost() == LANES
+            })
+    })
 }
 
 /// Bounded password checks for sign-in.

@@ -44,8 +44,7 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
         status(&mut sessions, None).await,
         GetSignInStatusResponse {
             signed_in: false,
-            development_no_auth: false,
-            administrator_missing: false,
+            authentication_disabled: false,
         }
     );
 
@@ -72,8 +71,7 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
         status(&mut sessions, Some(&token)).await,
         GetSignInStatusResponse {
             signed_in: true,
-            development_no_auth: false,
-            administrator_missing: false,
+            authentication_disabled: false,
         }
     );
 

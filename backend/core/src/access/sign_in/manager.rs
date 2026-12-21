@@ -23,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::{
-    DevelopmentNoAuth,
     password::{PasswordChecks, PasswordError},
     store::{AccessStore, AccessStoreError, StoredSession, StoredUser},
     throttle::SignInThrottle,
@@ -47,18 +46,18 @@ pub(crate) struct SignInManager {
 
 impl SignInManager {
     /// Opens the site's sign-in state and starts session expiry maintenance on the current runtime.
-    /// A damaged store stops the site from starting, as does asking for the development no-auth
-    /// mode on a site already set up with an administrator.
+    /// A damaged store or a protected site without an administrator stops startup.
     pub(crate) fn open(
         site_root: &Path,
         clock: Arc<dyn Clock>,
         timing: SignInTiming,
-        development: Option<DevelopmentNoAuth>,
     ) -> Result<Self, SignInOpenError> {
         let store = AccessStore::open(site_root)?;
-        let users = store.users()?;
-        if development.is_some() && !users.is_empty() {
-            return Err(SignInOpenError::DevelopmentSiteHasAdministrator);
+        let account = store.account()?;
+        if !account.authentication_disabled && account.users.is_empty() {
+            return Err(SignInOpenError::Store(
+                AccessStoreError::AdministratorMissing,
+            ));
         }
         let records = store.sessions()?;
         let wall_now = clock.wall_now();
@@ -82,10 +81,10 @@ impl SignInManager {
             session_added,
             writing: Mutex::new(()),
             store,
-            users,
+            users: account.users,
             clock: Arc::clone(&clock),
             timing,
-            development,
+            authentication_disabled: account.authentication_disabled,
         });
         tokio::spawn(SignInShared::expire_sessions(
             Arc::downgrade(&shared),
@@ -95,14 +94,9 @@ impl SignInManager {
         Ok(Self { shared })
     }
 
-    /// Whether the site has an administrator who can sign in.
-    pub(crate) fn has_administrator(&self) -> bool {
-        !self.shared.users.is_empty()
-    }
-
-    /// The development no-auth mode this site runs in, if any.
-    pub(crate) fn development_no_auth(&self) -> Option<&DevelopmentNoAuth> {
-        self.shared.development.as_ref()
+    /// Whether the site was explicitly set up without authentication.
+    pub(crate) fn authentication_disabled(&self) -> bool {
+        self.shared.authentication_disabled
     }
 
     /// The caller a presented credential is: a live session, which this use keeps from idling
@@ -156,8 +150,8 @@ impl SignInManager {
         password: SecretValue,
         source: IpAddr,
     ) -> Result<NewSession, SignInError> {
-        if !self.has_administrator() {
-            return Err(SignInError::AdministratorMissing);
+        if self.authentication_disabled() {
+            return Err(SignInError::AuthenticationDisabled);
         }
         let attempt = self
             .shared
@@ -230,11 +224,10 @@ impl SignInManager {
         self.persist().await.map_err(SignOutError::Store)
     }
 
-    /// The caller a call with no credential becomes in the development no-auth mode. Its
-    /// credential never ends, so neither do its streams.
-    pub(super) fn development_administrator(&self) -> Caller {
+    /// The caller of an anonymous management request when authentication is disabled.
+    pub(super) fn anonymous_administrator(&self) -> Caller {
         Caller {
-            credential: CallerCredential::DevelopmentAdministrator,
+            credential: CallerCredential::AnonymousAdministrator,
             ended: CancellationToken::new(),
             session_state: None,
         }
@@ -324,8 +317,8 @@ pub(crate) enum CallerCredential {
     /// The local credential `dotc` reads from the site folder.
     LocalCredential,
 
-    /// No credential, accepted only in the development no-auth mode.
-    DevelopmentAdministrator,
+    /// No credential, accepted only when authentication is disabled.
+    AnonymousAdministrator,
 }
 
 /// A started session: its token, handed out only once, and when it ends unless used again.
@@ -362,8 +355,8 @@ pub(crate) enum SignInError {
     #[error("the username or password is wrong")]
     WrongCredentials,
 
-    #[error("the site has no administrator yet; create one on the site's machine")]
-    AdministratorMissing,
+    #[error("authentication is disabled for this site")]
+    AuthenticationDisabled,
 
     #[error("too many failed sign-ins from this address; try again in {}s", retry_after.as_secs().max(1))]
     SlowDown { retry_after: std::time::Duration },
@@ -404,7 +397,7 @@ pub(crate) enum SessionWriteError {
 /// Sign-in state could not be opened, so the site can't start.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SignInOpenError {
-    #[error(transparent)]
+    #[error("the site's account and sessions could not be opened")]
     Store(#[from] AccessStoreError),
 
     #[error("the dummy password hash could not be made")]
@@ -412,12 +405,6 @@ pub(crate) enum SignInOpenError {
 
     #[error("the local credential could not be generated")]
     Randomness(#[source] getrandom::Error),
-
-    #[error(
-        "the development no-auth mode refuses a site with an administrator; start the site without \
-         the mode, or reset it"
-    )]
-    DevelopmentSiteHasAdministrator,
 }
 
 /// State the manager's decisions and changes share.
@@ -429,8 +416,8 @@ struct SignInShared {
     clock: Arc<dyn Clock>,
     timing: SignInTiming,
 
-    /// The development no-auth mode, in which a call with no credential is the administrator.
-    development: Option<DevelopmentNoAuth>,
+    /// The site's saved policy. It changes only while the site is stopped.
+    authentication_disabled: bool,
 
     /// This run's local credential, written to the access store, and its hash, checked in
     /// constant time.
@@ -662,11 +649,11 @@ mod tests {
         let users = fixture.access_root().join("users.json");
 
         fs::set_permissions(&users, fs::Permissions::from_mode(0o644)).expect("mode");
-        let loose_file = SignInManager::open(&fixture.site_root, fixture.clock(), timing(), None);
+        let loose_file = SignInManager::open(&fixture.site_root, fixture.clock(), timing());
         fs::set_permissions(&users, fs::Permissions::from_mode(0o600)).expect("mode");
         fs::set_permissions(fixture.access_root(), fs::Permissions::from_mode(0o755))
             .expect("mode");
-        let loose_folder = SignInManager::open(&fixture.site_root, fixture.clock(), timing(), None);
+        let loose_folder = SignInManager::open(&fixture.site_root, fixture.clock(), timing());
 
         assert!(matches!(
             loose_file.err(),
@@ -828,7 +815,7 @@ mod tests {
         let sessions = fixture.access_root().join("sessions.json");
         fs::write(&sessions, b"{\"sessions\": [").expect("damage");
 
-        let opened = SignInManager::open(&fixture.site_root, fixture.clock(), timing(), None);
+        let opened = SignInManager::open(&fixture.site_root, fixture.clock(), timing());
 
         assert!(matches!(
             opened.err(),
@@ -905,7 +892,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_local_credential_manages_the_site_until_its_file_is_removed() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_administrator();
         let sign_in = fixture.manager();
         let address: SocketAddr = "192.0.2.10:50051".parse().expect("address");
 
@@ -941,14 +928,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_site_without_an_administrator_refuses_every_sign_in() {
+    async fn an_opted_out_site_refuses_sign_in() {
         let fixture = Fixture::new();
+        StoppedSiteAccess::open(&fixture.site_root)
+            .expect("stopped site")
+            .disable_authentication()
+            .expect("disable authentication");
         let sign_in = fixture.manager();
 
         let refused = sign_in.sign_in(USERNAME, password(PASSWORD), OWNER).await;
 
-        assert!(!sign_in.has_administrator());
-        assert!(matches!(refused, Err(SignInError::AdministratorMissing)));
+        assert!(sign_in.authentication_disabled());
+        assert!(matches!(refused, Err(SignInError::AuthenticationDisabled)));
     }
 
     /// Wall time the fixture clock starts at, past the Unix epoch.
@@ -982,7 +973,7 @@ mod tests {
         }
 
         fn manager(&self) -> SignInManager {
-            SignInManager::open(&self.site_root, self.clock(), timing(), None).expect("sign-in")
+            SignInManager::open(&self.site_root, self.clock(), timing()).expect("sign-in")
         }
 
         async fn signed_in(&self, sign_in: &SignInManager) -> NewSession {
@@ -1003,8 +994,9 @@ mod tests {
         fn user_id(&self) -> String {
             AccessStore::open(&self.site_root)
                 .expect("store")
-                .users()
-                .expect("users")[0]
+                .account()
+                .expect("account")
+                .users[0]
                 .user_id
                 .clone()
         }

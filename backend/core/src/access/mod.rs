@@ -19,9 +19,7 @@ pub(crate) use share::{
     SharedModelEntry, SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
     is_version_mismatch,
 };
-pub use sign_in::{
-    AccessStoreError, DevelopmentNoAuth, LocalCredential, PasswordError, StoppedSiteAccess,
-};
+pub use sign_in::{AccessStoreError, LocalCredential, PasswordError, StoppedSiteAccess};
 pub(crate) use sign_in::{
     Admitted, LocalCredentialFile, ManagementAdmission, SessionService, SignInManager,
 };

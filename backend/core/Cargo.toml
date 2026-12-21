@@ -63,9 +63,6 @@ tower-http = { version = "0.7.1", features = ["cors"] }
 url = { workspace = true, features = ["serde"] }
 
 [features]
-# The development no-auth mode, read from the environment; only the development server recipes
-# enable it, and release packages never have it.
-development-no-auth = []
 # Test-only controls and the `testing` façade; never enabled by production builds.
 test-support = [
     "dotcore-artifact/test-support",

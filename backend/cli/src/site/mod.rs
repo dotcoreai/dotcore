@@ -160,10 +160,10 @@ pub struct InitialSiteConfigurationArgs {
     #[command(flatten)]
     pub administrator: AdministratorArgs,
 
-    /// Create no administrator. Without it, setup asks for one in a terminal, or reads the
-    /// password from standard input with --administrator-password-stdin.
-    #[arg(long, conflicts_with = "administrator_password_stdin")]
-    pub no_administrator: bool,
+    /// Disable site authentication. Anyone who can reach the site can manage it. Use with
+    /// explicit workload choices instead of guided setup.
+    #[arg(long, conflicts_with_all = ["administrator_name", "administrator_password_stdin"])]
+    pub no_auth: bool,
 
     /// Require deterministic non-interactive behavior.
     #[arg(long)]
@@ -539,11 +539,16 @@ fn initial_configuration_argument_error(
             "missing workload choices; pass --inference and --applications or use --interactive in a TTY",
         );
     }
+    if arguments.no_auth && (arguments.interactive || missing_choices) {
+        return Some(
+            "guided setup requires an administrator; to use --no-auth, pass --inference and --applications without --interactive",
+        );
+    }
     if needs_administrator
         && administrator::AdministratorPlan::from_arguments(arguments, yaml).is_none()
     {
         return Some(
-            "setup needs an administrator; pass --administrator-password-stdin to read its password from standard input, --no-administrator to create none, or use a terminal",
+            "setup needs an administrator; pass --administrator-password-stdin to read its password from standard input, --no-auth to disable authentication, or use a terminal",
         );
     }
     None
@@ -1034,7 +1039,7 @@ mod tests {
             "Shared node",
             "--host",
             "192.0.2.10",
-            "--no-administrator",
+            "--no-auth",
             "--non-interactive",
         ];
         let mut init_arguments = vec!["dotc", "site", "init"];
