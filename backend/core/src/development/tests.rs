@@ -739,6 +739,121 @@ async fn an_exit_with_readiness_unknown_is_left_unrecorded_and_a_running_engine_
 }
 
 #[tokio::test]
+async fn reusing_scope_keeps_runtime_custody_but_gives_each_launch_its_own_telemetry_key() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        EngineCacheState, StartupOutcome, record_line::Line,
+    };
+
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "launch-keys", true);
+    let mut keys = Vec::new();
+    for engine_cache in [
+        EngineCacheState::Cold,
+        EngineCacheState::Existing,
+        EngineCacheState::Unspecified,
+    ] {
+        *runtime.cache_state.lock().expect("cache state") = Some(engine_cache);
+        let launch = facade
+            .launch(
+                DirectWorkloadLaunchRequest {
+                    handle_path: handle_path.clone(),
+                    owner_id: request.owner_id.clone(),
+                    model_id: request.model_id.clone(),
+                    profile_id: request.profile_id.clone(),
+                    configuration: request.configuration.clone(),
+                    execution_target: request.execution_target.clone(),
+                },
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("launch");
+        let mut observed = Vec::new();
+        for _ in 0..2 {
+            let (identity, ()) = facade
+                .with_live_process(&handle_path, CancellationToken::new(), |_| async {})
+                .await
+                .expect("measurement custody");
+            assert_eq!(identity.generation, launch.correlation.reconcile_generation);
+            assert_eq!(identity.launch_inputs.engine_cache(), engine_cache);
+            observed.push(launch_key(&identity));
+        }
+        assert_eq!(observed[0], observed[1]);
+        if let Some(previous_key) = keys.first() {
+            for error in [
+                facade
+                    .read_engine_startup_facts(&handle_path, previous_key)
+                    .await
+                    .expect_err("stale startup figures read"),
+                facade
+                    .read_measured_started_context(&handle_path, previous_key)
+                    .await
+                    .expect_err("stale started context read"),
+            ] {
+                assert!(matches!(
+                    error,
+                    DirectWorkloadTeardownError::Dirty(reason) if reason == "ownership handle no longer describes the measured launch"
+                ));
+            }
+        }
+        keys.push(observed.remove(0));
+
+        if engine_cache == EngineCacheState::Unspecified {
+            let transaction =
+                OwnershipHandleFile::open(&handle_path).expect("open persisted handle");
+            let refusal = StartupRefusal::NoRoomForKvCache {
+                line: "engine refusal".to_owned(),
+            };
+            let DevelopmentFailedStart::Failed(line) =
+                failed_start(transaction.handle(), Some(1), false, Some(&refusal))
+            else {
+                panic!("typed refusal should produce a failed start line");
+            };
+            assert_eq!(line.key.as_ref(), keys.last());
+            let Some(Line::Launch(launch)) = line.line else {
+                panic!("expected failed launch line");
+            };
+            assert_eq!(
+                launch.inputs.as_ref().map(LaunchInputs::engine_cache),
+                Some(engine_cache)
+            );
+            assert_eq!(
+                launch.startup.expect("startup").outcome(),
+                StartupOutcome::Failed
+            );
+        }
+
+        facade.teardown(&handle_path).await.expect("teardown");
+    }
+    let runtime_launches = runtime.launches();
+    for launch in &runtime_launches[1..] {
+        assert_eq!(launch.correlation, runtime_launches[0].correlation);
+        assert_eq!(
+            launch.correlation_workload_id(),
+            runtime_launches[0].correlation_workload_id()
+        );
+        assert_eq!(launch.spec.storage, runtime_launches[0].spec.storage);
+        assert_eq!(
+            launch.exact_intent_fingerprint(),
+            runtime_launches[0].exact_intent_fingerprint()
+        );
+    }
+    std::fs::remove_dir_all(root).expect("cleanup");
+    assert_ne!(
+        keys[0], keys[1],
+        "cold and warm launches have distinct keys"
+    );
+    assert_ne!(
+        keys[0], keys[2],
+        "cold and failed launches have distinct keys"
+    );
+    assert_ne!(
+        keys[1], keys[2],
+        "warm and failed launches have distinct keys"
+    );
+}
+
+#[tokio::test]
 async fn an_engine_seen_ready_then_exited_is_no_failed_start() {
     let runtime = Arc::new(RecordingDevelopmentRuntime::default());
     let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "ready", true);
@@ -817,7 +932,8 @@ fn an_engine_that_refused_to_start_is_a_failed_start_with_its_typed_reason() {
             ..LaunchInputs::default()
         },
         None,
-    );
+    )
+    .expect("prepared handle");
     let refusal =
         crate::model::engine::startup_refusal::StartupRefusal::InsufficientKvCacheMemory {
             context_tokens: 131_072,
@@ -1315,6 +1431,7 @@ async fn every_persisted_launch_and_teardown_boundary_recovers_after_interruptio
         }
         let mut transaction = OwnershipHandleFile::open(&handle_path).expect("open handle");
         let mut interrupted = transaction.handle().clone();
+        let launch_key = telemetry::handle_launch_key(&interrupted);
         interrupted.state = state;
         interrupted.dirty_reason =
             (state == DevelopmentOwnershipState::Dirty).then(|| "interrupted".to_owned());
@@ -1331,6 +1448,7 @@ async fn every_persisted_launch_and_teardown_boundary_recovers_after_interruptio
             .await
             .expect("recover teardown");
         assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
+        assert_eq!(telemetry::handle_launch_key(&removed), launch_key);
         assert!(!*runtime.present.lock().expect("present"));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
@@ -2652,6 +2770,7 @@ struct RecordingDevelopmentRuntime {
     process_override: Mutex<Option<DevelopmentProcessFacts>>,
     create_gate: Mutex<Option<Arc<CreateGate>>>,
     namespace_checks: AtomicUsize,
+    cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
     removed_storage: Mutex<Vec<WorkloadStorageKey>>,
     /// Whether creating also starts the workload and reports its command, as a native runtime
     /// does.
@@ -2733,6 +2852,17 @@ impl RecordingDevelopmentRuntime {
 impl RuntimeBackend for RecordingDevelopmentRuntime {
     fn backend_id(&self) -> RuntimeBackendId {
         RuntimeBackendId("runtime/docker".to_owned())
+    }
+
+    fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
+
+        let state = *self.cache_state.lock().expect("cache state");
+        Box::pin(ready(match state {
+            Some(EngineCacheState::Existing) => Ok(true),
+            None | Some(EngineCacheState::Cold) => Ok(false),
+            _ => Err(RuntimeBackendError::invalid_launch("cache unreadable")),
+        }))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
