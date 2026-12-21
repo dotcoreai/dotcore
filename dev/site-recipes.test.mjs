@@ -145,20 +145,84 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
   ].join("\n"));
 });
 
-test("site-init and site-reset ask for the choices when none are given", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+for (const [command, outcome] of [["site-init", "initialized"], ["site-reset", "reset"]]) {
+  test(`${command} with no arguments configures a simulated site with the real CLI`, async (t) => {
+    const { environment, site } = await isolatedSite(t);
+    const marker = path.join(site, "retained-marker");
+    if (command === "site-reset") {
+      const initial = spawnSync("just", ["dev::site-init", "simulated:rtx-5090", "simulated"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: environment,
+        timeout: 300_000,
+      });
+      assert.equal(initial.status, 0, initial.stdout + initial.stderr);
+      await writeFile(marker, "retained");
+    }
+
+    const result = runInTerminal(environment, ["just", "dev::" + command], [
+      ["Inference (", "simulated:rtx-4090\n"],
+      ["Applications (", "simulated\n"],
+    ]);
+
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, new RegExp(`Site ${outcome}`));
+    assert.match(result.stdout, /\binference +simulated\r?\n/);
+    assert.match(result.stdout, /\bapplications +simulated\r?\n/);
+    assert.match(await readFile(path.join(site, "node.yaml"), "utf8"), /- rtx-4090\b/);
+    await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" });
+  });
+}
+
+test("guided product setup still rejects --no-auth in a terminal", async (t) => {
+  const { environment, site } = await isolatedSite(t);
+  const result = runInTerminal(environment, ["dotc", "site", "init", "--interactive", "--no-auth"], []);
+
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stdout, /guided setup requires an administrator/);
+  await assert.rejects(readFile(path.join(site, "site.yaml"), "utf8"), { code: "ENOENT" });
+});
+
+test("no-argument recipes require a terminal before running dotc", async (t) => {
+  const { calls, run } = await fixture(t);
 
   for (const command of ["site-init", "site-reset"]) {
     const result = run(command);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /pass both inference and applications/);
+  }
+  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
+});
+
+test("terminal recipes pass the selected Apple lifetime and leave reset confirmation to dotc", async (t) => {
+  const { calls, catalog, environment, site } = await fixture(t);
+  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+
+  for (const [command, lifetime] of [["site-init", ""], ["site-reset", "ephemeral"]]) {
+    const result = runInTerminal(environment, ["just", "dev::" + command], [
+      ["Inference (", "apple\n"],
+      ["Applications (", "none\n"],
+      ["Native workloads (", `${lifetime}\n`],
+    ]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--interactive> <--no-auth>`,
-    `${prefix("reset")} <--interactive> <--no-auth>`,
+    `${prefix("init")} <--inference> <apple> <--applications> <none> <--non-interactive> <--native-workload-lifetime> <persistent> <--no-auth>`,
+    `${prefix("reset")} <--inference> <apple> <--applications> <none> <--native-workload-lifetime> <ephemeral> <--no-auth>`,
     "",
   ].join("\n"));
+});
+
+test("cancelling workload selection stops reset before any dotc call", async (t) => {
+  const { calls, environment } = await fixture(t);
+  const result = runInTerminal(environment, ["just", "dev::site-reset"], [
+    ["Inference (", "simulated\n"],
+    ["Applications (", "\u0004"],
+  ]);
+
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
 });
 
 test("site-init and site-reset refuse exactly one of the choices before running dotc", async (t) => {
@@ -213,6 +277,42 @@ test("a held backend is not stopped and retry succeeds only after dev down", asy
   assert.equal(recorded.match(/^dotc /gm)?.length, 2);
   assert.equal(recorded.match(/^process-compose /gm)?.length, 1);
 });
+
+async function isolatedSite(t) {
+  const scratch = path.join(repositoryRoot, ".scratch");
+  await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(path.join(scratch, "site-recipes-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const site = path.join(root, "site");
+  const catalog = path.join(root, "catalog");
+  for (const directory of ["engines", "models"]) {
+    await mkdir(path.join(catalog, directory), { recursive: true });
+  }
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("DOTCORE_")));
+  return {
+    site,
+    environment: {
+      ...environment,
+      DOTCORE_SITE_DIR: site,
+      DOTCORE_CATALOG_DIR: catalog,
+      DOTCORE_CACHE_DIR: path.join(root, "cache"),
+      DOTCORE_MACHINE_HOST: "127.0.0.1",
+      DOCKER_HOST: `unix://${path.join(root, "no-docker.sock")}`,
+      PC_SOCKET_PATH: path.join(root, "stack.sock"),
+    },
+  };
+}
+
+function runInTerminal(environment, command, replies) {
+  const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), ...command], {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+    env: { ...environment, TERM: "dumb" },
+    input: JSON.stringify(replies),
+  });
+  if (result.error) throw result.error;
+  return result;
+}
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -12,10 +12,10 @@ use http::{
 };
 use tonic::Status;
 
-use super::{Caller, SignInManager};
+use super::manager::{Caller, SignInManager};
 
 /// The management methods anyone may call: the two the console needs before it has a session.
-pub(crate) const PUBLIC_METHODS: [&str; 2] = [
+const PUBLIC_METHODS: [&str; 2] = [
     "/dotcore.access.v1.SessionService/GetSignInStatus",
     "/dotcore.access.v1.SessionService/SignIn",
 ];
@@ -95,10 +95,11 @@ impl ManagementAddresses {
     ) -> Self {
         let management_origins = management_hosts
             .into_iter()
-            .map(|host| format!("http://{host}"));
+            .map(|host| format!("http://{}", normalize_http_authority(&host)));
         let origins: Vec<String> = console_origins
             .iter()
             .filter_map(|origin| origin.to_str().ok())
+            .map(normalize_http_origin)
             .map(str::to_owned)
             .chain(management_origins)
             .collect();
@@ -118,6 +119,7 @@ impl ManagementAddresses {
             return Err(foreign_address());
         }
         let known_host = |host: &str| {
+            let host = normalize_http_authority(host);
             self.hosts
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(host))
@@ -126,6 +128,7 @@ impl ManagementAddresses {
             return Err(foreign_address());
         }
         if let Some(origin) = one_header(headers, ORIGIN)? {
+            let origin = normalize_http_origin(origin);
             let known = self
                 .origins
                 .iter()
@@ -136,6 +139,28 @@ impl ManagementAddresses {
         }
         Ok(())
     }
+}
+
+/// Omits the default HTTP port for comparisons without changing the origin's other components.
+pub(crate) fn normalize_http_origin(origin: &str) -> &str {
+    match origin.split_once("://") {
+        Some((scheme, authority)) if scheme.eq_ignore_ascii_case("http") => {
+            let normalized = normalize_http_authority(authority);
+            &origin[..scheme.len() + "://".len() + normalized.len()]
+        }
+        _ => origin,
+    }
+}
+
+fn normalize_http_authority(authority: &str) -> &str {
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && port.trim_start_matches('0') == "80"
+        && !host.is_empty()
+        && !host.contains(['/', '?', '#', '@'])
+    {
+        return host;
+    }
+    authority
 }
 
 /// The bearer token in an authorization header value, if it carries one.
@@ -176,7 +201,8 @@ mod tests {
 
     use super::*;
     use crate::access::sign_in::{
-        CallerCredential, LocalCredential, LocalCredentialFile, StoppedSiteAccess,
+        LocalCredential, LocalCredentialFile, StoppedSiteAccess, manager::CallerCredential,
+        stopped_site::write_manager_site_inputs,
     };
 
     const MANAGEMENT: &str = "192.0.2.10:50051";
@@ -307,6 +333,34 @@ mod tests {
         assert_eq!(no_host.code(), Code::PermissionDenied);
     }
 
+    #[test]
+    fn opting_out_treats_only_the_default_http_port_as_optional() {
+        let addresses = ManagementAddresses::new(
+            ["[::1]:80".to_owned()],
+            &[HeaderValue::from_static("http://site.test:80")],
+        );
+
+        for (authority, host, origin, accepted) in [
+            ("[::1]", "site.test:80", "http://site.test", true),
+            ("[::1]:80", "SITE.test", "http://site.test:80", true),
+            ("[::1]:81", "site.test", "http://site.test", false),
+            ("[::1]", "site.test:81", "http://site.test", false),
+            ("[::1]", "site.test", "http://site.test:81", false),
+        ] {
+            let request_uri = uri(&format!("http://{authority}{SITE_SERVICE}"));
+            let headers = HeaderMap::from_iter([
+                (HOST, host.parse().expect("host")),
+                (ORIGIN, origin.parse().expect("origin")),
+            ]);
+            let result = addresses.check(&request_uri, &headers);
+            if accepted {
+                result.unwrap_or_else(|status| panic!("{authority} {host} {origin}: {status}"));
+            } else {
+                assert_eq!(result.expect_err(origin).code(), Code::PermissionDenied);
+            }
+        }
+    }
+
     struct Fixture {
         _folder: tempfile::TempDir,
         site_root: PathBuf,
@@ -319,6 +373,7 @@ mod tests {
             let folder = tempfile::tempdir().expect("folder");
             let site_root = folder.path().join("site");
             fs::create_dir(&site_root).expect("site folder");
+            write_manager_site_inputs(&site_root);
             let mut access = StoppedSiteAccess::open(&site_root).expect("stopped site");
             if authentication_disabled {
                 access.disable_authentication().expect("opt out");

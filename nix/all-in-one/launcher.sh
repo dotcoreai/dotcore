@@ -569,18 +569,18 @@ mkfifo "$readiness_fifo"
 if [[ -z "${DOTCORE_MANAGEMENT_ADDR:-}" ]]; then
   export DOTCORE_MANAGEMENT_ADDR="127.0.0.1:$management_port"
 fi
-inference_addr_inherited=false
 if [[ -z "${DOTCORE_INFERENCE_ADDR:-}" ]]; then
   export DOTCORE_INFERENCE_ADDR="$node_host:$inference_port"
-else
-  inference_addr_inherited=true
 fi
 unset DOTCORE_FRONTEND_ORIGIN
 
 # The packaged console and ingress share this origin, regardless of the caller's development shell.
-public_origin_host="$node_host"
-if "$inference_addr_inherited" && [[ "${DOTCORE_INFERENCE_ADDR%:*}" != 0.0.0.0 ]]; then
-  public_origin_host="${DOTCORE_INFERENCE_ADDR%:*}"
+public_origin_host="${DOTCORE_INFERENCE_ADDR%:*}"
+if [[ "$public_origin_host" == 0.0.0.0 ]]; then
+  public_origin_host="$node_host"
+else
+  # Match BindAddress: lowercase ASCII and strip one trailing dot, without changing the bind setting.
+  public_origin_host="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<< "${public_origin_host%.}")"
 fi
 export DOTCORE_PUBLIC_ORIGIN="http://$public_origin_host:$public_port"
 

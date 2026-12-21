@@ -165,6 +165,7 @@ impl Timing {
                 session_idle: Duration::from_secs(7 * 24 * 60 * 60),
                 session_max_age: Duration::from_secs(30 * 24 * 60 * 60),
                 session_use_record_interval: Duration::from_secs(60 * 60),
+                session_write_retry: Duration::from_secs(2),
                 free_failures: 5,
                 failure_backoff: Backoff {
                     initial: Duration::from_secs(2),
@@ -304,6 +305,7 @@ impl Timing {
         }
         let sign_in = &self.sign_in;
         if sign_in.session_use_record_interval.is_zero()
+            || sign_in.session_write_retry.is_zero()
             || sign_in.session_use_record_interval >= sign_in.session_idle
             || sign_in.session_idle > sign_in.session_max_age
         {
@@ -553,7 +555,7 @@ pub enum TimingError {
 
     #[error(
         "a session's use must be recorded more often than its idle expiry, which must not outlast \
-         its maximum age"
+         its maximum age; the session write retry must be nonzero"
     )]
     SignInSessions,
 
@@ -923,6 +925,9 @@ pub struct SignInTiming {
     /// How often a session in use has its last use written to the access store, so an idle
     /// session survives a restart within this much of its idle expiry.
     pub session_use_record_interval: Duration,
+
+    /// Time between attempts to save session changes when the access store cannot be written.
+    pub session_write_retry: Duration,
 
     /// Failed sign-ins one source address may make before it is slowed down.
     pub free_failures: u32,
@@ -1327,6 +1332,10 @@ mod tests {
         );
 
         let sessions = Err(TimingError::SignInSessions);
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_write_retry = Duration::ZERO),
+            sessions
+        );
         assert_eq!(
             checked(|timing| timing.sign_in.session_use_record_interval = Duration::ZERO),
             sessions

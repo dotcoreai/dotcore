@@ -27,7 +27,7 @@ use dotcore_site::{
         session::{ManagerNodeControlClient, NodeControlObservations, NodeControlSessionTask},
     },
     private_transport::JoinGate,
-    store::prepare_joined_node_store,
+    store::{FileCurrentState, prepare_joined_node_store},
     view::fencing::NodeIncarnation,
     worker_channels::WorkerChannels,
 };
@@ -55,10 +55,10 @@ pub struct Backend {
     server: crate::server::Server,
     observers: ObserverStarters,
     _logging: crate::logging::BackendLogging,
-    _site_input_lock: Option<SiteInputLock>,
 
     /// This run's local credential, removed when the backend stops.
-    _local_credential: Option<crate::access::LocalCredentialFile>,
+    _local_credential: Option<PublishedLocalCredential>,
+    session_writes: Option<SessionWriteLifetime>,
     _worker_custody: Option<WorkerNodeCustody>,
     _lifecycle: BackendLifecycleHandles,
 }
@@ -240,6 +240,10 @@ impl Backend {
         })?;
         super::node_binding::require_full_site_manager(&configuration.site_paths.root)?;
         let current = super::open_owner_state(&configuration.site_paths)?;
+        let custody = Arc::new(ManagerWriteCustody {
+            _site_input_lock: site_input_lock,
+            _owner_state: current.clone(),
+        });
         let site = super::loading::load_backend_site(&configuration.site_paths)?.snapshot()?;
         let logging_retention_days = super::node_binding::validated_logging_retention_days_for(
             &configuration.site_paths.root,
@@ -299,6 +303,7 @@ impl Backend {
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
+                session_write_custody: Some(custody.clone()),
             },
             inference_port,
             settings,
@@ -321,13 +326,17 @@ impl Backend {
                 std::iter::once(address.to_string()).chain(configured)
             })
             .chain(credential_addresses.iter().map(ToString::to_string));
+        let session_writes = SessionWriteLifetime {
+            sign_in: capabilities.manager.sign_in.clone(),
+            custody,
+        };
         let admission = crate::access::ManagementAdmission::new(
             capabilities.manager.sign_in.clone(),
             management_hosts,
             &server.allowed_origins,
         );
         let local_credential =
-            publish_local_credential(&capabilities.manager.sign_in, credential_addresses).await?;
+            publish_local_credential(&session_writes, credential_addresses).await?;
         // Joins record into the manager's site and trust each joined node in the listener's live
         // pins; the listener admits joining machines while any join holds its gate open.
         let join_gate = JoinGate::default();
@@ -408,8 +417,8 @@ impl Backend {
             server,
             observers,
             _logging: logging,
-            _site_input_lock: Some(site_input_lock),
             _local_credential: Some(local_credential),
+            session_writes: Some(session_writes),
             _worker_custody: None,
             _lifecycle: lifecycle,
         })
@@ -448,6 +457,9 @@ impl Backend {
             result = self.server.serve() => result.map_err(super::CompositionError::from),
             () = observer_tasks.removed_from_site() => Err(super::CompositionError::RemovedFromSite),
         };
+        if let Some(session_writes) = &self.session_writes {
+            session_writes.sign_in.shutdown_session_writes().await;
+        }
         if let Err(error) = &result {
             error!(event_kind = "backend_server_failed", error = %error, "backend server failed");
         }
@@ -604,11 +616,35 @@ where
         server,
         observers: ObserverStarters::joined_node_worker(starters),
         _logging: logging,
-        _site_input_lock: None,
         _local_credential: None,
+        session_writes: None,
         _worker_custody: Some(custody),
         _lifecycle: BackendLifecycleHandles::Worker { _node: node },
     })
+}
+
+/// Removes the credential before releasing site custody, even if preparation was cancelled.
+struct PublishedLocalCredential {
+    _file: crate::access::LocalCredentialFile,
+    _custody: Arc<ManagerWriteCustody>,
+}
+
+/// Closes the session writer if serving is dropped. Dispatched writes retain a separate lease.
+struct SessionWriteLifetime {
+    sign_in: crate::access::SignInManager,
+    custody: Arc<ManagerWriteCustody>,
+}
+
+impl Drop for SessionWriteLifetime {
+    fn drop(&mut self) {
+        self.sign_in.stop_session_writes();
+    }
+}
+
+/// Keeps stopped-site changes and competing starts out while the manager can still write.
+struct ManagerWriteCustody {
+    _site_input_lock: SiteInputLock,
+    _owner_state: FileCurrentState,
 }
 
 pub(super) enum BackendLifecycleHandles {
@@ -975,18 +1011,25 @@ fn manager_private_bind_failure(
 /// Records this run's local credential with the management addresses it is valid at, off the
 /// async executor.
 async fn publish_local_credential(
-    sign_in: &crate::access::SignInManager,
+    writes: &SessionWriteLifetime,
     addresses: Vec<std::net::SocketAddr>,
-) -> CompositionResult<crate::access::LocalCredentialFile> {
-    let sign_in = sign_in.clone();
-    tokio::task::spawn_blocking(move || sign_in.publish_local_credential(addresses))
-        .await
-        .map_err(|error| {
-            super::CompositionError::composition_with_source("publish the local credential", error)
-        })?
-        .map_err(|error| {
-            super::CompositionError::composition_with_source("publish the local credential", error)
+) -> CompositionResult<PublishedLocalCredential> {
+    let sign_in = writes.sign_in.clone();
+    let custody = Arc::clone(&writes.custody);
+    tokio::task::spawn_blocking(move || {
+        let file = sign_in.publish_local_credential(addresses)?;
+        Ok::<_, crate::access::AccessStoreError>(PublishedLocalCredential {
+            _file: file,
+            _custody: custody,
         })
+    })
+    .await
+    .map_err(|error| {
+        super::CompositionError::composition_with_source("publish the local credential", error)
+    })?
+    .map_err(|error| {
+        super::CompositionError::composition_with_source("publish the local credential", error)
+    })
 }
 
 /// Resolves a listener address when the backend starts, failing with the generic listener

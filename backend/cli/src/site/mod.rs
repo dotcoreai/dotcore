@@ -424,12 +424,13 @@ impl SiteCommand {
         self,
         paths: &RootPathArgs,
         format: OutputFormat,
+        verbose: bool,
     ) -> anyhow::Result<()> {
         let unattended = format == OutputFormat::Yaml;
         match self.command {
             Some(SiteSubcommand::Init(mut arguments)) => {
                 arguments.configuration.non_interactive |= unattended;
-                init::initialize(arguments, paths, format).await
+                init::initialize(arguments, paths, format, verbose).await
             }
             Some(SiteSubcommand::Reset(mut arguments)) => {
                 arguments.configuration.non_interactive |= unattended;
@@ -753,6 +754,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--inference",
             "nvidia",
             "--applications",
@@ -806,6 +808,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--site-dir",
             "/tmp/site",
             "--inference",
@@ -849,7 +852,14 @@ mod tests {
     #[test]
     fn simulated_hardware_names_reach_the_request_in_order() {
         let parse = |inference: &[&str]| {
-            let mut arguments = vec!["dotc", "site", "init", "--site-dir", "/tmp/site"];
+            let mut arguments = vec![
+                "dotc",
+                "site",
+                "init",
+                "--no-auth",
+                "--site-dir",
+                "/tmp/site",
+            ];
             for value in inference {
                 arguments.extend(["--inference", value]);
             }
@@ -933,8 +943,14 @@ mod tests {
 
     #[test]
     fn interactive_flag_is_accepted_for_phase_six_guided_execution() {
-        let command = Cli::try_parse_from(["dotc", "site", "init", "--interactive"])
-            .expect("interactive init arguments");
+        let command = Cli::try_parse_from([
+            "dotc",
+            "site",
+            "init",
+            "--interactive",
+            "--administrator-password-stdin",
+        ])
+        .expect("interactive init arguments");
         assert!(matches!(command.command, Some(crate::Command::Site(_))));
     }
 

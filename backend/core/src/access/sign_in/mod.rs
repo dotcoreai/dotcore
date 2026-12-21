@@ -15,9 +15,9 @@ mod stopped_site;
 mod store;
 mod throttle;
 
-pub(crate) use admission::{Admitted, ManagementAdmission};
+pub(crate) use admission::{Admitted, ManagementAdmission, normalize_http_origin};
 pub use local_credential::LocalCredential;
-pub(crate) use manager::{Caller, CallerCredential, LocalCredentialFile, SignInManager};
+pub(crate) use manager::{LocalCredentialFile, SignInManager};
 pub use password::PasswordError;
 pub(crate) use service::SessionService;
 pub use stopped_site::StoppedSiteAccess;

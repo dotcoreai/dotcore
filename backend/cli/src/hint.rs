@@ -136,6 +136,7 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
                 (*code == Code::NotFound).then(|| see_list(*group))
             }
             ManagementError::NotAccepted { .. }
+            | ManagementError::LocalCredentialReadTask { .. }
             | ManagementError::LocalCredentialUnreadable { .. }
             | ManagementError::LocalCredentialInvalid { .. } => None,
         };

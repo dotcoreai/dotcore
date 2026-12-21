@@ -721,9 +721,11 @@ mod tests {
             fs::create_dir(&site_dir).expect("Site root");
             fs::write(
                 site_dir.join("site.yaml"),
-                "siteId: retained-site\nmodelDeployments: []\n",
+                "siteId: retained-site\nnodes:\n- nodeId: retained-manager\n  siteManager: {}\nmodelDeployments: []\n",
             )
             .expect("retained site");
+            fs::write(site_dir.join("node.yaml"), "nodeId: retained-manager\n")
+                .expect("retained local manager binding");
             fs::write(site_dir.join("state.pb"), b"retained state").expect("retained state");
             Self {
                 _root: root,

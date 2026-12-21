@@ -1,9 +1,9 @@
 //! The management adapter through which the console reads its sign-in status, signs in and signs
 //! out.
 //!
-//! The session travels in the authorization header, never in a message. A refusal carries a
-//! fixed, actionable message that never says whether a username exists; a failure carries a fixed
-//! one, so no internal detail reaches a client.
+//! Sign-in returns a session token once. The client presents it in the authorization header on
+//! later calls. Refusals say what to do without revealing whether a username exists, and failures
+//! leave out internal details.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -16,13 +16,16 @@ use dotcore_proto::{
     },
     timestamp::timestamp_from,
 };
-use tonic::{Request, Response, Status, metadata::MetadataMap};
+use tonic::{
+    Request, Response, Status,
+    metadata::{MetadataMap, MetadataValue},
+};
 use tracing::warn;
 
 use super::{
-    CallerCredential, SignInManager,
+    SignInManager,
     admission::bearer_token,
-    manager::{SignInError, SignOutError},
+    manager::{CallerCredential, SessionWriteError, SignInError, SignOutError},
 };
 
 /// Management API adapter for signing in.
@@ -134,12 +137,25 @@ fn sign_in_status(error: SignInError) -> Status {
         SignInError::AuthenticationDisabled => {
             Status::failed_precondition("Authentication is disabled for this site")
         }
-        SignInError::SlowDown { retry_after } => Status::resource_exhausted(format!(
-            "Too many failed sign-ins from this address; try again in {}s",
-            retry_after.as_secs().max(1)
-        )),
+        SignInError::SlowDown { retry_after } => {
+            let seconds = retry_after
+                .as_secs()
+                .saturating_add(u64::from(retry_after.subsec_nanos() != 0))
+                .max(1);
+            let mut status = Status::resource_exhausted(format!(
+                "Too many failed sign-ins from this address; try again in {seconds}s"
+            ));
+            status.metadata_mut().insert(
+                "retry-after",
+                seconds
+                    .to_string()
+                    .parse()
+                    .expect("whole seconds make valid metadata"),
+            );
+            status
+        }
         SignInError::Busy => Status::unavailable("Sign-in is busy; try again shortly"),
-        SignInError::Randomness(_) | SignInError::Store(_) => {
+        SignInError::PasswordCheck(_) | SignInError::Randomness(_) | SignInError::Store(_) => {
             warn!(
                 event_kind = "sign_in_failed",
                 error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
@@ -162,10 +178,19 @@ fn sign_out_status(error: SignOutError) -> Status {
                 error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
                 "sign-out could not be written",
             );
-            Status::unavailable(
-                "Signed out, but the site could not record it; the session may return after a \
-                 restart until it expires",
-            )
+            if matches!(error, SignOutError::Store(SessionWriteError::Store(_))) {
+                let mut status = Status::unavailable(
+                    "Signed out, but the site could not record it; the session may return after a \
+                     restart until it expires",
+                );
+                status.metadata_mut().insert(
+                    "dotcore-sign-out-persistence",
+                    MetadataValue::from_static("failed"),
+                );
+                status
+            } else {
+                Status::unavailable("The site could not confirm that sign-out was recorded")
+            }
         }
     }
 }
@@ -176,6 +201,65 @@ mod tests {
 
     const MACHINE: &str = "192.0.2.10";
     const CLIENT: &str = "198.51.100.7";
+
+    #[test]
+    fn retry_metadata_rounds_up_and_is_independent_of_the_message() {
+        use std::time::Duration;
+
+        for (duration, seconds) in [
+            (Duration::from_nanos(1), "1"),
+            (Duration::from_secs(1), "1"),
+            (Duration::from_millis(1_001), "2"),
+        ] {
+            let status = sign_in_status(SignInError::SlowDown {
+                retry_after: duration,
+            });
+            assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+            assert_eq!(
+                status
+                    .metadata()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok()),
+                Some(seconds)
+            );
+        }
+        assert!(
+            !sign_in_status(SignInError::Busy)
+                .metadata()
+                .contains_key("retry-after")
+        );
+    }
+
+    #[tokio::test]
+    async fn only_confirmed_sign_out_storage_failures_carry_the_restart_warning() {
+        use super::super::store::AccessStoreError;
+
+        let error = AccessStoreError::NotOwnerOnly {
+            path: "private-path".into(),
+        };
+        let failed = sign_out_status(SignOutError::Store(SessionWriteError::Store(error)));
+        assert_eq!(failed.code(), tonic::Code::Unavailable);
+        assert_eq!(
+            failed
+                .metadata()
+                .get("dotcore-sign-out-persistence")
+                .and_then(|value| value.to_str().ok()),
+            Some("failed")
+        );
+        assert!(!failed.message().contains("private-path"));
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let interrupted = sign_out_status(SignOutError::Store(SessionWriteError::Interrupted(
+            task.await.expect_err("cancelled"),
+        )));
+        assert_eq!(interrupted.code(), tonic::Code::Unavailable);
+        assert!(
+            !interrupted
+                .metadata()
+                .contains_key("dotcore-sign-out-persistence")
+        );
+    }
 
     #[test]
     fn the_forwarded_client_counts_only_on_a_connection_from_this_machine() {

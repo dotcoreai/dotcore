@@ -166,6 +166,9 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
 site_before=$(sha256sum "$DOTCORE_SITE_DIR/site.yaml" "$DOTCORE_SITE_DIR/node.yaml")
 cp -R "$DOTCORE_SITE_DIR" "$work/site-before"
 
+# The empty gRPC-Web request frame stays separate from the authorization header on stdin.
+list_models_request="$work/list-models-request"
+printf '\0\0\0\0\0' >"$list_models_request"
 
 # Asks the management listener on a loopback port for the catalog over gRPC-Web, as the console
 # does through Caddy, with the local credential of the running site in the folder $2.
@@ -173,17 +176,19 @@ list_models() {
   local credential
   credential=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["credential"])' \
     "$2/access/local-credential.json") || return 1
-  printf '\0\0\0\0\0' | curl -fsS --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
-    -H 'x-grpc-web: 1' -H "Authorization: Bearer $credential" --data-binary @- \
-    "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
+  printf 'Authorization: Bearer %s\n' "$credential" |
+    curl -fsS --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
+      -H 'x-grpc-web: 1' -H @- --data-binary "@$list_models_request" \
+      "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
 }
 
-# Asks the same without a credential, optionally as a browser at the given origin.
+# Asks the same without a credential. Browser requests can name the console host while dialing loopback.
 list_models_anonymously() {
-  local -a origin=()
-  if [[ -n ${2:-} ]]; then origin=(-H "Origin: $2"); fi
-  printf '\0\0\0\0\0' | curl -fsS -D - --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
-    -H 'x-grpc-web: 1' "${origin[@]}" --data-binary @- \
+  local -a headers=()
+  if [[ -n ${2:-} ]]; then headers+=(-H "Origin: $2"); fi
+  if [[ -n ${3:-} ]]; then headers+=(-H "Host: $3"); fi
+  curl -fsS -D - --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
+    -H 'x-grpc-web: 1' "${headers[@]}" --data-binary "@$list_models_request" \
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
 }
 
@@ -341,15 +346,15 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
   fail "site init failed: $(cat "$work/port-init.err")"
 read -r private_port node_private_port _ < <(ports)
 
-# Starts the manager on the port site in one listener mode and sets bound_port once its private
-# listener accepts connections and the launcher printed its summary, then stops it; with `keep` it
-# keeps running and port_management names its management port. Every listener binds 127.0.0.1, the
-# only loopback address macOS configures by default. A diagnosed bind collision retries.
+# Starts the manager on the port site and records its private, management and public ports once
+# the private listener accepts connections and the launcher prints its summary. With `keep` the
+# manager stays running. A diagnosed bind collision retries.
 bound_port=''
 port_management=''
 port_public=''
 start_port_manager() {
-  local mode=$1 keep=${2:-} log="$work/port-$1.err" public inference management bound='' ready retry
+  local mode=$1 keep=${2:-} access=${3:-} inference_host=${4:-127.0.0.1}
+  local log="$work/port-$mode.err" public inference management bound='' ready retry
   local -a run
   for ((retry = 0; retry < 5; retry++)); do
     read -r public inference management < <(ports)
@@ -358,7 +363,7 @@ start_port_manager() {
         run=(env -u DOTCORE_PRIVATE_ADDR "$launcher" --public-port "$public" --inference-port "$inference"
           --management-port "$management" --private-addr "127.0.0.1:$private_port") ;;
       inherited)
-        run=(env DOTCORE_PUBLIC_PORT="$public" DOTCORE_INFERENCE_ADDR="127.0.0.1:$inference"
+        run=(env DOTCORE_PUBLIC_PORT="$public" DOTCORE_INFERENCE_ADDR="$inference_host:$inference"
           DOTCORE_MANAGEMENT_ADDR="127.0.0.1:$management" DOTCORE_PRIVATE_ADDR="127.0.0.1:$private_port"
           "$launcher") ;;
       default)
@@ -391,19 +396,18 @@ start_port_manager() {
   done
   "$ready" || fail "$mode manager bind-collision retries exhausted"
 
-  # An inherited run serves every listener where its variables say, and its summary names them.
+  # An inherited run serves every listener where its variables say.
   if [[ "$mode" == inherited ]]; then
     curl -fsS --max-time 5 "http://127.0.0.1:$public/" | grep -Fqi '<!doctype html>' ||
       fail 'inherited DOTCORE_PUBLIC_PORT does not serve the console'
     curl -fsS --max-time 5 "http://127.0.0.1:$inference/v1/models" >/dev/null ||
       fail 'inherited DOTCORE_INFERENCE_ADDR does not serve inference'
-    if [[ ${3:-} != open ]]; then
+    if [[ "$access" != open ]]; then
       list_models "$public" "$port_site" | grep -aqE 'grpc-status: ?0' ||
         fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
       list_models "$management" "$port_site" | grep -aqE 'grpc-status: ?0' ||
         fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
     fi
-    assert_banner "$log" 127.0.0.1 "$public"
   fi
 
   bound_port=$bound
@@ -448,6 +452,7 @@ launcher_pid=''
 start_port_manager inherited
 [[ "$bound_port" == "$recorded_port" ]] ||
   fail "manager private listener bound port $bound_port with an inherited address, joined node recorded $recorded_port"
+assert_banner "$work/port-inherited.err" 127.0.0.1 "$port_public"
 
 # With neither, the manager falls back to 50053, so the comparisons above detect a mismatch.
 start_port_manager default
@@ -617,18 +622,26 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
   "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
   --inference simulated --applications simulated --no-auth >"$work/open-init.out" 2>"$work/open-init.err" ||
   fail "open site init failed: $(cat "$work/open-init.err")"
-for iteration in 1 2; do
-  start_port_manager inherited keep open
-  for port in "$port_public" "$port_management"; do
-    list_models_anonymously "$port" >"$work/open-response" || fail "open management request failed on port $port"
+# The console uses the listener's canonical name, or the node host for a wildcard listener.
+for inference_address in 'LocalHost.' 0.0.0.0; do
+  case "$inference_address" in
+    LocalHost.) console_host=localhost ;;
+    0.0.0.0) console_host=127.0.0.1 ;;
+  esac
+  start_port_manager inherited keep open "$inference_address"
+  assert_banner "$work/port-inherited.err" "$console_host" "$port_public"
+  console_authority="$console_host:$port_public"
+  for authority in "$console_authority" "127.0.0.1:$port_management"; do
+    list_models_anonymously "${authority##*:}" '' "$authority" >"$work/open-response" ||
+      fail "open management request failed for $authority"
     tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
-      fail "open management on port $port refused an anonymous call (start $iteration): $(python3 -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[-200:]))' "$work/open-response")"
+      fail "open management refused an anonymous call for $authority (inference host $inference_address): $(python3 -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[-200:]))' "$work/open-response")"
   done
-  list_models_anonymously "$port_public" "http://127.0.0.1:$port_public" >"$work/open-response" ||
+  list_models_anonymously "$port_public" "http://$console_authority" "$console_authority" >"$work/open-response" ||
     fail 'browser-origin management request failed'
   tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
-    fail 'open management refused the packaged console origin'
-  list_models_anonymously "$port_public" 'http://foreign.example:1234' >"$work/foreign-response" ||
+    fail "open management refused the packaged console origin http://$console_authority"
+  list_models_anonymously "$port_public" 'http://foreign.example:1234' "$console_authority" >"$work/foreign-response" ||
     fail 'foreign-origin management request failed'
   tr -d '\r' <"$work/foreign-response" | grep -aqiE '^grpc-status: ?7$' ||
     fail 'open management accepted a foreign browser origin'

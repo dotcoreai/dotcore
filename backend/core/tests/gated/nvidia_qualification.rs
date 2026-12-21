@@ -221,9 +221,9 @@ pub fn materialize_site(
     fs::write(root.join("site.yaml"), declaration)
         .with_context(|| format!("write {fixture} site"))?;
     crate::support::install_manager_trust(root);
-    crate::support::management::administer_site(root);
     fs::copy(source.join("node.yaml"), root.join("node.yaml"))
         .with_context(|| format!("copy {fixture} node binding"))?;
+    crate::support::management::administer_site(root);
     if source.join("catalog").is_dir() {
         copy_directory(&source.join("catalog"), &root.join("catalog"))
             .with_context(|| format!("copy {fixture} site catalog"))?;

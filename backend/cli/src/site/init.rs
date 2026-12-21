@@ -32,6 +32,7 @@ pub(super) async fn initialize(
     arguments: SiteInitArgs,
     paths: &RootPathArgs,
     format: OutputFormat,
+    verbose: bool,
 ) -> anyhow::Result<()> {
     if arguments.replace && arguments.force {
         return reset::reset(
@@ -59,6 +60,7 @@ pub(super) async fn initialize(
                 administrator::offer(
                     site_dir,
                     can_ask,
+                    verbose,
                     &mut LazyTerminal::new(),
                     &mut std::io::stdin().lock(),
                 )?;

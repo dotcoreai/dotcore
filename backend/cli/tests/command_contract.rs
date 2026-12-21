@@ -1756,6 +1756,194 @@ fn an_existing_site_without_an_administrator_names_the_command_that_creates_one(
 }
 
 #[test]
+fn conditional_site_init_shows_administrator_warning_causes_only_when_verbose() {
+    let site = TemporarySite::new();
+    let users = site.site_path().join("access/users.json");
+    std::fs::write(&users, b"{").expect("damage the fixture account");
+
+    let remedy = format!(
+        "{} is damaged, so the site cannot start and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
+        users.display()
+    );
+    let cause = format!("the access store file {} is damaged", users.display());
+    let detail = "EOF while parsing an object at line 1 column 1";
+
+    // A command failure, unlike a successful conditional setup warning, keeps redirected causes.
+    let failure = site_administrator(site.site_path(), "");
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(failure.stdout.is_empty());
+    assert_eq!(
+        text(&failure.stderr),
+        format!("site administrator failed: {remedy}: {cause}: {detail}\n")
+    );
+
+    for terminal in [false, true] {
+        for verbose in [false, true] {
+            let mut command = isolated_dotc();
+            command
+                .args([
+                    "site",
+                    "init",
+                    "--if-missing",
+                    "--yaml",
+                    "--inference",
+                    "simulated",
+                    "--applications",
+                    "simulated",
+                    "--site-dir",
+                ])
+                .arg(site.site_path())
+                .env("TERM", "dumb");
+            if verbose {
+                command.arg("--verbose");
+            }
+            let (output, warning) = if terminal {
+                let run = run_in_pty(command, Session::new([]).with_stderr_on_terminal())
+                    .expect("pseudo-terminal available");
+                assert_eq!(run.stderr(), "");
+                let warning = run.session().to_owned();
+                (run.output, warning)
+            } else {
+                detach_from_controlling_terminal(&mut command);
+                let output = command.output().expect("run site init");
+                let warning = text(&output.stderr);
+                (output, warning)
+            };
+
+            assert_eq!(output.status.code(), Some(0), "{warning}");
+            let document: serde_yaml_ng::Value =
+                serde_yaml_ng::from_slice(&output.stdout).expect("YAML document");
+            assert_eq!(document["outcome"].as_str(), Some("alreadyInitialized"));
+            assert_eq!(document["siteDir"].as_str(), site.site_path().to_str());
+
+            let mut expected = remedy.clone();
+            if verbose {
+                expected.push_str(&format!(": {cause}: {detail}"));
+            }
+            if terminal {
+                // The emulated terminal wraps long warnings at its right edge.
+                let compact = |text: &str| text.split_whitespace().collect::<String>();
+                assert_eq!(compact(&warning), compact(&format!("! {expected}")));
+            } else {
+                assert_eq!(warning, format!("Warning: {expected}\n"));
+            }
+        }
+    }
+}
+
+#[test]
+fn site_administrator_refuses_a_linked_root_without_changing_account_or_sessions() {
+    let site = TemporarySite::new();
+    let location = TemporarySite::empty();
+    let linked_root = location.root.join("alias");
+    std::os::unix::fs::symlink(site.site_path(), &linked_root).expect("linked site root");
+    let account = site.root.join("access/users.json");
+    let sessions = site.root.join("access/sessions.json");
+    let saved_account = std::fs::read(&account).expect("fixture account");
+    let mut saved_sessions = std::fs::read(&sessions).expect("fixture sessions");
+    // Keep the fixture valid but distinguish its bytes from a write of an empty session list.
+    saved_sessions.push(b'\n');
+    std::fs::write(&sessions, &saved_sessions).expect("seed the sessions file");
+
+    let mut start = manager_start_command(&linked_root, "127.0.0.1:0");
+    start.arg("--verbose");
+    let refused = output_with_timeout(start, Duration::from_secs(15)).expect("refuse startup");
+    let stderr = text(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(refused.stdout.is_empty());
+    assert!(stderr.contains("must not be a symbolic link"), "{stderr}");
+
+    let running = dotcore_site::initial::input_store::acquire_shared_site_lock(
+        site.site_path(),
+        Duration::ZERO,
+    )
+    .expect("the lock a running site holds");
+    let refused = site_administrator(&linked_root, "a different fixture password\n");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert!(text(&refused.stderr).contains("use the real site directory, not a symbolic link"));
+    drop(running);
+
+    let refused = site_administrator(&linked_root, "a different fixture password\n");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert!(text(&refused.stderr).contains("use the real site directory, not a symbolic link"));
+    assert_eq!(std::fs::read(account).expect("account"), saved_account);
+    assert_eq!(std::fs::read(sessions).expect("sessions"), saved_sessions);
+    assert!(!location.root.join("alias.lock").exists());
+}
+
+#[test]
+fn site_administrator_accepts_a_manager_site_under_a_linked_parent() {
+    let site = TemporarySite::new();
+    let location = TemporarySite::empty();
+    let linked_parent = location.root.join("linked-parent");
+    std::os::unix::fs::symlink(site.root.parent().expect("site parent"), &linked_parent)
+        .expect("linked parent");
+    let site_path = linked_parent.join(site.root.file_name().expect("site name"));
+
+    let changed = site_administrator(&site_path, "a different fixture password\n");
+    assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
+    assert!(text(&changed.stderr).contains("Administrator saved; every session ended"));
+}
+
+#[test]
+fn site_administrator_refuses_empty_and_worker_directories_without_writing_to_them() {
+    const SITE: &str = "siteId: fixture-site\nnodes:\n- nodeId: fixture-manager\n  siteManager: {}\n- nodeId: fixture-worker\n";
+    let fixture = TemporarySite::empty();
+    let cases = [
+        ("empty", &[][..]),
+        (
+            "joined-worker",
+            &[("worker.yaml", "nodeId: fixture-worker\n")],
+        ),
+        ("no-binding", &[("site.yaml", SITE)]),
+        (
+            "unknown-node",
+            &[("site.yaml", SITE), ("node.yaml", "nodeId: unknown-node\n")],
+        ),
+        (
+            "bound-to-worker",
+            &[
+                ("site.yaml", SITE),
+                ("node.yaml", "nodeId: fixture-worker\n"),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        let target = fixture.root.join(name);
+        std::fs::create_dir(&target).expect("target directory");
+        for (path, data) in files {
+            std::fs::write(target.join(path), data).expect("fixture input");
+        }
+
+        let refused = site_administrator(&target, "a long fixture password\n");
+        let stderr = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{name}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{name}");
+        assert!(
+            stderr.contains("use the site directory on the manager machine"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&target)
+                .expect("target directory")
+                .count(),
+            files.len(),
+            "{name}"
+        );
+        for (path, data) in files {
+            assert_eq!(
+                std::fs::read(target.join(path)).expect("unchanged input"),
+                data.as_bytes()
+            );
+        }
+    }
+    assert!(!fixture.root.join("empty.lock").exists());
+    assert!(!fixture.root.join("joined-worker.lock").exists());
+}
+
+#[test]
 fn existing_site_yaml_never_prompts_even_with_a_terminal() {
     let site = TemporarySite::new();
     std::fs::remove_file(site.site_path().join("access").join("users.json"))
@@ -7873,7 +8061,7 @@ impl TemporarySite {
             "{}",
             text(&initialized.stderr)
         );
-        // The manager refuses every management call on a site without an administrator.
+        // Install an administrator to replace the setup opt-out and exercise protected startup.
         dotcore::StoppedSiteAccess::open(&root)
             .expect("open the fixture's access store")
             .set_administrator(

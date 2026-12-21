@@ -196,6 +196,7 @@ pub async fn model_service_with_sources_for(
                 telemetry_sink: None,
                 dotcore_sources,
                 timing: settings.checked_timing()?,
+                session_write_custody: None,
             },
             0,
             settings,
@@ -237,6 +238,7 @@ pub async fn application_service_for(
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
                 timing: settings.checked_timing()?,
+                session_write_custody: None,
             },
             inference_port,
             settings,
@@ -273,6 +275,7 @@ where
             telemetry_sink,
             dotcore_sources: Default::default(),
             timing: settings.checked_timing()?,
+            session_write_custody: None,
         },
         inference_port,
         settings,
@@ -286,6 +289,7 @@ where
 /// Inputs of the site manager and its own SiteNode taken from the process rather than the site.
 struct ManagerProcessInputs {
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
+    session_write_custody: Option<Arc<dyn Send + Sync>>,
 
     /// Dotcore sources the manager node builds Nix artifacts from, when it hosts them.
     dotcore_sources: dotcore_domain::nix::DotcoreSources,
@@ -317,7 +321,13 @@ where
     let result = async {
         let (foundation, node_start) =
             manager_foundation_for(configuration, current, collector, &settings, timing).await?;
-        let sign_in = sign_in_for(configuration, &foundation, &timing).await?;
+        let sign_in = sign_in_for(
+            configuration,
+            &foundation,
+            &timing,
+            process.session_write_custody.clone(),
+        )
+        .await?;
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&foundation.inputs.catalog),
@@ -741,12 +751,13 @@ async fn sign_in_for(
     configuration: &SitePaths,
     foundation: &ManagerFoundation,
     timing: &Timing,
+    custody: Option<Arc<dyn Send + Sync>>,
 ) -> CompositionResult<crate::access::SignInManager> {
     let site_root = configuration.root.clone();
     let clock = Arc::clone(&foundation.clock);
     let sign_in_timing = timing.sign_in;
     let sign_in = tokio::task::spawn_blocking(move || {
-        crate::access::SignInManager::open(&site_root, clock, sign_in_timing)
+        crate::access::SignInManager::open_with_custody(&site_root, clock, sign_in_timing, custody)
     })
     .await
     .map_err(|error| CompositionError::composition_with_source("Sign-in composition", error))?

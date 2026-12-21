@@ -1,34 +1,53 @@
-//! Sign-in over the management API: status, sign in and sign out with a session, and the local
-//! credential a running site publishes.
+//! Sign-in over the management API.
+//!
+//! These tests check that anonymous callers can read sign-in status and that a session reports
+//! its exact initial expiry and stops authenticating on sign-out. They also check that the
+//! manager publishes the local credential after binding and removes it on clean shutdown.
 
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
 
-use dotcore::StoppedSiteAccess;
-use dotcore_domain::deployment::secret::SecretValue;
-use dotcore_proto::dotcore::access::v1::{
-    GetSignInStatusRequest, GetSignInStatusResponse, SignInRequest, SignOutRequest,
-    session_service_client::SessionServiceClient,
+use dotcore::{
+    composition::{BackendOptions, BackendTestOverrides},
+    testing::VirtualClock,
+};
+use dotcore_proto::{
+    dotcore::access::v1::{
+        GetSignInStatusRequest, GetSignInStatusResponse, SignInRequest, SignOutRequest,
+        session_service_client::SessionServiceClient,
+    },
+    google::protobuf::Timestamp,
 };
 use tokio::sync::oneshot;
-use tonic::{Code, Request};
+use tonic::{Code, Request, transport::Channel};
 
-use crate::support;
-
-const USERNAME: &str = "admin";
-const PASSWORD: &str = "correct horse battery staple";
+use crate::support::{
+    self,
+    management::{ADMINISTRATOR, ADMINISTRATOR_PASSWORD, authorized_request},
+};
 
 #[tokio::test]
 async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_backend() {
     let root = support::temporary_fast_fixture();
-    StoppedSiteAccess::open(&root)
-        .expect("stopped site access")
-        .set_administrator(USERNAME, &SecretValue::new(PASSWORD))
-        .expect("administrator set");
     let local_credential = root.join("access").join("local-credential.json");
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = support::prepare_backend(support::configuration(&root), async move {
-        let _ = shutdown_signal.await;
-    })
+    let start = Duration::new(1_800_000_000, 123_456_789);
+    let clock = VirtualClock::starting_at(UNIX_EPOCH + start);
+    let options = BackendOptions::test_development();
+    let expected_expiry = start + options.timing.sign_in.session_idle;
+    let backend = support::prepare_backend_with_overrides(
+        support::configuration(&root),
+        async move {
+            let _ = shutdown_signal.await;
+        },
+        options,
+        BackendTestOverrides {
+            clock: Some(Arc::new(clock)),
+            ..BackendTestOverrides::test()
+        },
+    )
     .await
     .expect("prepared backend");
     let address = backend.addresses().management.expect("management listener");
@@ -37,8 +56,12 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
         "the local credential is published once the listeners bind"
     );
     let server = tokio::spawn(backend.serve());
-    let mut sessions =
-        SessionServiceClient::new(support::management::management_channel(address).await);
+    let channel = Channel::from_shared(format!("http://{address}"))
+        .expect("management URI")
+        .connect()
+        .await
+        .expect("management API connection");
+    let mut sessions = SessionServiceClient::new(channel);
 
     assert_eq!(
         status(&mut sessions, None).await,
@@ -50,7 +73,7 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
 
     let wrong = sessions
         .sign_in(SignInRequest {
-            username: USERNAME.to_owned(),
+            username: ADMINISTRATOR.to_owned(),
             password: "not the password at all".to_owned(),
         })
         .await
@@ -59,14 +82,16 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
 
     let session = sessions
         .sign_in(SignInRequest {
-            username: USERNAME.to_owned(),
-            password: PASSWORD.to_owned(),
+            username: ADMINISTRATOR.to_owned(),
+            password: ADMINISTRATOR_PASSWORD.to_owned(),
         })
         .await
         .expect("sign in")
         .into_inner();
     let token = session.session_token;
-    assert!(session.expires_at.is_some(), "a session states its expiry");
+    let seconds = i64::try_from(expected_expiry.as_secs()).expect("expiry seconds");
+    let nanos = i32::try_from(expected_expiry.subsec_nanos()).expect("expiry nanos");
+    assert_eq!(session.expires_at, Some(Timestamp { seconds, nanos }));
     assert_eq!(
         status(&mut sessions, Some(&token)).await,
         GetSignInStatusResponse {
@@ -76,12 +101,12 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
     );
 
     sessions
-        .sign_out(authorized(SignOutRequest {}, &token))
+        .sign_out(authorized_request(SignOutRequest {}, &token))
         .await
         .expect("sign out");
     assert!(!status(&mut sessions, Some(&token)).await.signed_in);
     let again = sessions
-        .sign_out(authorized(SignOutRequest {}, &token))
+        .sign_out(authorized_request(SignOutRequest {}, &token))
         .await
         .expect_err("an ended session cannot sign out again");
     assert_eq!(again.code(), Code::Unauthenticated);
@@ -99,11 +124,11 @@ async fn a_session_signs_in_and_out_and_the_local_credential_lives_with_the_back
 }
 
 async fn status(
-    sessions: &mut SessionServiceClient<crate::support::management::ManagementChannel>,
+    sessions: &mut SessionServiceClient<Channel>,
     token: Option<&str>,
 ) -> GetSignInStatusResponse {
     let request = match token {
-        Some(token) => authorized(GetSignInStatusRequest {}, token),
+        Some(token) => authorized_request(GetSignInStatusRequest {}, token),
         None => Request::new(GetSignInStatusRequest {}),
     };
     sessions
@@ -111,15 +136,4 @@ async fn status(
         .await
         .expect("sign-in status")
         .into_inner()
-}
-
-fn authorized<T>(message: T, token: &str) -> Request<T> {
-    let mut request = Request::new(message);
-    request.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {token}")
-            .parse()
-            .expect("authorization header"),
-    );
-    request
 }

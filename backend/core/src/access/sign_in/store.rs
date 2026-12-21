@@ -1,10 +1,8 @@
-//! The access store: the sign-in state the identity and access manager keeps in the site folder,
-//! apart from the site store.
+//! The site's saved sign-in state.
 //!
-//! It holds the site's authentication policy and account, the sessions by the hash of their token,
-//! and the local credential with the addresses it is valid for. Every file is written whole and
-//! owner-only in an owner-only folder; a folder or file others could open, a link, or a file that
-//! doesn't decode is refused, so a damaged store fails closed.
+//! The authentication policy, administrator account, session records and local credential are
+//! stored apart from site configuration. Files are replaced whole in a private directory.
+//! Reads reject unsafe or damaged entries rather than treating them as missing.
 
 use std::{
     fs, io,
@@ -35,26 +33,18 @@ impl AccessStore {
     /// site has none yet.
     pub(super) fn open(site_root: &Path) -> Result<Self, AccessStoreError> {
         let root = site_root.join(ACCESS_DIRECTORY);
-        match fs::symlink_metadata(&root) {
-            Ok(metadata) => {
-                if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-                    return Err(AccessStoreError::NotOwnerOnly { path: root });
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                atomic::create_owner_directory(&root)
-                    .and_then(|()| dotcore_domain::fs_sync::sync_directory(site_root))
-                    .map_err(|source| AccessStoreError::Read {
-                        path: root.clone(),
-                        source,
-                    })?;
-            }
-            Err(source) => return Err(AccessStoreError::Read { path: root, source }),
+        if !validate_directory(&root)? {
+            atomic::create_owner_directory(&root)
+                .and_then(|()| dotcore_domain::fs_sync::sync_directory(site_root))
+                .map_err(|source| AccessStoreError::Read {
+                    path: root.clone(),
+                    source,
+                })?;
         }
         Ok(Self { root })
     }
 
-    /// Reads the authentication policy and account. No account file means protection is required.
+    /// Reads the authentication policy and account. A missing record requires authentication.
     pub(super) fn account(&self) -> Result<StoredAccount, AccessStoreError> {
         let account = self.read::<StoredAccount>(USERS_FILE)?.unwrap_or_default();
         let valid = match account.users.as_slice() {
@@ -111,15 +101,15 @@ impl AccessStore {
         )
     }
 
-    /// Reads the local credential of the running site at `site_root`, or none while it isn't
-    /// running. Never creates the access folder, since a reader isn't the site's owner process.
+    /// Reads the published local credential if it exists, without creating the access directory.
     pub(super) fn read_local_credential(
         site_root: &Path,
     ) -> Result<Option<StoredLocalCredential>, AccessStoreError> {
-        Self {
-            root: site_root.join(ACCESS_DIRECTORY),
+        let root = site_root.join(ACCESS_DIRECTORY);
+        if !validate_directory(&root)? {
+            return Ok(None);
         }
-        .read(LOCAL_CREDENTIAL_FILE)
+        Self { root }.read(LOCAL_CREDENTIAL_FILE)
     }
 
     /// Removes the local credential; a missing one is already removed.
@@ -274,11 +264,102 @@ struct StoredSessions {
     sessions: Vec<StoredSession>,
 }
 
-/// The local credential as `dotc` reads it: in clear, since its holder reads it from here, with
-/// the addresses it may be sent to.
+/// This run's bearer credential, stored for the site owner. Clients send it only to the recorded
+/// management addresses.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredLocalCredential {
     pub(super) credential: String,
     pub(super) addresses: Vec<SocketAddr>,
+}
+
+fn validate_directory(path: &Path) -> Result<bool, AccessStoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0 => Ok(true),
+        Ok(_) => Err(AccessStoreError::NotOwnerOnly {
+            path: path.to_owned(),
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(AccessStoreError::Read {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn a_credential_read_leaves_missing_entries_absent() {
+        let site = tempfile::tempdir().expect("site folder");
+        let root = site.path().join(ACCESS_DIRECTORY);
+        let credential =
+            AccessStore::read_local_credential(site.path()).expect("read without a store");
+        assert!(credential.is_none());
+        assert_eq!(
+            fs::symlink_metadata(&root).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let store = AccessStore::open(site.path()).expect("create a private access directory");
+        let credential =
+            AccessStore::read_local_credential(site.path()).expect("read an empty store");
+        assert!(credential.is_none());
+        assert_eq!(
+            fs::symlink_metadata(root.join(LOCAL_CREDENTIAL_FILE))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let address = "127.0.0.1:50051".parse().expect("management address");
+        store
+            .write_local_credential("test credential", vec![address])
+            .expect("publish a credential");
+        let credential = AccessStore::read_local_credential(site.path())
+            .expect("read the private directory")
+            .expect("published credential");
+        assert_eq!(credential.credential, "test credential");
+        assert_eq!(credential.addresses, [address]);
+    }
+
+    #[test]
+    fn access_rejects_a_loose_credential_directory() {
+        let site = tempfile::tempdir().expect("site folder");
+        let store = AccessStore::open(site.path()).expect("create a private access directory");
+        store
+            .write_local_credential("test credential", vec![])
+            .expect("publish a credential");
+        fs::set_permissions(&store.root, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_rejected_directory(site.path());
+    }
+
+    #[test]
+    fn access_rejects_a_linked_credential_directory() {
+        let target = tempfile::tempdir().expect("target site folder");
+        let store = AccessStore::open(target.path()).expect("create a private access directory");
+        store
+            .write_local_credential("test credential", vec![])
+            .expect("publish a credential");
+        let site = tempfile::tempdir().expect("site folder");
+        symlink(&store.root, site.path().join(ACCESS_DIRECTORY))
+            .expect("link the access directory");
+
+        assert_rejected_directory(site.path());
+    }
+
+    fn assert_rejected_directory(site_root: &Path) {
+        let root = site_root.join(ACCESS_DIRECTORY);
+        assert!(
+            matches!(AccessStore::open(site_root), Err(AccessStoreError::NotOwnerOnly { path }) if path == root)
+        );
+        assert!(
+            matches!(AccessStore::read_local_credential(site_root), Err(AccessStoreError::NotOwnerOnly { path }) if path == root)
+        );
+    }
 }
