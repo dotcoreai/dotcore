@@ -289,7 +289,22 @@ impl OwnershipHandleFile {
         path: &Path,
         handle: DevelopmentOwnershipHandle,
     ) -> Result<Self, OwnershipHandleError> {
-        let (parent, lock) = lock_path(path)?;
+        Self::create_with_lock(path, handle, true)
+    }
+
+    pub(super) fn create_uncontended(
+        path: &Path,
+        handle: DevelopmentOwnershipHandle,
+    ) -> Result<Self, OwnershipHandleError> {
+        Self::create_with_lock(path, handle, false)
+    }
+
+    fn create_with_lock(
+        path: &Path,
+        handle: DevelopmentOwnershipHandle,
+        wait: bool,
+    ) -> Result<Self, OwnershipHandleError> {
+        let (parent, lock) = lock_path(path, wait)?;
         let replace = replaceable_existing_target(path, &handle)?;
         write_atomic(path, &parent, &handle, replace)?;
         Ok(Self {
@@ -301,7 +316,7 @@ impl OwnershipHandleFile {
     }
 
     pub(super) fn open(path: &Path) -> Result<Self, OwnershipHandleError> {
-        let (parent, lock) = lock_path(path)?;
+        let (parent, lock) = lock_path(path, true)?;
         let handle = read_handle(path)?;
         Ok(Self {
             path: path.to_owned(),
@@ -456,7 +471,7 @@ fn scope_lock_error(path: &Path, source: io::Error) -> OwnershipHandleError {
     }
 }
 
-fn lock_path(path: &Path) -> Result<(PathBuf, File), OwnershipHandleError> {
+fn lock_path(path: &Path, wait: bool) -> Result<(PathBuf, File), OwnershipHandleError> {
     let parent = validate_path(path)?;
     let lock_path = PathBuf::from(format!("{}.lock", path.display()));
     reject_symlink_or_non_file_if_present(&lock_path)?;
@@ -480,12 +495,19 @@ fn lock_path(path: &Path) -> Result<(PathBuf, File), OwnershipHandleError> {
                 source,
             })?,
     )?;
-    lock.lock()
-        .map_err(|source| OwnershipHandleError::Storage {
-            operation: "acquire lock",
-            path: lock_path,
-            source,
-        })?;
+    let result = if wait {
+        lock.lock()
+    } else {
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+            TryLockError::Error(source) => source,
+        })
+    };
+    result.map_err(|source| OwnershipHandleError::Storage {
+        operation: "acquire lock",
+        path: lock_path,
+        source,
+    })?;
     Ok((parent, lock))
 }
 

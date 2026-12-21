@@ -799,6 +799,7 @@ mod tests {
         "dotc scheduler delete: Delete a scheduling rule after confirmation",
         "dotc code: Start a coding agent on a site's inference API",
         "dotc dev workload launch: Resolve and launch a workload",
+        "dotc dev workload measure: Record startup and caller-controlled load windows, then remove the workload",
         "dotc dev workload inspect: Inspect an ownership handle and its runtime namespace",
         "dotc dev workload logs: Read workload diagnostics",
         "dotc dev workload vram: Observe the exact-process NVIDIA VRAM of a workload",

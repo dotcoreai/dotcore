@@ -24,16 +24,17 @@ use dotcore_catalog::{
     ACCELERATOR_MEMORY_RESOURCE, Catalog, HOST_MEMORY_RESOURCE, SizingFitEquation, SizingFitModel,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::ModelEngineConfiguration, telemetry::record::v1::RecordLine,
+    catalog::v1::ModelEngineConfiguration,
+    telemetry::record::v1::{DevelopmentScenario, RecordLine},
 };
 use serde::Serialize;
 
 use super::{
-    CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, ObservedQuantity,
-    ResidualSummary, SeriesReport, SkippedRecord, admit, capped_at_maximum_context,
-    defaulted_options, fact_values, fit_target,
+    CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, IncompleteStartPeak,
+    ObservedQuantity, ResidualSummary, SeriesReport, SkippedRecord, admit,
+    capped_at_maximum_context, defaulted_options, fact_values, fit_target,
     groups::ContextRange,
-    readings::{LaunchReading, TotalMemoryUseReading, launch_readings},
+    readings::{LaunchReading, ReadingKind, TotalMemoryUseReading, launch_readings},
     record_inputs, select, signed_difference, total_context,
 };
 
@@ -52,6 +53,9 @@ pub struct CheckReport {
 
     /// Each judged launch's highest readings while its engine started, against the same estimate.
     pub start_peaks: Vec<CheckPointReport>,
+
+    /// Startup peaks with valid measurements but incomplete windows, not used to judge headroom.
+    pub incomplete_start_peaks: Vec<IncompleteStartPeak>,
 
     /// On dedicated memory, each record's host memory against the host estimate, for the records
     /// that read it where the catalog estimates it.
@@ -76,6 +80,10 @@ pub struct CheckPointReport {
     pub node_id: String,
     pub accelerator: String,
     pub kind: &'static str,
+
+    /// Target and achieved load, for controlled scenarios only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<DevelopmentScenario>,
     pub choices: BTreeMap<String, String>,
     pub total_context: Option<u64>,
 
@@ -93,7 +101,8 @@ pub struct CheckPointReport {
 }
 
 impl CheckReport {
-    /// Why the stored constants fail the records, or none when every record is judged and covered.
+    /// Why the stored constants fail the evidence. An incomplete peak can disprove the unified
+    /// estimate but cannot show that startup stayed within it.
     pub fn failure(&self) -> Option<String> {
         if !self.under_predictions.is_empty() {
             return Some(format!(
@@ -111,6 +120,16 @@ impl CheckReport {
                 "{unified_start_peaks} unified start peak(s) read above the estimate"
             ));
         }
+        let incomplete_over_estimate = self
+            .incomplete_start_peaks
+            .iter()
+            .filter(|peak| peak.above_unified_estimate_by_bytes.is_some())
+            .count();
+        if incomplete_over_estimate > 0 {
+            return Some(format!(
+                "{incomplete_over_estimate} incomplete unified startup peak(s) already read above the estimate"
+            ));
+        }
         if !self.unread_total_memory_use.is_empty() {
             return Some(format!(
                 "{} unified record(s) have no total memory use reading",
@@ -118,7 +137,8 @@ impl CheckReport {
             ));
         }
         self.points
-            .is_empty()
+            .iter()
+            .all(|point| point.kind == ReadingKind::Ready.name())
             .then(|| "no record was checked".to_owned())
     }
 }
@@ -147,13 +167,14 @@ pub fn check(
     if !request.parameters.is_empty() {
         return Err(FitError::CheckRequiresStoredEstimate);
     }
-    let readings = launch_readings(lines);
+    let (readings, unpaired) = launch_readings(lines);
     let selection = select(
         catalog,
         request,
         SizingFitEquation::Stored(resource),
         &[],
         &readings,
+        unpaired,
     )?;
     let model = &selection.target.model;
     let configuration = &selection.target.configuration;
@@ -193,16 +214,41 @@ pub fn check(
     let mut points = Vec::new();
     let mut unread_total_memory_use = Vec::new();
     let mut start_peaks = Vec::new();
+    let mut incomplete_start_peaks = Vec::new();
     let mut host_points = Vec::new();
     let mut checked_readings = Vec::new();
     let mut skipped = selection.left_out.clone();
     for reading in selection.matching.iter().copied() {
-        let checked = admit(reading, &selection).and_then(|()| match judged(reading) {
+        let admitted = admit(reading, &selection);
+        if admitted.is_ok()
+            && let Some(mut diagnostic) = IncompleteStartPeak::from_reading(reading)
+        {
+            // A lower bound can show a shortfall, but never positive startup headroom.
+            if let Some(judged @ Judged::Summed { .. }) = judged(reading)
+                && let Ok(point) = check_point(model, configuration, judged, reading)
+                && point.headroom < 0
+            {
+                diagnostic.above_unified_estimate_by_bytes = Some(
+                    point.observed
+                        - point
+                            .equation
+                            .saturating_add(point.allowance)
+                            .saturating_add(point.host_estimate.unwrap_or(0)),
+                );
+            }
+            incomplete_start_peaks.push(diagnostic);
+            continue;
+        }
+        let checked = admitted.and_then(|()| match judged(reading) {
             Some(judged) => check_point(model, configuration, judged, reading).map(Some),
             None => Ok(None),
         });
         match checked {
             Ok(Some(point)) => {
+                if reading.kind == ReadingKind::StartPeak {
+                    start_peaks.push(point);
+                    continue;
+                }
                 points.push(point);
                 checked_readings.push(reading);
             }
@@ -266,6 +312,7 @@ pub fn check(
         under_predictions,
         unread_total_memory_use,
         start_peaks,
+        incomplete_start_peaks,
         host_points,
         capped_at_maximum_context: capped_at_maximum_context(checked_readings.into_iter()),
         skipped,
@@ -357,6 +404,7 @@ fn check_point(
         node_id: launch.node_id(),
         accelerator: launch.accelerator(),
         kind: launch.kind.name(),
+        scenario: launch.scenario.cloned(),
         choices: model.group(&option_values).map_err(describe)?,
         total_context: total_context(launch),
         reading,

@@ -7,13 +7,17 @@
 //! never touches the running backend. Every operation is fenced by ownership
 //! custody so it acts only on the exact workload the developer launched.
 
+mod coverage;
 mod handle;
+mod measurement;
 mod readings;
+mod sampler;
 mod telemetry;
 #[cfg(test)]
 mod tests;
 
 use std::{
+    collections::BTreeSet,
     future::Future,
     num::NonZeroU16,
     path::{Component, Path, PathBuf},
@@ -30,9 +34,10 @@ use dotcore_artifact::{
 use dotcore_catalog::{Catalog, CatalogModelId};
 use dotcore_domain::{
     ResolvedAccelerators,
-    clock::SystemClock,
+    clock::{Clock, SystemClock},
     deployment::launch_pin::{LaunchPinResolver as _, RetainedArtifact, pin_source},
-    hardware_observation::HardwareSnapshotSource,
+    hardware_observation::{AcceleratorProcessObservation, HardwareSnapshotSource},
+    host_process::HostProcessIdentity,
     names_every_cdi_device, real_time,
     timing::{NativeTiming, Timing},
 };
@@ -85,6 +90,9 @@ use crate::model::{
 use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
+pub use measurement::{
+    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
+};
 pub use readings::MeasurementReadings;
 pub use telemetry::{Measurement, append_development_telemetry, launch_key, measurement_line};
 
@@ -97,6 +105,14 @@ const LOOPBACK_HOST: &str = "127.0.0.1";
 const DEVELOPMENT_RUNTIME_SCOPE_DOMAIN: &[u8] = b"dotcore-development-runtime-scope-v1\0";
 const DEVELOPMENT_RUNTIME_OWNER_DOMAIN: &[u8] = b"dotcore-development-runtime-owner-v1\0";
 
+#[derive(Default)]
+struct LaunchCustody {
+    // Handle custody must be dropped before scope custody.
+    sampler: Option<sampler::Sampler>,
+    handle: Option<OwnershipHandleFile>,
+    scope: Option<ScopeLock>,
+    create_in_flight: bool,
+}
 /// Composes shared launch capabilities without creating product state or controller authority.
 pub struct DirectWorkloadFacade {
     catalog: Catalog,
@@ -108,6 +124,7 @@ pub struct DirectWorkloadFacade {
     /// This machine's hardware, read before a launch starts its engine and while a measurement
     /// reads its memory.
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
+    sample_clock: Arc<dyn Clock>,
 
     /// Timing of this process, read once when the facade connects.
     timing: Timing,
@@ -197,6 +214,7 @@ impl DirectWorkloadFacade {
                 timing.native,
             )?),
         };
+        let clock = Arc::new(SystemClock);
         Ok(Self {
             catalog,
             artifacts,
@@ -204,8 +222,9 @@ impl DirectWorkloadFacade {
             namespace,
             secret_generator: Arc::new(crate::RandomSecretGenerator),
             hardware: Arc::new(SystemHardwareSnapshotCollector::with_platform_accelerators(
-                Arc::new(SystemClock),
+                clock.clone(),
             )),
+            sample_clock: clock,
             timing,
             build_revision: config.build_revision,
             #[cfg(test)]
@@ -227,6 +246,7 @@ impl DirectWorkloadFacade {
             namespace,
             secret_generator: crate::test_support::test_secret_generator(),
             hardware: Arc::new(tests::FixedHardware::default()),
+            sample_clock: Arc::new(SystemClock),
             timing: Timing::test(),
             build_revision: None,
             test_target_capabilities: Some((
@@ -479,6 +499,24 @@ impl DirectWorkloadFacade {
         cancellation: CancellationToken,
         progress: DevelopmentLaunchProgress,
     ) -> Result<DevelopmentLaunchFacts, DirectWorkloadLaunchError> {
+        self.launch_owned(
+            request,
+            cancellation,
+            progress,
+            &mut LaunchCustody::default(),
+            None,
+        )
+        .await
+    }
+
+    async fn launch_owned(
+        &self,
+        request: DirectWorkloadLaunchRequest,
+        cancellation: CancellationToken,
+        progress: DevelopmentLaunchProgress,
+        custody: &mut LaunchCustody,
+        measurement_interval_ms: Option<u64>,
+    ) -> Result<DevelopmentLaunchFacts, DirectWorkloadLaunchError> {
         let runtime_owner_id = self.namespace.owner_id(&request.owner_id)?;
         self.validate_runtime()?;
         if request
@@ -536,7 +574,7 @@ impl DirectWorkloadFacade {
         self.artifacts
             .prepare_engine(
                 &resolved.engine.preparation(),
-                cancellation,
+                cancellation.clone(),
                 &dotcore_artifact::PreparationOutput::discard(),
             )
             .await
@@ -565,23 +603,41 @@ impl DirectWorkloadFacade {
             )
         };
         let mut launch_inputs = resolved.launch_inputs();
-        let (free_before_start, machine) = self
-            .machine_before_start(&request.execution_target.accelerator_device_ids)
-            .await;
-        launch_inputs.free_before_start = Some(free_before_start);
-        let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
+        let devices = &request.execution_target.accelerator_device_ids;
+        let before_start = if measurement_interval_ms.is_none() {
+            Some(self.machine_before_start(devices).await)
+        } else {
+            None
+        };
         // Scope custody is always acquired before handle custody so lifecycle operations cannot deadlock.
-        let _scope = ScopeLock::acquire(&self.namespace.runtime_scope).await?;
+        custody.scope = Some(if measurement_interval_ms.is_some() {
+            ScopeLock::acquire_cancellable(&self.namespace.runtime_scope, cancellation.clone())
+                .await?
+        } else {
+            ScopeLock::acquire(&self.namespace.runtime_scope).await?
+        });
         let namespace_evidence = self.runtime.namespace_evidence_count().await?;
         let existing = self.runtime.discover_workloads().await?;
         if namespace_evidence != 0 || !existing.is_empty() {
             return Err(DirectWorkloadLaunchError::NamespaceNotEmpty);
         }
+        let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         // Only an engine whose launch keeps a cache waits for the state its start sees.
         if launch_inputs.engine_cache() == EngineCacheState::Unspecified
             && let Some(engine_cache) = self.engine_cache_state(&launch).await
         {
             launch_inputs.engine_cache = engine_cache.into();
+        }
+        let (free_before_start, machine) = match before_start {
+            Some(baseline) => baseline,
+            None => {
+                self.machine_before_start(&launch.execution_target.accelerator_device_ids)
+                    .await
+            }
+        };
+        launch_inputs.free_before_start = Some(free_before_start);
+        if measurement_interval_ms.is_some() && cancellation.is_cancelled() {
+            return Err(OwnershipHandleError::Cancelled.into());
         }
         let mut prepared = DevelopmentOwnershipHandle::prepared(
             self.namespace.runtime_scope.clone(),
@@ -601,41 +657,70 @@ impl DirectWorkloadFacade {
             catalog_revision: snapshot.catalog_revision.clone().unwrap_or_default(),
         });
         prepared.machine = Some(machine);
-        let mut handle = OwnershipHandleFile::create(&request.handle_path, prepared)?;
+        custody.handle = Some(if measurement_interval_ms.is_some() {
+            OwnershipHandleFile::create_uncontended(&request.handle_path, prepared)?
+        } else {
+            OwnershipHandleFile::create(&request.handle_path, prepared)?
+        });
+        let handle = custody.handle.as_mut().expect("retained launch custody");
         progress.mark_ownership_established();
         transition(
-            &mut handle,
+            handle,
             DevelopmentOwnershipState::Creating,
             None,
             None,
             None,
         )?;
-        let created = match self.runtime.create(&launch).await {
-            Ok(WorkloadObservation::Stopped {
-                workload: observed, ..
-            }) if !starts_on_create => observed,
-            Ok(WorkloadObservation::Running(observed)) if starts_on_create => observed,
+        if let Some(interval) = measurement_interval_ms {
+            if cancellation.is_cancelled() {
+                return Err(OwnershipHandleError::Cancelled.into());
+            }
+            custody.sampler = Some(
+                sampler::Sampler::arm(
+                    self.runtime.clone(),
+                    self.hardware.clone(),
+                    &launch,
+                    handle.handle(),
+                    interval,
+                    self.sample_clock.clone(),
+                )
+                .map_err(DirectWorkloadLaunchError::MeasurementSampler)?,
+            );
+        }
+        custody.create_in_flight = true;
+        let created = self.runtime.create(&launch).await;
+        custody.create_in_flight = measurement_interval_ms.is_some() && created.is_err();
+        let (created, exited_on_create) = match created {
+            Ok(WorkloadObservation::Stopped { workload, .. }) if !starts_on_create => {
+                (workload, false)
+            }
+            Ok(WorkloadObservation::Running(workload)) if starts_on_create => (workload, false),
+            Ok(WorkloadObservation::Stopped { workload, .. })
+                if measurement_interval_ms.is_some() =>
+            {
+                (workload, true)
+            }
             Ok(_) => {
                 mark_dirty(
-                    &mut handle,
+                    handle,
                     "Runtime did not report the workload in its created state",
                 );
                 return Err(DirectWorkloadLaunchError::IdentityMismatch);
             }
             Err(error) => {
-                mark_dirty(&mut handle, "Runtime create did not complete conclusively");
+                mark_dirty(handle, "Runtime create did not complete conclusively");
                 return Err(error.into());
             }
         };
         if !matches_handle_identity(handle.handle(), &created) {
             mark_dirty(
-                &mut handle,
+                handle,
                 "Runtime launch identity differs from the ownership handle",
             );
             return Err(DirectWorkloadLaunchError::IdentityMismatch);
         }
         transition(
-            &mut handle,
+            handle,
             DevelopmentOwnershipState::Created,
             Some(created.workload_id.0.clone()),
             None,
@@ -644,40 +729,54 @@ impl DirectWorkloadFacade {
         let created_process = match self.runtime.inspect_process(&created.workload_id).await {
             Ok(process)
                 if !process.runtime_process_id.is_empty()
-                    && process.process_id.is_none() != starts_on_create
+                    && process.process_id.is_some() == (starts_on_create && !exited_on_create)
                     && process.launch_fingerprint == handle.handle().launch_fingerprint =>
             {
                 process
             }
             Ok(_) => {
                 mark_dirty(
-                    &mut handle,
+                    handle,
                     "Runtime created process facts differ from the created workload",
                 );
                 return Err(DirectWorkloadLaunchError::IdentityMismatch);
             }
             Err(error) => {
                 mark_dirty(
-                    &mut handle,
+                    handle,
                     "Runtime created process inspection was inconclusive",
                 );
                 return Err(error.into());
             }
         };
         transition(
-            &mut handle,
+            handle,
             DevelopmentOwnershipState::Created,
             None,
             Some(created_process.runtime_process_id),
             None,
         )?;
         transition(
-            &mut handle,
+            handle,
             DevelopmentOwnershipState::Starting,
             None,
             None,
             None,
         )?;
+        if exited_on_create {
+            return Err(DirectWorkloadLaunchError::NotRunning);
+        }
+        if let Some(sampler) = &custody.sampler {
+            let runtime_id = handle
+                .handle()
+                .runtime_process_id
+                .as_deref()
+                .expect("runtime process proven");
+            sampler.note_created(&created.workload_id, runtime_id);
+        }
+        if measurement_interval_ms.is_some() && cancellation.is_cancelled() {
+            return Err(OwnershipHandleError::Cancelled.into());
+        }
         let started = if starts_on_create {
             Ok(WorkloadObservation::Running(created.clone()))
         } else {
@@ -687,34 +786,28 @@ impl DirectWorkloadFacade {
             Ok(WorkloadObservation::Running(observed)) => observed,
             Ok(_) => {
                 mark_dirty(
-                    &mut handle,
+                    handle,
                     "Runtime did not report the workload running after start",
                 );
                 return Err(DirectWorkloadLaunchError::NotRunning);
             }
             Err(error) => {
-                mark_dirty(&mut handle, "Runtime start did not complete conclusively");
+                mark_dirty(handle, "Runtime start did not complete conclusively");
                 return Err(error.into());
             }
         };
         if !matches_handle_identity(handle.handle(), &observed)
             || observed.workload_id != created.workload_id
         {
-            mark_dirty(&mut handle, "Runtime start changed the workload identity");
+            mark_dirty(handle, "Runtime start changed the workload identity");
             return Err(DirectWorkloadLaunchError::IdentityMismatch);
         }
-        transition(
-            &mut handle,
-            DevelopmentOwnershipState::Started,
-            None,
-            None,
-            None,
-        )?;
+        transition(handle, DevelopmentOwnershipState::Started, None, None, None)?;
         let process = match self.runtime.inspect_process(&observed.workload_id).await {
             Ok(process) => process,
             Err(error) => {
                 mark_dirty(
-                    &mut handle,
+                    handle,
                     "Runtime process inspection did not complete conclusively",
                 );
                 return Err(error.into());
@@ -722,7 +815,7 @@ impl DirectWorkloadFacade {
         };
         let observed_endpoints = development_endpoints(&observed);
         let process_id = process.process_id.ok_or_else(|| {
-            mark_dirty(&mut handle, "Runtime reported no running process identity");
+            mark_dirty(handle, "Runtime reported no running process identity");
             DirectWorkloadLaunchError::IdentityMismatch
         })?;
         if process.runtime_process_id.is_empty()
@@ -731,13 +824,13 @@ impl DirectWorkloadFacade {
             || process.loopback_endpoints != observed_endpoints
         {
             mark_dirty(
-                &mut handle,
+                handle,
                 "Runtime process facts differ from the launched workload",
             );
             return Err(DirectWorkloadLaunchError::IdentityMismatch);
         }
         transition(
-            &mut handle,
+            handle,
             DevelopmentOwnershipState::Running,
             Some(observed.workload_id.0.clone()),
             Some(process.runtime_process_id.clone()),
@@ -783,7 +876,7 @@ impl DirectWorkloadFacade {
             materialized_argv: match (container_command, process.command) {
                 (Some(command), _) | (None, Some(command)) => command,
                 (None, None) => {
-                    mark_dirty(&mut handle, "Runtime reported no resolved workload command");
+                    mark_dirty(handle, "Runtime reported no resolved workload command");
                     return Err(DirectWorkloadLaunchError::IdentityMismatch);
                 }
             },
@@ -894,7 +987,20 @@ impl DirectWorkloadFacade {
     ) -> Result<Option<EngineFigures>, DirectWorkloadTeardownError> {
         let (scope, transaction, workload_id) = self.prove_log_custody(handle_path).await?;
         confirm_measured_launch(transaction.handle(), measured_launch)?;
-        let engine_release_id = &transaction.handle().launch_inputs.engine_release_id;
+        let facts = self
+            .engine_startup_facts(transaction.handle(), &workload_id)
+            .await;
+        drop(transaction);
+        drop(scope);
+        facts
+    }
+
+    async fn engine_startup_facts(
+        &self,
+        handle: &DevelopmentOwnershipHandle,
+        workload_id: &WorkloadId,
+    ) -> Result<Option<EngineFigures>, DirectWorkloadTeardownError> {
+        let engine_release_id = &handle.launch_inputs.engine_release_id;
         let Some(kind) = self
             .catalog
             .list_engine_releases()
@@ -913,7 +1019,6 @@ impl DirectWorkloadFacade {
             return Ok(None);
         };
         let runtime = &self.runtime;
-        let workload_id = &workload_id;
         let facts = engine::startup_facts::read_startup_facts(extractor, |history| async move {
             let query = RuntimeWorkloadLogQuery::new(
                 RuntimeLogSource {
@@ -926,8 +1031,6 @@ impl DirectWorkloadFacade {
         })
         .await
         .map_err(DirectWorkloadTeardownError::Runtime)?;
-        drop(transaction);
-        drop(scope);
         Ok(facts.map(|read| read.extracted.facts))
     }
 
@@ -1146,6 +1249,14 @@ impl DirectWorkloadFacade {
             .map_err(|_| DirectWorkloadTeardownError::InvalidRuntime)?;
         let _scope = ScopeLock::acquire(&self.namespace.runtime_scope).await?;
         let mut transaction = OwnershipHandleFile::open(handle_path)?;
+        self.teardown_owned(&mut transaction, false).await
+    }
+
+    async fn teardown_owned(
+        &self,
+        transaction: &mut OwnershipHandleFile,
+        create_in_flight: bool,
+    ) -> Result<DevelopmentOwnershipHandle, DirectWorkloadTeardownError> {
         if transaction.handle().runtime_scope != self.namespace.runtime_scope
             || transaction.handle().runtime_backend_id != self.runtime.backend_id().0
         {
@@ -1155,18 +1266,24 @@ impl DirectWorkloadFacade {
         let observations = self.runtime.discover_workloads().await?;
         if namespace_evidence != observations.len() {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime scope contains foreign or incomplete ownership evidence",
             );
         }
         let observed = match observations.as_slice() {
             [] => {
+                if create_in_flight {
+                    return dirty_teardown(
+                        transaction,
+                        "Runtime create may still complete; recover with the ownership handle",
+                    );
+                }
                 // A retry after an interrupted teardown still owes the runner's storage removal.
                 if transaction.handle().state != DevelopmentOwnershipState::Removed {
                     self.remove_runner_storage(transaction.handle()).await?;
                 }
                 transition(
-                    &mut transaction,
+                    transaction,
                     DevelopmentOwnershipState::Removed,
                     None,
                     None,
@@ -1174,18 +1291,19 @@ impl DirectWorkloadFacade {
                 )?;
                 return Ok(transaction.handle().clone());
             }
+
             [observation] => match exact_observed(observation) {
                 Some(observed) => observed,
                 None => {
                     return dirty_teardown(
-                        &mut transaction,
+                        transaction,
                         "Runtime scope contains inconclusive ownership evidence",
                     );
                 }
             },
             _ => {
                 return dirty_teardown(
-                    &mut transaction,
+                    transaction,
                     "Runtime scope contains ambiguous workload evidence",
                 );
             }
@@ -1195,7 +1313,7 @@ impl DirectWorkloadFacade {
             DevelopmentOwnershipState::Prepared | DevelopmentOwnershipState::Removed
         ) {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime evidence is impossible for the persisted ownership state",
             );
         }
@@ -1207,7 +1325,7 @@ impl DirectWorkloadFacade {
                 .is_some_and(|id| id != observed.workload_id.0)
         {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime workload identity differs from the ownership handle",
             );
         }
@@ -1215,7 +1333,7 @@ impl DirectWorkloadFacade {
             Ok(process) => process,
             Err(error) => {
                 mark_dirty(
-                    &mut transaction,
+                    transaction,
                     "Runtime process identity inspection did not complete conclusively",
                 );
                 return Err(error.into());
@@ -1238,13 +1356,13 @@ impl DirectWorkloadFacade {
                 && transaction.handle().process_id != process.process_id
         {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime process identity differs from the ownership handle",
             );
         }
         let process_id = transaction.handle().process_id.or(process.process_id);
         transition(
-            &mut transaction,
+            transaction,
             DevelopmentOwnershipState::Stopping,
             Some(observed.workload_id.0.clone()),
             Some(process.runtime_process_id.clone()),
@@ -1255,17 +1373,14 @@ impl DirectWorkloadFacade {
             WorkloadObservation::Stopped { .. } | WorkloadObservation::Stopping(_)
         ) && let Err(error) = self.runtime.stop_workload(&observed.workload_id).await
         {
-            mark_dirty(
-                &mut transaction,
-                "Runtime stop did not complete conclusively",
-            );
+            mark_dirty(transaction, "Runtime stop did not complete conclusively");
             return Err(error.into());
         }
         let stopped = match self.runtime.inspect_workload(&observed.workload_id).await {
             Ok(stopped) => stopped,
             Err(error) => {
                 mark_dirty(
-                    &mut transaction,
+                    transaction,
                     "Runtime stop inspection did not complete conclusively",
                 );
                 return Err(error.into());
@@ -1275,13 +1390,13 @@ impl DirectWorkloadFacade {
             .filter(|candidate| matches_handle_identity(transaction.handle(), candidate))
         else {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime workload identity changed during stop inspection",
             );
         };
         if !matches!(stopped, WorkloadObservation::Stopped { .. }) {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime did not prove the exact workload stopped",
             );
         }
@@ -1293,7 +1408,7 @@ impl DirectWorkloadFacade {
             Ok(process) => process,
             Err(error) => {
                 mark_dirty(
-                    &mut transaction,
+                    transaction,
                     "Runtime stopped-process inspection did not complete conclusively",
                 );
                 return Err(error.into());
@@ -1303,35 +1418,32 @@ impl DirectWorkloadFacade {
             || stopped_process.launch_fingerprint != transaction.handle().launch_fingerprint
         {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime container identity or launch intent changed after stop",
             );
         }
         transition(
-            &mut transaction,
+            transaction,
             DevelopmentOwnershipState::Removing,
             Some(observed.workload_id.0.clone()),
             Some(process.runtime_process_id),
             process_id,
         )?;
         if let Err(error) = self.runtime.remove_workload(&observed.workload_id).await {
-            mark_dirty(
-                &mut transaction,
-                "Runtime removal did not complete conclusively",
-            );
+            mark_dirty(transaction, "Runtime removal did not complete conclusively");
             return Err(error.into());
         }
         let remaining_evidence = self.runtime.namespace_evidence_count().await?;
         let remaining = self.runtime.discover_workloads().await?;
         if remaining_evidence != 0 || !remaining.is_empty() {
             return dirty_teardown(
-                &mut transaction,
+                transaction,
                 "Runtime did not prove the owned workload absent after removal",
             );
         }
         self.remove_runner_storage(transaction.handle()).await?;
         transition(
-            &mut transaction,
+            transaction,
             DevelopmentOwnershipState::Removed,
             Some(observed.workload_id.0.clone()),
             Some(stopped_process.runtime_process_id),
@@ -1835,6 +1947,25 @@ pub(crate) struct DevelopmentProcessFacts {
 pub(crate) trait DevelopmentRuntime: RuntimeBackend {
     fn namespace_evidence_count<'a>(&'a self) -> RuntimeFuture<'a, usize>;
 
+    /// Proves accelerator process membership for one controlled sample.
+    fn measurement_processes(
+        &self,
+        _runtime_id: &str,
+        root: HostProcessIdentity,
+        _rows: &mut AcceleratorProcessObservation,
+    ) -> Option<BTreeSet<HostProcessIdentity>> {
+        Some(BTreeSet::from([root]))
+    }
+    /// Reports memory from the exact launch before a runtime that starts on create returns.
+    fn observe_creating_memory<'a>(
+        &'a self,
+        _correlation: &'a dotcore_runtime::WorkloadCorrelation,
+        _fingerprint: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<dotcore_runtime::ProcessMemoryObservation>>
+    {
+        Box::pin(std::future::ready(None))
+    }
+
     /// Whether creating a workload also starts it. A runtime that does not leaves the created
     /// workload stopped until an explicit start, so custody covers the stopped container first.
     fn starts_on_create(&self) -> bool {
@@ -1852,6 +1983,18 @@ pub(crate) trait DevelopmentRuntime: RuntimeBackend {
 }
 
 impl DevelopmentRuntime for dotcore_runtime_backends::docker::DockerRuntimeBackend {
+    fn measurement_processes(
+        &self,
+        container_id: &str,
+        root: HostProcessIdentity,
+        rows: &mut AcceleratorProcessObservation,
+    ) -> Option<BTreeSet<HostProcessIdentity>> {
+        dotcore_node_hardware::cgroup_memory::container_accelerator_members(
+            container_id,
+            &root,
+            rows,
+        )
+    }
     fn namespace_evidence_count<'a>(&'a self) -> RuntimeFuture<'a, usize> {
         Box::pin(self.development_namespace_evidence_count())
     }
@@ -1890,6 +2033,14 @@ impl DevelopmentRuntime for dotcore_runtime_backends::docker::DockerRuntimeBacke
 }
 
 impl DevelopmentRuntime for dotcore_runtime_backends::native::NativeRuntimeBackend {
+    fn observe_creating_memory<'a>(
+        &'a self,
+        correlation: &'a dotcore_runtime::WorkloadCorrelation,
+        fingerprint: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<dotcore_runtime::ProcessMemoryObservation>>
+    {
+        Box::pin(self.observe_development_launch_memory(correlation, fingerprint))
+    }
     fn namespace_evidence_count<'a>(&'a self) -> RuntimeFuture<'a, usize> {
         Box::pin(self.workload_directory_count())
     }
@@ -1944,6 +2095,9 @@ pub enum DirectWorkloadLaunchError {
 
     #[error("direct development workloads require the Docker or native runtime")]
     InvalidRuntime,
+
+    #[error("could not start the controlled memory sampler")]
+    MeasurementSampler(#[source] std::io::Error),
 
     #[error(
         "direct development workloads must name individual accelerator devices, not every device"

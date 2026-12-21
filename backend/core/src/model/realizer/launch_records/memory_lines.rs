@@ -73,6 +73,7 @@ impl MemoryHours {
             .filter(|open| open.hour == hour)
             .and_then(|open| open.peak.peak(self.timing.ready_reading_interval));
         let line = MemoryLine {
+            scenario: None,
             hour_since_ready: hour,
             peak,
             stop: Some(stop),
@@ -88,6 +89,7 @@ impl MemoryHours {
         }
         let open = self.open.take()?;
         (Some(open.hour) > self.written_through).then(|| MemoryLine {
+            scenario: None,
             hour_since_ready: open.hour,
             peak: open.peak.peak(self.timing.ready_reading_interval),
             stop: None,
@@ -315,6 +317,7 @@ impl OpenLaunch {
             self.hours(timing).stop(stop, at).1
         } else {
             MemoryLine {
+                scenario: None,
                 hour_since_ready: self
                     .written_through
                     .map_or(0, |hour| hour.saturating_add(1)),

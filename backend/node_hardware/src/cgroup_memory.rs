@@ -8,18 +8,61 @@
 //! from statistics a container engine reports for it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
+use dotcore_domain::{
+    hardware_observation::{AcceleratorProcessObservation, AcceleratorVendorProcessResult},
+    host_process::HostProcessIdentity,
+};
+use dotcore_host_process::read_process_start_token;
 
 /// Returns the memory the control group holding `process_id` holds: its charge less page cache,
 /// shared memory kept. Reads the group's own files; fails when the process is gone or its group
 /// has no memory accounting.
 pub fn process_held_bytes(process_id: u32) -> Result<u64> {
     process_held_bytes_under(Path::new("/"), process_id)
+}
+
+/// Proves the membership of accelerator processes in one exact container's memory group.
+/// Processes in nested groups belong to the container; siblings and reused process IDs do not.
+/// A missing member lifetime or ambiguous memory group leaves the pass without attribution.
+pub fn container_accelerator_members(
+    container_id: &str,
+    root: &HostProcessIdentity,
+    processes: &mut AcceleratorProcessObservation,
+) -> Option<BTreeSet<HostProcessIdentity>> {
+    let AcceleratorProcessObservation::Observed(vendors) = processes else {
+        return None;
+    };
+    let group = process_membership(root.process_id, root.process_start_token)?;
+    let parent = memory_group(&group)?;
+    if !parent.names_container(container_id) {
+        return None;
+    }
+    let mut members = BTreeSet::new();
+    for vendor in vendors {
+        let AcceleratorVendorProcessResult::Observed(rows) = &mut vendor.result else {
+            return None;
+        };
+        for row in rows {
+            let group = process_membership(row.process_id, row.process_start_token)?;
+            if parent.contains(&memory_group(&group)?) {
+                members.insert(HostProcessIdentity {
+                    managed_node_id: root.managed_node_id.clone(),
+                    process_id: row.process_id,
+                    process_start_token: row.process_start_token,
+                });
+            }
+            // Container membership, not ancestry, is the proof for these rows.
+            row.ancestors.clear();
+        }
+    }
+    (process_membership(root.process_id, root.process_start_token).as_deref() == Some(&group))
+        .then_some(members)
 }
 
 /// Returns the memory a control group holds from its charged bytes and its memory statistics,
@@ -82,6 +125,35 @@ enum MemoryGroup<'a> {
     V2(&'a str),
 }
 
+impl MemoryGroup<'_> {
+    fn names_container(&self, container_id: &str) -> bool {
+        let path = match self {
+            Self::V1(path) | Self::V2(path) => Path::new(path),
+        };
+        let scope = format!("docker-{container_id}.scope");
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == container_id || name == scope)
+    }
+
+    fn contains(&self, candidate: &Self) -> bool {
+        match (self, candidate) {
+            (Self::V1(root), Self::V1(path)) | (Self::V2(root), Self::V2(path)) => {
+                Path::new(path).starts_with(root)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn process_membership(process_id: u32, start_token: u64) -> Option<String> {
+    let same_process = || read_process_start_token(process_id).ok() == Some(start_token);
+    if !same_process() {
+        return None;
+    }
+    let membership = fs::read_to_string(format!("/proc/{process_id}/cgroup")).ok()?;
+    same_process().then_some(membership)
+}
 /// Returns the group accounting a process's memory from its membership. A version 1 `memory`
 /// controller wins over the unified entry: on a hybrid host the unified hierarchy then has no
 /// memory accounting.
@@ -129,6 +201,18 @@ fn relative(path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn container_groups_require_an_exact_name_and_match_only_their_own_hierarchy() {
+        let docker = MemoryGroup::V2("/system.slice/docker-abc.scope");
+        let nested = MemoryGroup::V2("/system.slice/docker-abc.scope/worker");
+        assert!(docker.names_container("abc"));
+        assert!(docker.contains(&nested));
+        assert!(MemoryGroup::V1("/docker/abc").names_container("abc"));
+        assert!(!MemoryGroup::V2("/system.slice/docker-abcd.scope").names_container("abc"));
+        assert!(!docker.contains(&MemoryGroup::V2("/system.slice/docker-abcd.scope/worker")));
+        assert!(!docker.contains(&MemoryGroup::V1("/system.slice/docker-abc.scope/worker")));
+        assert!(!MemoryGroup::V2("/").names_container("abc"));
+    }
     use super::*;
 
     // A llama.cpp container on a GB10 at Ready, its model file in the cache.

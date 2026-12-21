@@ -7,11 +7,12 @@
 
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
+use dotcore_proto::dotcore::telemetry::record::v1::{RecordLine, record_line::Line};
 use time::OffsetDateTime;
 
 use super::{
@@ -43,29 +44,38 @@ impl RecordLines {
     /// Reads every record line under the given directories. A line in several files counts once,
     /// at its first position, and names the newest day it was written in.
     pub fn read(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
-        Self::read_kept(directories, |_| Ok(true))
+        Self::read_kept(directories, |_| Ok(true), RepeatedRecord::KeepFirst)
     }
 
     /// Reads only the launch and memory lines under the given directories, like [`Self::read`].
-    /// Request batches are skipped without being decoded or kept, so they cost a scan only.
+    /// Request batches are skipped without being decoded. Conflicting copies of a controlled
+    /// launch or scenario make the folder read fail instead of providing ambiguous evidence.
     pub fn read_launches_and_memory(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
-        Self::read_kept(directories, launch_or_memory)
+        Self::read_kept(
+            directories,
+            launch_or_memory,
+            RepeatedRecord::RejectControlledConflicts,
+        )
     }
 
-    /// Reads the launch and memory lines under one directory, like
-    /// [`Self::read_launches_and_memory`], but a day file that can't be read is left out and
-    /// returned with the rest instead of failing the read.
+    /// Reads launch and memory lines under one directory, preserving the first copy of each
+    /// record. A day file that cannot be read is returned separately instead of failing the read.
     pub(super) fn read_launches_and_memory_skipping(
         directory: &Path,
     ) -> Result<(Self, Vec<UnreadDayFile>), TelemetryReadError> {
         let files = record_files(&directory.join(RECORDS_CHILD))?;
-        Ok(Self::read_files(files, launch_or_memory))
+        Ok(Self::read_files(
+            files,
+            launch_or_memory,
+            RepeatedRecord::KeepFirst,
+        ))
     }
 
     /// Reads the lines `keep` selects from their raw JSON, decoding only those.
     fn read_kept(
         directories: &[PathBuf],
         keep: impl Fn(&[u8]) -> serde_json::Result<bool>,
+        repeated: RepeatedRecord,
     ) -> Result<Self, TelemetryReadError> {
         let mut files = Vec::new();
         for directory in directories {
@@ -74,7 +84,7 @@ impl RecordLines {
             }
             files.extend(record_files(&directory.join(RECORDS_CHILD))?);
         }
-        strict(Self::read_files(files, keep))
+        strict(Self::read_files(files, keep, repeated))
     }
 
     /// Reads the launch and memory lines of the given day files, like [`Self::read`]. A file
@@ -82,13 +92,18 @@ impl RecordLines {
     pub(super) fn read_launches_and_memory_of(
         files: Vec<PathBuf>,
     ) -> Result<Self, TelemetryReadError> {
-        strict(Self::read_files(files, launch_or_memory))
+        strict(Self::read_files(
+            files,
+            launch_or_memory,
+            RepeatedRecord::KeepFirst,
+        ))
     }
 
     /// Reads the files in day order; a file that can't be read is left out and returned apart.
     fn read_files(
         mut files: Vec<PathBuf>,
         keep: impl Fn(&[u8]) -> serde_json::Result<bool>,
+        repeated: RepeatedRecord,
     ) -> (Self, Vec<UnreadDayFile>) {
         // Day order across directories, so a repeated line's newest day is the last one seen.
         files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
@@ -99,8 +114,9 @@ impl RecordLines {
             let day = day_of_file(&path);
             let lines = &mut result.lines;
             let malformed = &mut result.malformed;
+            let mut conflict = None;
             let read = for_each_line(&path, |number, raw| {
-                if raw.iter().all(u8::is_ascii_whitespace) {
+                if conflict.is_some() || raw.iter().all(u8::is_ascii_whitespace) {
                     return;
                 }
                 let line = match keep(raw).and_then(|kept| {
@@ -119,7 +135,24 @@ impl RecordLines {
                     }
                 };
                 match positions.get(&line.record_id) {
-                    Some(position) => lines[*position].last_day.clone_from(&day),
+                    Some(position) => {
+                        let first = &mut lines[*position];
+                        if repeated == RepeatedRecord::RejectControlledConflicts
+                            && (controlled_payload(&first.line) || controlled_payload(&line))
+                            && first.line != line
+                        {
+                            conflict = Some(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!(
+                                    "conflicting copies of controlled telemetry record {:?} at {}:{number}; reread using only the authoritative records",
+                                    line.record_id,
+                                    path.display(),
+                                ),
+                            ));
+                        } else {
+                            first.last_day.clone_from(&day);
+                        }
+                    }
                     None => {
                         positions.insert(line.record_id.clone(), lines.len());
                         lines.push(RecordedLine {
@@ -129,6 +162,13 @@ impl RecordLines {
                     }
                 }
             });
+            if let Some(source) = conflict {
+                unread.push(UnreadDayFile {
+                    day,
+                    error: TelemetryReadError::Io { path, source },
+                });
+                break;
+            }
             match read {
                 Ok(()) => {}
                 // A day file pruned after it was listed has nothing left to read.
@@ -157,6 +197,24 @@ fn strict(
     match unread.into_iter().next() {
         Some(unread) => Err(unread.error),
         None => Ok(lines),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepeatedRecord {
+    KeepFirst,
+
+    RejectControlledConflicts,
+}
+
+fn controlled_payload(line: &RecordLine) -> bool {
+    match &line.line {
+        Some(Line::Launch(launch)) => launch
+            .development
+            .as_ref()
+            .is_some_and(|run| run.controlled.is_some()),
+        Some(Line::Memory(memory)) => memory.scenario.is_some(),
+        Some(Line::Requests(_)) | None => false,
     }
 }
 
@@ -209,7 +267,8 @@ mod tests {
     use std::{fs, io::Write as _};
 
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        LaunchKey, LaunchLine, MemoryLine, RequestBatch, record_line::Line,
+        ControlledDevelopmentRun, DevelopmentRun, DevelopmentScenario, LaunchKey, LaunchLine,
+        MemoryLine, RequestBatch, record_line::Line,
     };
 
     use super::*;
@@ -305,6 +364,126 @@ mod tests {
     }
 
     #[test]
+    fn identical_controlled_lines_keep_their_first_position_and_newest_day() {
+        let first = crate::test_support::canonical_tempdir().expect("first directory");
+        let copied = crate::test_support::canonical_tempdir().expect("copied directory");
+        let launch = controlled_launch();
+        let scenario = controlled_scenario();
+        for row in [&launch, &scenario] {
+            append_record_line(first.path(), row, "2026-12-15").expect("original line");
+            append_record_line(copied.path(), row, "2026-12-16").expect("copied line");
+        }
+        let folders = [first.path().to_path_buf(), copied.path().to_path_buf()];
+
+        let read = RecordLines::read_launches_and_memory(&folders).expect("identical copies read");
+
+        assert_eq!(
+            read.lines,
+            vec![
+                RecordedLine {
+                    line: launch,
+                    last_day: "2026-12-16".to_owned()
+                },
+                RecordedLine {
+                    line: scenario,
+                    last_day: "2026-12-16".to_owned()
+                },
+            ]
+        );
+        assert_eq!(read.malformed, Vec::new());
+    }
+
+    #[test]
+    fn conflicting_controlled_copies_abort_the_folder_read_in_either_order() {
+        let launch = controlled_launch();
+        let legacy = line(&launch.record_id, Line::Launch(LaunchLine::default()));
+        let scenario = controlled_scenario();
+        let mut changed = scenario.clone();
+        let Some(Line::Memory(memory)) = &mut changed.line else {
+            panic!("scenario memory line")
+        };
+        memory.scenario.as_mut().expect("scenario").number = 2;
+        for (original, conflicting) in [
+            (&launch, &legacy),
+            (&legacy, &launch),
+            (&scenario, &changed),
+        ] {
+            let first = crate::test_support::canonical_tempdir().expect("first directory");
+            let copied = crate::test_support::canonical_tempdir().expect("copied directory");
+            append_record_line(first.path(), original, "2026-12-15").expect("original line");
+            append_record_line(
+                copied.path(),
+                &line("unrelated", Line::Launch(LaunchLine::default())),
+                "2026-12-16",
+            )
+            .expect("unrelated line");
+            let path = append_record_line(copied.path(), conflicting, "2026-12-16")
+                .expect("conflicting line");
+            let folders = [first.path().to_path_buf(), copied.path().to_path_buf()];
+
+            let error = RecordLines::read_launches_and_memory(&folders)
+                .expect_err("no evidence on conflicting read");
+
+            let TelemetryReadError::Io {
+                path: reported_path,
+                source,
+            } = error
+            else {
+                panic!("{error:?}")
+            };
+            assert_eq!(reported_path, path);
+            assert_eq!(source.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(
+                source.to_string(),
+                format!(
+                    "conflicting copies of controlled telemetry record {:?} at {}:2; reread using only the authoritative records",
+                    original.record_id,
+                    path.display(),
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn serving_reads_and_legacy_folder_repeats_keep_the_first_payload() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let folders = [directory.path().to_path_buf()];
+        let original = line("legacy", Line::Memory(MemoryLine::default()));
+        let repeated = line(
+            "legacy",
+            Line::Memory(MemoryLine {
+                hour_since_ready: 2,
+                ..MemoryLine::default()
+            }),
+        );
+        append_record_line(directory.path(), &original, "2026-12-15").expect("original line");
+        append_record_line(directory.path(), &repeated, "2026-12-16").expect("legacy repeat");
+        let legacy = RecordLines::read_launches_and_memory(&folders).expect("legacy read");
+        assert_eq!(
+            legacy.lines,
+            vec![RecordedLine {
+                line: original,
+                last_day: "2026-12-16".to_owned()
+            }]
+        );
+
+        let controlled = controlled_launch();
+        let conflicting = line(&controlled.record_id, Line::Launch(LaunchLine::default()));
+        append_record_line(directory.path(), &controlled, "2026-12-15").expect("controlled line");
+        append_record_line(directory.path(), &conflicting, "2026-12-16").expect("conflicting line");
+        let (serving, unread) =
+            RecordLines::read_launches_and_memory_skipping(directory.path()).expect("serving read");
+        assert!(unread.is_empty());
+        assert_eq!(
+            serving.lines[1],
+            RecordedLine {
+                line: controlled,
+                last_day: "2026-12-16".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn a_missing_directory_fails_and_an_empty_one_reads_nothing() {
         let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
 
@@ -327,6 +506,32 @@ mod tests {
             record_day(late + std::time::Duration::from_secs(1)),
             "2026-12-17"
         );
+    }
+
+    fn controlled_launch() -> RecordLine {
+        line(
+            "controlled-launch",
+            Line::Launch(LaunchLine {
+                development: Some(DevelopmentRun {
+                    controlled: Some(ControlledDevelopmentRun::default()),
+                    ..DevelopmentRun::default()
+                }),
+                ..LaunchLine::default()
+            }),
+        )
+    }
+
+    fn controlled_scenario() -> RecordLine {
+        line(
+            "controlled-scenario",
+            Line::Memory(MemoryLine {
+                scenario: Some(DevelopmentScenario {
+                    number: 1,
+                    ..DevelopmentScenario::default()
+                }),
+                ..MemoryLine::default()
+            }),
+        )
     }
 
     fn line(record_id: &str, line: Line) -> RecordLine {

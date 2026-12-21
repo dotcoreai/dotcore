@@ -1,7 +1,7 @@
 # Telemetry
 
 Telemetry records what each engine start of a model deployment does: what ran and on what machine,
-its memory from engine start to stop, failed starts, and each request's size and speed. Observability
+its memory from engine start to stop, failed starts, and serving requests' size and speed. Observability
 keeps the records on each machine; the inference controller on the hosting node and the inference
 router write them, and Dotcore's sizing tools read them. Sharing them with Dotcore is opt-in.
 
@@ -12,7 +12,9 @@ Code: `backend/core/src/telemetry/` (records), `backend/core/src/sizing_fit/` (s
 
 - Keep, on each machine, a record of every engine start: what ran, the build and the machine, its
   memory from start to stop, how startup went and why the engine stopped.
-- Keep the size and timing of the requests each engine start served, never their content.
+- Keep the size and timing of serving requests each engine start served, never their content.
+- Measure a transient development launch under externally supplied scenarios, with separate startup
+  and scenario memory peaks and the actual load and outcome of each scenario.
 - Fit and check catalog sizing from the records of any number of machines, the records alone
   answering what a sizing, engine qualification or new model needs from a launch.
 - Choose at site initialization whether the site shares telemetry with Dotcore. Nothing is shared
@@ -23,7 +25,7 @@ Code: `backend/core/src/telemetry/` (records), `backend/core/src/sizing_fit/` (s
 ```mermaid
 flowchart LR
   NODE["Hosting node: inference controller"] -->|"launch and memory lines"| REC["Observability: telemetry records"]
-  DEV["Development tooling"] -->|"launch and memory lines"| REC
+  DEV["Development tooling"] -->|"development measurements"| REC
   R["Site manager node: inference router"] -->|"request batches"| REC
   REC -->|"record lines"| FIT["Sizing tools"]
   REC -.->|"opt-in, open decision"| UP["Dotcore telemetry service"]
@@ -34,8 +36,8 @@ flowchart LR
   deployments, then memory lines ([models](models.md#running-a-local-deployment)).
 - The inference router writes request batches for the node-hosted deployments it serves
   ([inference](inference.md)).
-- Development tooling writes launch and memory lines for the transient workloads it measures, never
-  request batches.
+- Development tooling writes measurements for its transient workloads, never router request batches
+  ([controlled development measurements](#controlled-development-measurements)).
 - The sizing tools read record lines from any number of machines' folders.
 
 ### Recording an engine start
@@ -88,10 +90,52 @@ sequenceDiagram
 - A request an engine refused for lack of memory is told apart from other engine errors only where
   the engine says so. No refusals recorded never means memory was enough. Requests refused as the
   caller's mistake, and those that waited past the wake limit, are never engine errors.
-- A development launch is a failed start only when its engine reported a refusal. An exit whose
-  readiness is unknown is left out, never guessed.
+- For development measurements outside a controlled session, a launch is a failed start only when
+  its engine reported a refusal. An exit whose readiness is unknown is left out, never guessed.
 - Recording is best-effort. It never slows or fails a launch or a request, and drops under pressure,
   counting what it dropped.
+
+### Controlled development measurements
+
+```mermaid
+sequenceDiagram
+  participant C as External caller
+  participant D as Development tooling
+  participant W as Transient engine workload
+  participant O as Observability
+  C->>D: Start controlled session
+  D->>W: Launch and observe
+  D->>C: Ready event with proven endpoint
+  loop Each numbered scenario
+    C->>D: Begin scenario
+    D->>C: Scenario began
+    C->>W: Scenario requests
+    C->>D: Actual load and outcome summary
+    D->>C: Scenario ended
+  end
+  D->>W: Bounded cleanup
+  D->>O: Launch and scenario records
+  D->>C: Session outcome
+```
+
+- One controlled session owns one measured engine launch and its bounded cleanup. Repeated launches
+  are separate sessions and records, even when they reuse a cache. They create no deployment or
+  serving eligibility and don't pass through the inference router.
+- The session exposes an endpoint only when it has proven that endpoint belongs to its launch.
+  An endpoint alone is not readiness evidence. Startup outcome and readiness remain separate facts.
+- It samples memory frequently during startup and records the startup peak separately from each
+  numbered scenario's peak. Scenario intervals are disjoint, so a reading belongs to at most one
+  scenario. Peaks are sampled observations, not claims about unobserved instants.
+- An external caller supplies the actual load and outcome summary for each scenario. Development
+  tooling doesn't generate traffic or record request content, and the router writes no batches for
+  these requests.
+- Startup coverage spans launch to readiness, including time before the first attributable reading.
+  Each scenario has its own coverage. Missing readings or attribution are never treated as zero use.
+- The session attempts to clean up its own workload within a bound, including after failure or
+  cancellation, and reports cleanup that isn't confirmed. After abrupt termination, the ownership
+  handle supports recovery and cleanup of that exact workload without adopting or changing another.
+  An incomplete session remains incomplete, never successful by inference.
+- Controlled development measurements are never shared.
 
 ### Reading the records
 
@@ -103,8 +147,17 @@ sequenceDiagram
   stopped at the maximum context.
 - The highest memory while starting is judged apart from memory once ready, since an engine can take
   warm-up memory only when it is free.
+  A controlled startup peak with valid readings but incomplete coverage is reported only as a
+  lower bound. It can show that unified memory exceeded the estimate, but cannot show that startup
+  stayed within it or contribute to a fit or its margin.
 - The rise in the host's used memory counts as a launch's own only for a development measurement,
   which runs alone; a deployment's would count other workloads' memory, so it isn't recorded.
+- For a controlled session, only a successful scenario whose actual load achieved the intended
+  scenario, whose measurements have complete coverage, and whose launch is comparable to the sizing
+  being fitted is eligible. A controlled session never falls back to legacy fitting when scenario
+  evidence is absent, incomplete or ineligible. The tools report the reason it is excluded.
+- A fit uses at most one eligible scenario per controlled launch. Startup, readiness and other
+  scenarios are reported separately, rather than counted as independent launch fits.
 - A request batch whose launch line was removed is counted as unmatched, never an error.
 
 ## Resources
@@ -113,8 +166,9 @@ sequenceDiagram
 
 - Day files of record lines on each machine, under the site folder. Launch and memory lines are kept
   on the machine that ran the engine, request batches on the site manager node.
-- Three line kinds: a launch line per engine start, memory lines, and request batches. Every line
-  has its own record identity.
+- Three line kinds: a launch line per engine start, memory lines, and request batches. A controlled
+  session keeps its outcome on the launch line and its scenario measurements on memory lines. Every
+  line has its own record identity.
 - A launch line holds what ran (the resolved configuration, values and memory mode, the catalog
   estimate, the whole-pool claim and the memory free before start), the Dotcore and catalog
   revisions, the machine, how memory is measured, the startup readings and outcome, and the facts
@@ -142,8 +196,8 @@ sequenceDiagram
 
 #### Interfaces
 
-- Receives launch and memory lines from the hosting node's inference controller and development
-  tooling, and request batches from the inference router.
+- Receives launch and memory lines from the hosting node's inference controller, development
+  measurements from development tooling, and request batches from the inference router.
 - Hands record lines to the sizing tools.
 
 #### State

@@ -101,6 +101,26 @@ impl NativeRuntimeBackend {
         Ok(scanned.len())
     }
 
+    /// Reads only the process of an exact launch, even while creation still watches its ports.
+    /// No discovery or workload mutation is needed before the launcher publishes its evidence.
+    pub async fn observe_development_launch_memory(
+        &self,
+        correlation: &WorkloadCorrelation,
+        fingerprint: &str,
+    ) -> Option<ProcessMemoryObservation> {
+        let id = workload_id(correlation);
+        let payload = self.read_payload(&id).await.ok()??.ok()?;
+        let NativeWorkloadClass::Owned(record) =
+            OwnershipEvidence::new(&self.config, &self.state_root).classify(&id, Ok(&payload))
+        else {
+            return None;
+        };
+        if &record.launch.correlation != correlation || payload.fingerprint != fingerprint {
+            return None;
+        }
+        let engine = self.host_process(&id).await?;
+        self.read_engine_memory(Some(engine)).await.ok()
+    }
     /// Returns the process facts of one known workload after re-reading its ownership evidence:
     /// the recorded launch intent, the command it runs, and its host process while it runs.
     pub async fn workload_process(
@@ -580,6 +600,13 @@ impl NativeRuntimeBackend {
         } else {
             None
         };
+        self.read_engine_memory(engine).await
+    }
+
+    async fn read_engine_memory(
+        &self,
+        engine: Option<HostProcessIdentity>,
+    ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
         let memory = match engine.clone() {
             None => ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning),
             Some(engine) => tokio::task::spawn_blocking(move || {

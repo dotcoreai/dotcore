@@ -267,7 +267,8 @@ Typed engine adapters, one per engine kind.
 - Development tooling may run its own transient workload through the runtime. It creates no product
   state or serving eligibility, and roots no artifacts. It may run a model on a named release of the
   configuration's engine line (its default, candidate or a pinned release) instead of the one
-  resolution picks, so a candidate is qualified before it becomes the default.
+  resolution picks, so a candidate is qualified before it becomes the default. Controlled measurement
+  sessions own their launches and cleanup ([telemetry](telemetry.md#controlled-development-measurements)).
 
 #### Responsibilities
 
