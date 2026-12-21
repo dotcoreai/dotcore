@@ -884,7 +884,7 @@ impl LocalNodeHarness {
             request,
             cancellation,
             router.peer_client(),
-            router.upstream_transport(),
+            router.upstream_reach(),
         )
         .await
     }

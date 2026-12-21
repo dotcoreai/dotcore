@@ -14,7 +14,7 @@ use std::{
 
 use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
-    testing::{FakeTailcatTransport, FakeTunnel, LocalRelay, ManualClock, ShareString, Timing},
+    testing::{FakeTunnel, FakeTunnelReach, LocalRelay, ManualClock, ShareString, Timing},
 };
 use dotcore_domain::{deployment::secret::SecretValue, timing::ModelTiming};
 use dotcore_proto::dotcore::{
@@ -1708,7 +1708,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
     upstream.share(SHARED_MODEL);
-    let transport = FakeTailcatTransport::default();
+    let transport = FakeTunnelReach::default();
     transport.set(
         SHARE_ADDRESS,
         FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
@@ -1718,7 +1718,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     // Health checks of a ready model run only when the test advances this clock.
     let clock = ManualClock::new();
     let overrides = || BackendTestOverrides {
-        upstream_transport: Some(transport.clone()),
+        tunnel_reach: Some(transport.clone()),
         clock: Some(Arc::new(clock.clone())),
         ..BackendTestOverrides::test()
     };
@@ -1950,6 +1950,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     // keeps no deployment and the share keeps waiting for the friend.
     let mut receiving_models = receiving.backend.model_client();
     let checked = check_shared_model(&mut receiving_models, &created.share_string).await;
+    let relay_connections_after_check = relay.connections();
     let waiting = owner_share(&mut shares, &model_share_id).await;
     assert_eq!(
         checked,
@@ -2024,6 +2025,11 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     )
     .await;
     assert_eq!(streamed.status, 200);
+    assert_eq!(
+        relay.connections(),
+        relay_connections_after_check,
+        "checking, adding, probing, and dispatching reuse the receiving site's tunnel"
+    );
     assert_eq!(
         streamed_answer(&streamed.body),
         (
@@ -2763,7 +2769,16 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
     let first_upstream = ScriptedUpstream::start().await;
     let second_upstream = ScriptedUpstream::start().await;
     let fixture = upstream_fixture();
-    let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
+    let tunnel = FakeTunnelReach::default();
+    let backend = support::RunningBackend::start_with_overrides(
+        support::configuration(&fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            tunnel_reach: Some(tunnel.clone()),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
     let mut model = backend.model_client();
 
     let first = model
@@ -2841,6 +2856,7 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
     );
 
     backend.stop().await;
+    assert_eq!(tunnel.reach_count(), 0, "provider URLs need no tunnel");
     first_upstream.stop().await;
     second_upstream.stop().await;
 }

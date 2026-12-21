@@ -13,19 +13,19 @@ use crate::{
         ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
         InferenceResponse,
     },
+    model::upstream_reach::UpstreamReach,
     serving_state::LocalServingTarget,
-    upstream_transport::UpstreamTransport,
 };
 
 /// Runs the adapter selected by the private route target; node-hosted targets go through the
 /// manager's peer client, in process for the manager's own node and over the private listener
-/// for any other node, and upstream targets through the upstream transport.
+/// for any other node. Upstream requests go directly to a provider or through a sharing site's tunnel.
 pub(crate) async fn invoke(
     target: SelectedInferenceTarget,
     request: InferenceRequest,
     cancellation: RequestCancellation,
     peers: &peer::PeerInferenceClient,
-    upstream_transport: &dyn UpstreamTransport,
+    upstream_reach: &UpstreamReach,
 ) -> InferenceAttempt {
     let model_id = request.model_id().to_owned();
     let (backend_id, deployment_id) = target_context(&target);
@@ -49,7 +49,7 @@ pub(crate) async fn invoke(
             }
             SelectedInferenceTarget::Upstream(target) => match request {
                 InferenceRequest::Chat(request) => {
-                    openai_compatible::invoke(target, request, cancellation, upstream_transport)
+                    openai_compatible::invoke(target, request, cancellation, upstream_reach)
                         .await
                         .map(InferenceResponse::Chat)
                 }
@@ -205,6 +205,7 @@ mod tests {
             selection::SelectedInferenceTarget,
         },
         serving_state::{LocalServingTarget, ServingTargetsRevocationReason},
+        upstream_endpoint::{FakeTunnel, FakeTunnelReach, UpstreamEndpoint},
     };
 
     #[tokio::test]
@@ -1168,7 +1169,7 @@ mod tests {
         );
         let chat_only_engine = invoke_local_binding(chat_only, decision(), uncancelled());
         let peers = peer::PeerInferenceClient::for_test();
-        let transport = crate::upstream_transport::FakeTailcatTransport::default();
+        let transport = UpstreamReach::for_test();
         let upstream = super::invoke(
             upstream_target(9, false),
             decision(),
@@ -1192,23 +1193,13 @@ mod tests {
         let SelectedInferenceTarget::Upstream(mut target) = upstream_target(9, false) else {
             unreachable!("an upstream fixture");
         };
-        target.dispatch.endpoint = crate::upstream_transport::UpstreamEndpoint::Tailcat(
+        target.dispatch.endpoint = UpstreamEndpoint::Tailcat(
             dotcore_domain::deployment::secret::SecretValue::new("tailcat-address-secret"),
         );
-        let offline = crate::upstream_transport::FakeTailcatTransport::default();
-        offline.set(
-            "tailcat-address-secret",
-            crate::upstream_transport::FakeTunnel::Offline,
-        );
-        let connecting = crate::upstream_transport::FakeTailcatTransport::default();
-        connecting.set(
-            "tailcat-address-secret",
-            crate::upstream_transport::FakeTunnel::Connecting,
-        );
-        let transports: [&dyn crate::upstream_transport::UpstreamTransport; 2] =
-            [&connecting, &offline];
-
-        for transport in transports {
+        for state in [FakeTunnel::Connecting, FakeTunnel::Offline] {
+            let tunnel = FakeTunnelReach::default();
+            tunnel.set("tailcat-address-secret", state);
+            let reach = UpstreamReach::new(std::sync::Arc::new(tunnel));
             let attempt = super::invoke(
                 SelectedInferenceTarget::Upstream(target.clone()),
                 InferenceRequest::Chat(ChatRequest {
@@ -1217,7 +1208,7 @@ mod tests {
                 }),
                 uncancelled(),
                 &peer::PeerInferenceClient::for_test(),
-                transport,
+                &reach,
             )
             .await;
 
@@ -1272,7 +1263,7 @@ mod tests {
             InferenceRequest::Chat(request),
             cancellation,
             &peer::PeerInferenceClient::for_test(),
-            &crate::upstream_transport::FakeTailcatTransport::default(),
+            &UpstreamReach::for_test(),
         )
         .await
     }

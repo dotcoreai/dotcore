@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
+    model::upstream_reach::UpstreamReach,
     route_manager::{CompiledRouteSnapshot, RouteManager},
     serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
@@ -27,7 +28,6 @@ use crate::{
         activity::{ActivityClaim, ActivityTracker},
         wake::{WakeSignals, WakeableDeployments},
     },
-    upstream_transport::UpstreamTransport,
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -45,7 +45,7 @@ pub(crate) struct InferenceRouter {
     source: ServingTargetsSource,
     routes: RouteManager,
     peers: PeerInferenceClient,
-    upstream_transport: Arc<dyn UpstreamTransport>,
+    upstream_reach: UpstreamReach,
     counters: Arc<Mutex<RouteCounters>>,
     metrics: RouterMetrics,
     activity: ActivityTracker,
@@ -71,7 +71,7 @@ pub(crate) struct RouterDependencies {
     pub(crate) peers: PeerInferenceClient,
 
     /// Reaches upstream targets' endpoints, directly or through a tunnel to another site.
-    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
+    pub(crate) upstream_reach: UpstreamReach,
 
     /// Receives every request's metrics.
     pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
@@ -109,7 +109,7 @@ impl RouterDependencies {
             activity,
             wakes,
             peers: PeerInferenceClient::for_test(),
-            upstream_transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
+            upstream_reach: UpstreamReach::for_test(),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
             requests: Arc::new(
                 dotcore_observability::test_support::CapturingRequestRecorder::default(),
@@ -213,7 +213,7 @@ impl InferenceRouter {
             activity,
             wakes,
             peers,
-            upstream_transport,
+            upstream_reach,
             recorder,
             requests,
             clock,
@@ -225,7 +225,7 @@ impl InferenceRouter {
             source: serving_targets,
             routes,
             peers,
-            upstream_transport,
+            upstream_reach,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics,
             activity,
@@ -247,9 +247,9 @@ impl InferenceRouter {
         &self.peers
     }
 
-    /// Returns the transport that reaches upstream targets' endpoints.
-    pub(crate) fn upstream_transport(&self) -> &dyn UpstreamTransport {
-        self.upstream_transport.as_ref()
+    /// Returns the helper that reaches upstream targets' endpoints.
+    pub(crate) fn upstream_reach(&self) -> &UpstreamReach {
+        &self.upstream_reach
     }
 
     #[cfg(test)]
@@ -1218,7 +1218,7 @@ mod tests {
             request.clone(),
             cancellation,
             router.peer_client(),
-            router.upstream_transport(),
+            router.upstream_reach(),
         )
         .await;
 
@@ -1512,7 +1512,7 @@ mod tests {
                 request.clone(),
                 cancellation,
                 router.peer_client(),
-                router.upstream_transport(),
+                router.upstream_reach(),
             )
             .await;
 

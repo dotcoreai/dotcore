@@ -32,6 +32,7 @@ mod shared_model;
 pub mod sizing_scenario;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod upstream_reach;
 mod upstream_verification;
 
 pub(crate) use recommendation::recommend_models;

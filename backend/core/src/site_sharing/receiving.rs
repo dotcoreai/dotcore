@@ -33,12 +33,9 @@ use tokio::{
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use super::{AbortOnDrop, Relays, SHARE_PORT, identity::IdentityFolder};
-use crate::upstream_transport::{
-    EndpointUnreachable, ReachFuture, UpstreamEndpoint, UpstreamTransport,
-};
+use crate::upstream_endpoint::{TunnelReach, TunnelReachError, TunnelReachFuture};
 
-/// The site's tunnels to sharing sites, one per tailcat address; base URLs pass through as they
-/// are. Clones share the tunnels.
+/// The site's tunnels to sharing sites, one per tailcat address. Clones share the tunnels.
 #[derive(Clone)]
 pub(crate) struct TailcatClients {
     shared: Arc<ClientsShared>,
@@ -135,12 +132,12 @@ impl TailcatClients {
             .public()
     }
 
-    /// Reaches `endpoint` until its tunnel connects.
+    /// Reaches the sharing site at `address` until its tunnel connects.
     #[cfg(test)]
-    pub(crate) async fn wait_connected(&self, endpoint: &UpstreamEndpoint) -> url::Url {
+    pub(crate) async fn wait_connected(&self, address: &SecretValue) -> url::Url {
         tokio::time::timeout(super::test_relay::WAIT_DEADLINE, async {
             loop {
-                if let Ok(url) = self.reach(endpoint, Duration::from_millis(100)).await {
+                if let Ok(url) = self.reach(address, Duration::from_millis(100)).await {
                     return url;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -150,17 +147,13 @@ impl TailcatClients {
         .expect("the tunnel connects")
     }
 
-    /// The share entry point's answer through `endpoint`, tried again, `attempt` at most each
+    /// The share entry point's answer through the tunnel to `address`, tried for `attempt` each
     /// time, until the tunnel and the sharing site serve it.
     #[cfg(test)]
-    pub(super) async fn get_when_served(
-        &self,
-        endpoint: &UpstreamEndpoint,
-        attempt: Duration,
-    ) -> String {
+    pub(super) async fn get_when_served(&self, address: &SecretValue, attempt: Duration) -> String {
         tokio::time::timeout(super::test_relay::WAIT_DEADLINE, async {
             loop {
-                let url = self.wait_connected(endpoint).await;
+                let url = self.wait_connected(address).await;
                 if let Ok(Some(answer)) =
                     tokio::time::timeout(attempt, super::test_relay::try_get(&url)).await
                 {
@@ -184,24 +177,20 @@ impl TailcatClients {
     }
 }
 
-impl UpstreamTransport for TailcatClients {
+impl TunnelReach for TailcatClients {
     fn reach<'a>(
         &'a self,
-        endpoint: &'a UpstreamEndpoint,
+        address: &'a SecretValue,
         connect_within: Duration,
-    ) -> ReachFuture<'a> {
+    ) -> TunnelReachFuture<'a> {
         Box::pin(async move {
-            let address = match endpoint {
-                UpstreamEndpoint::BaseUrl(url) => return Ok(url.clone()),
-                UpstreamEndpoint::Tailcat(address) => address,
-            };
             let (mut state, port) = self.tunnel(address).map_err(|error| {
                 warn!(
                     event_kind = "tailcat_tunnel_failed",
                     error = %diagnostic_chain(&error),
                     "tunnel to a sharing site could not open its loopback port"
                 );
-                EndpointUnreachable::Offline
+                TunnelReachError::Offline
             })?;
             let settled = real_time::bound(
                 connect_within,
@@ -215,9 +204,9 @@ impl UpstreamTransport for TailcatClients {
                 TunnelState::Connected => Ok(format!("http://127.0.0.1:{port}/v1")
                     .parse()
                     .expect("loopback base URL")),
-                TunnelState::Connecting => Err(EndpointUnreachable::Connecting),
-                TunnelState::Offline => Err(EndpointUnreachable::Offline),
-                TunnelState::Invalid => Err(EndpointUnreachable::InvalidAddress),
+                TunnelState::Connecting => Err(TunnelReachError::Connecting),
+                TunnelState::Offline => Err(TunnelReachError::Offline),
+                TunnelState::Invalid => Err(TunnelReachError::InvalidAddress),
             }
         })
     }
@@ -498,23 +487,7 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
-    use crate::tailcat::test_relay::{LocalRelay, WAIT_DEADLINE};
-
-    #[tokio::test]
-    async fn base_urls_pass_through_without_a_tunnel() {
-        let trust = tempfile::tempdir().expect("trust folder");
-        let clients = clients(&trust, Relays::public(), Timing::test().sharing);
-        let base = UpstreamEndpoint::BaseUrl("https://provider.example/v1".parse().expect("URL"));
-
-        let reached = clients.reach(&base, Duration::ZERO).await;
-
-        assert_eq!(
-            reached.map(|url| url.to_string()),
-            Ok("https://provider.example/v1".to_owned())
-        );
-        assert!(clients.shared.tunnels.lock().expect("tunnels").is_empty());
-        assert!(!trust.path().join("tailcat-client.json").exists());
-    }
+    use crate::site_sharing::test_relay::{LocalRelay, WAIT_DEADLINE};
 
     #[tokio::test]
     async fn an_offline_tunnel_answers_offline_and_refuses_connections_at_once() {
@@ -523,10 +496,10 @@ mod tests {
         relay.set_online(false);
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, relay.relays(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address.clone()));
+        let secret_address = SecretValue::new(address.clone());
 
-        let first = clients.reach(&endpoint, WAIT_DEADLINE).await;
-        let again = clients.reach(&endpoint, Duration::ZERO).await;
+        let first = clients.reach(&secret_address, WAIT_DEADLINE).await;
+        let again = clients.reach(&secret_address, Duration::ZERO).await;
         let port = clients.tunnel_port(&address).expect("one tunnel");
         let mut refused = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
             .await
@@ -536,8 +509,8 @@ mod tests {
             .await
             .expect("closed at once");
 
-        assert_eq!(first, Err(EndpointUnreachable::Offline));
-        assert_eq!(again, Err(EndpointUnreachable::Offline));
+        assert_eq!(first, Err(TunnelReachError::Offline));
+        assert_eq!(again, Err(TunnelReachError::Offline));
         assert!(read.is_err() || received.is_empty(), "{received:?}");
         assert_eq!(clients.shared.tunnels.lock().expect("tunnels").len(), 1);
     }
@@ -546,11 +519,11 @@ mod tests {
     async fn an_invalid_address_never_connects() {
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, Relays::public(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new("not-an-address"));
+        let secret_address = SecretValue::new("not-an-address");
 
-        let reached = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let reached = clients.reach(&secret_address, WAIT_DEADLINE).await;
 
-        assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
+        assert_eq!(reached, Err(TunnelReachError::InvalidAddress));
     }
 
     #[test]
@@ -624,11 +597,11 @@ mod tests {
         let address = info.addr().expect("address");
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, relay.relays(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address));
+        let secret_address = SecretValue::new(address);
 
-        let reached = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let reached = clients.reach(&secret_address, WAIT_DEADLINE).await;
 
-        assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
+        assert_eq!(reached, Err(TunnelReachError::InvalidAddress));
     }
 
     #[tokio::test]
@@ -643,9 +616,9 @@ mod tests {
             ..Timing::test().sharing
         };
         let clients = clients_on(&trust, relay.relays(), timing, Arc::new(clock.clone()));
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address.clone()));
+        let secret_address = SecretValue::new(address.clone());
 
-        let reached = clients.reach(&endpoint, Duration::ZERO).await;
+        let reached = clients.reach(&secret_address, Duration::ZERO).await;
         let opened = clients.tunnel_port(&address).is_some();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let open_before = clients.tunnel_port(&address).is_some();
@@ -658,7 +631,7 @@ mod tests {
         .await
         .expect("the unused tunnel closes");
 
-        assert_eq!(reached, Err(EndpointUnreachable::Connecting));
+        assert_eq!(reached, Err(TunnelReachError::Connecting));
         assert!(opened);
         assert!(open_before);
     }

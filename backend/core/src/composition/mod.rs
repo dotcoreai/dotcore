@@ -65,6 +65,7 @@ use crate::{
     model::{
         owner::{DeploymentProjection, InferenceController, ModelOwnerDependencies},
         service::ModelDeploymentService,
+        upstream_reach::UpstreamReach,
     },
     route_manager::{
         RouteAvailabilityTargetsSource, RouteDeclarationRepository, RouteManager, RouteService,
@@ -132,7 +133,7 @@ struct ManagerBackendServices {
     inference_router: InferenceRouter,
 
     /// The site's tailcat server, serving the share entry point while the site shares.
-    sharing: crate::tailcat::SharingTask,
+    sharing: crate::site_sharing::SharingTask,
     site_service: Arc<SiteService>,
     diagnostic_service: crate::diagnostic::SiteDiagnosticService,
     metrics_service: crate::metrics::MetricsService,
@@ -417,10 +418,10 @@ struct ManagerFoundation {
     metric_buckets: Arc<MetricBucketIngest>,
 
     /// Reaches upstream endpoints for the model owner's verification and the router's dispatch.
-    upstream_transport: Arc<dyn crate::upstream_transport::UpstreamTransport>,
+    upstream_reach: UpstreamReach,
 
     /// The site's tailcat server, which share strings carry the address of.
-    tailcat_server: crate::tailcat::TailcatServer,
+    tailcat_server: crate::site_sharing::TailcatServer,
     clock: Arc<dyn Clock>,
 }
 
@@ -555,13 +556,15 @@ where
             metric_store,
             recent_requests,
             metric_buckets,
-            upstream_transport: settings.upstream_transport(crate::tailcat::TailcatClients::new(
-                trust_root.clone(),
-                settings.relays(),
-                timing.sharing,
-                Arc::clone(&clock),
+            upstream_reach: UpstreamReach::new(settings.tunnel_reach(
+                crate::site_sharing::TailcatClients::new(
+                    trust_root.clone(),
+                    settings.relays(),
+                    timing.sharing,
+                    Arc::clone(&clock),
+                ),
             )),
-            tailcat_server: crate::tailcat::TailcatServer::new(
+            tailcat_server: crate::site_sharing::TailcatServer::new(
                 trust_root,
                 settings.relays(),
                 timing.sharing,
@@ -628,7 +631,7 @@ fn owners_for(
             secrets: Arc::new(crate::RandomSecretGenerator),
             node_logs: node_logs.clone(),
             serving_targets,
-            upstream_transport: Arc::clone(&foundation.upstream_transport),
+            upstream_reach: foundation.upstream_reach.clone(),
             site_workloads: Arc::clone(&site_workloads),
             timing: timing.model,
             clock: Arc::clone(&foundation.clock),
@@ -773,7 +776,7 @@ fn manager_services_for(
             worker_channels,
             manager_node.exact_target_admission(),
         ),
-        upstream_transport: Arc::clone(&foundation.upstream_transport),
+        upstream_reach: foundation.upstream_reach.clone(),
         recorder: foundation.metric_store.recorder(),
         requests: foundation.recent_requests.recorder(),
         clock: Arc::clone(&foundation.clock),

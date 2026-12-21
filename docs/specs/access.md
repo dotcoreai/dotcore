@@ -4,7 +4,8 @@ Who can do what, how machines trust each other, how secrets are held, and what s
 identity and access manager owns identity and access policy. The cloud connector and the metering
 and entitlement manager own the site's link to Dotcore's services and its local accounting.
 
-Code: node identity and enrollment in `backend/site/`, listeners in `backend/core/src/server/`.
+Code: node identity and enrollment in `backend/site/`, listeners in `backend/core/src/server/`,
+model shares in `backend/core/src/access/`, and site tunnels in `backend/core/src/site_sharing/`.
 
 ## Capabilities
 

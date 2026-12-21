@@ -42,7 +42,7 @@ use crate::model::planner::PlanningInputs;
 use crate::model::upstream_verification::{
     ProbeClassification, VerificationTarget, sharing_site_message,
 };
-use crate::upstream_transport::{EndpointUnreachable, InvalidEndpoint, UpstreamEndpoint};
+use crate::upstream_endpoint::{InvalidEndpoint, TunnelReachError, UpstreamEndpoint};
 use dotcore_domain::deployment::ModelDeploymentId;
 
 use crate::access::{SHARE_INTENT_ADD, SHARE_INTENT_HEADER};
@@ -784,16 +784,16 @@ fn invalid_endpoint_preflight_error(
 
 /// The preflight error of an endpoint the transport can't reach.
 fn unreachable_preflight_error(
-    unreachable: EndpointUnreachable,
+    unreachable: TunnelReachError,
     request_label: &str,
 ) -> ModelLifecycleError {
     let (summary, primary_cause) = match unreachable {
-        EndpointUnreachable::Connecting => (
+        TunnelReachError::Connecting => (
             "The tunnel to the sharing site did not connect in time",
             "tunnel still connecting",
         ),
-        EndpointUnreachable::Offline => ("The sharing site is offline", "sharing site offline"),
-        EndpointUnreachable::InvalidAddress => (
+        TunnelReachError::Offline => ("The sharing site is offline", "sharing site offline"),
+        TunnelReachError::InvalidAddress => (
             "The share's tailcat address is invalid",
             "invalid tailcat address",
         ),
@@ -1328,6 +1328,7 @@ mod tests {
     };
     use crate::model::owner::InferenceController;
     use crate::model::realizer::ModelRealizationInput;
+    use crate::model::upstream_reach::UpstreamReach;
     use crate::model::{
         current_state::CurrentStateRepository,
         domain::ModelDeploymentExposureIntent,
@@ -1344,7 +1345,7 @@ mod tests {
         },
     };
     use crate::serving_state::{ServingTarget, node_target_for_test};
-    use crate::upstream_transport::{FakeTailcatTransport, FakeTunnel};
+    use crate::upstream_endpoint::{FakeTunnel, FakeTunnelReach};
 
     #[test]
     fn an_estimate_counts_every_lane_from_the_site_workloads() {
@@ -1703,7 +1704,7 @@ mod tests {
     async fn adding_a_friends_model_waits_for_its_tunnel_and_keeps_none_of_its_listing() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, FakeTunnel::Connecting);
         let verification = Arc::new(ScriptedVerificationHttp::new([Ok(
             VerificationObservation {
@@ -1716,7 +1717,7 @@ mod tests {
             desired.clone(),
             TestCurrent::new(calls),
             verification.clone(),
-            Arc::new(transport.clone()),
+            UpstreamReach::new(Arc::new(transport.clone())),
             Arc::new(SystemClock),
         )
         .expect("controller");
@@ -1777,7 +1778,7 @@ mod tests {
                 },
             )
             .to_vec();
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(
             FRIEND_ADDRESS,
             FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
@@ -1793,7 +1794,7 @@ mod tests {
             desired.clone(),
             TestCurrent::new(calls),
             verification.clone(),
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             Arc::new(SystemClock),
         )
         .expect("controller");
@@ -1888,14 +1889,14 @@ mod tests {
         for (tunnel, answer, message) in cases {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desired = TestDesired::new(calls.clone());
-            let fake = FakeTailcatTransport::default();
+            let fake = FakeTunnelReach::default();
             fake.set(FRIEND_ADDRESS, tunnel);
-            let transport: Arc<dyn crate::upstream_transport::UpstreamTransport> = Arc::new(fake);
+            let reach = UpstreamReach::new(Arc::new(fake));
             let controller = InferenceController::new_with_upstream(
                 desired.clone(),
                 TestCurrent::new(calls),
                 Arc::new(ScriptedVerificationHttp::new(answer)),
-                transport,
+                reach,
                 Arc::new(SystemClock),
             )
             .expect("controller");

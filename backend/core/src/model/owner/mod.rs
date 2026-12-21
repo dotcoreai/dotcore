@@ -16,8 +16,6 @@ use tokio::sync::Mutex as AsyncMutex;
 
 #[cfg(test)]
 use crate::serving_state::ServingTargetsSource;
-#[cfg(test)]
-use crate::upstream_transport::FakeTailcatTransport;
 use crate::{
     SecretGenerator,
     capacity::workloads::SiteWorkloadSource,
@@ -28,9 +26,9 @@ use crate::{
         lifecycle::ModelLifecycleError,
         planner::ModelPlanner,
         repository::ModelDeclarationRepository,
+        upstream_reach::UpstreamReach,
     },
     serving_state::ServingTargetsPublisher,
-    upstream_transport::UpstreamTransport,
 };
 
 pub(super) mod logs;
@@ -133,7 +131,7 @@ pub(crate) struct ModelOwnerDependencies {
     pub(crate) serving_targets: ServingTargetsPublisher,
 
     /// Reaches upstream endpoints for verification, as the router does for dispatch.
-    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
+    pub(crate) upstream_reach: UpstreamReach,
 
     /// What every lane's deployments hold of each node's memory, so estimates name application
     /// deployments in their previews instead of counting their memory as other use.
@@ -182,7 +180,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
-                upstream_transport: Arc::new(FakeTailcatTransport::default()),
+                upstream_reach: UpstreamReach::for_test(),
                 site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing,
                 clock,
@@ -200,20 +198,20 @@ impl InferenceController {
             crate::model::test_support::test_projection(desired, state),
             crate::model::test_support::test_planner(),
             verification_http,
-            Arc::new(FakeTailcatTransport::default()),
+            UpstreamReach::for_test(),
             Arc::new(SystemClock),
         )
     }
 
     /// The owner over test fixtures and a catalog holding the upstream template, verifying
-    /// upstream endpoints through `verification_http`, reaching them through `transport` and
+    /// upstream endpoints through `verification_http`, reaching them through `reach` and
     /// scheduling probes on `clock`.
     #[cfg(test)]
     pub(crate) fn new_with_upstream(
         desired: impl ModelDeclarationRepository + 'static,
         state: impl CurrentStateRepository + 'static,
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
-        transport: Arc<dyn UpstreamTransport>,
+        reach: UpstreamReach,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
         Self::for_upstream_test(
@@ -222,7 +220,7 @@ impl InferenceController {
                 crate::model::test_support::fixture_catalog_with_upstream_template(),
             )),
             verification_http,
-            transport,
+            reach,
             clock,
         )
     }
@@ -232,7 +230,7 @@ impl InferenceController {
         projection: DeploymentProjection,
         planner: ModelPlanner,
         verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
-        transport: Arc<dyn UpstreamTransport>,
+        reach: UpstreamReach,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, ModelLifecycleError> {
         Self::new_with_health(
@@ -243,7 +241,7 @@ impl InferenceController {
                 secrets: crate::test_support::test_secret_generator(),
                 node_logs: crate::test_support::disconnected_node_logs(),
                 serving_targets: ServingTargetsPublisher::new().0,
-                upstream_transport: transport,
+                upstream_reach: reach,
                 site_workloads: crate::model::test_support::lane_workloads(projection),
                 timing: Timing::test().model,
                 clock,
@@ -263,7 +261,7 @@ impl InferenceController {
             secrets,
             node_logs,
             serving_targets: serving_targets_publisher,
-            upstream_transport,
+            upstream_reach,
             site_workloads,
             timing,
             clock,
@@ -285,7 +283,7 @@ impl InferenceController {
             Arc::clone(&state),
             Arc::clone(&operation),
             serving_targets_publisher.clone(),
-            health(verification_http, upstream_transport),
+            health(verification_http, upstream_reach),
             timing,
             Arc::clone(&clock),
         )?;
@@ -310,15 +308,15 @@ impl InferenceController {
     }
 }
 
-/// Upstream health dependencies over `verification_http` and `transport`, with stable
+/// Upstream health dependencies over `verification_http` and `reach`, with stable
 /// per-deployment jitter.
 fn health(
     verification_http: Arc<dyn crate::model::upstream_verification::VerificationHttp>,
-    transport: Arc<dyn UpstreamTransport>,
+    reach: UpstreamReach,
 ) -> crate::model::upstream_verification::HealthDependencies {
     crate::model::upstream_verification::HealthDependencies {
         verification_http,
-        transport,
+        reach,
         jitter: Arc::new(crate::model::upstream_verification::StableHealthJitter),
     }
 }

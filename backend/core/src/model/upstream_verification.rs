@@ -21,8 +21,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::{ListedModelState, SharedModelListing, is_version_mismatch},
-    upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+    upstream_endpoint::{TunnelReachError, UpstreamEndpoint},
 };
+
+use super::upstream_reach::UpstreamReach;
 
 /// Longest one verification of an upstream endpoint may take.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,7 +244,7 @@ pub(crate) struct HealthDependencies {
     pub(crate) verification_http: std::sync::Arc<dyn VerificationHttp>,
 
     /// Reaches each endpoint, directly or through a tunnel to another site.
-    pub(crate) transport: std::sync::Arc<dyn UpstreamTransport>,
+    pub(crate) reach: UpstreamReach,
 
     pub(crate) jitter: std::sync::Arc<dyn HealthJitter>,
 }
@@ -463,11 +465,11 @@ impl VerificationTarget {
 
 /// What a friend's model's sharing site shows when the transport can't reach it; never ends
 /// readiness at once, since a tunnel reconnects.
-pub(crate) fn unreachable_sharing_site(error: EndpointUnreachable) -> SharingSiteObservation {
+pub(crate) fn unreachable_sharing_site(error: TunnelReachError) -> SharingSiteObservation {
     sharing_site(match error {
-        EndpointUnreachable::Connecting => SharingSiteConnection::Connecting,
-        EndpointUnreachable::Offline => SharingSiteConnection::Offline,
-        EndpointUnreachable::InvalidAddress => SharingSiteConnection::Failed,
+        TunnelReachError::Connecting => SharingSiteConnection::Connecting,
+        TunnelReachError::Offline => SharingSiteConnection::Offline,
+        TunnelReachError::InvalidAddress => SharingSiteConnection::Failed,
     })
 }
 
@@ -1019,7 +1021,7 @@ mod tests {
             );
         }
         assert_eq!(
-            unreachable_sharing_site(EndpointUnreachable::Connecting),
+            unreachable_sharing_site(TunnelReachError::Connecting),
             SharingSiteObservation {
                 connection: SharingSiteConnection::Connecting as i32,
                 ..Default::default()

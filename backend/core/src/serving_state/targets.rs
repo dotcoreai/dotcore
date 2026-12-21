@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::inference::{EngineBinding, EngineBindingIdentity, ResolvedModelImageInputCapacity};
-use crate::upstream_transport::UpstreamEndpoint;
+use crate::upstream_endpoint::UpstreamEndpoint;
 
 const BINDING_TOKEN_DOMAIN: &[u8] = b"dotcore.model-binding-token.v1\0";
 

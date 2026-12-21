@@ -285,7 +285,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
             request.clone(),
             target_cancellation.clone(),
             router.peer_client(),
-            router.upstream_transport(),
+            router.upstream_reach(),
         )
         .instrument(span.clone())
         .await;

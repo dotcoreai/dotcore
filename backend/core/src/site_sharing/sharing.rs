@@ -252,11 +252,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        tailcat::{
+        site_sharing::{
             TailcatClients,
             test_relay::{LocalRelay, WAIT_DEADLINE, get, serving_entry_point},
         },
-        upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+        upstream_endpoint::{TunnelReach, TunnelReachError},
     };
 
     #[tokio::test]
@@ -292,14 +292,13 @@ mod tests {
             timing,
             system_clock(),
         );
-        let endpoint = UpstreamEndpoint::Tailcat(address.clone());
-        let offline = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let offline = clients.reach(&address, WAIT_DEADLINE).await;
         let address_while_connecting = server.address().await.expect("address while offline");
         relay.set_online(true);
-        let url = clients.wait_connected(&endpoint).await;
+        let url = clients.wait_connected(&address).await;
         let answer = get(&url).await;
 
-        assert_eq!(offline, Err(EndpointUnreachable::Offline));
+        assert_eq!(offline, Err(TunnelReachError::Offline));
         assert_eq!(address_while_connecting, address);
         assert_eq!(answer, "shared");
         assert_eq!(served.peers(), [clients.public_key().await]);
@@ -327,14 +326,14 @@ mod tests {
             timing,
             system_clock(),
         );
-        let endpoint = UpstreamEndpoint::Tailcat(server.address().await.expect("address"));
+        let address = server.address().await.expect("address");
 
         let before = served.runs();
         sharing.send_replace(true);
         served.wait_for_runs(1, 0).await;
         sharing.send_replace(false);
         // Receiving sites still reach the site until the grace ends.
-        let during_grace = get(&clients.wait_connected(&endpoint).await).await;
+        let during_grace = get(&clients.wait_connected(&address).await).await;
         let runs_during_grace = served.runs();
         clock.advance(timing.revoked_share_grace);
         served.wait_for_runs(1, 1).await;
@@ -374,8 +373,7 @@ mod tests {
             timing,
             system_clock(),
         );
-        let endpoint = UpstreamEndpoint::Tailcat(address.clone());
-        let before = get(&clients.wait_connected(&endpoint).await).await;
+        let before = get(&clients.wait_connected(&address).await).await;
 
         drop(task);
         let restarted = TailcatServer::new(
@@ -389,7 +387,7 @@ mod tests {
         let restarted_address = restarted.address().await.expect("address");
         // The tunnel registers again with the restarted site on its next check.
         let after = clients
-            .get_when_served(&endpoint, Duration::from_secs(2))
+            .get_when_served(&address, Duration::from_secs(2))
             .await;
 
         assert_eq!(restarted_address, address);

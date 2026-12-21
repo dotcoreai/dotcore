@@ -41,6 +41,7 @@ use crate::model::owner::upstream_serving_targets::upstream_serving_targets;
 use crate::model::repository::ModelDeclarationRepository;
 use crate::model::{
     current_state::{CurrentStateError, CurrentStateRepository},
+    upstream_reach::UpstreamReach,
     upstream_verification::{
         HealthDependencies, HealthJitter, HealthSchedule, ProbeClassification, VerificationHttp,
         VerificationObservation, VerificationRequest, VerificationTarget,
@@ -48,7 +49,7 @@ use crate::model::{
     },
 };
 use crate::serving_state::{ServingTarget, ServingTargetsPublisher};
-use crate::upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport};
+use crate::upstream_endpoint::{TunnelReachError, UpstreamEndpoint};
 
 /// Manager-side reconciler for upstream model deployments.
 ///
@@ -61,7 +62,7 @@ pub(super) struct UpstreamReconciler {
     operation: Arc<AsyncMutex<()>>,
     serving_targets_publisher: ServingTargetsPublisher,
     verification_http: Arc<dyn VerificationHttp>,
-    transport: Arc<dyn UpstreamTransport>,
+    reach: UpstreamReach,
     health_jitter: Arc<dyn HealthJitter>,
     timing: ModelTiming,
     clock: Arc<dyn Clock>,
@@ -89,7 +90,7 @@ impl UpstreamReconciler {
             operation,
             serving_targets_publisher,
             verification_http: health.verification_http,
-            transport: health.transport,
+            reach: health.reach,
             health_jitter: health.jitter,
             timing,
             clock,
@@ -153,14 +154,14 @@ impl UpstreamReconciler {
             .await
     }
 
-    /// Reaches `endpoint` through the same transport as health probes, waiting up to
+    /// Reaches `endpoint` by the same path as health probes, waiting up to
     /// `connect_within` for a tunnel still connecting.
     pub(super) async fn reach(
         &self,
         endpoint: &UpstreamEndpoint,
         connect_within: Duration,
-    ) -> Result<url::Url, EndpointUnreachable> {
-        self.transport.reach(endpoint, connect_within).await
+    ) -> Result<url::Url, TunnelReachError> {
+        self.reach.reach(endpoint, connect_within).await
     }
 
     /// Publishes ready upstream targets and withdraws the rest, each only while its declaration is
@@ -269,12 +270,12 @@ impl UpstreamReconciler {
         let mut probes = futures_util::stream::FuturesUnordered::new();
         for (deployment, target, cancellation) in due {
             let verification_http = Arc::clone(&self.verification_http);
-            let transport = Arc::clone(&self.transport);
+            let reach = self.reach.clone();
             let clock = Arc::clone(&self.clock);
             probes.push(async move {
                 let probe = probe(
                     verification_http.as_ref(),
-                    transport.as_ref(),
+                    &reach,
                     &target,
                     cancellation.clone(),
                 )
@@ -756,15 +757,15 @@ struct ProbeResult {
     sharing_site: Option<SharingSiteObservation>,
 }
 
-/// Verifies `target` once: reaches its endpoint through `transport` without waiting for a tunnel,
+/// Verifies `target` once: reaches its endpoint through `reach` without waiting for a tunnel,
 /// then sends its model discovery request.
 async fn probe(
     verification_http: &dyn VerificationHttp,
-    transport: &dyn UpstreamTransport,
+    reach: &UpstreamReach,
     target: &VerificationTarget,
     cancellation: CancellationToken,
 ) -> ProbeResult {
-    let base = match transport.reach(target.endpoint(), Duration::ZERO).await {
+    let base = match reach.reach(target.endpoint(), Duration::ZERO).await {
         Ok(base) => base,
         // A tunnel reconnects, so an unreachable sharing site is a transient failure.
         Err(unreachable) => {
@@ -874,7 +875,7 @@ mod tests {
     use tokio::sync::Mutex as AsyncMutex;
     use tokio_util::sync::CancellationToken;
 
-    use super::UpstreamReconciler;
+    use super::{UpstreamReach, UpstreamReconciler};
     use crate::model::{
         current_state::CurrentStateRepository,
         lifecycle::ModelLifecycleController,
@@ -900,7 +901,7 @@ mod tests {
     use crate::serving_state::{
         ServingTarget, ServingTargetsPublisher, ServingTargetsRevocationReason,
     };
-    use crate::upstream_transport::{FakeTailcatTransport, FakeTunnel};
+    use crate::upstream_endpoint::{FakeTunnel, FakeTunnelReach};
 
     #[tokio::test]
     async fn upstream_only_site_without_execution_targets_serves_and_unloads() {
@@ -1370,7 +1371,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(
             FRIEND_ADDRESS,
             FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
@@ -1384,7 +1385,7 @@ mod tests {
             desired,
             current.clone(),
             verification.clone(),
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             clock.clone(),
         )
         .expect("model owner");
@@ -1441,7 +1442,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, FakeTunnel::Connecting);
         let verification = Arc::new(ScriptedVerificationHttp::new([
             Ok(listing("ready")),
@@ -1456,7 +1457,7 @@ mod tests {
             desired,
             current.clone(),
             verification.clone(),
-            Arc::new(transport.clone()),
+            UpstreamReach::new(Arc::new(transport.clone())),
             clock.clone(),
         )
         .expect("model owner");
@@ -1538,7 +1539,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let clock = Arc::new(ManualClock::new());
         let owner = |answers: Vec<_>| {
@@ -1547,7 +1548,7 @@ mod tests {
                 desired.clone(),
                 current.clone(),
                 verification.clone(),
-                Arc::new(transport.clone()),
+                UpstreamReach::new(Arc::new(transport.clone())),
                 clock.clone(),
             )
             .expect("model owner");
@@ -1659,14 +1660,14 @@ mod tests {
             site.model_deployments.push(friend_desired_deployment());
             site.model_deployments.push(upstream_desired_deployment());
         }
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let verification = Arc::new(StuckTunnelVerificationHttp::new(listing("ready")));
         let controller = InferenceController::new_with_upstream(
             desired,
             TestCurrent::new(calls),
             verification.clone(),
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             Arc::new(ManualClock::new()),
         )
         .expect("model owner");
@@ -1714,7 +1715,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let retry_after = Timing::test().model.upstream_retry.max * 3;
         let verification = Arc::new(ScriptedVerificationHttp::new([
@@ -1731,7 +1732,7 @@ mod tests {
             desired,
             current.clone(),
             verification.clone(),
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             clock.clone(),
         )
         .expect("model owner");
@@ -1775,7 +1776,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let verification = Arc::new(ScriptedVerificationHttp::new([
             Ok(listing("ready")),
@@ -1787,7 +1788,7 @@ mod tests {
             desired,
             current.clone(),
             verification,
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             clock.clone(),
         )
         .expect("model owner");
@@ -1838,7 +1839,7 @@ mod tests {
             .model_deployments
             .push(friend_desired_deployment());
         let current = TestCurrent::new(calls);
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let clock = Arc::new(ManualClock::new());
         let timing = Timing::test().model;
@@ -1848,7 +1849,7 @@ mod tests {
                 desired.clone(),
                 current.clone(),
                 verification.clone(),
-                Arc::new(transport.clone()),
+                UpstreamReach::new(Arc::new(transport.clone())),
                 clock.clone(),
             )
             .expect("model owner");
@@ -1934,7 +1935,7 @@ mod tests {
             .expect("desired state")
             .model_deployments
             .push(friend_desired_deployment());
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let woken = br#"{"object":"list","data":[{"id":"gemma","object":"model","created":0,"owned_by":"dotcore","context_length":65536,"dotcore":{"state":"ready","image_input":false}}]}"#;
         let verification = Arc::new(ScriptedVerificationHttp::new([
@@ -1951,7 +1952,7 @@ mod tests {
             desired,
             TestCurrent::new(calls),
             verification,
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             clock.clone(),
         )
         .expect("model owner");
@@ -2004,7 +2005,7 @@ mod tests {
             site.model_deployments.push(friend_desired_deployment());
             site.model_deployments.push(upstream_desired_deployment());
         }
-        let transport = FakeTailcatTransport::default();
+        let transport = FakeTunnelReach::default();
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         let timing = Timing::test().model;
         let retry_after = timing.upstream_retry.max * 3;
@@ -2019,7 +2020,7 @@ mod tests {
             desired,
             TestCurrent::new(calls),
             verification.clone(),
-            Arc::new(transport),
+            UpstreamReach::new(Arc::new(transport)),
             clock.clone(),
         )
         .expect("model owner");
@@ -2177,7 +2178,7 @@ mod tests {
             ServingTargetsPublisher::new().0,
             HealthDependencies {
                 verification_http: Arc::new(ScriptedVerificationHttp::new([])),
-                transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
+                reach: UpstreamReach::for_test(),
                 jitter: Arc::new(StableHealthJitter),
             },
             Timing::test().model,

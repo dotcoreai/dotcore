@@ -218,8 +218,7 @@ mod tests {
             NodeDispatch, NodeServingTarget, NodeTransport, node_target_for_test,
             wake::{WakeEnd, WakeInbox, WakeSignals, wake_channel},
         },
-        tailcat::{TailcatClients, TailcatServer, test_relay::LocalRelay},
-        upstream_transport::UpstreamEndpoint,
+        site_sharing::{TailcatClients, TailcatServer, test_relay::LocalRelay},
     };
 
     #[tokio::test]
@@ -289,9 +288,7 @@ mod tests {
                 async move { listener.serve(connections, stop).await }
             });
             let address = server.address().await.expect("address");
-            let url = clients
-                .wait_connected(&UpstreamEndpoint::Tailcat(address.clone()))
-                .await;
+            let url = clients.wait_connected(&address).await;
             let mut client = TcpStream::connect((
                 url.host_str().expect("host"),
                 url.port().expect("loopback port"),
