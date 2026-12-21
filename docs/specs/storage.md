@@ -1,8 +1,8 @@
 # Storage
 
 What Dotcore stores, where, and who owns it: artifacts and caches, durable records, node state,
-metrics, logs and diagnostics, and backups. The artifact manager, the site store, the node store,
-observability and the backups manager own them.
+metrics, recent requests, logs and diagnostics, and backups. The artifact manager, the site store,
+the node store, observability and the backups manager own them.
 
 Code: `backend/artifact/`, `backend/site/` (site store and node store), `backend/observability/`,
 `backend/core/src/{diagnostic,deployment_logs}/` (log transport).
@@ -15,6 +15,8 @@ Code: `backend/artifact/`, `backend/site/` (site store and node store), `backend
   resource metrics per site, machine, device, deployment and route, over a chosen time range,
   starting from a site-wide overview. They share one time axis, with live updates, gaps where
   nothing was observed, and where retained history begins.
+- Follow a route's recent requests, or a deployment's recent attempts, live from start to outcome,
+  and compare their token counts and timings.
 - Read workload and backend diagnostics, apart from platform telemetry.
 - See artifact provenance, verification and cache use, and keep artifacts available while
   deployments use them.
@@ -30,6 +32,8 @@ flowchart TB
   subgraph Manager["Site manager process"]
     SS["Site store: owner records"]
     MS["Site-wide metric store"]
+    RH["Recent request history"]
+    RT["Inference router"]
   end
   subgraph Node["Each node"]
     AM["Artifact manager: artifacts, caches, Nix roots"]
@@ -44,6 +48,8 @@ flowchart TB
   AM -->|"verified artifacts"| W
   FW -->|"authenticated node channel"| MS
   MS -->|"queries, live streams"| API
+  RT -->|"request lifecycle updates"| RH
+  RH -->|"scoped live reads"| API
   IC["Inference controller on the hosting node, development tooling"] -->|"telemetry sink"| TS
 ```
 
@@ -54,8 +60,8 @@ flowchart TB
 - The authenticated node channel is a node's private connection to the site manager, authenticated
   with its site-local node identity ([access](access.md)). It is separate from the node control
   stream ([sites](sites.md#the-node-control-stream)). It carries the node's metrics.
-- Observability collects and retains metrics, logs, traces and diagnostics. The site-wide metric
-  store lives with the site manager.
+- Observability collects and retains metrics, recent requests, logs, traces and diagnostics. The
+  site-wide metric store and the recent request history live with the site manager.
 - The backups manager owns backup sets. The components it protects stay authoritative.
 
 ### Preparing an artifact
@@ -118,6 +124,32 @@ flowchart TB
 - A metric sample carries its observation time. Alignment across nodes assumes synchronized node
   wall clocks.
 - A gauge reading stays valid only for a bounded time.
+
+### Keeping recent requests
+
+```mermaid
+flowchart LR
+  R["Inference router"] -->|"request lifecycle updates"| RH["Recent request history: per route and per deployment"]
+  RH -->|"one scope's rows: snapshot, then changes"| API["Management API"]
+  API --> MC["Management client"]
+```
+
+The router publishes each request's lifecycle
+([inference](inference.md#publishing-request-lifecycles)), and observability keeps recent ones in
+the site manager's memory, apart from the metric store.
+
+- The router measures and observability keeps, as for metrics. Charts read the metric store, never
+  the recent request history, so they don't depend on what it keeps.
+- A row changes in place as its request or attempt moves through its lifecycle, and finishes once.
+- Rows are lossy operational telemetry:
+  - Updates the history can't take, dropped on the way or past the in-flight bound, are counted per
+    scope, so a read shows that rows may be missing or stale rather than implying they're complete.
+  - A row whose end never arrives is ended without an outcome, so no row stays in flight forever.
+- Only the management API serves it, as a live read of one route or one deployment at a time: the
+  scope's rows, then each change. A reconnect gets the scope's rows again and replaces what the
+  client held. It never serves rows across scopes, and a missing or unknown scope is refused.
+- The inference API, the share entry point and the metric store never serve it.
+- A slow reader never delays inference or the history; it is cut off and reconnects.
 
 ### Reading diagnostics
 
@@ -214,6 +246,23 @@ Operator-triggered cleanup of one machine's disk.
   per hardware class. A configuration's fit uses the records of its own release and of releases its
   engine line says hold memory the same way, except for configurations it names.
 
+### Recent request history
+
+- One row per public request on its route, identified by the request's identity, and one row per
+  attempt on its deployment, identified by the request's identity and the attempt's number
+  ([inference](inference.md#publishing-request-lifecycles)). A row keeps its identity and start; its
+  state and measurements change until it finishes.
+- A row keeps its state, start and finish times, its route and deployment, how many attempts a
+  route's request took, token counts and timings. It never keeps request content
+  ([observability](#observability)).
+- Each route and each deployment keeps its own rows: every one in flight, up to a bound, and a
+  bounded number of the latest finished, by finish order. A busy scope never pushes out a quiet
+  one's rows.
+- Kept in the site manager's memory only. A restart starts it empty, and deleting a route or
+  deployment drops its rows. Identities are never reused, so a new route or deployment with the
+  same name starts empty.
+- Not a record, and needs no backup.
+
 ### Backups
 
 - A backup is custody of copies, never a transfer of the source's authority.
@@ -274,6 +323,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 
 - Own collected and retained metrics, logs, traces, diagnostics and alerts.
 - Own the site-wide metric store, hosted with the site manager behind a backend-neutral boundary.
+- Own the recent request history, in the site manager's memory
+  ([keeping recent requests](#keeping-recent-requests)).
 - Keep the node-local workload resource records.
 
 #### Boundaries
@@ -281,6 +332,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Doesn't own node health, deployment status, operation status or routing readiness.
 - Direct diagnostic access doesn't transfer ownership of retained logs.
 - Access to logs doesn't imply durable retention or complete history.
+- Never keeps prompts, replies, credentials, headers, failure text or caller identity in the recent
+  request history, and never rebuilds it from metrics or logs.
 
 ### Backups manager
 
@@ -298,8 +351,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Where data is stored, or over which protocol, never changes who owns it.
 - Catalog declarations, artifact bytes and caches are distinct from each other, and from app and
   customer data and backups.
-- Recording metrics never slows the work measured. Metric history is operational, never usage
-  accounting.
+- Recording metrics or recent requests never slows the work measured. Metric history and recent
+  requests are operational, never usage accounting.
 
 ## Future direction
 

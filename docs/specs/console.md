@@ -23,7 +23,8 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
   deployments are draining, sleeping or waking. A deployment's own view shows the rules that target
   it, read-only ([scheduling](scheduling.md)).
 - Check fit and preview memory before deploying, from the server's capacity answers.
-- Explore metric history across machines, devices, deployments and routes.
+- Explore metric history across machines, devices, deployments and routes, and follow a route's
+  recent requests or a deployment's recent attempts live.
 - Share a model with a friend's Dotcore site, see and revoke your shares, and add a model a friend
   shares with you ([access](access.md#sharing-a-model)).
 - Try inference routes: conversations with chat routes, and typed questions to decision routes

@@ -239,7 +239,7 @@ it, accepts it, and drives reality toward it. Observations flow back to the owne
 2. The router picks an eligible deployment in the route and invokes it on its hosting node, or calls
    its upstream endpoint ([inference](inference.md#serving-a-request)). When the route's models
    sleep, it holds the request while one wakes ([inference](inference.md#waking-a-sleeping-route)).
-3. The answer streams back, and the router records request metrics.
+3. The answer streams back, and the router records request metrics and the request's lifecycle.
 
 ## Future direction
 

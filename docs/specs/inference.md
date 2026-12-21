@@ -44,7 +44,7 @@ flowchart TB
   R -->|"in process or peer endpoint"| EIR["Hosting node: engine integration registry"]
   EIR -->|"local binding"| W["Engine workload"]
   R -->|"upstream transport"| UP["Upstream endpoint"]
-  R -->|"request metrics"| OBS["Observability"]
+  R -->|"request metrics, request lifecycle updates"| OBS["Observability"]
   R -->|"request activity, wake signals, drained"| MS["Model scheduler"]
   MS -.->|"wake outcomes, wakeable deployments, closes"| R
   MS -.->|"sleeping members"| RM
@@ -54,7 +54,7 @@ flowchart TB
   availability.
 - The inference router carries live requests from the inference API. It applies the route policy to
   the serving targets, dispatches to a node-hosted or upstream serving target, and records request
-  metrics.
+  metrics and the lifecycle of each request.
 - The inference controller publishes the deployments a route can use ([models](models.md)).
 - The model scheduler pauses idle deployments, wakes sleeping ones and swaps members of a swap
   group ([scheduling](scheduling.md)).
@@ -299,6 +299,46 @@ flowchart LR
   interruption doesn't cancel requests in flight.
 - Revoking a binding is terminal.
 
+### Publishing request lifecycles
+
+```mermaid
+sequenceDiagram
+  participant R as Inference router
+  participant OBS as Observability: recent request history
+  R->>OBS: Request started, once its route resolves
+  opt Held while a member wakes
+    R->>OBS: Hold ended
+  end
+  loop Each attempt
+    R->>OBS: Attempt dispatched to a deployment
+    R->>OBS: First content
+    R->>OBS: Attempt finished, with its outcome and measurements
+  end
+  R->>OBS: Request finished, with its outcome and measurements
+```
+
+The router tells observability where each public request stands, so you can follow a route's
+recent requests and a deployment's recent attempts as they run
+([storage](storage.md#keeping-recent-requests)).
+
+- A request is recorded from the moment its route resolves, waiting included. A request refused
+  before its route is known has no route, and is never recorded under one.
+- Each request gets an identity from the router when its route resolves. It is never derived from
+  the client's request, its headers or its caller, and never becomes a metric label.
+- Each dispatch to a deployment is an attempt of that request, numbered in order. A request that
+  falls back keeps its identity, and each attempt keeps its own outcome: a failed attempt ends
+  while its request goes on. A route counts the request once; each deployment counts its own
+  attempt.
+- Updates come at lifecycle steps only: start, end of a hold, dispatch, first content, and the
+  outcome. Never one per token.
+- Every request and attempt ends exactly once: success, failure, cancellation, rejection or a timed
+  out wait, the same outcomes as its metrics. Its measurements follow the same rules as its
+  metrics.
+- Updates carry the route and deployment identities, the times, the outcome, token counts and
+  timings. Never prompts, replies, credentials, headers, failure text or the caller's identity.
+- Publishing never waits and never changes a response. An update that can't be taken at once is
+  dropped and counted, never retried on the request path.
+
 ## Resources
 
 ### Inference route
@@ -346,6 +386,8 @@ flowchart LR
 - Measure request and per-attempt latency, outcome and token metrics for every public request, and
   record them through observability ([storage](storage.md#recording-metrics),
   [invariants](storage.md#invariants)).
+- Publish each public request's lifecycle to observability's recent request history
+  ([publishing request lifecycles](#publishing-request-lifecycles)).
 - Record each deployment's request activity, from admission until its answer ends and across
   fallback attempts, for the model scheduler. Admit no request to a deployment the scheduler closed
   to new requests, and tell the scheduler once its admitted requests have finished
@@ -368,6 +410,7 @@ flowchart LR
   scheduler.
 - Provide: request activity, wake signals, and when a closed deployment has no admitted request
   left, to the model scheduler.
+- Provide: request metrics and request lifecycle updates, to observability.
 
 ## Invariants
 
