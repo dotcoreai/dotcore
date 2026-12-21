@@ -23,6 +23,9 @@ service ModelDeploymentService {
 
   rpc CheckSharedModel(CheckSharedModelRequest) returns (CheckSharedModelResponse);
 
+  // Succeeds when the manager recognizes repeated adds without creating duplicate models.
+  rpc CheckSharedModelAddSupport(CheckSharedModelAddSupportRequest) returns (CheckSharedModelAddSupportResponse);
+
   rpc PreviewLocalModelDeployment(PreviewLocalModelDeploymentRequest) returns (PreviewLocalModelDeploymentResponse);
 
   rpc EstimateLocalModelResources(EstimateLocalModelResourcesRequest) returns (EstimateLocalModelResourcesResponse);
@@ -130,6 +133,12 @@ message CreateSharedModelDeploymentRequest {
   // The share string; a credential, never echoed in errors.
   string share_string = 1;
 }
+
+// Checks the running manager before sending it a share credential.
+message CheckSharedModelAddSupportRequest {}
+
+// Confirms that a shared model can be added safely more than once.
+message CheckSharedModelAddSupportResponse {}
 
 // Requests a check of a share string without adding the friend's model: the same decoding and
 // sharing site check the add runs, storing nothing and not telling the sharing site it was added.
