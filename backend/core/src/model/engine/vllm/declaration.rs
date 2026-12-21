@@ -397,6 +397,16 @@ fn valid_realization(
                     &dspark.drafter_path,
                 )
         }
+        (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Dflash(dflash))) => {
+            counts.speculative += 1;
+            kind.method() == SpeculativeDecodingMethod::Dflash
+                && dflash.speculative_token_count > 0
+                && option.parameters.len() == 1
+                && parameter_has_type(option, SPECULATIVE_ENABLED_PARAMETER_ID, |kind| {
+                    matches!(kind, ModelOptionParameterType::Boolean(_))
+                })
+                && valid_snapshot_draft(model, configuration, &dflash.auxiliary_artifact_id)
+        }
         (Some(ModelOptionKind::SpeculativeDecoding(kind)), Some(Realization::Mtp(mtp))) => {
             counts.speculative += 1;
             kind.method() == SpeculativeDecodingMethod::Mtp
@@ -410,9 +420,6 @@ fn valid_realization(
     }
 }
 
-/// Accepts an embedded head, or a draft checkpoint the model declares as a snapshot auxiliary
-/// artifact that no binding lists: realization selects binding auxiliaries unconditionally, which
-/// would fetch and mount the draft with speculation off.
 fn valid_mtp_draft(
     model: &Model,
     configuration: &ModelEngineConfiguration,
@@ -421,23 +428,33 @@ fn valid_mtp_draft(
     match draft {
         Some(SpeculativeDraft::Embedded) => true,
         Some(SpeculativeDraft::Artifact(artifact_id)) => {
-            let snapshot = model
-                .auxiliary_artifacts
-                .iter()
-                .find(|artifact| artifact.auxiliary_artifact_id == artifact_id)
-                .and_then(|artifact| artifact.source.as_ref())
-                .and_then(|source| source.content.as_ref())
-                .is_some_and(|content| matches!(content, HuggingFaceContent::Snapshot(_)));
-            snapshot
-                && configuration.artifact_bindings.iter().all(|binding| {
-                    !binding
-                        .auxiliary_artifact_ids
-                        .iter()
-                        .any(|id| id == artifact_id)
-                })
+            valid_snapshot_draft(model, configuration, artifact_id)
         }
         None => false,
     }
+}
+
+/// Validates a separate draft checkpoint. No binding may list it, so selecting a model binding
+/// never fetches its draft with speculation off.
+fn valid_snapshot_draft(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    artifact_id: &str,
+) -> bool {
+    !artifact_id.is_empty()
+        && model
+            .auxiliary_artifacts
+            .iter()
+            .find(|artifact| artifact.auxiliary_artifact_id == artifact_id)
+            .and_then(|artifact| artifact.source.as_ref())
+            .and_then(|source| source.content.as_ref())
+            .is_some_and(|content| matches!(content, HuggingFaceContent::Snapshot(_)))
+        && configuration.artifact_bindings.iter().all(|binding| {
+            !binding
+                .auxiliary_artifact_ids
+                .iter()
+                .any(|id| id == artifact_id)
+        })
 }
 
 /// Accepts a drafter path that every snapshot the option supports lists: vLLM loads the DSpark
@@ -508,9 +525,10 @@ mod tests {
             EngineKind, EngineModelConfiguration, engine_model_configuration::Configuration,
         },
         engine::vllm::v1::{
-            VllmDsparkOptionRealization, VllmEmbeddedMtpHead, VllmFixedModelSettings,
-            VllmKvCachePrecisionOptionRealization, VllmModelConfiguration, VllmMtpDraftSource,
-            VllmMtpOptionRealization, VllmOptionRealization, vllm_mtp_draft_source::Source,
+            VllmDflashOptionRealization, VllmDsparkOptionRealization, VllmEmbeddedMtpHead,
+            VllmFixedModelSettings, VllmKvCachePrecisionOptionRealization, VllmModelConfiguration,
+            VllmMtpDraftSource, VllmMtpOptionRealization, VllmOptionRealization,
+            vllm_mtp_draft_source::Source,
         },
         model::v1::{
             DeploymentMemoryMode, LocalModelDeploymentConfiguration,
@@ -766,6 +784,162 @@ mod tests {
             &["with-drafter"],
             7
         ));
+    }
+
+    #[test]
+    fn dflash_requires_the_fixed_method_switch_and_unbound_snapshot() {
+        let model = Model {
+            auxiliary_artifacts: vec![
+                auxiliary_artifact("draft", HuggingFaceContent::Snapshot(Default::default())),
+                auxiliary_artifact("draft-file", HuggingFaceContent::File(Default::default())),
+            ],
+            ..Default::default()
+        };
+        let configuration = ModelEngineConfiguration::default();
+        let bound = ModelEngineConfiguration {
+            artifact_bindings: vec![ModelArtifactBinding {
+                auxiliary_artifact_ids: vec!["draft".to_owned()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let switch = ModelConfigurationOption {
+            parameters: vec![ModelOptionParameterDefinition {
+                parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
+                parameter_type: Some(ModelOptionParameterType::Boolean(Default::default())),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut wrong_type = switch.clone();
+        wrong_type.parameters[0].parameter_type = Some(ModelOptionParameterType::UnsignedInteger(
+            UnsignedIntegerModelOptionParameterSchema::default(),
+        ));
+        let mut extra_parameter = switch.clone();
+        extra_parameter
+            .parameters
+            .push(ModelOptionParameterDefinition::default());
+        let valid = |method: SpeculativeDecodingMethod,
+                     option: &ModelConfigurationOption,
+                     count,
+                     artifact: &str,
+                     configuration: &ModelEngineConfiguration| {
+            valid_realization(
+                &model,
+                configuration,
+                Some(&Realization::Dflash(VllmDflashOptionRealization {
+                    auxiliary_artifact_id: artifact.to_owned(),
+                    speculative_token_count: count,
+                })),
+                option,
+                Some(&ModelOptionKind::SpeculativeDecoding(
+                    SpeculativeDecodingModelOption {
+                        method: method as i32,
+                    },
+                )),
+                &mut RealizationCounts::default(),
+            )
+        };
+        let dflash = SpeculativeDecodingMethod::Dflash;
+
+        assert!(valid(dflash, &switch, 15, "draft", &configuration));
+        for artifact in ["", "missing", "draft-file"] {
+            assert!(
+                !valid(dflash, &switch, 15, artifact, &configuration),
+                "{artifact:?}"
+            );
+        }
+        assert!(!valid(dflash, &switch, 15, "draft", &bound));
+        assert!(!valid(dflash, &switch, 0, "draft", &configuration));
+        assert!(!valid(dflash, &wrong_type, 15, "draft", &configuration));
+        assert!(!valid(
+            dflash,
+            &extra_parameter,
+            15,
+            "draft",
+            &configuration
+        ));
+        assert!(!valid(
+            SpeculativeDecodingMethod::Mtp,
+            &switch,
+            15,
+            "draft",
+            &configuration
+        ));
+    }
+
+    #[test]
+    fn dflash_cannot_duplicate_or_share_a_speculative_realization() {
+        let option = |id: &str| ModelConfigurationOption {
+            option_id: id.to_owned(),
+            parameters: vec![ModelOptionParameterDefinition {
+                parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
+                parameter_type: Some(ModelOptionParameterType::Boolean(Default::default())),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let model_option = |id: &str, method: SpeculativeDecodingMethod| {
+            dotcore_proto::dotcore::catalog::v1::ModelOption {
+                option_id: id.to_owned(),
+                kind: Some(ModelOptionKind::SpeculativeDecoding(
+                    SpeculativeDecodingModelOption {
+                        method: method as i32,
+                    },
+                )),
+                ..Default::default()
+            }
+        };
+        let mut model = Model {
+            options: vec![model_option("flash", SpeculativeDecodingMethod::Dflash)],
+            auxiliary_artifacts: vec![auxiliary_artifact(
+                "draft",
+                HuggingFaceContent::Snapshot(Default::default()),
+            )],
+            ..Default::default()
+        };
+        let mut configuration = ModelEngineConfiguration {
+            options: vec![option("flash")],
+            ..Default::default()
+        };
+        let dflash = VllmOptionRealization {
+            option_id: "flash".to_owned(),
+            realization: Some(Realization::Dflash(VllmDflashOptionRealization {
+                auxiliary_artifact_id: "draft".to_owned(),
+                speculative_token_count: 15,
+            })),
+        };
+        let mut payload = VllmModelConfiguration {
+            option_realizations: vec![dflash.clone(), dflash],
+            ..Default::default()
+        };
+        let mut errors = Vec::new();
+        validate_realizations(&model, &configuration, &payload, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0]
+                .to_string()
+                .contains("invalid vLLM realization for option \"flash\"")
+        );
+
+        model
+            .options
+            .push(model_option("mtp", SpeculativeDecodingMethod::Mtp));
+        configuration.options.push(option("mtp"));
+        payload.option_realizations[1] = VllmOptionRealization {
+            option_id: "mtp".to_owned(),
+            realization: Some(Realization::Mtp(VllmMtpOptionRealization {
+                draft: embedded_draft(),
+            })),
+        };
+        errors.clear();
+        validate_realizations(&model, &configuration, &payload, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0]
+                .to_string()
+                .contains("one unambiguous vLLM realization per model option")
+        );
     }
 
     #[test]

@@ -1,12 +1,8 @@
 //! Translation and validation of the portable vLLM launch plan for a resolved deployment.
 //!
-//! From a resolved deployment snapshot it builds the canonical `vllm serve` command line from the fixed
-//! settings and option realizations (a KV cache precision option sets the KV-cache element type),
-//! resolves each engine parameter value, binds the model, chat-template
-//! and MTP draft artifacts, and rejects custom arguments that overlap the flags the adapter owns. By
-//! context, sizing sets the KV cache size; in full GPU mode vLLM sizes the cache from its memory
-//! share and, without a context per request, picks the longest one that fits. It also checks that a
-//! retained plan exactly matches the plan its resolved state would produce.
+//! The launch plan binds each required model artifact and renders the settings the deployment has
+//! resolved. Custom arguments cannot override settings owned by the adapter. A retained plan is
+//! valid only if it matches the plan its resolved state would produce.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,12 +14,15 @@ use dotcore_catalog::{
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID},
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::parameter_value::Value as EngineParameterValueKind,
+    catalog::v1::{
+        ModelOptionValues, hugging_face_artifact_source::Content as HuggingFaceContent,
+        parameter_value::Value as EngineParameterValueKind,
+    },
     engine::{
         v1::{EngineKind, resolved_engine_model_state::State},
         vllm::v1::{
-            VllmKvCacheDataType, VllmKvOffloadingBackend, VllmResolvedModelState,
-            vllm_option_realization::Realization,
+            VllmDflashOptionRealization, VllmKvCacheDataType, VllmKvOffloadingBackend,
+            VllmResolvedModelState, vllm_option_realization::Realization,
         },
     },
     model::v1::{
@@ -182,7 +181,16 @@ pub(crate) fn translate(
                     .ok_or(VllmPlanError::InvalidResolvedState)?;
                 let draft = speculative_draft::vllm(mtp.draft.as_ref())
                     .ok_or(VllmPlanError::InvalidResolvedState)?;
-                speculative = (count > 0).then_some(Speculative::Mtp(count, draft));
+                if count > 0 {
+                    speculative = Some(match draft {
+                        SpeculativeDraft::Embedded => Speculative::EmbeddedMtp(count),
+                        SpeculativeDraft::Artifact(artifact_id) => Speculative::SnapshotDraft {
+                            method: "mtp",
+                            tokens: count,
+                            artifact_id,
+                        },
+                    });
+                }
             }
             Some(Realization::Dspark(dspark)) => {
                 let enabled = boolean_value(values, SPECULATIVE_ENABLED_PARAMETER_ID)
@@ -190,6 +198,15 @@ pub(crate) fn translate(
                 speculative = enabled.then_some(Speculative::Dspark(u64::from(
                     dspark.speculative_token_count,
                 )));
+            }
+            Some(Realization::Dflash(dflash)) => {
+                speculative = dflash_enabled(dflash, values, chat_template_id)?.then_some(
+                    Speculative::SnapshotDraft {
+                        method: "dflash",
+                        tokens: u64::from(dflash.speculative_token_count),
+                        artifact_id: &dflash.auxiliary_artifact_id,
+                    },
+                );
             }
             Some(Realization::KvCachePrecision(_)) => {
                 kv_cache_precision = Some(supported_kv_cache_precision(values)?);
@@ -209,20 +226,24 @@ pub(crate) fn translate(
     }
     arguments.extend(literals(["--served-model-name", &snapshot.model_id]));
     match speculative {
-        Some(Speculative::Mtp(tokens, SpeculativeDraft::Embedded)) => {
+        Some(Speculative::EmbeddedMtp(tokens)) => {
             arguments.extend(literals(["--speculative-config"]));
             arguments.push(literal(&format!(
                 r#"{{"method":"mtp","num_speculative_tokens":{tokens}}}"#
             )));
         }
-        Some(Speculative::Mtp(tokens, SpeculativeDraft::Artifact(artifact_id))) => {
+        Some(Speculative::SnapshotDraft {
+            method,
+            tokens,
+            artifact_id,
+        }) => {
             // The draft path is only known once the workload mounts it, and a binding token is a
             // whole argument, so the draft case uses dotted keys instead of one JSON literal.
             ensure_auxiliary(snapshot, artifact_id)?;
             bindings.push(auxiliary_binding(SPECULATIVE_DRAFT_BINDING_ID, artifact_id));
             arguments.extend(literals([
                 "--speculative-config.method",
-                "mtp",
+                method,
                 "--speculative-config.model",
             ]));
             arguments.push(binding(SPECULATIVE_DRAFT_BINDING_ID));
@@ -374,12 +395,18 @@ pub(crate) fn validate_snapshot(
     Ok(())
 }
 
-/// The speculative decoding a launch turns on, each with its speculative-token count: an MTP head
-/// with its draft source, or the DSpark drafter with its fixed block length, which vLLM loads
-/// from the model's weights.
+/// Speculative decoding settings for a launch. The draft comes from the main model's weights
+/// or from a separately mounted checkpoint.
 enum Speculative<'a> {
-    Mtp(u64, SpeculativeDraft<'a>),
+    EmbeddedMtp(u64),
+
     Dspark(u64),
+
+    SnapshotDraft {
+        method: &'static str,
+        tokens: u64,
+        artifact_id: &'a str,
+    },
 }
 
 /// The share of the retained memory-pool total vLLM may use, rendered to four decimals and kept
@@ -476,6 +503,7 @@ fn validate_resolved_consistency(
         return Err(VllmPlanError::InvalidResolvedState);
     }
 
+    let mut has_speculative = false;
     let mut vision_enabled = false;
     let mut expected_auxiliary = BTreeSet::new();
     if !fixed.chat_template_auxiliary_artifact_id.is_empty() {
@@ -485,6 +513,13 @@ fn validate_resolved_consistency(
         let values = options
             .get(realization.option_id.as_str())
             .ok_or(VllmPlanError::InvalidResolvedState)?;
+        if matches!(
+            realization.realization,
+            Some(Realization::Mtp(_) | Realization::Dspark(_) | Realization::Dflash(_))
+        ) && std::mem::replace(&mut has_speculative, true)
+        {
+            return Err(VllmPlanError::InvalidResolvedState);
+        }
         match realization.realization.as_ref() {
             Some(Realization::Vision(vision)) => {
                 vision_enabled = boolean_value(values, &vision.enabled_parameter_id)
@@ -502,6 +537,25 @@ fn validate_resolved_consistency(
             Some(Realization::Dspark(_)) => {
                 boolean_value(values, SPECULATIVE_ENABLED_PARAMETER_ID)
                     .ok_or(VllmPlanError::InvalidResolvedState)?;
+            }
+            Some(Realization::Dflash(dflash)) => {
+                if dflash_enabled(dflash, values, &fixed.chat_template_auxiliary_artifact_id)? {
+                    let draft = dflash.auxiliary_artifact_id.as_str();
+                    let resolved = snapshot.auxiliary_artifacts.iter().any(|artifact| {
+                        artifact.auxiliary_artifact_id == draft
+                            && matches!(
+                                artifact
+                                    .source
+                                    .as_ref()
+                                    .and_then(|source| source.content.as_ref()),
+                                Some(HuggingFaceContent::Snapshot(_))
+                            )
+                    });
+                    if !resolved {
+                        return Err(VllmPlanError::InvalidResolvedState);
+                    }
+                    expected_auxiliary.insert(draft);
+                }
             }
             Some(Realization::KvCachePrecision(_)) => {
                 supported_kv_cache_precision(values)?;
@@ -523,7 +577,7 @@ fn validate_resolved_consistency(
         .iter()
         .map(|artifact| artifact.auxiliary_artifact_id.as_str())
         .collect::<BTreeSet<_>>();
-    if selected != expected_auxiliary {
+    if selected != expected_auxiliary || selected.len() != snapshot.auxiliary_artifacts.len() {
         return Err(VllmPlanError::InvalidResolvedState);
     }
     Ok(())
@@ -543,6 +597,22 @@ fn resolved_options(
         return Err(VllmPlanError::InvalidResolvedState);
     }
     Ok(values)
+}
+
+fn dflash_enabled(
+    dflash: &VllmDflashOptionRealization,
+    values: &ModelOptionValues,
+    template_id: &str,
+) -> Result<bool, VllmPlanError> {
+    if dflash.speculative_token_count == 0
+        || dflash.auxiliary_artifact_id.is_empty()
+        || dflash.auxiliary_artifact_id == template_id
+        || values.values.len() != 1
+    {
+        return Err(VllmPlanError::InvalidResolvedState);
+    }
+    boolean_value(values, SPECULATIVE_ENABLED_PARAMETER_ID)
+        .ok_or(VllmPlanError::InvalidResolvedState)
 }
 
 /// Reads a resolved KV cache precision vLLM launches with.
@@ -776,9 +846,9 @@ pub(crate) enum VllmPlanError {
 mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            ModelArtifact, ModelAuxiliaryArtifact, ModelInputCapabilities,
-            ModelOptionParameterValue, ModelOptionValues, ParameterValue, ParameterValues,
-            parameter_value::Value,
+            HuggingFaceArtifactSource, ModelArtifact, ModelAuxiliaryArtifact,
+            ModelInputCapabilities, ModelOptionParameterValue, ParameterValue, ParameterValues,
+            model_option_parameter_value::Value as OptionValue, parameter_value::Value,
         },
         engine::v1::{ResolvedEngineModelState, resolved_engine_model_state::State},
         engine::vllm::v1::{
@@ -1341,31 +1411,7 @@ mod tests {
     fn dspark_switch_controls_the_speculative_config_argument() {
         let dspark = |enabled: bool| {
             let mut snapshot = snapshot();
-            configure_mtp(&mut snapshot, 0, None);
-            let Some(State::Vllm(state)) = snapshot
-                .resolved_engine_state
-                .as_mut()
-                .and_then(|state| state.state.as_mut())
-            else {
-                panic!("vLLM state");
-            };
-            state.option_realizations[0].realization =
-                Some(Realization::Dspark(VllmDsparkOptionRealization {
-                    speculative_token_count: 7,
-                    drafter_path: "mtp.safetensors".to_owned(),
-                }));
-            snapshot.resolved_options[0]
-                .values
-                .as_mut()
-                .expect("option values")
-                .values = vec![ModelOptionParameterValue {
-                parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
-                value: Some(
-                    dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value::Boolean(
-                        enabled,
-                    ),
-                ),
-            }];
+            configure_switch(&mut snapshot, "dspark", enabled, dspark_realization());
             let plan = translate(&snapshot).expect("DSpark plan");
             let arguments = argument_values(&plan);
             snapshot.desired_launch_plan = Some(plan);
@@ -1392,41 +1438,108 @@ mod tests {
     }
 
     #[test]
-    fn vision_switch_trades_language_only_mode_for_skipping_video() {
-        let vision = |enabled: bool| {
-            let mut snapshot = snapshot();
-            let Some(State::Vllm(state)) = snapshot
-                .resolved_engine_state
-                .as_mut()
-                .and_then(|state| state.state.as_mut())
-            else {
-                panic!("vLLM state");
-            };
-            state.option_realizations = vec![VllmOptionRealization {
-                option_id: "vision".to_owned(),
-                realization: Some(Realization::Vision(VllmVisionOptionRealization {
-                    enabled_parameter_id: "enabled".to_owned(),
-                })),
-            }];
-            snapshot.resolved_options = vec![ResolvedModelOption {
-                values: Some(ModelOptionValues {
-                    option_id: "vision".to_owned(),
-                    values: vec![ModelOptionParameterValue {
-                        parameter_id: "enabled".to_owned(),
-                        value: Some(
-                            dotcore_proto::dotcore::catalog::v1::model_option_parameter_value::Value::Boolean(
-                                enabled,
+    fn dflash_changes_only_the_draft_binding_and_speculative_arguments() {
+        for vision in [false, true] {
+            let base = vision_snapshot(vision);
+            let base_plan = translate(&base).expect("baseline vision plan");
+            for enabled in [false, true] {
+                let mut selected = dflash_snapshot(base.clone(), enabled);
+                let plan = translate(&selected).expect("DFlash plan");
+                let mut expected = argument_values(&base_plan);
+                let mut expected_bindings = base_plan.artifact_bindings.clone();
+                if enabled {
+                    let index = expected
+                        .iter()
+                        .position(|value| {
+                            *value == ArgumentValue::Literal("--served-model-name".to_owned())
+                        })
+                        .expect("served model name")
+                        + 2;
+                    expected.splice(
+                        index..index,
+                        [
+                            ArgumentValue::Literal("--speculative-config.method".to_owned()),
+                            ArgumentValue::Literal("dflash".to_owned()),
+                            ArgumentValue::Literal("--speculative-config.model".to_owned()),
+                            ArgumentValue::ArtifactBindingId("speculative-draft".to_owned()),
+                            ArgumentValue::Literal(
+                                "--speculative-config.num_speculative_tokens".to_owned(),
                             ),
-                        ),
-                    }],
-                }),
-            }];
-            if enabled {
-                snapshot.input_capabilities = Some(ModelInputCapabilities {
-                    image_input_capacity: Some(Default::default()),
-                    ..Default::default()
-                });
+                            ArgumentValue::Literal("15".to_owned()),
+                        ],
+                    );
+                    expected_bindings.push(PortableModelArtifactBinding {
+                        binding_id: "speculative-draft".to_owned(),
+                        artifact: Some(BoundArtifact::AuxiliaryArtifactId("draft-x".to_owned())),
+                        read_only: true,
+                    });
+                }
+                assert_eq!(
+                    argument_values(&plan),
+                    expected,
+                    "vision {vision}, DFlash {enabled}"
+                );
+                assert_eq!(plan.artifact_bindings, expected_bindings);
+                selected.desired_launch_plan = Some(plan);
+                validate_snapshot(&selected).expect("canonical DFlash snapshot");
+
+                let override_arg = "--speculative_config.model=example/draft".to_owned();
+                selected.custom_argument_tokens = vec![override_arg.clone()];
+                assert!(matches!(
+                    translate(&selected),
+                    Err(VllmPlanError::ConflictingCustomArgument(argument)) if argument == override_arg
+                ));
             }
+        }
+    }
+
+    #[test]
+    fn dflash_snapshot_rejects_missing_extra_or_wrong_draft() {
+        for (enabled, case) in [
+            (true, "missing"),
+            (false, "extra"),
+            (true, "wrong id"),
+            (true, "wrong kind"),
+            (true, "duplicate checkpoint"),
+            (true, "second speculative option"),
+        ] {
+            let mut selected = dflash_snapshot(snapshot(), enabled);
+            selected.desired_launch_plan = Some(translate(&selected).expect("canonical plan"));
+            match case {
+                "missing" => {
+                    selected.auxiliary_artifacts.pop().expect("draft artifact");
+                }
+                "extra" => selected.auxiliary_artifacts.push(dflash_draft()),
+                "wrong id" => {
+                    selected.auxiliary_artifacts[1].auxiliary_artifact_id = "other-draft".to_owned()
+                }
+                "wrong kind" => {
+                    selected.auxiliary_artifacts[1]
+                        .source
+                        .as_mut()
+                        .expect("draft source")
+                        .content = Some(HuggingFaceContent::File(Default::default()));
+                }
+                "duplicate checkpoint" => selected.auxiliary_artifacts.push(dflash_draft()),
+                "second speculative option" => {
+                    configure_switch(&mut selected, "dspark", false, dspark_realization());
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                matches!(
+                    validate_snapshot(&selected),
+                    Err(VllmPlanError::InvalidResolvedState)
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn vision_switch_trades_language_only_mode_for_skipping_video() {
+        let vision = |enabled| {
+            let mut snapshot = vision_snapshot(enabled);
             let plan = translate(&snapshot).expect("vision plan");
             let arguments = argument_values(&plan);
             snapshot.desired_launch_plan = Some(plan);
@@ -1570,6 +1683,89 @@ mod tests {
             validate_snapshot(&off),
             Err(VllmPlanError::InvalidResolvedState)
         ));
+    }
+
+    fn dspark_realization() -> Realization {
+        Realization::Dspark(VllmDsparkOptionRealization {
+            speculative_token_count: 7,
+            drafter_path: "mtp.safetensors".to_owned(),
+        })
+    }
+
+    fn vision_snapshot(enabled: bool) -> ResolvedLocalModelDeploymentSnapshot {
+        let mut snapshot = snapshot();
+        configure_switch(
+            &mut snapshot,
+            "vision",
+            enabled,
+            Realization::Vision(VllmVisionOptionRealization {
+                enabled_parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
+            }),
+        );
+        if enabled {
+            snapshot.input_capabilities = Some(ModelInputCapabilities {
+                image_input_capacity: Some(Default::default()),
+                ..Default::default()
+            });
+        }
+        snapshot
+    }
+
+    fn dflash_snapshot(
+        mut snapshot: ResolvedLocalModelDeploymentSnapshot,
+        enabled: bool,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        configure_switch(
+            &mut snapshot,
+            "flash",
+            enabled,
+            Realization::Dflash(VllmDflashOptionRealization {
+                auxiliary_artifact_id: "draft-x".to_owned(),
+                speculative_token_count: 15,
+            }),
+        );
+        if enabled {
+            snapshot.auxiliary_artifacts.push(dflash_draft());
+        }
+        snapshot
+    }
+
+    fn dflash_draft() -> ModelAuxiliaryArtifact {
+        ModelAuxiliaryArtifact {
+            auxiliary_artifact_id: "draft-x".to_owned(),
+            source: Some(HuggingFaceArtifactSource {
+                content: Some(HuggingFaceContent::Snapshot(Default::default())),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn configure_switch(
+        snapshot: &mut ResolvedLocalModelDeploymentSnapshot,
+        id: &str,
+        enabled: bool,
+        realization: Realization,
+    ) {
+        let Some(State::Vllm(state)) = snapshot
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|state| state.state.as_mut())
+        else {
+            panic!("vLLM state");
+        };
+        state.option_realizations.push(VllmOptionRealization {
+            option_id: id.to_owned(),
+            realization: Some(realization),
+        });
+        snapshot.resolved_options.push(ResolvedModelOption {
+            values: Some(ModelOptionValues {
+                option_id: id.to_owned(),
+                values: vec![ModelOptionParameterValue {
+                    parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
+                    value: Some(OptionValue::Boolean(enabled)),
+                }],
+            }),
+        });
     }
 
     /// Realizes an MTP option at the given count, with an embedded head or, given its id, a draft
