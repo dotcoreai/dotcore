@@ -480,7 +480,7 @@ test("two-node-init joins a local worker, and the local worker stops and leaves 
   const apple = f.run("dev::cluster::two-node-init", "apple", "simulated", "Mac", "127.0.0.2");
   assert.equal(apple.status, 0, apple.stderr);
   const appleCalls = (await f.calls()).filter((call) => call.startsWith("dotc"));
-  assert.match(appleCalls[0], /^dotc site init .*--inference apple --applications simulated --non-interactive --native-workload-lifetime ephemeral --no-administrator$/);
+  assert.match(appleCalls[0], /^dotc site init .*--inference apple --applications simulated --non-interactive --native-workload-lifetime ephemeral --no-auth$/);
   assert.match(appleCalls[2], /--inference apple --applications simulated --native-workload-lifetime ephemeral --private-port 61053 --yes$/);
 });
 
@@ -492,7 +492,7 @@ test("two-node-init gives the worker its own simulated hardware", async (t) => {
 
   assert.equal(initialized.status, 0, initialized.stderr);
   const calls = (await f.calls()).filter((call) => call.startsWith("dotc"));
-  assert.match(calls[0], /^dotc site init .*--inference simulated:gb10 --applications docker --non-interactive --no-administrator$/);
+  assert.match(calls[0], /^dotc site init .*--inference simulated:gb10 --applications docker --non-interactive --no-auth$/);
   assert.match(calls[2], /--name Mac --host 127\.0\.0\.2 --inference simulated:mac-64g --applications docker --private-port 61053 --yes$/);
 });
 
