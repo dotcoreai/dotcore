@@ -54,7 +54,8 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
-                let can_ask = administrator::can_ask(&arguments.configuration, false);
+                let can_ask =
+                    administrator::can_ask(&arguments.configuration, format == OutputFormat::Yaml);
                 administrator::offer(
                     site_dir,
                     can_ask,

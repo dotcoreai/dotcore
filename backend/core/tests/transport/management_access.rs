@@ -2,8 +2,10 @@
 //! status and signing in, whatever the caller's address, over native gRPC and gRPC-Web alike, and
 //! a stream ends with the session that opened it.
 
-use std::{str::FromStr, time::Duration};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
+use dotcore::composition::{BackendOptions, BackendTestOverrides};
+use dotcore_domain::clock::ManualClock;
 use dotcore_proto::{
     FILE_DESCRIPTOR_SET,
     dotcore::{
@@ -12,8 +14,8 @@ use dotcore_proto::{
             session_service_client::SessionServiceClient,
         },
         watch::v1::{
-            ResourceSubscription, WatchResourcesRequest, resource_subscription,
-            resource_watch_service_client::ResourceWatchServiceClient,
+            ResourceSubscription, WatchResourcesRequest, WatchResourcesResponse,
+            resource_subscription, resource_watch_service_client::ResourceWatchServiceClient,
         },
     },
 };
@@ -170,54 +172,28 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
 #[tokio::test]
 async fn an_open_resource_watch_ends_when_its_session_signs_out() {
     let backend = Running::start(true).await;
-    let channel = backend.channel().await;
-    let mut sessions = SessionServiceClient::new(channel.clone());
-    let token = sessions
-        .sign_in(SignInRequest {
-            username: USERNAME.to_owned(),
-            password: PASSWORD.to_owned(),
-        })
-        .await
-        .expect("sign in")
-        .into_inner()
-        .session_token;
-    let mut watch = ResourceWatchServiceClient::new(channel)
-        .watch_resources(authorized(
-            WatchResourcesRequest {
-                subscriptions: vec![ResourceSubscription {
-                    key: "machines".to_owned(),
-                    kind: Some(resource_subscription::Kind::Machines(Default::default())),
-                }],
-            },
-            &token,
-        ))
-        .await
-        .expect("watch opened")
-        .into_inner();
-    watch
-        .message()
-        .await
-        .expect("first event")
-        .expect("watch open");
+    let (token, watch) = backend.sign_in_and_watch().await;
+    let mut sessions = SessionServiceClient::new(backend.channel().await);
 
     sessions
         .sign_out(authorized(SignOutRequest {}, &token))
         .await
-        .expect("sign out");
+        .expect("sign out succeeds even though it ends its own session");
 
-    let ended = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match watch.message().await {
-                Ok(Some(_)) => continue,
-                Ok(None) => panic!("the watch ended without a status"),
-                Err(status) => break status,
-            }
-        }
-    })
-    .await
-    .expect("the watch ends once its session signs out");
-    assert_eq!(ended.code(), Code::Unauthenticated);
-    assert_eq!(ended.message(), "The session ended; sign in again");
+    assert_watch_ended(watch).await;
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn an_open_resource_watch_ends_at_idle_expiry_without_another_request() {
+    let backend = Running::start(true).await;
+    let (_, watch) = backend.sign_in_and_watch().await;
+
+    backend
+        .clock
+        .advance(BackendOptions::test().timing.sign_in.session_idle);
+
+    assert_watch_ended(watch).await;
     backend.stop().await;
 }
 
@@ -226,6 +202,7 @@ struct Running {
     _root: support::TemporaryFixture,
     site_root: std::path::PathBuf,
     address: std::net::SocketAddr,
+    clock: ManualClock,
     shutdown: oneshot::Sender<()>,
     server: tokio::task::JoinHandle<Result<(), dotcore::composition::CompositionError>>,
 }
@@ -240,9 +217,18 @@ impl Running {
                 .expect("administrator removed");
         }
         let (shutdown, signal) = oneshot::channel();
-        let backend = support::prepare_backend(support::configuration(&site_root), async move {
-            let _ = signal.await;
-        })
+        let clock = ManualClock::new();
+        let backend = support::prepare_backend_with_overrides(
+            support::configuration(&site_root),
+            async move {
+                let _ = signal.await;
+            },
+            BackendOptions::test(),
+            BackendTestOverrides {
+                clock: Some(Arc::new(clock.clone())),
+                ..BackendTestOverrides::default()
+            },
+        )
         .await
         .expect("prepared backend");
         let address = backend.addresses().management.expect("management listener");
@@ -251,6 +237,7 @@ impl Running {
             _root: root,
             site_root,
             address,
+            clock,
             shutdown,
             server,
         }
@@ -262,6 +249,38 @@ impl Running {
             .connect()
             .await
             .expect("management connection")
+    }
+
+    async fn sign_in_and_watch(&self) -> (String, tonic::Streaming<WatchResourcesResponse>) {
+        let channel = self.channel().await;
+        let token = SessionServiceClient::new(channel.clone())
+            .sign_in(SignInRequest {
+                username: USERNAME.to_owned(),
+                password: PASSWORD.to_owned(),
+            })
+            .await
+            .expect("sign in")
+            .into_inner()
+            .session_token;
+        let mut watch = ResourceWatchServiceClient::new(channel)
+            .watch_resources(authorized(
+                WatchResourcesRequest {
+                    subscriptions: vec![ResourceSubscription {
+                        key: "machines".to_owned(),
+                        kind: Some(resource_subscription::Kind::Machines(Default::default())),
+                    }],
+                },
+                &token,
+            ))
+            .await
+            .expect("watch opened")
+            .into_inner();
+        tokio::time::timeout(Duration::from_secs(10), watch.message())
+            .await
+            .expect("first event deadline")
+            .expect("first event")
+            .expect("watch open");
+        (token, watch)
     }
 
     fn local_credential(&self) -> String {
@@ -295,6 +314,22 @@ impl Running {
             .expect("server task")
             .expect("server result");
     }
+}
+
+async fn assert_watch_ended(mut watch: tonic::Streaming<WatchResourcesResponse>) {
+    let status = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match watch.message().await {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("the watch ended without a status"),
+                Err(status) => break status,
+            }
+        }
+    })
+    .await
+    .expect("the watch ends with its session");
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "The session ended; sign in again");
 }
 
 /// Every method of every service in the contracts, as a gRPC path.

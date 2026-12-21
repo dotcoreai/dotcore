@@ -178,8 +178,8 @@ pub(super) fn offer(
     Ok(())
 }
 
-/// Runs `dotc site administrator`: sets the administrator's password on the stopped site,
-/// creating the administrator when there is none.
+/// Sets the administrator's password on the stopped site, creating the administrator when
+/// there is none.
 pub(super) fn administer(
     arguments: &SiteAdministratorArgs,
     site_dir: &Path,
@@ -215,7 +215,7 @@ pub(super) fn administer(
     Ok(())
 }
 
-/// The YAML document `dotc site administrator` prints.
+/// The result of creating an administrator or setting a password.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AdministratorDocument {
@@ -223,8 +223,8 @@ struct AdministratorDocument {
     administrator: &'static str,
 }
 
-/// Whether setup can ask on a terminal: never for YAML or `--non-interactive`, otherwise only
-/// when a controlling terminal exists.
+/// Whether setup can ask on a controlling terminal. Structured output and unattended setup
+/// never prompt.
 pub(super) fn can_ask(arguments: &InitialSiteConfigurationArgs, yaml: bool) -> bool {
     !yaml
         && !arguments.non_interactive
@@ -353,21 +353,6 @@ mod tests {
     };
 
     const PASSWORD: &str = "correct horse battery";
-
-    fn answers(items: &[&str]) -> Vec<ScriptedAnswer> {
-        items
-            .iter()
-            .map(|item| ScriptedAnswer::Secret((*item).to_owned()))
-            .collect()
-    }
-
-    fn administrator_of(site: &SiteRoot) -> (bool, Option<String>) {
-        let access = StoppedSiteAccess::open(&site.root).expect("open");
-        (
-            access.has_administrator(),
-            access.administrator_username().map(str::to_owned),
-        )
-    }
 
     #[test]
     fn guided_setup_asks_again_after_a_mismatch_and_a_short_password() {
@@ -606,5 +591,20 @@ mod tests {
         .expect("offer");
         assert!(terminal.prompts().is_empty());
         assert_eq!(administrator_of(&unattended), (false, None));
+    }
+
+    fn answers(items: &[&str]) -> Vec<ScriptedAnswer> {
+        items
+            .iter()
+            .map(|item| ScriptedAnswer::Secret((*item).to_owned()))
+            .collect()
+    }
+
+    fn administrator_of(site: &SiteRoot) -> (bool, Option<String>) {
+        let access = StoppedSiteAccess::open(&site.root).expect("open");
+        (
+            access.has_administrator(),
+            access.administrator_username().map(str::to_owned),
+        )
     }
 }

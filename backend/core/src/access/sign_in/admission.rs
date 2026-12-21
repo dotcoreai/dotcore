@@ -207,8 +207,8 @@ mod tests {
     const SITE_SERVICE: &str = "/dotcore.site.v1.SiteService/GetSite";
     const PASSWORD: &str = "correct horse battery staple";
 
-    #[test]
-    fn only_the_sign_in_status_and_signing_in_need_no_credential() {
+    #[tokio::test]
+    async fn only_the_sign_in_status_and_signing_in_need_no_credential() {
         let fixture = Fixture::new(None);
         let admission = fixture.admission();
 
@@ -225,8 +225,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_local_credential_is_a_caller_and_anything_else_is_refused() {
+    #[tokio::test]
+    async fn the_local_credential_is_a_caller_and_anything_else_is_refused() {
         let fixture = Fixture::new(None);
         let admission = fixture.admission();
 
@@ -246,8 +246,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn development_no_auth_makes_a_call_without_credential_the_administrator() {
+    #[tokio::test]
+    async fn development_no_auth_makes_a_call_without_credential_the_administrator() {
         let fixture = Fixture::opened(Some(DevelopmentNoAuth::new([CONSOLE.to_owned()])), false);
         let admission = fixture.admission();
 
@@ -273,8 +273,8 @@ mod tests {
         assert_eq!(wrong.code(), Code::Unauthenticated);
     }
 
-    #[test]
-    fn development_no_auth_admits_only_the_stack_s_own_hosts_and_origins() {
+    #[tokio::test]
+    async fn development_no_auth_admits_only_the_stack_s_own_hosts_and_origins() {
         let fixture = Fixture::opened(Some(DevelopmentNoAuth::new([CONSOLE.to_owned()])), false);
         let admission = fixture.admission();
         let console_host = CONSOLE.trim_start_matches("http://");
@@ -323,8 +323,8 @@ mod tests {
         assert_eq!(no_host.code(), Code::PermissionDenied);
     }
 
-    #[test]
-    fn a_site_without_an_administrator_refuses_every_call_but_the_public_ones() {
+    #[tokio::test]
+    async fn a_site_without_an_administrator_refuses_every_call_but_the_public_ones() {
         let fixture = Fixture::opened(None, false);
         let admission = fixture.admission();
 
@@ -342,8 +342,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn development_no_auth_refuses_a_site_with_an_administrator() {
+    #[tokio::test]
+    async fn development_no_auth_refuses_a_site_with_an_administrator() {
         let fixture = Fixture::new(None);
 
         let opened = SignInManager::open(
