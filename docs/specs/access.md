@@ -64,7 +64,7 @@ sequenceDiagram
   participant API as Management API
   participant IAM as Identity and access manager
   CON->>API: Sign-in status
-  API->>CON: Signed in or not, administrator missing, development mode
+  API->>CON: Signed in or not, authentication enabled or disabled
   OP->>CON: Username and password
   CON->>API: Sign in
   API->>IAM: Check the password
@@ -74,12 +74,13 @@ sequenceDiagram
   IAM->>API: User and access, or refused
 ```
 
-- Reading the sign-in status and signing in are the management API's only public calls. Every other
-  call needs a credential that manages the site: a session of a user who manages it, or the
-  [local credential](#managing-from-the-site-managers-machine). An API key never manages the site.
-- The sign-in status says whether you are signed in, whether the site runs without sign-in for
-  development ([security](security.md#developing-without-signing-in)), and whether it has no
-  administrator yet. It never reveals a username.
+- With authentication enabled, reading the sign-in status and signing in are the management API's
+  only public calls. Every other call needs a credential that manages the site: a session of a user
+  who manages it, or the [local credential](#managing-from-the-site-managers-machine). An API key
+  never manages the site. When authentication is disabled, management calls may omit a credential
+  ([security](security.md#running-without-authentication)).
+- The sign-in status says whether you are signed in and whether authentication is disabled. It never
+  reveals a username or reports development mode or a missing administrator.
 - A wrong username and a wrong password get the same answer, with the same work behind it.
 - Repeated failed sign-ins slow down sign-in from their source only, so a stranger can't lock you
   out.
@@ -128,12 +129,14 @@ sequenceDiagram
   CLI->>ST: New password hash, every session ended
 ```
 
-- Guided setup creates the site's first user, its administrator, and can't finish without one. A
-  scripted setup reads the password from standard input, or creates a site with no administrator
-  when asked to explicitly.
-- No account is ever created or claimed through the network. A site with no administrator starts,
-  refuses every management call, and names the command that creates one on the machine. Started
-  in a terminal, it offers to create one.
+- Guided setup creates the site's first user, its administrator, and enables authentication. Scripted
+  setup reads the password from standard input, or explicitly chooses `--no-auth` at site creation or
+  reset. That choice persists across restarts in release and development builds.
+- A protected site refuses to start if the administrator is missing or its account is broken. An
+  absent or broken account never grants access or disables authentication. No account is created or
+  claimed through the network.
+- On a stopped site, local administrator setup creates or repairs the administrator and enables
+  authentication. It is exclusive stopped-site administration, not a console setup screen.
 - Setting a new password runs on the machine with the site stopped, as exclusive stopped-site
   administration. It ends every session and keeps the site. On a running site the command changes
   nothing and asks you to stop the site first.
@@ -158,9 +161,10 @@ sequenceDiagram
   end
 ```
 
-- Every inference request needs an API key or a console session, on every address that serves
-  inference, model discovery included. The check runs before the request's body is read, so a
-  refused request never wakes a model.
+- With authentication enabled, every inference request needs an API key or a console session, on every
+  address that serves inference, model discovery included. When authentication is disabled, requests
+  may omit a credential ([security](security.md#running-without-authentication)). The check runs before
+  the request's body is read, so a refused request never wakes a model.
 - An API key works only at the inference API, and a share token only at the share entry point.
 - You create, name, list and revoke API keys from the console or `dotc`. A key is shown once, when
   it's created.
@@ -216,8 +220,8 @@ sequenceDiagram
   membership are recorded durably. The new node's connections are then accepted without a restart.
   If recording fails, the join fails, nothing is recorded, and the node's identity is never
   trusted.
-- Starting, approving or rejecting a join is a management call, so only a caller who manages the
-  site makes it ([signing in](#signing-in)).
+- Starting, approving or rejecting a join is a management call, subject to the site's management
+  access policy ([signing in](#signing-in)).
 - Join tokens never authorize runtime traffic.
 - Removing a node withdraws its membership and pin together. A removed node's identity no longer
   authenticates, even while its certificate is valid under the site's certificate authority. On a
@@ -427,7 +431,7 @@ directly when the networks allow it and through a relay otherwise, with no port 
 ### User
 
 - Has a stable identity apart from its username.
-- A site has one or more users. The first, its administrator, is created during setup
+- A protected site has one or more users. The first, its administrator, is created during setup
   ([setting up the administrator](#setting-up-the-administrator)).
 - A password is kept only as a slow, salted hash. It has a minimum length and no composition rules.
 - An external identity provider, when configured, only proves who someone is. Its identity is
@@ -505,7 +509,7 @@ route.
 #### State
 
 - Users, password hashes, sessions and the local credentials, in its access store
-  ([storage](storage.md#access-store)).
+  ([storage](storage.md#access-store)). Authentication policy persists with the site.
 - User API keys and model shares, as its records in the site store.
 
 ### Cloud connector

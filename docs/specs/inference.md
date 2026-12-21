@@ -9,7 +9,7 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 ## Capabilities
 
 - Call models by stable route names, never catalog model or deployment identities, with an API key
-  or your console session ([access](access.md#calling-a-model)).
+  or your console session when authentication is enabled ([access](access.md#calling-a-model)).
 - Use OpenAI-compatible model discovery, Chat Completions, and stateless Responses with text,
   client-defined function tools and supported image inputs. Supported models keep their reasoning
   output separate.

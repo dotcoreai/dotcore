@@ -50,8 +50,8 @@ flowchart TB
   authority and the entry points clients use. A site may have no worker nodes.
 - Every node, the site manager node included, runs model and application deployments.
 - Clients own no product state. The management API, the inference API, the share entry point and
-  app access are separate entry points, each with its own credentials ([security](security.md)).
-  They aren't extra components or required network hops.
+  app access are separate entry points with separate access policies ([security](security.md)). They
+  aren't extra components or required network hops.
 - Other Dotcore sites reach only the routes you share with them, through the share entry point
   ([access](access.md#sharing-a-model)).
 - These are logical boundaries. Packaging, which process hosts a component, and where an adapter

@@ -335,8 +335,9 @@ The node that hosts the site manager process.
   removes ([storage](storage.md#machine-cleanup)).
   - A reset rotates the site's trust, so its workers are provisioned again
     ([access](access.md#connecting-nodes)).
-  - A reset makes a new site: it removes the site's users, sessions and API keys, and setup asks for
-    an administrator again ([access](access.md#setting-up-the-administrator)).
+  - A reset makes a new site: it removes the site's users, sessions and API keys, and setup creates
+    an administrator unless you explicitly choose no authentication
+    ([access](access.md#setting-up-the-administrator)).
   - A deletion removes the runtime resources whose ownership evidence names the site, then the
     site's folder.
 - Destructive recovery of a stopped site is an exclusive administrative boundary, not reconciliation

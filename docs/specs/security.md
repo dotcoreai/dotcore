@@ -11,13 +11,12 @@ Code: `backend/core/src/access/` (decisions), `backend/core/src/server/` and
 
 ## Capabilities
 
-- Manage the site only after signing in to the console, or with `dotc` on the site manager node's
-  machine as the user who owns the site folder.
-- Call models only with an API key or a console session. Each app that uses models and each coding
-  agent gets its own key, limited to inference.
+- Protect site management and model calls with credentials, or explicitly run without authentication
+  ([running without authentication](#running-without-authentication)). Each app that uses models and
+  each coding agent gets its own key, limited to inference.
 - Share one model with a friend's site without exposing anything else.
 - Serve the site over HTTPS, and see when the console's connection isn't encrypted.
-- Develop Dotcore without signing in, in a mode that release packages can't turn on.
+- See when site authentication is disabled, in release and development builds.
 
 ## Architecture
 
@@ -44,17 +43,18 @@ flowchart LR
 
 What Dotcore protects, and from whom:
 
-- **A caller on the network** reaches the entry points but gets nothing without a credential the
-  site issued: no management, no model, no app.
+- **A caller on the network** needs a site-issued credential for management and inference when
+  authentication is enabled. When you disable it, those entry points are open to the network.
 - **A website open in your browser** can't act with your console session, can't show the console
-  inside its own page, and can't reach a site running without sign-in for development.
+  inside its own page, and can't reach management or inference on a site without authentication.
 - **Code in an app** holds at most its deployment's own key, which reaches inference and nothing
   else.
 - **A compromised worker node** holds only its own identity, which reaches only the private
   interfaces its role allows. It is trusted with the workloads placed on it and their secrets, and
   removing the node revokes it ([access](access.md#joining-a-node)).
 - **Another user on the site's machines** who doesn't own the site folder can't read the site's
-  credentials, use `dotc` on the site, or gain access by connecting from the machine itself.
+  credentials or use `dotc` on the site. Connecting from the machine itself grants no access;
+  explicitly disabling authentication opens management and inference to the network.
 - **Another site holding a share** reaches only the one route the share grants
   ([access](access.md#sharing-a-model)).
 
@@ -62,15 +62,15 @@ Each layer, what it enforces, and the page that owns its rules:
 
 | Layer | What it enforces | Rules |
 | --- | --- | --- |
-| Management | A session of a user who manages the site, or the local credential | [Access: signing in](access.md#signing-in) |
-| Inference | An API key or a session, on every address that serves inference | [Access: calling a model](access.md#calling-a-model) |
+| Management | A session of a user who manages the site or the local credential, unless authentication is disabled | [Access: signing in](access.md#signing-in) |
+| Inference | An API key or a session, unless authentication is disabled, on every address that serves inference | [Access: calling a model](access.md#calling-a-model) |
 | Model shares | A share token, for one route | [Access: sharing a model](access.md#sharing-a-model) |
 | App access | Dotcore sign-in at the app proxy; the app's own login, on by default | [Apps: reaching an app](apps.md#reaching-an-app) |
 | Node to node | Site-issued node identities, exact pins, joins you approve | [Access: connecting nodes](access.md#connecting-nodes) |
 | Workloads | No platform credentials or control-plane access; an app's key reaches inference only | [Runtime: workloads](runtime.md#workloads) |
 | Secrets | Who holds each secret, and where it may appear | [Access: secrets](access.md#secrets) |
 | Connections | HTTPS when you configure it, and a notice when the console's connection isn't encrypted | [Encrypting connections](#encrypting-connections) |
-| Development | Running without sign-in only in development builds | [Developing without signing in](#developing-without-signing-in) |
+| Authentication policy | An explicit choice at creation or reset, kept across starts | [Running without authentication](#running-without-authentication) |
 
 What Dotcore trusts, by design:
 
@@ -81,7 +81,8 @@ What Dotcore trusts, by design:
 - **Worker nodes** with the workloads placed on them and those workloads' secrets.
 - **Apps' keys.** An app's key exists in clear wherever its other secrets do: in its
   deployment, on its hosting node and in its workload.
-- **The network, in development.** Others on the network can reach a site running without sign-in.
+- **The network, when authentication is disabled.** Others on the network can manage the site and
+  call its models.
 
 ### Encrypting connections
 
@@ -105,43 +106,36 @@ flowchart LR
   use.
 - Development sites stay on plain HTTP.
 
-### Developing without signing in
+### Running without authentication
 
 ```mermaid
 flowchart TB
-  B["Development build"] --> S{"No-auth asked for on this start?"}
-  S -->|"no"| P["Normal sign-in"]
-  S -->|"yes"| A{"Site has an administrator?"}
-  A -->|"yes"| X["Refuse to start"]
-  A -->|"no"| D["Run without sign-in, banner on"]
-  D --> C{"Call"}
-  C -->|"no credential"| DA["Acts as the development administrator"]
-  C -->|"wrong credential"| R["Refused"]
-  C -->|"foreign host or origin"| R
-  REL["Release package"] -->|"no-auth asked for"| X2["Refuse to start"]
+  SETUP["Site creation or reset"] -->|"explicit no-auth choice"| OPEN["Authentication disabled"]
+  SETUP -->|"administrator"| PROTECTED["Authentication enabled"]
+  OPEN --> CALL{"Management or inference call"}
+  CALL -->|"no credential"| ALLOW["Allowed"]
+  CALL -->|"invalid credential or foreign host or origin"| REFUSE["Refused"]
+  PROTECTED --> START{"Administrator usable?"}
+  START -->|"no"| REFUSE
+  START -->|"yes"| RUN["Start protected"]
+  OPEN -->|"stopped local administrator setup"| PROTECTED
 ```
 
-A development site can run without sign-in, so people working on Dotcore aren't asked for
-credentials. All of these hold together:
-
-- Only development builds can run without sign-in. Release packages are built without it, and
-  asking for it stops their start instead of being ignored.
-- It is asked for explicitly on each start and never saved with the site.
-- It refuses a site that has an administrator, so it can never open a real site, and it refuses
-  creating one while it runs. Development sites are created without an administrator; outside this
-  mode, such a site refuses every management call
-  ([access](access.md#setting-up-the-administrator)).
-- The check still runs on every call: a call with no credential acts as the development
-  administrator, and a wrong credential is still refused.
-- It accepts calls only for the development site's own hosts and origins, so a web page in a
-  browser can't reach it. This covers the management and inference APIs.
-- The console always shows that the site runs without sign-in, and the server warns when it starts.
+- Authentication is disabled only by an explicit choice at site creation or reset. The choice is
+  durable and applies in release and development builds. A missing or broken account never makes
+  that choice ([access](access.md#setting-up-the-administrator)).
+- Management and inference calls without credentials are allowed when authentication is disabled.
+  A supplied invalid credential is still refused. Private node interfaces and model shares retain
+  their own trust rules; app login policy is separate ([apps](apps.md#apps-controller)).
+- When authentication is disabled, management and inference accept calls only for the site's own
+  hosts and origins, so a web page in another origin can't reach them.
+- The console always shows when authentication is disabled, and the server warns when it starts.
 
 ## Invariants
 
 - **Fail closed.** An entry point admits a call only on the identity and access manager's answer.
-  Anything no rule names is refused unless the caller holds the strongest credential that entry
-  point accepts, so a new operation is protected without anyone remembering to classify it.
+  Unless authentication is explicitly disabled for management and inference, anything no rule names
+  is refused unless the caller holds the strongest credential that entry point accepts.
 - **An address never grants access**, loopback included. A loopback connection can come from a
   tunnel, another site or another user's process. Addresses only slow down repeated failed sign-ins.
 - **Bearer credentials, never cookies**, for the console, the management API and the inference API.
