@@ -25,6 +25,7 @@ use dotcore::{
     AccessStoreError, LocalCredential,
     composition::{DEFAULT_MANAGEMENT_ADDR, MANAGEMENT_ADDR_ENV},
 };
+use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
     access::v1::model_share_service_client::ModelShareServiceClient,
     application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient,
@@ -62,7 +63,7 @@ pub(crate) use wait::{
     deployment_wait, elapsed, wait_for,
 };
 
-/// How long connecting to the manager may take before the command reports it unreachable.
+/// How long a management address lookup or a connection attempt may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The `--manager` flag of every command that calls the running site manager.
@@ -139,18 +140,31 @@ impl FromStr for ManagerAddress {
 }
 
 impl ManagerAddress {
-    /// The socket address when the host is an IP address; a host name proves nothing about where
-    /// it leads, so it has none.
-    fn socket_addr(&self) -> Option<SocketAddr> {
+    /// Finds a recorded numeric destination for this address. For a name, only an exact match
+    /// among the resolved sockets can carry the credential.
+    async fn recorded_socket(&self, recorded: &[SocketAddr]) -> Option<SocketAddr> {
         let authority = self.uri.authority()?;
         let host = authority
             .host()
             .trim_start_matches('[')
             .trim_end_matches(']');
-        Some(SocketAddr::new(
-            host.parse::<IpAddr>().ok()?,
-            authority.port_u16()?,
-        ))
+        let port = authority.port_u16()?;
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let socket = SocketAddr::new(ip, port);
+            return recorded.contains(&socket).then_some(socket);
+        }
+        if !recorded.iter().any(|socket| socket.port() == port) {
+            return None;
+        }
+
+        let mut resolved = real_time::bound(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .ok()?
+            .ok()?;
+        // The numeric HTTP endpoint cannot carry IPv6 scope or flow information.
+        resolved.find(|socket| {
+            *socket == SocketAddr::new(socket.ip(), port) && recorded.contains(socket)
+        })
     }
 }
 
@@ -176,50 +190,60 @@ pub(crate) fn use_local_site(site_dir: PathBuf) {
 /// A channel to the manager that adds the local credential, when there is one, to every call.
 pub(crate) type ManagerChannel = InterceptedService<Channel, LocalAuthorization>;
 
-/// Adds the local credential to calls as a bearer token.
-#[derive(Clone, Debug)]
+/// Adds the local credential to calls only over a channel pinned to its recorded destination.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LocalAuthorization {
-    header: Option<MetadataValue<Ascii>>,
-}
-
-impl Interceptor for LocalAuthorization {
-    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-        if let Some(header) = &self.header {
-            request
-                .metadata_mut()
-                .insert("authorization", header.clone());
-        }
-        Ok(request)
-    }
+    destination: Option<(SocketAddr, MetadataValue<Ascii>)>,
 }
 
 impl LocalAuthorization {
-    /// Authorizes calls to `address` with the credential the running site at `site_dir`
-    /// recorded for it; calls to any other address carry none.
-    fn for_address(address: &ManagerAddress, site_dir: &Path) -> Result<Self, ManagementError> {
+    /// Authorizes the recorded socket for `address`, if the running site at `site_dir` has one.
+    async fn for_address(
+        address: &ManagerAddress,
+        site_dir: &Path,
+    ) -> Result<Self, ManagementError> {
         let credential = LocalCredential::read(site_dir).map_err(|source| {
             ManagementError::LocalCredentialUnreadable {
                 site_dir: site_dir.to_owned(),
                 source,
             }
         })?;
-        let header = match credential {
-            Some(credential)
-                if address
-                    .socket_addr()
-                    .is_some_and(|socket| credential.addresses().contains(&socket)) =>
-            {
-                let mut header = format!("Bearer {}", credential.credential().expose())
-                    .parse::<MetadataValue<Ascii>>()
-                    .map_err(|_| ManagementError::LocalCredentialInvalid {
-                        site_dir: site_dir.to_owned(),
-                    })?;
-                header.set_sensitive(true);
-                Some(header)
-            }
-            _ => None,
+        let Some(credential) = credential else {
+            return Ok(Self::default());
         };
-        Ok(Self { header })
+        let Some(socket) = address.recorded_socket(credential.addresses()).await else {
+            return Ok(Self::default());
+        };
+
+        let mut header = format!("Bearer {}", credential.credential().expose())
+            .parse::<MetadataValue<Ascii>>()
+            .map_err(|_| ManagementError::LocalCredentialInvalid {
+                site_dir: site_dir.to_owned(),
+            })?;
+        header.set_sensitive(true);
+        Ok(Self {
+            destination: Some((socket, header)),
+        })
+    }
+
+    fn endpoint(&self, requested: &ManagerAddress) -> Endpoint {
+        match &self.destination {
+            // Use the checked socket on every connection, without resolving the name again.
+            Some((socket, _)) => Endpoint::from_shared(format!("http://{socket}"))
+                .expect("a numeric socket is a valid HTTP endpoint"),
+            None => Endpoint::from(requested.uri.clone()),
+        }
+    }
+}
+
+impl Interceptor for LocalAuthorization {
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
+        if let Some((_, header)) = &self.destination {
+            request
+                .metadata_mut()
+                .insert("authorization", header.clone());
+        }
+        Ok(request)
     }
 }
 
@@ -235,17 +259,11 @@ impl Manager {
     /// address.
     pub(crate) async fn connect(address: &ManagerAddress) -> Result<Self, ManagementError> {
         let authorization = match LOCAL_SITE_DIR.get() {
-            Some(site_dir) => LocalAuthorization::for_address(address, site_dir)?,
-            None => LocalAuthorization { header: None },
+            Some(site_dir) => LocalAuthorization::for_address(address, site_dir).await?,
+            None => LocalAuthorization::default(),
         };
-        Self::connect_with(address, authorization).await
-    }
-
-    async fn connect_with(
-        address: &ManagerAddress,
-        authorization: LocalAuthorization,
-    ) -> Result<Self, ManagementError> {
-        let channel = Endpoint::from(address.uri.clone())
+        let channel = authorization
+            .endpoint(address)
             .connect_timeout(CONNECT_TIMEOUT)
             .connect()
             .await
@@ -704,15 +722,18 @@ mod tests {
         );
     }
 
-    /// The authorization a call to `text` carries from the site at `site_dir`.
-    fn authorization(site_dir: &Path, text: &str) -> Result<Option<String>, ManagementError> {
+    /// Returns the selected authority and whether the call carries the site's credential.
+    async fn connection(site_dir: &Path, text: &str) -> Result<(String, bool), ManagementError> {
         let address = text.parse::<ManagerAddress>().expect("address");
-        let mut interceptor = LocalAuthorization::for_address(&address, site_dir)?;
+        let mut interceptor = LocalAuthorization::for_address(&address, site_dir).await?;
+        let endpoint = interceptor.endpoint(&address);
+        let authority = endpoint.uri().authority().expect("authority").to_string();
         let request = interceptor.call(Request::new(())).expect("call");
-        Ok(request
-            .metadata()
-            .get("authorization")
-            .map(|value| value.to_str().expect("ascii").to_owned()))
+        let header = request.metadata().get("authorization");
+        if let Some(header) = header {
+            assert!(matches!(header.to_str(), Ok("Bearer id.secret")) && header.is_sensitive());
+        }
+        Ok((authority, header.is_some()))
     }
 
     /// A site folder whose running site recorded `addresses` with its credential, owner-only.
@@ -733,51 +754,74 @@ mod tests {
         site
     }
 
-    #[test]
-    fn the_local_credential_goes_only_to_a_recorded_address() {
-        let site = running_site(r#"["127.0.0.1:50051","[::1]:50051"]"#);
+    #[tokio::test]
+    async fn the_local_credential_goes_only_to_a_recorded_address() {
+        let site = running_site(r#"["127.0.0.1:50051","[::1]:50052"]"#);
 
-        for recorded in ["127.0.0.1:50051", "http://127.0.0.1:50051", "[::1]:50051"] {
+        for (requested, socket) in [
+            ("127.0.0.1:50051", "127.0.0.1:50051"),
+            ("http://127.0.0.1:50051", "127.0.0.1:50051"),
+            ("localhost:50051", "127.0.0.1:50051"),
+            ("[::1]:50052", "[::1]:50052"),
+        ] {
             assert_eq!(
-                authorization(&site.root, recorded).expect("recorded"),
-                Some("Bearer id.secret".to_owned()),
-                "{recorded}"
+                connection(&site.root, requested).await.expect("recorded"),
+                (socket.to_owned(), true),
+                "{requested}"
             );
         }
-        // Another port on loopback, a name, and another host never get it.
+        // An unrecorded loopback port can be a tunnel, not the local manager.
         for unrecorded in [
-            "127.0.0.1:50052",
-            "localhost:50051",
+            "127.0.0.1:50053",
+            "localhost:50053",
             "127.0.0.2:50051",
             "192.0.2.10:50051",
         ] {
             assert_eq!(
-                authorization(&site.root, unrecorded).expect("unrecorded"),
-                None,
+                connection(&site.root, unrecorded)
+                    .await
+                    .expect("unrecorded"),
+                (unrecorded.to_owned(), false),
                 "{unrecorded}"
             );
         }
     }
 
-    #[test]
-    fn a_site_that_is_not_running_gives_no_credential() {
-        let site = crate::site::test_support::SiteRoot::new();
+    #[tokio::test]
+    async fn a_host_name_needs_a_matching_ip_even_on_a_recorded_port() {
+        let site = running_site(r#"["192.0.2.10:50051"]"#);
 
         assert_eq!(
-            authorization(&site.root, "127.0.0.1:50051").expect("no file"),
-            None
+            connection(&site.root, "localhost:50051")
+                .await
+                .expect("unrecorded"),
+            ("localhost:50051".to_owned(), false)
         );
     }
 
-    #[test]
-    fn an_unreadable_credential_says_only_the_site_owner_can_use_dotc() {
+    #[tokio::test]
+    async fn a_site_that_is_not_running_gives_no_credential() {
+        let site = crate::site::test_support::SiteRoot::new();
+
+        assert_eq!(
+            connection(&site.root, "127.0.0.1:50051")
+                .await
+                .expect("no file"),
+            ("127.0.0.1:50051".to_owned(), false)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_credential_says_only_the_site_owner_can_use_dotc() {
         use std::{fs, os::unix::fs::PermissionsExt};
 
         let site = running_site(r#"["127.0.0.1:50051"]"#);
         let file = site.root.join("access").join("local-credential.json");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("mode");
 
-        let error = authorization(&site.root, "127.0.0.1:50051").expect_err("unreadable");
+        let error = connection(&site.root, "127.0.0.1:50051")
+            .await
+            .expect_err("unreadable");
 
         assert!(
             matches!(error, ManagementError::LocalCredentialUnreadable { .. }),
