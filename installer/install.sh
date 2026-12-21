@@ -657,6 +657,7 @@ add_share() {
     hint "start Dotcore and add the shared model."
     exit 1
   else
+    # Only the client can verify the running manager supports repeat adds after an update.
     add_share_to_running
   fi
 }

@@ -326,7 +326,7 @@ class ReachableSocketServer(threading.Thread):
         if os.path.exists(self.path):
             os.unlink(self.path)
         self._fd = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._fd.setblocking(False)
+        self._fd.settimeout(0.2)
         self._fd.bind(self.path)
         self._fd.listen(2)
 
@@ -337,7 +337,8 @@ class ReachableSocketServer(threading.Thread):
             except OSError:
                 continue
             try:
-                conn.setblocking(False)
+                # A connection can arrive before curl writes its request.
+                conn.settimeout(2)
                 conn.recv(4096)
                 conn.sendall(
                     b"HTTP/1.1 200 OK\r\n"
@@ -761,6 +762,16 @@ def case_share_installed_while_running(profile, needles):
         check_equal("files left", case.share_files(), [])
         check_markers(case, present=["profile-add"], absent=["dotc-calls", "dotcore-args", "old-dotcore-args"])
         check_absent(r, [SHARE, str(case.management_port)])
+
+        if profile == "old":
+            # The installed client rejects the old manager until it restarts.
+            for status in (1, 0):
+                case.env["DOTCORE_TEST_ADD_EXIT"] = str(status)
+                retry = Runner(case, ["--add-share", SHARE])
+                check_exit(retry, retry.wait(), status)
+                check_absent(retry, [SHARE, "Checking Docker", "Installing Dotcore"])
+                check_equal("files left", case.share_files(), [])
+            check_equal("retry calls", len(case.read_marker("dotc-calls").splitlines()), 2)
     finally:
         case.cleanup()
 
