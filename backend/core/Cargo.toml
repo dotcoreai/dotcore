@@ -42,6 +42,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng.workspace = true
 hex.workspace = true
 sha2.workspace = true
+socket2 = "0.6.5"
 subtle.workspace = true
 # CHECK(https://github.com/spullara/tailcat-rs): TCP liveness, idle wakeup, learned source retention
 # and peer warning coalescing fixes released upstream -> move off this fork pin

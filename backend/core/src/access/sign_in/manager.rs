@@ -12,12 +12,13 @@ use std::{
     future::Future,
     net::{IpAddr, SocketAddr},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
+    task::Poll,
     time::SystemTime,
 };
 
 use dotcore_domain::{clock::Clock, deployment::secret::SecretValue, timing::SignInTiming};
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -45,11 +46,9 @@ pub(crate) struct SignInManager {
 }
 
 impl SignInManager {
-    /// Opens the sign-in state of the site at `site_root` with a new local credential, reading
-    /// time from `clock` and session lifetimes and sign-in limits from `timing`, in the
-    /// development no-auth mode when `development` is given. Fails when the access store can't be
-    /// read or is damaged, and in the development no-auth mode when the site has an
-    /// administrator, so the mode never opens a real site.
+    /// Opens the site's sign-in state and starts session expiry maintenance on the current runtime.
+    /// A damaged store stops the site from starting, as does asking for the development no-auth
+    /// mode on a site already set up with an administrator.
     pub(crate) fn open(
         site_root: &Path,
         clock: Arc<dyn Clock>,
@@ -61,40 +60,39 @@ impl SignInManager {
         if development.is_some() && !users.is_empty() {
             return Err(SignInOpenError::DevelopmentSiteHasAdministrator);
         }
-        let now = clock.wall_now();
-        let sessions = store
-            .sessions()?
+        let records = store.sessions()?;
+        let wall_now = clock.wall_now();
+        let now = clock.now();
+        let sessions = records
             .into_iter()
-            .filter(|session| !is_expired(session, now, &timing))
-            .map(|record| {
-                (
-                    record.session_id.clone(),
-                    LiveSession {
-                        recorded_use: record.last_used_at,
-                        record,
-                        ended: CancellationToken::new(),
-                    },
-                )
-            })
+            .map(|record| LiveSession::new(record, now, wall_now, &timing))
+            .filter(|session| session.expires_at > now)
+            .map(|session| (session.record.session_id.clone(), session))
             .collect();
         let local =
             BearerToken::generate(LOCAL_CREDENTIAL_ID).map_err(SignInOpenError::Randomness)?;
-        Ok(Self {
-            shared: Arc::new(SignInShared {
-                passwords: PasswordChecks::new(&timing)?,
-                throttle: SignInThrottle::new(Arc::clone(&clock), timing),
-                local_sha256: local.sha256_hex(),
-                local: local.into_secret(),
-                local_ended: CancellationToken::new(),
-                sessions: Mutex::new(sessions),
-                writing: Mutex::new(()),
-                store,
-                users,
-                clock,
-                timing,
-                development,
-            }),
-        })
+        let (session_added, additions) = watch::channel(());
+        let shared = Arc::new(SignInShared {
+            passwords: PasswordChecks::new(&timing)?,
+            throttle: SignInThrottle::new(Arc::clone(&clock), timing),
+            local_sha256: local.sha256_hex(),
+            local: local.into_secret(),
+            local_ended: CancellationToken::new(),
+            sessions: Mutex::new(sessions),
+            session_added,
+            writing: Mutex::new(()),
+            store,
+            users,
+            clock: Arc::clone(&clock),
+            timing,
+            development,
+        });
+        tokio::spawn(SignInShared::expire_sessions(
+            Arc::downgrade(&shared),
+            clock,
+            additions,
+        ));
+        Ok(Self { shared })
     }
 
     /// Whether the site has an administrator who can sign in.
@@ -115,34 +113,24 @@ impl SignInManager {
             return token::matches(presented, &self.shared.local_sha256).then(|| Caller {
                 credential: CallerCredential::LocalCredential,
                 ended: self.shared.local_ended.clone(),
-                ends_at: None,
-                clock: Arc::clone(&self.shared.clock),
+                session_state: None,
             });
         }
-        let now = self.shared.clock.wall_now();
         let mut sessions = self.shared.lock_sessions();
         let session = sessions.get_mut(token_id)?;
         if !token::matches(presented, &session.record.token_sha256) {
             return None;
         }
-        if is_expired(&session.record, now, &self.shared.timing) {
-            let ended = sessions.remove(token_id)?;
-            drop(sessions);
-            ended.ended.cancel();
-            info!(
-                event_kind = "session_expired",
-                session_id = %ended.record.session_id,
-                "session expired"
-            );
-            self.persist_in_background();
+        let now = self.shared.clock.now();
+        if now >= session.expires_at {
             return None;
         }
-        session.record.last_used_at = now;
-        let record_use = now
-            .duration_since(session.recorded_use)
-            .is_ok_and(|since| since >= self.shared.timing.session_use_record_interval);
+        let timing = &self.shared.timing;
+        session.expires_at = (now + timing.session_idle).min(session.maximum_age_at);
+        session.record.last_used_at = self.shared.clock.wall_now();
+        let record_use = now >= session.record_use_at;
         if record_use {
-            session.recorded_use = now;
+            session.record_use_at = now + timing.session_use_record_interval;
         }
         let caller = Caller {
             credential: CallerCredential::Session {
@@ -150,8 +138,7 @@ impl SignInManager {
                 user_id: session.record.user_id.clone(),
             },
             ended: session.ended.clone(),
-            ends_at: Some(self.monotonic_at(max_age_end(&session.record, &self.shared.timing))),
-            clock: Arc::clone(&self.shared.clock),
+            session_state: Some(Arc::downgrade(&self.shared)),
         };
         drop(sessions);
         if record_use {
@@ -194,25 +181,23 @@ impl SignInManager {
         };
         attempt.succeeded();
 
-        let now = self.shared.clock.wall_now();
+        let wall_now = self.shared.clock.wall_now();
         let session_id = random_identity().map_err(SignInError::Randomness)?;
         let token = BearerToken::generate(&session_id).map_err(SignInError::Randomness)?;
         let record = StoredSession {
             session_id: session_id.clone(),
             user_id: user.user_id.clone(),
             token_sha256: token.sha256_hex(),
-            signed_in_at: now,
-            last_used_at: now,
+            signed_in_at: wall_now,
+            last_used_at: wall_now,
         };
-        let expires_at = expiry(&record, &self.shared.timing);
-        self.shared.lock_sessions().insert(
-            session_id.clone(),
-            LiveSession {
-                record,
-                recorded_use: now,
-                ended: CancellationToken::new(),
-            },
-        );
+        let timing = &self.shared.timing;
+        let expires_at = wall_now + timing.session_idle.min(timing.session_max_age);
+        let session = LiveSession::new(record, self.shared.clock.now(), wall_now, timing);
+        self.shared
+            .lock_sessions()
+            .insert(session_id.clone(), session);
+        self.shared.session_added.send_replace(());
         if let Err(error) = self.persist().await {
             // A session that wouldn't survive a restart is never handed out.
             self.shared.lock_sessions().remove(&session_id);
@@ -238,9 +223,7 @@ impl SignInManager {
         let CallerCredential::Session { session_id, .. } = caller.credential else {
             return Err(SignOutError::NotASession);
         };
-        if let Some(ended) = self.shared.lock_sessions().remove(&session_id) {
-            ended.ended.cancel();
-        }
+        self.shared.lock_sessions().remove(&session_id);
         info!(event_kind = "session_ended", session_id, "session ended");
         // The session already ended in memory; a failed write only lets it return after a
         // restart, until it expires.
@@ -253,8 +236,7 @@ impl SignInManager {
         Caller {
             credential: CallerCredential::DevelopmentAdministrator,
             ended: CancellationToken::new(),
-            ends_at: None,
-            clock: Arc::clone(&self.shared.clock),
+            session_state: None,
         }
     }
 
@@ -294,12 +276,6 @@ impl SignInManager {
             }
         });
     }
-
-    /// The monotonic instant at which wall time reaches `wall`, as of now.
-    fn monotonic_at(&self, wall: SystemTime) -> Instant {
-        let clock = &self.shared.clock;
-        clock.now() + wall.duration_since(clock.wall_now()).unwrap_or_default()
-    }
 }
 
 /// Who a management call comes from, and how to learn that its credential ended.
@@ -307,10 +283,7 @@ impl SignInManager {
 pub(crate) struct Caller {
     credential: CallerCredential,
     ended: CancellationToken,
-
-    /// When the credential reaches its maximum age, if it has one.
-    ends_at: Option<Instant>,
-    clock: Arc<dyn Clock>,
+    session_state: Option<Weak<SignInShared>>,
 }
 
 impl Caller {
@@ -318,18 +291,25 @@ impl Caller {
         &self.credential
     }
 
-    /// Completes once the caller's credential ended: signed out, expired at its maximum age, or
-    /// for the local credential, the process stopping. A stream it opened ends then.
+    /// Completes when the caller signs out, its session expires, or its local credential is
+    /// removed. Management streams use it to stop sending data.
     pub(crate) fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
         let ended = self.ended.clone();
-        let max_age = self.ends_at.map(|at| self.clock.sleep_until(at));
+        let session = match (&self.credential, &self.session_state) {
+            (CallerCredential::Session { session_id, .. }, Some(shared)) => {
+                Some((session_id.clone(), shared.clone()))
+            }
+            _ => None,
+        };
         async move {
-            match max_age {
-                Some(max_age) => tokio::select! {
+            if let Some((session_id, shared)) = session {
+                tokio::select! {
+                    biased;
                     () = ended.cancelled() => {}
-                    () = max_age => {}
-                },
-                None => ended.cancelled().await,
+                    () = SignInShared::wait_for_expiry(&shared, &session_id) => {}
+                }
+            } else {
+                ended.cancelled().await;
             }
         }
     }
@@ -463,11 +443,78 @@ struct SignInShared {
     /// Live sessions by identity.
     sessions: Mutex<BTreeMap<String, LiveSession>>,
 
+    /// Wakes expiry maintenance when a new session might expire before the current deadline.
+    session_added: watch::Sender<()>,
+
     /// Held while the sessions are written, so the last write holds the latest sessions.
     writing: Mutex<()>,
 }
 
 impl SignInShared {
+    async fn expire_sessions(
+        shared: Weak<Self>,
+        clock: Arc<dyn Clock>,
+        mut additions: watch::Receiver<()>,
+    ) {
+        loop {
+            let next = {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let mut sessions = shared.lock_sessions();
+                shared.prune_expired(&mut sessions);
+                sessions.values().map(|session| session.expires_at).min()
+            };
+            let deadline = async {
+                match next {
+                    Some(deadline) => clock.sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = deadline => {}
+                changed = additions.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn wait_for_expiry(shared: &Weak<Self>, session_id: &str) {
+        let mut wait = None;
+        std::future::poll_fn(|context| {
+            loop {
+                let Some(shared) = shared.upgrade() else {
+                    return Poll::Ready(());
+                };
+                let sessions = shared.lock_sessions();
+                let Some(session) = sessions.get(session_id) else {
+                    return Poll::Ready(());
+                };
+                let at = session.expires_at;
+                // A ready response can be polled before the timer is woken. Check the live
+                // deadline on every poll so data does not depend on timer scheduling.
+                if shared.clock.now() >= at {
+                    return Poll::Ready(());
+                }
+                drop(sessions);
+
+                let (deadline, sleep) =
+                    wait.get_or_insert_with(|| (at, shared.clock.sleep_until(at)));
+                if *deadline != at {
+                    *deadline = at;
+                    *sleep = shared.clock.sleep_until(at);
+                }
+                if sleep.as_mut().poll(context).is_pending() {
+                    return Poll::Pending;
+                }
+            }
+        })
+        .await
+    }
+
     fn lock_sessions(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, LiveSession>> {
         self.sessions
             .lock()
@@ -479,37 +526,69 @@ impl SignInShared {
             .writing
             .lock()
             .unwrap_or_else(|value| value.into_inner());
-        let records = self
-            .lock_sessions()
-            .values()
-            .map(|session| session.record.clone())
-            .collect();
+        let records = {
+            let mut sessions = self.lock_sessions();
+            self.prune_expired(&mut sessions);
+            sessions
+                .values()
+                .map(|session| session.record.clone())
+                .collect()
+        };
         self.store.write_sessions(records)
+    }
+
+    fn prune_expired(&self, sessions: &mut BTreeMap<String, LiveSession>) {
+        let now = self.clock.now();
+        sessions.retain(|session_id, session| {
+            if session.expires_at > now {
+                return true;
+            }
+            info!(
+                event_kind = "session_expired",
+                session_id, "session expired"
+            );
+            false
+        });
     }
 }
 
 struct LiveSession {
     record: StoredSession,
-
-    /// The last use written to the access store.
-    recorded_use: SystemTime,
-
-    /// Cancelled when the session ends.
+    expires_at: Instant,
+    maximum_age_at: Instant,
+    record_use_at: Instant,
     ended: CancellationToken,
 }
 
-/// Whether `session` idled out or reached its maximum age by `now`.
-fn is_expired(session: &StoredSession, now: SystemTime, timing: &SignInTiming) -> bool {
-    now >= expiry(session, timing)
+impl LiveSession {
+    fn new(
+        record: StoredSession,
+        now: Instant,
+        wall_now: SystemTime,
+        timing: &SignInTiming,
+    ) -> Self {
+        // Only the time spent before this run is measured against the persisted wall timestamps.
+        let age = wall_now
+            .duration_since(record.signed_in_at)
+            .unwrap_or_default();
+        let idle = wall_now
+            .duration_since(record.last_used_at)
+            .unwrap_or_default();
+        let maximum_age_at = now + timing.session_max_age.saturating_sub(age);
+        Self {
+            record,
+            expires_at: (now + timing.session_idle.saturating_sub(idle)).min(maximum_age_at),
+            maximum_age_at,
+            record_use_at: now + timing.session_use_record_interval.saturating_sub(idle),
+            ended: CancellationToken::new(),
+        }
+    }
 }
 
-/// When `session` ends unless used again: its idle end or its maximum age, whichever is first.
-fn expiry(session: &StoredSession, timing: &SignInTiming) -> SystemTime {
-    (session.last_used_at + timing.session_idle).min(max_age_end(session, timing))
-}
-
-fn max_age_end(session: &StoredSession, timing: &SignInTiming) -> SystemTime {
-    session.signed_in_at + timing.session_max_age
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.ended.cancel();
+    }
 }
 
 /// A new random identity for a user or a session, in lowercase hexadecimal.
@@ -623,23 +702,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_ends_when_idle_too_long() {
+    async fn a_session_stream_ends_at_its_renewed_idle_deadline() {
         let fixture = Fixture::with_administrator();
         let sign_in = fixture.manager();
         let session = fixture.signed_in(&sign_in).await;
+        let caller = sign_in
+            .authenticate(session.token.expose())
+            .expect("caller");
+        let mut ended = std::pin::pin!(caller.ended());
         let idle = timing().session_idle;
+        let margin = Duration::from_secs(1);
 
-        fixture.clock.advance(idle - Duration::from_secs(1));
-        let used = sign_in.authenticate(session.token.expose());
-        fixture.clock.advance(idle - Duration::from_secs(1));
-        let still_used = sign_in.authenticate(session.token.expose());
-        fixture.clock.advance(idle);
-        let idled_out = sign_in.authenticate(session.token.expose());
-
-        assert!(used.is_some(), "use keeps a session from idling out");
-        assert!(still_used.is_some());
-        assert!(idled_out.is_none());
-        assert!(sign_in.shared.lock_sessions().is_empty());
+        assert!(futures_util::poll!(&mut ended).is_pending());
+        fixture.clock.advance(idle - margin);
+        assert!(sign_in.authenticate(session.token.expose()).is_some());
+        fixture.clock.advance(idle - margin);
+        assert!(futures_util::poll!(&mut ended).is_pending());
+        fixture.clock.advance(margin);
+        assert!(futures_util::poll!(&mut ended).is_ready());
+        assert!(sign_in.authenticate(session.token.expose()).is_none());
     }
 
     #[tokio::test]
@@ -650,29 +731,54 @@ mod tests {
         let caller = sign_in
             .authenticate(session.token.expose())
             .expect("caller");
-        let ended = tokio::spawn(caller.ended());
+        let mut ended = std::pin::pin!(caller.ended());
         let max_age = timing().session_max_age;
         let day = Duration::from_secs(24 * 60 * 60);
 
         let mut used_until = Duration::ZERO;
         while used_until + day < max_age {
+            assert!(futures_util::poll!(&mut ended).is_pending());
             fixture.clock.advance(day);
             used_until += day;
             assert!(sign_in.authenticate(session.token.expose()).is_some());
         }
-        assert!(!ended.is_finished());
         fixture.clock.advance(max_age - used_until);
-        let past_max_age = sign_in.authenticate(session.token.expose());
 
-        assert!(past_max_age.is_none());
+        assert!(futures_util::poll!(&mut ended).is_ready());
+        assert!(sign_in.authenticate(session.token.expose()).is_none());
         assert_eq!(
             session.expires_at,
             UNIX_EPOCH + START + timing().session_idle
         );
-        tokio::time::timeout(Duration::from_secs(5), ended)
+    }
+
+    #[tokio::test]
+    async fn expired_sessions_are_reclaimed_without_reuse_and_active_sessions_remain() {
+        let fixture = Fixture::with_administrator();
+        let sign_in = fixture.manager();
+        let half_idle = timing().session_idle / 2;
+        fixture.signed_in(&sign_in).await;
+        fixture.clock.advance(half_idle);
+
+        for _ in 0..2 {
+            let active = fixture.signed_in(&sign_in).await;
+            let active_id = token::token_id(active.token.expose()).expect("active session id");
+            let deadline = fixture.clock.now() + half_idle;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                assert_eq!(fixture.clock.advance_to_next_wake().await, deadline);
+                assert_eq!(fixture.clock.next_wake().await, deadline + half_idle);
+            })
             .await
-            .expect("the session's streams learn it ended")
-            .expect("ended task");
+            .expect("maintenance wakes at each idle deadline");
+
+            assert_eq!(sign_in.shared.lock_sessions().len(), 1);
+            assert!(sign_in.shared.lock_sessions().contains_key(active_id));
+            // A later write must keep the active session and discard the abandoned one.
+            sign_in.persist().await.expect("sessions written");
+            let stored = sign_in.shared.store.sessions().expect("stored sessions");
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].session_id, active_id);
+        }
     }
 
     #[tokio::test]

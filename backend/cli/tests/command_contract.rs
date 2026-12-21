@@ -1763,6 +1763,91 @@ fn an_existing_site_without_an_administrator_names_the_command_that_creates_one(
 }
 
 #[test]
+fn existing_site_yaml_never_prompts_even_with_a_terminal() {
+    let site = TemporarySite::new();
+    std::fs::remove_file(site.site_path().join("access").join("users.json"))
+        .expect("remove the fixture administrator");
+    let before = std::fs::read(site.site_path().join("site.yaml")).expect("site input");
+    let mut command = dotc();
+    command
+        .args([
+            "site",
+            "init",
+            "--if-missing",
+            "--yaml",
+            "--inference",
+            "simulated",
+            "--applications",
+            "simulated",
+            "--site-dir",
+        ])
+        .arg(site.site_path())
+        .clear_test_environment();
+
+    let run = run_in_pty(command, Session::new([])).expect("pseudo-terminal available");
+
+    assert_eq!(
+        run.code(),
+        Some(0),
+        "screen:\n{}\nstderr:\n{}",
+        run.screen(),
+        run.stderr()
+    );
+    let document: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&run.stdout()).expect("YAML document");
+    assert_eq!(document["outcome"].as_str(), Some("alreadyInitialized"));
+    assert_eq!(document["siteDir"].as_str(), site.site_path().to_str());
+    assert!(
+        !run.session().contains("Create one now?"),
+        "{}",
+        run.session()
+    );
+    assert!(run.stderr().contains("dotc site administrator"));
+    assert_eq!(
+        std::fs::read(site.site_path().join("site.yaml")).expect("site input"),
+        before
+    );
+    assert!(
+        !dotcore::StoppedSiteAccess::open(site.site_path())
+            .expect("access")
+            .has_administrator()
+    );
+}
+
+#[test]
+fn existing_site_interactively_offers_administrator_setup() {
+    let site = TemporarySite::new();
+    std::fs::remove_file(site.site_path().join("access").join("users.json"))
+        .expect("remove the fixture administrator");
+    let mut command = dotc();
+    command
+        .args(["site", "init", "--if-missing", "--site-dir"])
+        .arg(site.site_path())
+        .clear_test_environment()
+        .env("TERM", "dumb");
+
+    let run = run_in_pty(
+        command,
+        Session::new([Step::Wait("Create one now?"), Step::Send(b"no\n")]),
+    )
+    .expect("pseudo-terminal available");
+
+    assert_eq!(
+        run.code(),
+        Some(0),
+        "screen:\n{}\nstderr:\n{}",
+        run.screen(),
+        run.stderr()
+    );
+    assert!(run.stderr().contains("dotc site administrator"));
+    assert!(
+        !dotcore::StoppedSiteAccess::open(site.site_path())
+            .expect("access")
+            .has_administrator()
+    );
+}
+
+#[test]
 fn a_running_site_without_an_administrator_refuses_dotc_and_names_the_command() {
     let site = TemporarySite::new();
     std::fs::remove_file(site.site_path().join("access").join("users.json"))
