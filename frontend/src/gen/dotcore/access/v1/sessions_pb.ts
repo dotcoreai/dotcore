@@ -50,8 +50,7 @@ export type GetSignInStatusResponse = Message<"dotcore.access.v1.GetSignInStatus
   developmentNoAuth: boolean;
 
   /**
-   * Whether the site has no administrator yet, so nobody can sign in until one is created on the
-   * site's machine.
+   * Whether sign-in awaits creation of an administrator on the site's machine.
    *
    * @generated from field: bool administrator_missing = 3;
    */
@@ -100,16 +99,14 @@ export const SignInRequestSchema: GenMessage<SignInRequest> = /*@__PURE__*/
  */
 export type SignInResponse = Message<"dotcore.access.v1.SignInResponse"> & {
   /**
-   * The session token, a bearer secret sent in the authorization header of every later call. Only
-   * returned here.
+   * The bearer token for later authorization headers, returned only here.
    *
    * @generated from field: string session_token = 1;
    */
   sessionToken: string;
 
   /**
-   * When the session ends if unused or at its latest, whichever comes first; use extends the idle
-   * part, never the maximum age.
+   * The earlier of idle expiry, extended by use, and the fixed maximum session age.
    *
    * @generated from field: google.protobuf.Timestamp expires_at = 2;
    */
