@@ -35,8 +35,8 @@ impl SignInThrottle {
         }
     }
 
-    /// Lets `source` try one sign-in now, or says how long it must wait first. The attempt counts
-    /// as a failure unless it is marked succeeded before it drops.
+    /// Lets the source try one sign-in now, or says how long it must wait first.
+    /// Only a completed password check changes the source's failure count.
     pub(super) fn admit(&self, source: IpAddr) -> Result<Attempt, Duration> {
         let key = SourceKey::of(source);
         let now = self.clock.now();
@@ -53,26 +53,24 @@ impl SignInThrottle {
         if now.saturating_duration_since(state.last_failure) >= self.timing.failure_memory {
             state.failures = 0;
         }
-        if state.in_flight || now < state.not_before {
-            // One attempt at a time; a source that asks again while one runs waits a short pause.
-            let wait = state
-                .not_before
-                .saturating_duration_since(now)
-                .max(self.timing.failure_backoff.initial);
-            return Err(wait);
+        if state.in_flight {
+            return Err(self.timing.failure_backoff.initial);
+        }
+        if now < state.not_before {
+            return Err(state.not_before - now);
         }
         state.in_flight = true;
         Ok(Attempt {
             throttle: self.clone(),
             key,
-            succeeded: false,
+            matched: None,
         })
     }
 
-    fn finish(&self, key: SourceKey, succeeded: bool) {
+    fn finish(&self, key: SourceKey, matched: Option<bool>) {
         let now = self.clock.now();
         let mut sources = self.lock();
-        if succeeded {
+        if matched == Some(true) {
             sources.remove(&key);
             return;
         }
@@ -80,9 +78,13 @@ impl SignInThrottle {
             return;
         };
         state.in_flight = false;
-        state.failures = state.failures.saturating_add(1);
-        state.last_failure = now;
-        state.not_before = now + self.pause_after(state.failures);
+        if matched == Some(false) {
+            state.failures = state.failures.saturating_add(1);
+            state.last_failure = now;
+            state.not_before = now + self.pause_after(state.failures);
+        } else if state.failures == 0 {
+            sources.remove(&key);
+        }
     }
 
     /// The pause a source waits after its `failures`th failure in a row.
@@ -122,23 +124,28 @@ impl SignInThrottle {
     }
 }
 
-/// One admitted sign-in attempt; a failure unless marked succeeded.
+/// One admitted sign-in attempt. A cancelled or unverified attempt does not count.
 pub(super) struct Attempt {
     throttle: SignInThrottle,
     key: SourceKey,
-    succeeded: bool,
+    matched: Option<bool>,
 }
 
 impl Attempt {
     /// Marks the attempt succeeded, which forgets its source's failures.
     pub(super) fn succeeded(mut self) {
-        self.succeeded = true;
+        self.matched = Some(true);
+    }
+
+    /// Marks a verified mismatch, which counts as a password failure.
+    pub(super) fn failed(mut self) {
+        self.matched = Some(false);
     }
 }
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        self.throttle.finish(self.key, self.succeeded);
+        self.throttle.finish(self.key, self.matched);
     }
 }
 
@@ -191,18 +198,6 @@ mod tests {
 
     const SOURCE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10));
     const OTHER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 11));
-
-    fn throttle() -> (SignInThrottle, VirtualClock) {
-        let clock = VirtualClock::starting_at(SystemTime::UNIX_EPOCH);
-        let throttle = SignInThrottle::new(Arc::new(clock.clone()), Timing::test().sign_in);
-        (throttle, clock)
-    }
-
-    fn fail(throttle: &SignInThrottle, source: IpAddr, times: u32) {
-        for _ in 0..times {
-            drop(throttle.admit(source).expect("admitted"));
-        }
-    }
 
     #[test]
     fn failures_past_the_free_ones_pause_their_source_with_doubling_pauses() {
@@ -265,5 +260,17 @@ mod tests {
 
         assert!(throttle.admit(neighbour).is_err());
         assert!(throttle.admit(elsewhere).is_ok());
+    }
+
+    fn throttle() -> (SignInThrottle, VirtualClock) {
+        let clock = VirtualClock::starting_at(SystemTime::UNIX_EPOCH);
+        let throttle = SignInThrottle::new(Arc::new(clock.clone()), Timing::test().sign_in);
+        (throttle, clock)
+    }
+
+    fn fail(throttle: &SignInThrottle, source: IpAddr, times: u32) {
+        for _ in 0..times {
+            throttle.admit(source).expect("admitted").failed();
+        }
     }
 }

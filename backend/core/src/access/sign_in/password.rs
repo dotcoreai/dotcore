@@ -72,6 +72,9 @@ pub(super) struct PasswordChecks {
     waiting: Arc<AtomicUsize>,
     max_waiting: usize,
 
+    #[cfg(test)]
+    before_check: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+
     /// Hashes run so far, so tests can see that a check did the work.
     #[cfg(test)]
     runs: Arc<AtomicUsize>,
@@ -88,6 +91,8 @@ impl PasswordChecks {
             waiting: Arc::new(AtomicUsize::new(0)),
             max_waiting: timing.waiting_password_checks,
             #[cfg(test)]
+            before_check: std::sync::Mutex::new(None),
+            #[cfg(test)]
             runs: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -98,25 +103,51 @@ impl PasswordChecks {
         &self,
         password: SecretValue,
         stored: Option<String>,
-    ) -> Result<bool, Busy> {
-        let _permit = match Arc::clone(&self.running).try_acquire_owned() {
+    ) -> Result<bool, PasswordCheckError> {
+        let permit = match Arc::clone(&self.running).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
                 let _waiting = Waiting::enter(&self.waiting, self.max_waiting)?;
                 Arc::clone(&self.running)
                     .acquire_owned()
                     .await
-                    .map_err(|_| Busy)?
+                    .map_err(PasswordCheckError::Closed)?
             }
         };
         let known = stored.is_some();
         let hash = stored.unwrap_or_else(|| self.dummy_hash.clone());
         #[cfg(test)]
-        self.runs.fetch_add(1, Ordering::SeqCst);
-        let matched = tokio::task::spawn_blocking(move || verify(&password, &hash))
-            .await
-            .unwrap_or(false);
+        let runs = Arc::clone(&self.runs);
+        #[cfg(test)]
+        let before_check = self.before_check.lock().expect("test hook").take();
+        let matched = tokio::task::spawn_blocking(move || {
+            // The caller can be cancelled while the blocking task still holds the hash's memory.
+            let _permit = permit;
+            #[cfg(test)]
+            {
+                runs.fetch_add(1, Ordering::SeqCst);
+                if let Some(before_check) = before_check {
+                    before_check();
+                }
+            }
+            verify(&password, &hash)
+        })
+        .await
+        .map_err(PasswordCheckError::Interrupted)??;
         Ok(known && matched)
+    }
+
+    #[cfg(test)]
+    pub(super) fn before_next_check(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.before_check.lock().expect("test hook") = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    pub(super) fn occupy_checks(&self) -> tokio::sync::OwnedSemaphorePermit {
+        let count = u32::try_from(self.running.available_permits()).expect("test capacity");
+        Arc::clone(&self.running)
+            .try_acquire_many_owned(count)
+            .expect("all checks free")
     }
 
     #[cfg(test)]
@@ -125,9 +156,21 @@ impl PasswordChecks {
     }
 }
 
-/// Too many sign-ins wait for a password check already.
-#[derive(Debug)]
-pub(super) struct Busy;
+/// A password check that did not determine whether the password matched.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PasswordCheckError {
+    #[error("too many sign-ins are waiting for a password check")]
+    Busy,
+
+    #[error("password checks are closed")]
+    Closed(#[source] tokio::sync::AcquireError),
+
+    #[error("the password check was interrupted")]
+    Interrupted(#[source] tokio::task::JoinError),
+
+    #[error("the password could not be verified")]
+    Verify(#[source] PasswordError),
+}
 
 /// A failure to hash a password.
 #[derive(Debug, thiserror::Error)]
@@ -146,13 +189,13 @@ pub enum PasswordError {
 struct Waiting<'a>(&'a AtomicUsize);
 
 impl<'a> Waiting<'a> {
-    fn enter(waiting: &'a AtomicUsize, max_waiting: usize) -> Result<Self, Busy> {
+    fn enter(waiting: &'a AtomicUsize, max_waiting: usize) -> Result<Self, PasswordCheckError> {
         waiting
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 (count < max_waiting).then_some(count + 1)
             })
             .map(|_| Self(waiting))
-            .map_err(|_| Busy)
+            .map_err(|_| PasswordCheckError::Busy)
     }
 }
 
@@ -163,12 +206,13 @@ impl Drop for Waiting<'_> {
 }
 
 /// Whether `password` matches the PHC string `hash`, with the parameters the hash names.
-fn verify(password: &SecretValue, hash: &str) -> bool {
-    hasher().is_ok_and(|hasher| {
-        hasher
-            .verify_password(password.expose().as_bytes(), hash)
-            .is_ok()
-    })
+fn verify(password: &SecretValue, hash: &str) -> Result<bool, PasswordCheckError> {
+    let hasher = hasher().map_err(PasswordCheckError::Verify)?;
+    match hasher.verify_password(password.expose().as_bytes(), hash) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+        Err(source) => Err(PasswordCheckError::Verify(PasswordError::Hash(source))),
+    }
 }
 
 fn hasher() -> Result<Argon2<'static>, PasswordError> {
@@ -213,6 +257,65 @@ mod tests {
         assert_eq!(checks.runs(), 3);
     }
 
+    #[tokio::test]
+    async fn cancellation_does_not_release_a_running_hashs_slot() {
+        use std::{sync::mpsc, time::Duration};
+
+        use dotcore_domain::real_time;
+        use tokio::sync::oneshot;
+
+        let timing = SignInTiming {
+            password_checks: 1,
+            waiting_password_checks: 0,
+            ..Timing::test().sign_in
+        };
+        let checks = Arc::new(PasswordChecks::new(&timing).expect("checks"));
+        let (started, entered) = oneshot::channel();
+        let (unblock, release) = mpsc::channel();
+        checks.before_next_check(move || {
+            started.send(()).expect("observing the worker");
+            release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release the hash");
+        });
+        let caller = tokio::spawn({
+            let checks = Arc::clone(&checks);
+            async move {
+                checks
+                    .check(SecretValue::new("any password at all"), None)
+                    .await
+            }
+        });
+        real_time::bound(Duration::from_secs(5), entered)
+            .await
+            .expect("worker started")
+            .expect("start signal");
+        caller.abort();
+        assert!(caller.await.expect_err("caller cancelled").is_cancelled());
+
+        let refused = checks
+            .check(SecretValue::new("any password at all"), None)
+            .await;
+        assert!(matches!(refused, Err(PasswordCheckError::Busy)));
+        assert_eq!(checks.runs(), 1);
+        unblock.send(()).expect("release worker");
+        let permit = real_time::bound(
+            Duration::from_secs(5),
+            Arc::clone(&checks.running).acquire_owned(),
+        )
+        .await
+        .expect("worker returned its permit")
+        .expect("open semaphore");
+        drop(permit);
+        assert!(
+            !checks
+                .check(SecretValue::new("any password at all"), None)
+                .await
+                .expect("replacement check")
+        );
+        assert_eq!(checks.runs(), 2);
+    }
+
     #[test]
     fn a_password_needs_fifteen_characters_and_has_no_other_rule() {
         assert!(!is_valid(&SecretValue::new("fourteen chars")));
@@ -239,7 +342,7 @@ mod tests {
             .check(SecretValue::new("any password at all"), None)
             .await;
 
-        assert!(matches!(refused, Err(Busy)));
+        assert!(matches!(refused, Err(PasswordCheckError::Busy)));
         assert_eq!(checks.runs(), 0);
     }
 }

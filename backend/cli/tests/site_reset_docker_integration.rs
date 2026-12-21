@@ -369,7 +369,7 @@ impl NodeLeaveFixture {
             .output()
             .expect("run dotc site init");
         assert_success("dotc site init", &initialized);
-        // The manager refuses every management call on a site without an administrator.
+        // Exercise the protected path: installing an administrator replaces the setup opt-out.
         dotcore::StoppedSiteAccess::open(&self.site_dir)
             .expect("open the fixture's access store")
             .set_administrator(

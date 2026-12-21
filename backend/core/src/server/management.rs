@@ -151,6 +151,12 @@ impl EndsWithCredential {
             finished: false,
         }
     }
+
+    #[cfg(test)]
+    async fn next_frame(&mut self) -> Option<Result<Frame<Bytes>, Status>> {
+        std::future::poll_fn(|context| http_body::Body::poll_frame(Pin::new(&mut *self), context))
+            .await
+    }
 }
 
 impl http_body::Body for EndsWithCredential {
@@ -241,15 +247,6 @@ mod tests {
     async fn assert_first_frame(body: &mut EndsWithCredential) {
         let data = body.next_frame().await.expect("frame").expect("data frame");
         assert_eq!(data.into_data().expect("data"), "first");
-    }
-
-    impl EndsWithCredential {
-        async fn next_frame(&mut self) -> Option<Result<Frame<Bytes>, Status>> {
-            std::future::poll_fn(|context| {
-                http_body::Body::poll_frame(Pin::new(&mut *self), context)
-            })
-            .await
-        }
     }
 
     struct ReadyFrames(std::array::IntoIter<&'static [u8; 5], 2>);

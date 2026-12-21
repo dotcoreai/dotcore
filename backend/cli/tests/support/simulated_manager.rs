@@ -109,11 +109,16 @@ impl SimulatedManager {
         self.server().address()
     }
 
+    /// The site folder passed to the CLI running as the owner.
+    pub fn site_dir(&self) -> PathBuf {
+        self.root.join("site")
+    }
+
     /// `dotc <group> <arguments>` against this manager, run as the site's owner on its machine,
     /// so it carries the site's local credential.
     pub fn dotc(&self, group: &str, arguments: &[&str]) -> std::process::Command {
         let mut command = super::command::dotc_at(group, &self.address().to_string(), arguments);
-        command.env("DOTCORE_SITE_DIR", self.root.join("site"));
+        command.env("DOTCORE_SITE_DIR", self.site_dir());
         command
     }
 

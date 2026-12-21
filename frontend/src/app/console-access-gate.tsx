@@ -42,7 +42,11 @@ export function ConsoleAccessGate({
       <ConsoleTopBar>{access.kind !== "sign-in" ? <ConsoleSecurityWarning /> : null}</ConsoleTopBar>
       <main className="flex min-h-0 flex-1 flex-col items-center overflow-auto bg-background px-3.5 pb-6 pt-18 max-md:pt-7">
         {access.kind === "sign-in" ? (
-          <SignInForm ended={access.ended} signIn={session.signIn} />
+          <SignInForm
+            ended={access.ended}
+            signIn={session.signIn}
+            signOutWarning={access.signOutWarning}
+          />
         ) : null}
         {access.kind === "checking" && showChecking ? (
           <Status>Checking sign-in status</Status>

@@ -63,25 +63,32 @@ export interface SessionCredential {
 
 interface SessionAuthorization {
   credential(): SessionCredential | undefined;
-  rejected(credential: SessionCredential): void;
+  rejected(credential: SessionCredential | undefined): void;
 }
 
 function sessionInterceptor(origin: string, session: SessionAuthorization): Interceptor {
   return (next) => async (request) => {
-    const sessionMethod = request.service.typeName === SessionService.typeName;
-    if (
-      new URL(request.url).origin !== origin ||
-      (sessionMethod && request.method.name === "SignIn")
-    )
-      return next(request);
+    const sessionMethod =
+      request.service.typeName === SessionService.typeName ? request.method.name : undefined;
+    if (new URL(request.url).origin !== origin || sessionMethod === "SignIn") return next(request);
 
     const credential = session.credential();
-    if (!credential) return next(request);
+    if (credential) request.header.set("Authorization", `Bearer ${credential.token}`);
 
-    request.header.set("Authorization", `Bearer ${credential.token}`);
-    const signal = AbortSignal.any([request.signal, credential.controller.signal]);
+    // Sign-out revokes the credential before returning the result of saving that change.
+    if (sessionMethod === "SignOut") return next(request);
+
+    const signal = credential
+      ? AbortSignal.any([request.signal, credential.controller.signal])
+      : request.signal;
     const onError = (error: unknown): never => {
-      if (ConnectError.from(error).code === Code.Unauthenticated) session.rejected(credential);
+      if (
+        !signal.aborted &&
+        !sessionMethod &&
+        ConnectError.from(error).code === Code.Unauthenticated
+      ) {
+        session.rejected(credential);
+      }
       throw error;
     };
 

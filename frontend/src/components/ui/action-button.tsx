@@ -62,7 +62,11 @@ export function ActionButton({
             {children}
           </span>
         </TooltipTrigger>
-        {error ? <TooltipContent side="top">{error}</TooltipContent> : null}
+        {error ? (
+          <TooltipContent className="motion-reduce:animate-none!" side="top">
+            {error}
+          </TooltipContent>
+        ) : null}
       </Tooltip>
       {error ? (
         // Out of the layout; announced when the error appears.

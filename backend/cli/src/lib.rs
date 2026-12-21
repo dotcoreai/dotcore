@@ -185,7 +185,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     match command {
         Command::Config(command) => command.dispatch(paths, format),
         Command::Server(command) => command.dispatch(paths).await,
-        Command::Site(command) => command.dispatch(paths, format).await,
+        Command::Site(command) => command.dispatch(paths, format, cli.verbose).await,
         Command::Node(command) => command.dispatch(paths, format).await,
         Command::Model(command) => command.dispatch(format).await,
         Command::Application(command) => command.dispatch(format).await,
@@ -658,6 +658,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--site-dir",
             "/tmp/site",
             "--inference",

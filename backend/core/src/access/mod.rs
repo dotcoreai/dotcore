@@ -22,4 +22,5 @@ pub(crate) use share::{
 pub use sign_in::{AccessStoreError, LocalCredential, PasswordError, StoppedSiteAccess};
 pub(crate) use sign_in::{
     Admitted, LocalCredentialFile, ManagementAdmission, SessionService, SignInManager,
+    normalize_http_origin,
 };

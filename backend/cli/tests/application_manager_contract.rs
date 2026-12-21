@@ -11,9 +11,67 @@ mod support;
 
 use ApplicationDeploymentDesiredState::{Paused, Present, Teardown};
 
-use support::simulated_manager::{
-    APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID, SimulatedManager,
+use support::{
+    command::dotc_completing,
+    simulated_manager::{
+        APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID,
+        SimulatedManager,
+    },
 };
+
+#[test]
+fn protected_completion_reads_the_configured_or_explicit_site() {
+    let manager = SimulatedManager::start();
+    let site = manager.site_dir();
+    let site = site.to_str().expect("site path");
+    let equal_option = format!("--site-dir={site}");
+    let address = format!("localhost:{}", manager.address().port());
+    let missing_site = tempfile::tempdir().expect("another site directory");
+    let expected = "settings-fixture\tSettings fixture\n";
+
+    for (words, environment_site, candidates) in [
+        (&["app", "deploy", "set"][..], manager.site_dir(), expected),
+        (
+            &["--site-dir", site, "app", "deploy", "set"],
+            missing_site.path().to_owned(),
+            expected,
+        ),
+        (
+            &["app", "deploy", &equal_option, "set"],
+            missing_site.path().to_owned(),
+            expected,
+        ),
+        (
+            &["app", "deploy", "set"],
+            missing_site.path().to_owned(),
+            "",
+        ),
+        (
+            &["app", "deploy", "--site-dir", "relative", "set"],
+            manager.site_dir(),
+            "",
+        ),
+    ] {
+        let result = dotc_completing(&address, words)
+            .env("DOTCORE_SITE_DIR", environment_site)
+            .output()
+            .expect("complete");
+        assert_eq!(result.status.code(), Some(0), "{words:?}");
+        assert_eq!(text(&result.stderr), "", "{words:?}");
+        assert_eq!(text(&result.stdout), candidates, "{words:?}");
+    }
+
+    let result = dotc_completing(
+        "127.0.0.1:0",
+        &["app", "deploy", "--manager", &address, "set"],
+    )
+    .env("DOTCORE_SITE_DIR", site)
+    .output()
+    .expect("complete at the selected manager");
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(text(&result.stderr), "");
+    assert_eq!(text(&result.stdout), expected);
+}
 
 #[test]
 fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_teardown() {

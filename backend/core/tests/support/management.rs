@@ -1,8 +1,9 @@
 //! Management API clients that call a running site as `dotc` does on the site's machine: with the
 //! local credential the site publishes for the address they reach.
 //!
-//! Fixture sites get an administrator, since a site without one refuses every management call,
-//! and are recorded here, so a client knowing only a management address finds its credential.
+//! Protected fixtures install an administrator before startup; without one a protected manager
+//! will not start. Tests that need anonymous management explicitly disable authentication.
+//! Recording a fixture lets clients find its local credential by management address.
 
 use std::{
     net::SocketAddr,
@@ -42,6 +43,18 @@ pub async fn management_channel(address: SocketAddr) -> ManagementChannel {
 /// Sends the local credential of the site at `address` with every call on `channel`.
 pub fn with_local_credential(channel: Channel, address: SocketAddr) -> ManagementChannel {
     InterceptedService::new(channel, LocalCredentialHeader { address })
+}
+
+/// Builds a management request bearing the caller's explicit credential.
+pub(crate) fn authorized_request<T>(message: T, token: &str) -> Request<T> {
+    let mut request = Request::new(message);
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}")
+            .parse()
+            .expect("authorization header"),
+    );
+    request
 }
 
 /// The local credential the running site at `address` published, if a recorded site did.

@@ -4,7 +4,10 @@
 
 use std::{str::FromStr, sync::Arc, time::Duration};
 
-use dotcore::composition::{BackendOptions, BackendTestOverrides};
+use dotcore::composition::{
+    Backend, BackendConfiguration, BackendOptions, BackendRole, BackendTestOverrides,
+    ManagerPrivateListener, ServerConfiguration,
+};
 use dotcore_domain::clock::ManualClock;
 use dotcore_proto::{
     FILE_DESCRIPTOR_SET,
@@ -26,7 +29,7 @@ use tokio::sync::oneshot;
 use tonic::{Code, Request, transport::Channel};
 use tonic_prost::ProstCodec;
 
-use crate::support;
+use crate::support::{self, management::authorized_request};
 
 const USERNAME: &str = support::management::ADMINISTRATOR;
 const PASSWORD: &str = support::management::ADMINISTRATOR_PASSWORD;
@@ -147,7 +150,7 @@ async fn opting_out_survives_restart_until_local_administrator_setup_enables_pro
         assert_eq!(refused.code(), Code::FailedPrecondition);
         let mut shares = dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient::new(backend.channel().await);
         let refused = shares
-            .list_model_shares(authorized(
+            .list_model_shares(authorized_request(
                 dotcore_proto::dotcore::access::v1::ListModelSharesRequest::default(),
                 "local.invalid",
             ))
@@ -225,7 +228,16 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
         header(&refused, "access-control-allow-origin"),
         CONSOLE_ORIGIN
     );
-    assert!(header(&refused, "access-control-expose-headers").contains("grpc-status"));
+    let exposed = header(&refused, "access-control-expose-headers");
+    for name in ["grpc-status", "retry-after", "dotcore-sign-out-persistence"] {
+        assert!(
+            exposed
+                .split(',')
+                .map(str::trim)
+                .any(|header| header == name),
+            "the browser cannot read {name}: {exposed}",
+        );
+    }
 
     let admitted = http
         .post(&url)
@@ -253,18 +265,52 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
 async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests() {
     let root = support::temporary_fast_fixture();
     support::management::opt_out_site(&root);
-    let backend = Running::start_at(root).await;
+    let backend = Running::start_with_origins(
+        root,
+        [CONSOLE_ORIGIN, "http://site.test:80", "http://front.test"],
+    )
+    .await;
     let http = reqwest::Client::new();
     let url = format!(
         "http://{}/dotcore.access.v1.ModelShareService/ListModelShares",
         backend.address,
     );
-    for (host, origin, accepted) in [
-        ("127.0.0.1:5173", CONSOLE_ORIGIN, true),
-        ("foreign.example", CONSOLE_ORIGIN, false),
-        ("127.0.0.1:5173", "http://foreign.example", false),
-        ("127.0.0.1:5173", "null", false),
+    for (host, origin, allowed_origin, accepted) in [
+        ("site.test", "http://site.test", true, true),
+        ("site.test:80", "http://site.test:80", true, true),
+        ("front.test:80", "http://front.test:80", true, true),
+        ("front.test", "http://front.test", true, true),
+        ("site.test:81", "http://site.test", true, false),
+        ("site.test", "http://site.test:81", false, false),
+        ("site.test", "http://site.test/", false, false),
+        ("site.test", "https://site.test", false, false),
+        ("127.0.0.1:5173", CONSOLE_ORIGIN, true, true),
+        ("127.0.0.1", CONSOLE_ORIGIN, true, false),
+        ("127.0.0.1:5173", "http://127.0.0.1", false, false),
+        ("foreign.example", CONSOLE_ORIGIN, true, false),
+        ("127.0.0.1:5173", "http://foreign.example", false, false),
+        ("127.0.0.1:5173", "null", false, false),
     ] {
+        let preflight = http
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("host", host)
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type,x-grpc-web")
+            .send()
+            .await
+            .expect("preflight");
+        assert_eq!(preflight.status(), reqwest::StatusCode::OK);
+        let expected_origin = if allowed_origin { origin } else { "" };
+        assert_eq!(
+            header(&preflight, "access-control-allow-origin"),
+            expected_origin,
+            "preflight for {host}, {origin}",
+        );
+        if allowed_origin {
+            assert_eq!(header(&preflight, "access-control-allow-methods"), "POST");
+        }
+
         let response = http
             .post(&url)
             .header("host", host)
@@ -275,6 +321,12 @@ async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests(
             .send()
             .await
             .expect("gRPC-Web call");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            header(&response, "access-control-allow-origin"),
+            expected_origin,
+            "gRPC-Web response for {host}, {origin}",
+        );
         if accepted {
             let body = response.bytes().await.expect("gRPC-Web body");
             assert!(String::from_utf8_lossy(&body).contains("grpc-status:0"));
@@ -292,7 +344,7 @@ async fn an_open_resource_watch_ends_when_its_session_signs_out() {
     let mut sessions = SessionServiceClient::new(backend.channel().await);
 
     sessions
-        .sign_out(authorized(SignOutRequest {}, &token))
+        .sign_out(authorized_request(SignOutRequest {}, &token))
         .await
         .expect("sign out succeeds even though it ends its own session");
 
@@ -329,11 +381,33 @@ impl Running {
     }
 
     async fn start_at(root: support::TemporaryFixture) -> Self {
+        Self::start_with_origins(root, [CONSOLE_ORIGIN]).await
+    }
+
+    async fn start_with_origins(
+        root: support::TemporaryFixture,
+        origins: impl IntoIterator<Item = &'static str>,
+    ) -> Self {
         let site_root = root.to_path_buf();
+        let site_paths = support::configuration(&site_root);
+        support::wait_for_site_store_release(&site_paths).await;
         let (shutdown, signal) = oneshot::channel();
         let clock = ManualClock::new();
-        let backend = support::prepare_backend_with_overrides(
-            support::configuration(&site_root),
+        let backend = Backend::prepare_with_overrides(
+            BackendConfiguration {
+                site_paths,
+                telemetry_directory: None,
+                dotcore_sources: Default::default(),
+                role: BackendRole::Manager(ServerConfiguration {
+                    management_bind_address: "127.0.0.1:0".parse().expect("management address"),
+                    inference_bind_address: "127.0.0.1:0".parse().expect("inference address"),
+                    private_listener: ManagerPrivateListener::SiteDefault { port: 0 },
+                    allowed_origins: origins
+                        .into_iter()
+                        .map(|origin| origin.parse().expect("console origin"))
+                        .collect(),
+                }),
+            },
             async move {
                 let _ = signal.await;
             },
@@ -377,7 +451,7 @@ impl Running {
             .into_inner()
             .session_token;
         let mut watch = ResourceWatchServiceClient::new(channel)
-            .watch_resources(authorized(
+            .watch_resources(authorized_request(
                 WatchResourcesRequest {
                     subscriptions: vec![ResourceSubscription {
                         key: "machines".to_owned(),
@@ -471,15 +545,4 @@ fn header<'a>(response: &'a reqwest::Response, name: &str) -> &'a str {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
-}
-
-fn authorized<T>(message: T, token: &str) -> Request<T> {
-    let mut request = Request::new(message);
-    request.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {token}")
-            .parse()
-            .expect("authorization header"),
-    );
-    request
 }

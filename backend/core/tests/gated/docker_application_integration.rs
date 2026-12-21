@@ -4410,9 +4410,9 @@ fn materialize_temporary_site_configuration(
         .map_err(|error| format!("write temporary Docker site fixture: {error}"))?;
     support::configure_observation_interval(root, 1);
     support::install_manager_trust(root);
-    support::management::administer_site(root);
     fs::copy(fixture.join("node.yaml"), root.join("node.yaml"))
         .map_err(|error| format!("copy Docker node fixture: {error}"))?;
+    support::management::administer_site(root);
     Ok(())
 }
 

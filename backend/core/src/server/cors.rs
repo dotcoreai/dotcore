@@ -3,13 +3,27 @@
 
 use http::{
     HeaderName, HeaderValue, Method,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER},
 };
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+use crate::access::normalize_http_origin;
 
 pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
+    let allowed_origins: Vec<_> = allowed_origins
+        .iter()
+        .filter_map(|origin| origin.to_str().ok())
+        .map(|origin| normalize_http_origin(origin).to_owned())
+        .collect();
+
+    // A match must echo the request's spelling, not the comparison key.
     CorsLayer::new()
-        .allow_origin(allowed_origins)
+        .allow_origin(AllowOrigin::predicate(move |origin, _| {
+            origin.to_str().is_ok_and(|origin| {
+                let origin = normalize_http_origin(origin);
+                allowed_origins.iter().any(|allowed| allowed == origin)
+            })
+        }))
         .allow_methods([Method::POST])
         .allow_headers([
             ACCEPT,
@@ -27,5 +41,7 @@ pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
             HeaderName::from_static("grpc-message"),
             HeaderName::from_static("grpc-status"),
             HeaderName::from_static("grpc-status-details-bin"),
+            RETRY_AFTER,
+            HeaderName::from_static("dotcore-sign-out-persistence"),
         ])
 }

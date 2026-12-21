@@ -10,6 +10,7 @@ use anyhow::{Context, bail};
 use clap::Args;
 use dotcore::{AccessStoreError, StoppedSiteAccess};
 use dotcore_domain::deployment::secret::SecretValue;
+use dotcore_site::initial::input_store::SiteInputLockError;
 
 use super::InitialSiteConfigurationArgs;
 use crate::{
@@ -141,6 +142,7 @@ pub(super) fn setup_after_write(site_dir: &Path, plan: &AdministratorPlan) -> an
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,
+    verbose: bool,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<()> {
@@ -149,10 +151,13 @@ pub(super) fn offer(
         Err(AccessStoreError::SiteRunning) => return Ok(()),
         Err(error) => {
             let error = access_failure(error, site_dir);
-            notify_stderr(
-                &[Message::Warning(format!("{error:#}"))],
-                &format!("Warning: {error:#}"),
-            );
+            let warning = if verbose {
+                format!("{error:#}")
+            } else {
+                error.to_string()
+            };
+            let plain = format!("Warning: {warning}");
+            notify_stderr(&[Message::Warning(warning)], &plain);
             return Ok(());
         }
     };
@@ -328,6 +333,14 @@ fn access_failure(error: AccessStoreError, site_dir: &Path) -> anyhow::Error {
             "the site at {} is running; stop it first, then run {SET_COMMAND}",
             site_dir.display()
         ),
+        AccessStoreError::Lock(SiteInputLockError::LinkedRoot { path }) => format!(
+            "use the real site directory, not a symbolic link: {}",
+            path.display()
+        ),
+        AccessStoreError::Lock(SiteInputLockError::NotManagerSite { path, .. }) => format!(
+            "{} is not a manager site; use the site directory on the manager machine",
+            path.display()
+        ),
         AccessStoreError::Damaged { path, .. }
         | AccessStoreError::InvalidAdministrator { path } => format!(
             "{} is damaged, so the site cannot start and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
@@ -359,7 +372,7 @@ mod tests {
 
     #[test]
     fn guided_setup_asks_again_after_a_mismatch_and_a_short_password() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut answered = vec![ScriptedAnswer::Input("owner".to_owned())];
         answered.extend(answers(&[
             PASSWORD, "other", "short", "short", PASSWORD, PASSWORD,
@@ -385,7 +398,7 @@ mod tests {
 
     #[test]
     fn guided_setup_cancelled_leaves_no_administrator() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut terminal = ScriptedTerminal::interactive([
             ScriptedAnswer::Input(String::new()),
             ScriptedAnswer::Cancelled,
@@ -405,7 +418,7 @@ mod tests {
 
     #[test]
     fn scripted_setup_reads_one_line_and_keeps_an_existing_administrator() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         let plan = AdministratorPlan::Stdin {
             name: Some("owner".to_owned()),
@@ -432,7 +445,7 @@ mod tests {
 
     #[test]
     fn scripted_setup_refuses_a_short_or_missing_password_without_an_account() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         let plan = AdministratorPlan::Stdin { name: None };
 
@@ -464,7 +477,7 @@ mod tests {
 
     #[test]
     fn opting_out_records_that_authentication_is_disabled() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
 
         let outcome = setup(
@@ -483,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_running_site_says_to_stop_it_and_is_left_unchanged() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let running = StoppedSiteAccess::open(&site.root).expect("lock held like a running site");
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
 
@@ -506,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_new_password_on_a_stopped_site_keeps_the_username() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         let mut access = StoppedSiteAccess::open(&site.root).expect("open");
         access
             .set_administrator("owner", &SecretValue::new(PASSWORD))
@@ -535,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_damaged_store_names_the_file_and_the_site_reset_way_out() {
-        let site = SiteRoot::new();
+        let site = manager_site();
         drop(StoppedSiteAccess::open(&site.root).expect("creates the access folder"));
         let users = site.root.join("access").join("users.json");
         fs::write(&users, "{ not json").expect("damage");
@@ -558,7 +571,7 @@ mod tests {
 
     #[test]
     fn an_existing_site_without_one_is_offered_a_terminal_setup_or_told_the_command() {
-        let asked = SiteRoot::new();
+        let asked = manager_site();
         let mut answered = vec![
             ScriptedAnswer::Confirm(true),
             ScriptedAnswer::Input(String::new()),
@@ -568,27 +581,30 @@ mod tests {
         offer(
             &asked.root,
             true,
+            false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
         )
         .expect("offer");
         assert_eq!(administrator_of(&asked), (true, Some("admin".to_owned())));
 
-        let declined = SiteRoot::new();
+        let declined = manager_site();
         let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Confirm(false)]);
         offer(
             &declined.root,
             true,
+            false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
         )
         .expect("offer");
         assert_eq!(administrator_of(&declined), (false, None));
 
-        let unattended = SiteRoot::new();
+        let unattended = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         offer(
             &unattended.root,
+            false,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
@@ -596,6 +612,18 @@ mod tests {
         .expect("offer");
         assert!(terminal.prompts().is_empty());
         assert_eq!(administrator_of(&unattended), (false, None));
+    }
+
+    fn manager_site() -> SiteRoot {
+        let site = SiteRoot::new();
+        fs::write(
+            site.root.join("site.yaml"),
+            "siteId: fixture-site\nnodes:\n- nodeId: fixture-manager\n  siteManager: {}\n",
+        )
+        .expect("site declaration");
+        fs::write(site.root.join("node.yaml"), "nodeId: fixture-manager\n")
+            .expect("local node binding");
+        site
     }
 
     fn answers(items: &[&str]) -> Vec<ScriptedAnswer> {

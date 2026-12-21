@@ -16,6 +16,7 @@ import {
   SignInResponseSchema,
   SignOutResponseSchema,
 } from "@/gen/dotcore/access/v1/sessions_pb";
+import { SiteService } from "@/gen/dotcore/site/v1/service_pb";
 import { ResourceWatchService } from "@/gen/dotcore/watch/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
 import { setTestBrowserUrl } from "@/test/browser-location";
@@ -96,7 +97,9 @@ describe("the console access gate", () => {
     setTiming(productionTiming);
     useFakeTimersWithWaits();
     const server = fakeSite({
-      throttle: "Too many failed sign-ins from this address; try again in 2s",
+      throttle: grpcFailure(Code.ResourceExhausted, "Some unrelated wording", {
+        "retry-after": "2",
+      }),
     });
     const { user } = openConsole();
     await user.type(await screen.findByRole("textbox", { name: "Username" }), "admin");
@@ -112,13 +115,43 @@ describe("the console access gate", () => {
       "aria-disabled",
       "true",
     );
-    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(screen.getByRole("button", { name: "Try again in 1s" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(screen.getByRole("button", { name: "Sign in" })).not.toHaveAttribute(
       "aria-disabled",
       "true",
     );
     expect(server.calls.filter(({ name }) => name === "SignIn")).toHaveLength(1);
   });
+
+  it.each([undefined, "0", "0.5", "+2", "2e1", "2, 3", "99999999999999999999"])(
+    "uses the generic slowdown message with invalid retry metadata (%s)",
+    async (retryAfter) => {
+      fakeSite({
+        throttle: grpcFailure(
+          Code.ResourceExhausted,
+          "Too many failed sign-ins from this address; try again in 2s",
+          retryAfter === undefined ? {} : { "retry-after": retryAfter },
+        ),
+      });
+      const { user } = openConsole();
+      await user.type(await screen.findByRole("textbox", { name: "Username" }), "admin");
+      await user.type(screen.getByLabelText("Password"), "test password");
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Too many failed attempts. Wait a moment and try again.",
+      );
+      expect(screen.getByRole("button", { name: "Sign in" })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+    },
+  );
 
   it("revokes on sign-out, clears local state and aborts open management requests", async () => {
     const server = fakeSite();
@@ -143,6 +176,94 @@ describe("the console access gate", () => {
     });
   });
 
+  it.each([
+    { refuseWatch: false, persistenceFailed: true, renew: false },
+    { refuseWatch: true, persistenceFailed: false, renew: false },
+    { refuseWatch: true, persistenceFailed: true, renew: false },
+    { refuseWatch: true, persistenceFailed: true, renew: true },
+  ])(
+    "retains the right sign-out result (watch refusal: $refuseWatch, write failure: $persistenceFailed, new sign-in: $renew)",
+    async ({ refuseWatch, persistenceFailed, renew }) => {
+      const response = deferred<Response>();
+      const server = fakeSite({ signOutResponse: response.promise });
+      const { session, user } = openConsole();
+      await signIn(user);
+      const watch = openWatch(session);
+      await watch.opened;
+
+      const signingOut = session.signOut();
+      await waitFor(() =>
+        expect(server.calls.at(-1)).toMatchObject({
+          name: "SignOut",
+          authorization: `Bearer ${originalToken}`,
+        }),
+      );
+
+      if (refuseWatch) {
+        await act(async () => {
+          watch.revoke();
+          expect(await watch.result).toMatchObject({ code: Code.Unauthenticated });
+        });
+        expect(screen.getByRole("heading", { name: "Sign in" })).toBeVisible();
+        expect(window.localStorage.length).toBe(0);
+        expect(watch.signal?.aborted).toBe(true);
+        expect(server.signOutSignal?.aborted).toBe(false);
+      }
+
+      if (renew) await signIn(user);
+
+      await act(async () => {
+        response.resolve(
+          persistenceFailed
+            ? grpcFailure(Code.Unavailable, "Some unrelated wording", {
+                "dotcore-sign-out-persistence": "failed",
+              })
+            : grpc(toBinary(SignOutResponseSchema, create(SignOutResponseSchema))),
+        );
+        expect(await signingOut).toBeUndefined();
+      });
+
+      if (renew) {
+        expect(screen.getByText(destination)).toBeVisible();
+        expect(window.localStorage.length).toBe(1);
+      } else {
+        expect(screen.getByRole("heading", { name: "Sign in" })).toBeVisible();
+        expect(screen.queryByText(destination)).not.toBeInTheDocument();
+        expect(screen.queryByText(/session ended/i)).not.toBeInTheDocument();
+        expect(window.localStorage.length).toBe(0);
+        expect(watch.signal?.aborted).toBe(true);
+        if (persistenceFailed) {
+          expect(screen.getByRole("alert")).toHaveTextContent(
+            "The session may become active again if the site restarts.",
+          );
+        } else {
+          expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        }
+      }
+    },
+  );
+
+  it.each(["network failure", "unmarked RPC failure"])(
+    "keeps local access and gives a generic sign-out error on %s",
+    async (failure) => {
+      const response = deferred<Response>();
+      fakeSite({ signOutResponse: response.promise });
+      const { session, user } = openConsole();
+      await signIn(user);
+
+      await act(async () => {
+        const result = session.signOut();
+        if (failure === "network failure") response.reject(new TypeError("Offline"));
+        else
+          response.resolve(grpcFailure(Code.Unavailable, "The session may return after a restart"));
+        expect(await result).toBe("Could not sign out. Try again.");
+      });
+
+      expect(screen.getByText(destination)).toBeVisible();
+      expect(window.localStorage.length).toBe(1);
+    },
+  );
+
   it("clears the whole protected view when a running stream reports an ended session", async () => {
     fakeSite();
     const { session, user } = openConsole();
@@ -160,6 +281,62 @@ describe("the console access gate", () => {
 
     await signIn(user);
     expect(screen.getByText(destination)).toBeVisible();
+  });
+
+  it("hides open-site content on concurrent anonymous management refusals, then restores it", async () => {
+    const server = fakeSite({ disabled: true });
+    const { session, user } = openConsole();
+    expect(await screen.findByText(destination)).toBeVisible();
+    const watch = openWatch(session);
+    await watch.opened;
+    const site = createClient(SiteService, session.transport);
+    const status = deferred<void>();
+    server.restoreAuthentication(status.promise);
+
+    await act(async () => {
+      watch.revoke();
+      await Promise.all([
+        expect(site.listConfiguredExecutionTargets({})).rejects.toMatchObject({
+          code: Code.Unauthenticated,
+        }),
+        expect(site.listConfiguredExecutionTargets({})).rejects.toMatchObject({
+          code: Code.Unauthenticated,
+        }),
+        expect(watch.result).resolves.toMatchObject({ code: Code.Unauthenticated }),
+      ]);
+    });
+
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    expect(server.calls.filter(({ name }) => name === "GetSignInStatus")).toEqual([
+      { name: "GetSignInStatus", authorization: null, redirect: "error" },
+      { name: "GetSignInStatus", authorization: null, redirect: "error" },
+    ]);
+    status.resolve();
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+
+    await signIn(user);
+    expect(screen.getByText(destination)).toBeVisible();
+  });
+
+  it("ignores permission and inference denials when the site is open", async () => {
+    const server = fakeSite({ disabled: true, managementRefusal: Code.PermissionDenied });
+    const { session } = openConsole();
+    expect(await screen.findByText(destination)).toBeVisible();
+    const site = createClient(SiteService, session.transport);
+
+    await act(async () => {
+      await expect(site.listConfiguredExecutionTargets({})).rejects.toMatchObject({
+        code: Code.PermissionDenied,
+      });
+      expect((await session.fetchInference(`${inference}/v1/chat/completions`)).status).toBe(401);
+    });
+
+    expect(screen.getByText(destination)).toBeVisible();
+    expect(server.calls.map(({ name }) => name)).toEqual([
+      "GetSignInStatus",
+      "ListConfiguredExecutionTargets",
+      "completions",
+    ]);
   });
 
   it("opens an authentication-disabled site anonymously and leaves no sign-out item", async () => {
@@ -354,31 +531,44 @@ function fakeSite({
   disabled = false,
   failStatusOnce = false,
   throttle,
-}: { disabled?: boolean; failStatusOnce?: boolean; throttle?: string } = {}) {
+  signOutResponse,
+  managementRefusal,
+}: {
+  disabled?: boolean;
+  failStatusOnce?: boolean;
+  throttle?: Response;
+  signOutResponse?: Promise<Response>;
+  managementRefusal?: Code;
+} = {}) {
   const calls: { name: string; authorization: string | null; redirect?: RequestRedirect }[] = [];
   let authorized = false;
-  vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+  let statusBarrier: Promise<void> | undefined;
+  let signOutSignal: AbortSignal | undefined;
+  vi.stubGlobal("fetch", (input: string, init: RequestInit = {}) => {
     const name = input.split("/").at(-1)!;
     const authorization = new Headers(init.headers).get("Authorization");
     calls.push({ name, authorization, redirect: init.redirect });
 
     switch (name) {
-      case "GetSignInStatus":
+      case "GetSignInStatus": {
         if (failStatusOnce) {
           failStatusOnce = false;
           throw new TypeError("Offline");
         }
-        return grpc(
-          toBinary(
-            GetSignInStatusResponseSchema,
-            create(GetSignInStatusResponseSchema, {
-              authenticationDisabled: disabled,
-              signedIn: authorized && authorization === `Bearer ${originalToken}`,
-            }),
-          ),
-        );
+        const sendStatus = () =>
+          grpc(
+            toBinary(
+              GetSignInStatusResponseSchema,
+              create(GetSignInStatusResponseSchema, {
+                authenticationDisabled: disabled,
+                signedIn: authorized && authorization === `Bearer ${originalToken}`,
+              }),
+            ),
+          );
+        return statusBarrier ? statusBarrier.then(sendStatus) : sendStatus();
+      }
       case "SignIn": {
-        if (throttle) return grpcFailure(Code.ResourceExhausted, throttle);
+        if (throttle) return throttle;
         const request = fromBinary(SignInRequestSchema, (init.body as Uint8Array).subarray(5));
         if (request.username !== "admin" || request.password !== "test password") {
           return grpcFailure(16);
@@ -392,13 +582,31 @@ function fakeSite({
         );
       }
       case "SignOut":
+        signOutSignal = init.signal ?? undefined;
         authorized = false;
-        return grpc(toBinary(SignOutResponseSchema, create(SignOutResponseSchema)));
+        return (
+          signOutResponse ?? grpc(toBinary(SignOutResponseSchema, create(SignOutResponseSchema)))
+        );
+      case "ListConfiguredExecutionTargets":
+        if (managementRefusal) return grpcFailure(managementRefusal);
+        return grpc(new Uint8Array());
+      case "completions":
+        return new Response(null, { status: 401 });
       default:
         throw new Error("Unexpected request: " + name);
     }
   });
-  return { calls };
+  return {
+    calls,
+    get signOutSignal() {
+      return signOutSignal;
+    },
+    restoreAuthentication(barrier: Promise<void>) {
+      disabled = false;
+      managementRefusal = Code.Unauthenticated;
+      statusBarrier = barrier;
+    },
+  };
 }
 
 function openWatch(session: ReturnType<typeof createConsoleSession>) {
@@ -443,14 +651,25 @@ function grpc(message: Uint8Array) {
   return new Response(frames, { headers: { "Content-Type": "application/grpc-web+proto" } });
 }
 
-function grpcFailure(code: number, message = "") {
+function grpcFailure(code: number, message = "", metadata: Record<string, string> = {}) {
   return new Response(null, {
     headers: {
       "Content-Type": "application/grpc-web+proto",
       "Grpc-Status": String(code),
       "Grpc-Message": encodeURIComponent(message),
+      ...metadata,
     },
   });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((fulfilled, refused) => {
+    resolve = fulfilled;
+    reject = refused;
+  });
+  return { promise, resolve, reject };
 }
 
 function trailer(code: number) {

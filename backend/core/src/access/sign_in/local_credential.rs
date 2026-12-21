@@ -1,5 +1,8 @@
-//! The local credential as a client on the site's machine reads it: the secret a running site
-//! publishes in its folder, with the management addresses it may be sent to.
+//! Local management credentials for clients on the site's machine.
+//!
+//! The manager publishes a fresh credential in the site's private access folder after binding
+//! its listeners. Clients send it only to the recorded management addresses. The manager removes
+//! the file on clean shutdown; if cleanup fails, the next start replaces it.
 
 use std::{net::SocketAddr, path::Path};
 
@@ -7,8 +10,7 @@ use dotcore_domain::deployment::secret::SecretValue;
 
 use super::store::{AccessStore, AccessStoreError};
 
-/// The credential a running site publishes for commands on its own machine, valid only at the
-/// addresses it names.
+/// A manager's local credential and the addresses clients may send it to.
 #[derive(Debug)]
 pub struct LocalCredential {
     credential: SecretValue,
@@ -16,8 +18,8 @@ pub struct LocalCredential {
 }
 
 impl LocalCredential {
-    /// Reads the credential of the site at `site_root`: none while the site isn't running, and an
-    /// error when the file can't be read, which only the site's owner can.
+    /// Reads the site's published credential without creating any files or directories. An absent
+    /// credential returns none; an unreadable or unsafe access entry returns an error.
     pub fn read(site_root: &Path) -> Result<Option<Self>, AccessStoreError> {
         Ok(
             AccessStore::read_local_credential(site_root)?.map(|stored| Self {

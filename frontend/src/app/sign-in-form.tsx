@@ -13,9 +13,11 @@ import { timing } from "@/lib/timing";
 /** The administrator's credentials, with feedback for refused or slowed sign-ins. */
 export function SignInForm({
   ended,
+  signOutWarning,
   signIn,
 }: {
   ended: boolean;
+  signOutWarning?: string;
   signIn: ConsoleSession["signIn"];
 }) {
   const id = useId();
@@ -108,7 +110,7 @@ export function SignInForm({
           aria-busy={pending}
           className="w-full"
           disabled={pending || remainingSeconds > 0}
-          error={error}
+          error={[signOutWarning, error].filter(Boolean).join(" ") || undefined}
           size="lg"
           type="submit"
         >

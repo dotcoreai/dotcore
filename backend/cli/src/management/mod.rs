@@ -202,12 +202,17 @@ impl LocalAuthorization {
         address: &ManagerAddress,
         site_dir: &Path,
     ) -> Result<Self, ManagementError> {
-        let credential = LocalCredential::read(site_dir).map_err(|source| {
-            ManagementError::LocalCredentialUnreadable {
+        let root = site_dir.to_owned();
+        let credential = tokio::task::spawn_blocking(move || LocalCredential::read(&root))
+            .await
+            .map_err(|source| ManagementError::LocalCredentialReadTask {
                 site_dir: site_dir.to_owned(),
                 source,
-            }
-        })?;
+            })?
+            .map_err(|source| ManagementError::LocalCredentialUnreadable {
+                site_dir: site_dir.to_owned(),
+                source,
+            })?;
         let Some(credential) = credential else {
             return Ok(Self::default());
         };
@@ -258,7 +263,15 @@ impl Manager {
     /// carry the local credential of the site the root path options name, when it recorded the
     /// address.
     pub(crate) async fn connect(address: &ManagerAddress) -> Result<Self, ManagementError> {
-        let authorization = match LOCAL_SITE_DIR.get() {
+        Self::connect_for_site(address, LOCAL_SITE_DIR.get().map(PathBuf::as_path)).await
+    }
+
+    /// Connects using the selected site's local credential only when it recorded this address.
+    pub(crate) async fn connect_for_site(
+        address: &ManagerAddress,
+        site_dir: Option<&Path>,
+    ) -> Result<Self, ManagementError> {
+        let authorization = match site_dir {
             Some(site_dir) => LocalAuthorization::for_address(address, site_dir).await?,
             None => LocalAuthorization::default(),
         };
@@ -520,6 +533,14 @@ pub(crate) enum ManagementError {
         source: tonic::transport::Error,
     },
 
+    /// The worker reading the local credential did not complete.
+    #[error("cannot finish reading the local credential of the site at {}; try the command again", site_dir.display())]
+    LocalCredentialReadTask {
+        site_dir: PathBuf,
+        #[source]
+        source: tokio::task::JoinError,
+    },
+
     /// The running site's local credential can't be read, which only the site's owner can.
     #[error(
         "cannot read the local credential of the site at {}: only the site's owner can use dotc, on the machine where the site runs",
@@ -722,38 +743,6 @@ mod tests {
         );
     }
 
-    /// Returns the selected authority and whether the call carries the site's credential.
-    async fn connection(site_dir: &Path, text: &str) -> Result<(String, bool), ManagementError> {
-        let address = text.parse::<ManagerAddress>().expect("address");
-        let mut interceptor = LocalAuthorization::for_address(&address, site_dir).await?;
-        let endpoint = interceptor.endpoint(&address);
-        let authority = endpoint.uri().authority().expect("authority").to_string();
-        let request = interceptor.call(Request::new(())).expect("call");
-        let header = request.metadata().get("authorization");
-        if let Some(header) = header {
-            assert!(matches!(header.to_str(), Ok("Bearer id.secret")) && header.is_sensitive());
-        }
-        Ok((authority, header.is_some()))
-    }
-
-    /// A site folder whose running site recorded `addresses` with its credential, owner-only.
-    fn running_site(addresses: &str) -> crate::site::test_support::SiteRoot {
-        use std::{fs, os::unix::fs::PermissionsExt};
-
-        let site = crate::site::test_support::SiteRoot::new();
-        let access = site.root.join("access");
-        fs::create_dir(&access).expect("access folder");
-        fs::set_permissions(&access, fs::Permissions::from_mode(0o700)).expect("mode");
-        let file = access.join("local-credential.json");
-        fs::write(
-            &file,
-            format!(r#"{{"credential":"id.secret","addresses":{addresses}}}"#),
-        )
-        .expect("credential");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("mode");
-        site
-    }
-
     #[tokio::test]
     async fn the_local_credential_goes_only_to_a_recorded_address() {
         let site = running_site(r#"["127.0.0.1:50051","[::1]:50052"]"#);
@@ -834,5 +823,37 @@ mod tests {
                 site.root.display()
             )
         );
+    }
+
+    /// Returns the selected authority and whether the call carries the site's credential.
+    async fn connection(site_dir: &Path, text: &str) -> Result<(String, bool), ManagementError> {
+        let address = text.parse::<ManagerAddress>().expect("address");
+        let mut interceptor = LocalAuthorization::for_address(&address, site_dir).await?;
+        let endpoint = interceptor.endpoint(&address);
+        let authority = endpoint.uri().authority().expect("authority").to_string();
+        let request = interceptor.call(Request::new(())).expect("call");
+        let header = request.metadata().get("authorization");
+        if let Some(header) = header {
+            assert!(matches!(header.to_str(), Ok("Bearer id.secret")) && header.is_sensitive());
+        }
+        Ok((authority, header.is_some()))
+    }
+
+    /// A site folder whose running site recorded `addresses` with its credential, owner-only.
+    fn running_site(addresses: &str) -> crate::site::test_support::SiteRoot {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let site = crate::site::test_support::SiteRoot::new();
+        let access = site.root.join("access");
+        fs::create_dir(&access).expect("access folder");
+        fs::set_permissions(&access, fs::Permissions::from_mode(0o700)).expect("mode");
+        let file = access.join("local-credential.json");
+        fs::write(
+            &file,
+            format!(r#"{{"credential":"id.secret","addresses":{addresses}}}"#),
+        )
+        .expect("credential");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("mode");
+        site
     }
 }

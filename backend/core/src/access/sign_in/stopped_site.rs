@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use dotcore_domain::deployment::secret::SecretValue;
-use dotcore_site::initial::input_store::{SiteInputLock, try_acquire_exclusive_site_lock};
+use dotcore_site::initial::input_store::{SiteInputLock, try_acquire_exclusive_manager_site_lock};
 
 use super::{
     manager::random_identity,
@@ -23,10 +23,10 @@ pub struct StoppedSiteAccess {
 }
 
 impl StoppedSiteAccess {
-    /// Takes the exclusive lock of the site at `site_root` without waiting and opens its access
-    /// store. Fails while the site runs, and when the store is damaged.
+    /// Opens the manager's access store under the exclusive site lock without waiting. Fails if the
+    /// site is running, the directory does not identify the local manager, or the store is damaged.
     pub fn open(site_root: &Path) -> Result<Self, AccessStoreError> {
-        let lock = try_acquire_exclusive_site_lock(site_root)
+        let lock = try_acquire_exclusive_manager_site_lock(site_root)
             .map_err(AccessStoreError::Lock)?
             .ok_or(AccessStoreError::SiteRunning)?;
         let store = AccessStore::open(site_root)?;
@@ -103,4 +103,18 @@ impl StoppedSiteAccess {
         self.account = account;
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn write_manager_site_inputs(site_root: &Path) {
+    std::fs::write(
+        site_root.join(dotcore_site::SITE_FILE),
+        "siteId: fixture-site\nnodes:\n- nodeId: fixture-manager\n  siteManager: {}\n",
+    )
+    .expect("site declaration");
+    std::fs::write(
+        site_root.join(dotcore_site::NODE_FILE),
+        "nodeId: fixture-manager\n",
+    )
+    .expect("local manager binding");
 }
