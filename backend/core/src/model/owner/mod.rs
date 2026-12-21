@@ -43,6 +43,7 @@ mod upstream_serving_targets;
 
 pub(crate) use node_targets::NodeTargetProjectorTask;
 pub(crate) use projection::DeploymentProjection;
+pub(crate) use upstream_reconciliation::FriendRefresh;
 
 /// Manager-owned lifecycle authority over model deployment declarations.
 ///
@@ -358,6 +359,24 @@ impl InferenceController {
         *started = true;
         drop(started);
         self.inner.upstream.start();
+    }
+
+    /// Returns the generation of a temporarily unreachable friend without signaling a check.
+    pub(crate) async fn friend_refresh_candidate(&self, deployment_id: &str) -> Option<u64> {
+        self.inner.upstream.refresh_candidate(deployment_id).await
+    }
+
+    /// Joins or asks for the exact generation's check and returns a passive completion wait.
+    /// The caller still re-admits against current route and serving state after the wait.
+    pub(crate) async fn request_friend_refresh(
+        &self,
+        deployment_id: &str,
+        generation: u64,
+    ) -> Option<FriendRefresh> {
+        self.inner
+            .upstream
+            .request_refresh(deployment_id, generation)
+            .await
     }
 
     /// The serving targets this owner publishes.

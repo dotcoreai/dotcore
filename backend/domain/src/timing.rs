@@ -73,6 +73,8 @@ impl Timing {
                     max: Duration::from_secs(15 * 60),
                 },
                 friend_retry_max: Duration::from_secs(30),
+                friend_refresh_timeout: Duration::from_secs(5),
+                friend_refresh_cooldown: Duration::from_secs(1),
                 upstream_success_max_age: Duration::from_secs(5 * 60),
                 upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
@@ -144,10 +146,12 @@ impl Timing {
                 request_timeout: Duration::from_secs(10 * 60),
                 retry_after: Duration::from_secs(5),
                 connections: 8,
+                chat_requests_total: 4,
                 chat_requests_per_share: 2,
                 listings_per_share: 2,
                 connections_per_peer: 4,
                 unknown_peer_connections: 2,
+                remembered_peers_per_share: 8,
                 tunnel_retry: Backoff {
                     initial: Duration::from_secs(1),
                     max: Duration::from_secs(30),
@@ -241,18 +245,32 @@ impl Timing {
         {
             return Err(TimingError::SharingDeadlines);
         }
-        let per_share = sharing.chat_requests_per_share + sharing.listings_per_share;
+        let known_connections = sharing
+            .connections
+            .saturating_sub(sharing.unknown_peer_connections);
         if sharing.chat_requests_per_share == 0
+            || sharing.chat_requests_per_share > sharing.chat_requests_total
             || sharing.listings_per_share == 0
             || sharing.connections_per_peer == 0
             || sharing.unknown_peer_connections == 0
-            || per_share + sharing.unknown_peer_connections > sharing.connections
-            || sharing.connections_per_peer + sharing.unknown_peer_connections > sharing.connections
+            || sharing.remembered_peers_per_share == 0
+            || sharing
+                .chat_requests_total
+                .saturating_add(sharing.listings_per_share)
+                > known_connections
+            || sharing.connections_per_peer > known_connections
         {
             return Err(TimingError::SharingLimits);
         }
         if self.model.friend_retry_max < self.model.upstream_retry.initial {
             return Err(TimingError::FriendRetry);
+        }
+        if self.model.friend_refresh_timeout.is_zero()
+            || self.model.friend_refresh_timeout > Self::production().model.friend_refresh_timeout
+            || self.model.friend_refresh_cooldown.is_zero()
+            || self.model.friend_refresh_cooldown >= self.model.friend_retry_max
+        {
+            return Err(TimingError::FriendRefresh);
         }
         if sharing.tunnel_retry.initial.is_zero()
             || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
@@ -319,6 +337,8 @@ impl Timing {
                     max: Duration::from_secs(2),
                 },
                 friend_retry_max: Duration::from_secs(1),
+                friend_refresh_timeout: Duration::from_millis(500),
+                friend_refresh_cooldown: Duration::from_millis(50),
                 upstream_connect_wait: Duration::from_millis(500),
                 // Well within the crash window, so a test confirms several stops in one window.
                 engine_stop_confirmation: Duration::from_millis(500),
@@ -472,9 +492,9 @@ pub enum TimingError {
     SharingDeadlines,
 
     #[error(
-        "each share must be able to serve its chat requests and model listings at once, and a \
-         known site must find its places before its share check, while sites not yet known hold \
-         all of theirs"
+        "sharing limits must leave room for a share's model listings alongside all chat requests \
+         and the unchecked connections from unknown sites; peer limits and per-share limits must \
+         be positive and fit within their site limits"
     )]
     SharingLimits,
 
@@ -488,6 +508,11 @@ pub enum TimingError {
         "the longest pause before a friend's model is checked again must be at least the first retry pause"
     )]
     FriendRetry,
+
+    #[error(
+        "friend refresh needs a nonzero deadline within the request budget and a shorter cooldown than periodic backoff"
+    )]
+    FriendRefresh,
 
     #[error(
         "a sharing site must keep serving after its last share is revoked until every receiving \
@@ -595,6 +620,12 @@ pub struct ModelTiming {
     /// soon after its sharing site recovers; other upstream endpoints keep the longer
     /// `upstream_retry` pauses.
     pub friend_retry_max: Duration,
+
+    /// Total time for a requested friend verification, including any confirming probe.
+    pub friend_refresh_timeout: Duration,
+
+    /// Minimum time after a requested check before another request may trigger one.
+    pub friend_refresh_cooldown: Duration,
 
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
@@ -797,6 +828,9 @@ pub struct SharingTiming {
     /// for one waking deployment, so shared requests never take all of their places.
     pub connections: usize,
 
+    /// Most chat requests served at once across all shares, leaving room to accept discovery.
+    pub chat_requests_total: usize,
+
     /// Most chat requests one share serves at once.
     pub chat_requests_per_share: usize,
 
@@ -813,6 +847,9 @@ pub struct SharingTiming {
     /// cost nothing to make, so unknown ones share this one small pool and never take a known
     /// site's places.
     pub unknown_peer_connections: usize,
+
+    /// Most recently checked peers remembered per active share for unchecked connection limits.
+    pub remembered_peers_per_share: usize,
 
     /// Pauses between attempts to start this site's tunnel, or to connect to another site's,
     /// while the network or that site can't be reached.
@@ -1004,6 +1041,21 @@ mod tests {
     }
 
     #[test]
+    fn friend_refresh_requires_a_bounded_wait_and_an_independent_cooldown() {
+        let mut timing = Timing::test();
+        timing.model.friend_refresh_timeout = Duration::ZERO;
+        assert_eq!(timing.check(), Err(TimingError::FriendRefresh));
+
+        let mut timing = Timing::test();
+        timing.model.friend_refresh_timeout = Timing::production().model.friend_refresh_timeout * 2;
+        assert_eq!(timing.check(), Err(TimingError::FriendRefresh));
+
+        let mut timing = Timing::test();
+        timing.model.friend_refresh_cooldown = timing.model.friend_retry_max;
+        assert_eq!(timing.check(), Err(TimingError::FriendRefresh));
+    }
+
+    #[test]
     fn a_zero_status_slot_or_a_retry_maximum_below_its_first_pause_is_rejected() {
         let mut zero_slot = Timing::test();
         zero_slot.node_control.status_check_interval = Duration::ZERO;
@@ -1130,6 +1182,18 @@ mod tests {
         );
         assert_eq!(
             checked(|timing| timing.sharing.listings_per_share = 0),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.chat_requests_total = 1),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.chat_requests_total = 5),
+            limits
+        );
+        assert_eq!(
+            checked(|timing| timing.sharing.remembered_peers_per_share = 0),
             limits
         );
         assert_eq!(checked(|timing| timing.sharing.connections = 3), limits);

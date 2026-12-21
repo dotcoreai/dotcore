@@ -257,6 +257,7 @@ pub(crate) struct HealthSchedule {
     retry: RetrySchedule,
     last_success_at: Option<Instant>,
     next_probe_at: Instant,
+    next_refresh_at: Instant,
 }
 
 impl HealthSchedule {
@@ -274,6 +275,7 @@ impl HealthSchedule {
             retry: RetrySchedule::new(backoff),
             last_success_at: None,
             next_probe_at: now,
+            next_refresh_at: now,
         }
     }
     pub(crate) fn due(&self, now: Instant) -> bool {
@@ -284,6 +286,34 @@ impl HealthSchedule {
     }
     pub(crate) fn ready(&self) -> bool {
         self.health.ready()
+    }
+
+    /// A requested refresh has its own cooldown, independent of scheduled retry delays.
+    pub(crate) fn refresh_due(&self, now: Instant) -> bool {
+        now >= self.next_refresh_at
+    }
+
+    pub(crate) fn finish_refresh(&mut self, now: Instant) {
+        self.next_refresh_at = now + self.timing.friend_refresh_cooldown;
+    }
+
+    /// Applies an extra probe without spending a scheduled retry. Once confirmed, health goes
+    /// back to its healthy pace. A first success alone does not push the scheduled retry out.
+    pub(crate) fn record_early(
+        &mut self,
+        now: Instant,
+        classification: ProbeClassification,
+        jitter_fraction: f64,
+    ) {
+        self.health.record(classification);
+        if classification == ProbeClassification::Success {
+            self.last_success_at = Some(now);
+            if self.health.ready() {
+                self.retry.reset();
+                self.next_probe_at =
+                    now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
+            }
+        }
     }
     /// Applies one result at monotonic time `now` and returns eligibility change.
     pub(crate) fn record(

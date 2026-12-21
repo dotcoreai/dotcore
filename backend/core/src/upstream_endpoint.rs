@@ -77,6 +77,10 @@ pub(crate) trait TunnelReach: Send + Sync {
         address: &'a SecretValue,
         connect_within: Duration,
     ) -> TunnelReachFuture<'a>;
+
+    /// Reaches the tunnel, waking its existing connection loop if it is backing off. The caller
+    /// bounds the wait; dropping it does not stop the shared connection loop.
+    fn refresh<'a>(&'a self, address: &'a SecretValue) -> TunnelReachFuture<'a>;
 }
 
 /// The pending result of reaching a sharing site through its tunnel.
@@ -209,6 +213,8 @@ mod fake {
     pub struct FakeTunnelReach {
         tunnels: Arc<Mutex<BTreeMap<String, watch::Sender<FakeTunnel>>>>,
         reaches: Arc<AtomicUsize>,
+        #[cfg(test)]
+        refreshes: Arc<AtomicUsize>,
     }
 
     impl FakeTunnelReach {
@@ -229,6 +235,11 @@ mod fake {
         #[cfg(feature = "test-support")]
         pub fn reach_count(&self) -> usize {
             self.reaches.load(Ordering::Relaxed)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn refresh_count(&self) -> usize {
+            self.refreshes.load(Ordering::Relaxed)
         }
 
         fn tunnel(&self, address: &str) -> watch::Receiver<FakeTunnel> {
@@ -267,6 +278,12 @@ mod fake {
                     FakeTunnel::Invalid => Err(TunnelReachError::InvalidAddress),
                 }
             })
+        }
+
+        fn refresh<'a>(&'a self, address: &'a SecretValue) -> TunnelReachFuture<'a> {
+            #[cfg(test)]
+            self.refreshes.fetch_add(1, Ordering::Relaxed);
+            self.reach(address, Duration::ZERO)
         }
     }
 }

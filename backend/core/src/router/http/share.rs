@@ -2,11 +2,11 @@
 //!
 //! A request names the share entry point version it speaks and presents a share token; the
 //! identity and access manager decides the one route the token allows. Only model discovery and
-//! chat for the shared name get through, each share within its own limits, and answers carry the
-//! shared name. Every other name or path gets the same not-found answer, so a share reveals
-//! nothing else the site runs. Until that check, a connection holds a place of its own site's
-//! while the site is known to an active share, and of one small pool every unknown site shares
-//! otherwise, so tunnel keys made for free never take a known site's places.
+//! chat for the shared name get through, and answers carry the shared name. Each share has its
+//! own limits, and busy chats across all shares leave room for discovery. Every other name or
+//! path gets the same not-found answer, so a share reveals nothing else the site runs. Until the
+//! token check, a connection counts against its known site's places or a small pool for all
+//! unknown sites.
 
 use std::{
     collections::HashMap,
@@ -15,7 +15,7 @@ use std::{
 };
 
 use dotcore_domain::timing::SharingTiming;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{Span, debug, error};
 
 use super::{
@@ -45,6 +45,7 @@ pub(crate) struct SharePolicy {
     access: AccessManager,
     timing: SharingTiming,
     unchecked: UncheckedConnections,
+    chat: Arc<Semaphore>,
 }
 
 impl SharePolicy {
@@ -54,6 +55,7 @@ impl SharePolicy {
             access,
             timing,
             unchecked: UncheckedConnections::new(timing),
+            chat: Arc::new(Semaphore::new(timing.chat_requests_total)),
         }
     }
 
@@ -77,7 +79,7 @@ impl SharePolicy {
         Some(ShareConnectionPolicy {
             policy: self.clone(),
             peer,
-            place: Mutex::new(Some(place?)),
+            places: Mutex::new(ConnectionPlaces::Unchecked { _place: place? }),
         })
     }
 
@@ -86,7 +88,7 @@ impl SharePolicy {
         &self,
         head: &OpenAiRequestHead,
         peer: TunnelPeer,
-    ) -> Result<RequestAccess, OpenAiResponse> {
+    ) -> Result<(SharedRouteAccess, CheckedPlaces), OpenAiResponse> {
         if let Some(response) = version_refusal(head.share_version()) {
             debug!(
                 event_kind = "share_request_refused",
@@ -120,41 +122,65 @@ impl SharePolicy {
                 return Err(not_found());
             }
         };
-        let slot = match endpoint {
-            Endpoint::Chat => grant.take_chat_slot(),
-            Endpoint::Models => grant.take_listing_slot(),
-        };
-        let Some(slot) = slot else {
-            debug!(
-                event_kind = "share_request_refused",
-                model_share_id = grant.model_share_id(),
-                endpoint = endpoint.as_str(),
-                reason = "busy",
-                "share request refused"
-            );
-            return Err(busy(self.timing.retry_after));
-        };
+        let places = self
+            .take_request_places(&grant, endpoint)
+            .map_err(|reason| {
+                debug!(
+                    event_kind = "share_request_refused",
+                    model_share_id = grant.model_share_id(),
+                    endpoint = endpoint.as_str(),
+                    reason,
+                    "share request refused"
+                );
+                busy(self.timing.retry_after)
+            })?;
         debug!(
             event_kind = "share_request_admitted",
             model_share_id = grant.model_share_id(),
             endpoint = endpoint.as_str(),
             "share request admitted"
         );
-        Ok(RequestAccess::SharedRoute(SharedRouteAccess {
-            grant,
-            access: self.access.clone(),
-            adds: head.share_intent() == Some(SHARE_INTENT_ADD),
-            _slot: slot,
-        }))
+        Ok((
+            SharedRouteAccess {
+                grant,
+                access: self.access.clone(),
+                adds: head.share_intent() == Some(SHARE_INTENT_ADD),
+            },
+            places,
+        ))
+    }
+
+    fn take_request_places(
+        &self,
+        grant: &ShareGrant,
+        endpoint: Endpoint,
+    ) -> Result<CheckedPlaces, &'static str> {
+        let share = match endpoint {
+            Endpoint::Chat => grant.take_chat_slot(),
+            Endpoint::Models => grant.take_listing_slot(),
+        }
+        .ok_or("share_limit")?;
+        let site_chat = match endpoint {
+            Endpoint::Chat => Some(
+                Arc::clone(&self.chat)
+                    .try_acquire_owned()
+                    .map_err(|_| "site_chat_limit")?,
+            ),
+            Endpoint::Models => None,
+        };
+        Ok(CheckedPlaces {
+            _share: share,
+            _site_chat: site_chat,
+        })
     }
 }
 
-/// The share policy for one connection: it holds the connection's place until its request has
-/// been judged, when the request's share slot takes over.
+/// The share policy for one connection. It holds a place before the share check, and then
+/// holds any admitted request's places until the connection closes.
 pub(crate) struct ShareConnectionPolicy {
     policy: SharePolicy,
     peer: TunnelPeer,
-    place: Mutex<Option<UncheckedPlace>>,
+    places: Mutex<ConnectionPlaces>,
 }
 
 impl RequestHeadPolicy for ShareConnectionPolicy {
@@ -163,24 +189,28 @@ impl RequestHeadPolicy for ShareConnectionPolicy {
     }
 
     fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
-        let access = self.policy.check(head, self.peer);
-        self.place
+        let (places, result) = match self.policy.check(head, self.peer) {
+            Ok((access, places)) => (
+                ConnectionPlaces::Checked { _places: places },
+                Ok(RequestAccess::SharedRoute(access)),
+            ),
+            Err(response) => (ConnectionPlaces::Refused, Err(response)),
+        };
+        *self
+            .places
             .lock()
-            .unwrap_or_else(|value| value.into_inner())
-            .take();
-        access
+            .unwrap_or_else(|value| value.into_inner()) = places;
+        result
     }
 }
 
-/// One admitted request's access through its share, holding one of the share's slots until the
-/// request ends.
+/// One admitted request's access through its share.
 pub(crate) struct SharedRouteAccess {
     grant: ShareGrant,
     access: AccessManager,
 
     /// Whether the request names the add as its intent.
     adds: bool,
-    _slot: OwnedSemaphorePermit,
 }
 
 impl SharedRouteAccess {
@@ -298,6 +328,20 @@ impl Endpoint {
     }
 }
 
+/// Admission changes from an unchecked place to request places, or releases the place on refusal.
+enum ConnectionPlaces {
+    Unchecked { _place: UncheckedPlace },
+
+    Checked { _places: CheckedPlaces },
+
+    Refused,
+}
+
+struct CheckedPlaces {
+    _share: OwnedSemaphorePermit,
+    _site_chat: Option<OwnedSemaphorePermit>,
+}
+
 /// The connections still before their share check: each known site within its own limit, and
 /// every unknown site together within one small pool.
 #[derive(Clone)]
@@ -409,12 +453,12 @@ fn invalid_token() -> OpenAiResponse {
     )
 }
 
-/// The answer to a request over its share's limit, saying when to try again.
+/// The answer to a request over a share or site limit, saying when to try again.
 fn busy(retry_after: Duration) -> OpenAiResponse {
     let mut response = error_response(
         429,
         "rate_limit_error",
-        "Too many requests through this share at once. Try again shortly.",
+        "Too many requests at the sharing site. Try again shortly.",
         None,
         Some("share_busy"),
     );

@@ -258,13 +258,13 @@ Neither site trusts the other's machines or runs workloads there.
   allow. Every other name or path gets the same not-found answer, so a share reveals nothing else
   the site runs.
 - The share entry point has its own connections and limits, apart from the public inference API.
-  A request whose token is checked counts against its share's limits; over one, it is told to
-  retry later. Model discovery has its own limit, so a busy share never fails the receiving site's
-  health check.
+  Each share limits chat and model discovery separately. Chat also has a site-wide limit, so busy
+  chats alone leave room for discovery. Requests over a request limit are told to retry later.
 - Before its token is checked, a connection counts against its connecting site's limit, or is
-  closed over it. A site is known once it has presented the token of an active share, until that
-  share is revoked. Sites not yet known share one small limit, so tunnel keys made for free never
-  take a known site's places.
+  closed over it. A site is known while an active share remembers a successful token check for it.
+  Each share remembers only its most recently checked peers, and forgets them on revocation or
+  restart. Unknown sites share one small pool. An evicted or new peer may need to retry if that
+  pool is full. Known peers still present a valid share token for every request.
 - You see whether your friend has added each share, and its first use, last use and request
   count, never request content.
 - A share string and the share entry point carry a version. A mismatch tells the person on the

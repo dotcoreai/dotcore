@@ -240,8 +240,7 @@ flowchart LR
 - Running in the site manager process never turns an upstream endpoint into a local workload.
   Endpoint failure affects that deployment only, never healthy local targets.
 - An upstream endpoint is a base URL, or another Dotcore site's tailcat address for a friend's
-  model. Both use the same template, verification, readiness and dispatch. Only how the endpoint is
-  reached differs.
+  model. Both use the same deployment template and verify the model before publishing readiness.
 
 ### Adding a friend's model
 
@@ -279,6 +278,13 @@ credential is the share token.
 - The share string, address included, is a credential. It is never logged, shown or put in
   diagnostics or errors.
 - The receiving site keeps one tunnel per sharing site, however many of its models it adds.
+- When the router asks for an early check of an unreachable friend's model, the receiving model
+  owner shares one check per deployment and configuration, including scheduled checks. An early
+  check may wake the existing tunnel's connection loop. A busy sharing site's retry delay still
+  applies.
+- The model owner publishes readiness only after model discovery confirms it, not when the tunnel
+  connects. The check belongs to the deployment's current configuration and may finish even if
+  the request that asked for it leaves. Revoked shares stay revoked.
 
 ### Advisory reads
 

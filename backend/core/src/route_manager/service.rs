@@ -29,7 +29,7 @@ impl RouteManager {
         declarations: RouteDeclarationRepository,
         targets: RouteAvailabilityTargetsSource,
     ) -> Result<Self, RouteRepositoryError> {
-        let snapshot = declarations.compiled_snapshot()?;
+        let snapshot = declarations.with_compiled_snapshot(std::convert::identity)?;
         let listener = declarations.register_change_listener();
         let shared = Arc::new(RouteManagerShared {
             declarations,
@@ -54,6 +54,10 @@ impl RouteManager {
                     );
                 }
             }));
+        // Catch up with any accepted change between the first read and observer registration.
+        shared
+            .declarations
+            .with_compiled_snapshot(|snapshot| publish_snapshot(&shared, snapshot))?;
         Ok(Self { shared })
     }
 
@@ -224,20 +228,22 @@ impl RouteManager {
     }
 
     fn refresh(&self) {
-        let Ok(snapshot) = self.shared.declarations.compiled_snapshot() else {
-            return;
-        };
-        publish_snapshot(&self.shared, snapshot);
+        // Serialize with the synchronous observer so an older snapshot cannot restore a deleted route.
+        let _ = self
+            .shared
+            .declarations
+            .with_compiled_snapshot(|snapshot| publish_snapshot(&self.shared, snapshot));
     }
 }
 
-fn publish_snapshot(shared: &RouteManagerShared, snapshot: CompiledRouteSnapshot) {
+fn publish_snapshot(shared: &RouteManagerShared, mut snapshot: CompiledRouteSnapshot) {
     let mut current = shared
         .snapshot
         .write()
         .unwrap_or_else(|value| value.into_inner());
     if **current != snapshot {
         let route_count = snapshot.routes().len();
+        snapshot.inherit_continuity(&current);
         *current = Arc::new(snapshot);
         // Woken receivers call `snapshot()`, which takes this lock, so release it before notifying.
         drop(current);

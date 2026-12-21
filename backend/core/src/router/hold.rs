@@ -1,15 +1,13 @@
-//! Admission that holds a request while a sleeping member of its route wakes.
+//! Initial admission for a route whose members are not all ready.
 //!
-//! A request goes to a ready member at once, and sleeping members of the fallback groups before
-//! it get a background wake. A route that waits for its sleeping members instead holds the request
-//! for the first one a wake could bring back, and serves a ready later member when that hold ends
-//! without it. With no member ready, the request is held until one is, the wake ends, the wait
-//! limit passes or the client goes away; the router never waits on the scheduler itself.
+//! A request can wait for a local wake or a friend readiness check, never both. A ready target
+//! in the same fallback group wins. A route can serve from a later group immediately or hold
+//! briefly for an earlier recovery, then try current serving targets without another wait.
 
 use std::sync::Arc;
 
 use dotcore_domain::deployment::ModelDeploymentId;
-use dotcore_proto::dotcore::inference::v1::InferenceRoute;
+use dotcore_proto::dotcore::inference::v1::{InferenceRoute, SleepingMemberPolicy};
 use tokio::sync::watch;
 use tracing::{debug, info};
 
@@ -17,7 +15,8 @@ use super::{
     cancellation::RequestCancellationReason,
     metrics::{HoldOutcome, RequestMeter},
     selection::{
-        InferenceRouter, InferenceTargetLease, RouteSelector, RouterWakes, TargetSelectionError,
+        InferenceRouter, InferenceTargetLease, Recovery, RouteSelector, TargetSelectionError,
+        WaitedMember,
     },
 };
 use crate::{
@@ -40,53 +39,120 @@ pub(crate) enum Admission {
 }
 
 impl InferenceRouter {
-    /// Admits one of a resolved route's ready members, holding the request while a sleeping
-    /// member wakes when none is ready, or when the route waits for a sleeping member of a group
-    /// before the ready one. A hold resolves the route again through `selector`, the one that
-    /// resolved it. The hold is measured on `meter` and ends early on `cancellation`.
+    /// Admits a ready member, or follows one recovery selected by the route's preference.
+    /// A held request rechecks its route and the current serving targets before admission.
     pub(crate) async fn admit_or_hold(
         &self,
-        routes: Arc<CompiledRouteSnapshot>,
-        route: Arc<InferenceRoute>,
+        mut routes: Arc<CompiledRouteSnapshot>,
+        mut route: Arc<InferenceRoute>,
         request: &InferenceRequest,
         selector: RouteSelector<'_>,
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
         meter: &mut RequestMeter,
     ) -> Admission {
-        let wakes = self.wakes();
+        let (route_waits, recovery, group_limit) = loop {
+            if let Some(reason) = *cancellation.borrow() {
+                return Admission::Cancelled(reason);
+            }
+            if !self.is_current_snapshot(&routes) {
+                (routes, route) =
+                    match self.resolve_held_route(request, selector, (&routes, &route)) {
+                        Ok(resolved) => resolved,
+                        Err(error) => return Admission::Refused(error),
+                    };
+            }
+            let waits = route.sleeping_member_policy() == SleepingMemberPolicy::WaitForWake;
+            let mut recovery = if waits {
+                tokio::select! {
+                    biased;
+                    reason = cancelled(cancellation) => return Admission::Cancelled(reason),
+                    recovery = self.first_recovery(&routes, &route, request, None, selector) => recovery,
+                }
+            } else {
+                None
+            };
+            if !self.is_current_snapshot(&routes) {
+                continue;
+            }
+            let group_limit = recovery.as_ref().map(Recovery::group_count);
+            match self.admit_route_up_to(
+                Arc::clone(&routes),
+                Arc::clone(&route),
+                request,
+                group_limit,
+                selector,
+            ) {
+                Ok(lease) => {
+                    return self
+                        .admitted_recovering_earlier(request, lease, selector, cancellation)
+                        .await;
+                }
+                Err(TargetSelectionError::Unavailable) => {}
+                Err(error) => return Admission::Refused(error),
+            }
 
-        // A route that waits for its sleeping members admits only up to the waited member's
-        // group, so no later member is claimed before the hold.
-        let waited = self.waited_member(&routes, &route, request);
-        let group_limit = waited.as_ref().map(|member| member.group_count);
-        match self.admit_route_up_to(
-            Arc::clone(&routes),
-            Arc::clone(&route),
-            request,
-            group_limit,
-        ) {
-            Ok(lease) => return self.admitted_waking_earlier(request, lease),
-            Err(TargetSelectionError::Unavailable) => {}
-            Err(error) => return Admission::Refused(error),
-        }
+            if !waits {
+                recovery = tokio::select! {
+                    biased;
+                    reason = cancelled(cancellation) => return Admission::Cancelled(reason),
+                    recovery = self.first_recovery(&routes, &route, request, None, selector) => recovery,
+                };
+                if !self.is_current_snapshot(&routes) {
+                    continue;
+                }
+            }
+            break (waits, recovery, group_limit);
+        };
+        let (candidates, held_for) = match &recovery {
+            Some(Recovery::Refresh { .. }) => (Vec::new(), None),
+            local => {
+                let candidates = self.wake_candidates(&routes, &route, request, group_limit);
+                if candidates.is_empty() {
+                    return Admission::Refused(TargetSelectionError::Unavailable);
+                }
+                let held_for = match local {
+                    Some(Recovery::Wake(member)) if route_waits => {
+                        Some(member.deployment_id.clone())
+                    }
+                    _ => None,
+                };
+                (candidates, held_for)
+            }
+        };
 
-        let candidates = self.wake_candidates(&routes, &route, request, group_limit);
-        if candidates.is_empty() {
-            return Admission::Refused(TargetSelectionError::Unavailable);
-        }
-
-        let route_waits = waited.is_some();
         meter.hold_started();
         debug!(
             event_kind = "inference_request_held",
             route_name = %route.name,
             waits = route_waits,
-            "inference request held while a sleeping route member wakes",
+            "inference request held while a route member becomes ready",
         );
-        let held_for = waited.map(|member| member.deployment_id);
-        let (admission, outcome, wake_end) = self
-            .hold_until_admitted(wakes, candidates, held_for, request, selector, cancellation)
-            .await;
+        let (admission, outcome, wake_end) = match recovery {
+            Some(Recovery::Refresh { member, generation }) => {
+                let (admission, outcome) = self
+                    .hold_for_refresh(
+                        &routes,
+                        &route,
+                        (member, generation),
+                        request,
+                        selector,
+                        cancellation,
+                    )
+                    .await;
+                (admission, outcome, None)
+            }
+            _ => {
+                self.hold_until_admitted(
+                    (&routes, &route),
+                    candidates,
+                    held_for,
+                    request,
+                    selector,
+                    cancellation,
+                )
+                .await
+            }
+        };
         meter.hold_ended(outcome);
         info!(
             event_kind = "inference_hold_ended",
@@ -99,21 +165,141 @@ impl InferenceRouter {
         admission
     }
 
-    /// Holds a request on a wake of `candidates` until it is admitted, refused or cancelled, or
-    /// the wake ends, and returns the admission, its hold outcome and how the wake ended.
-    /// `held_for` is the member a waiting route holds for. Every target or route change retries
-    /// admission against the route `selector` picks now: a deleted or disabled one stops
-    /// admitting, one that stops waiting admits from every group, and one that now waits for
-    /// another member signals a wake of it.
+    /// Serves a ready fallback immediately and at most signals the first earlier recovery.
+    async fn admitted_recovering_earlier(
+        &self,
+        request: &InferenceRequest,
+        lease: InferenceTargetLease,
+        selector: RouteSelector<'_>,
+        cancellation: &watch::Receiver<Option<RequestCancellationReason>>,
+    ) -> Admission {
+        let earlier_groups = lease.fallback_group_index();
+        if earlier_groups == 0 {
+            return Admission::Admitted(Box::new(lease));
+        }
+        let routes = lease.route_snapshot();
+        let route = lease.route();
+        let recovery = self
+            .first_recovery(&routes, &route, request, Some(earlier_groups), selector)
+            .await;
+        if let Some(reason) = *cancellation.borrow() {
+            return Admission::Cancelled(reason);
+        }
+        match recovery {
+            Some(Recovery::Refresh { member, generation }) => {
+                drop(self.request_refresh(&routes, &member, generation).await);
+                Admission::Admitted(Box::new(lease))
+            }
+            _ => self.admitted_waking_earlier(request, lease),
+        }
+    }
+
+    /// Follows one requested verification. A route change, timeout, or completed check gets a
+    /// fresh admission attempt but never starts another wait or signals another recovery.
+    async fn hold_for_refresh(
+        &self,
+        routes: &Arc<CompiledRouteSnapshot>,
+        route: &InferenceRoute,
+        (member, generation): (WaitedMember, u64),
+        request: &InferenceRequest,
+        selector: RouteSelector<'_>,
+        cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
+    ) -> (Admission, HoldOutcome) {
+        let mut target_changes = self.wakes().target_changes.clone();
+        let mut route_changes = self.route_changes();
+        let slot = self
+            .wakes()
+            .signals
+            .reserve_refresh(&ModelDeploymentId(member.deployment_id.clone()));
+        let mut ended = if slot.is_none() {
+            Some(HoldOutcome::Unavailable)
+        } else {
+            None
+        };
+        let mut refresh = if let Some(slot) = &slot {
+            tokio::select! {
+                biased;
+                reason = cancelled(cancellation) => return (Admission::Cancelled(reason), HoldOutcome::Cancelled),
+                () = slot.timed_out() => {
+                    ended = Some(HoldOutcome::TimedOut);
+                    None
+                }
+                refresh = self.request_refresh(routes, &member, generation) => refresh,
+            }
+        } else {
+            None
+        };
+        if refresh.is_none() {
+            ended.get_or_insert(HoldOutcome::Unavailable);
+        }
+
+        loop {
+            if let Some(reason) = *cancellation.borrow() {
+                return (Admission::Cancelled(reason), HoldOutcome::Cancelled);
+            }
+            target_changes.mark_unchanged();
+            route_changes.mark_unchanged();
+            let (current, resolved) =
+                match self.resolve_held_route(request, selector, (routes, route)) {
+                    Ok(resolved) => resolved,
+                    Err(error) => return (Admission::Refused(error), HoldOutcome::Unavailable),
+                };
+            let group = self.refresh_group(&current, &resolved, request, &member);
+            if group.is_none() {
+                ended.get_or_insert(HoldOutcome::Unavailable);
+            }
+            let waits = resolved.sleeping_member_policy() == SleepingMemberPolicy::WaitForWake;
+            let limit = if waits && ended.is_none() {
+                group
+            } else {
+                None
+            };
+            match self.admit_route_up_to(current, resolved, request, limit, selector) {
+                Ok(lease) => {
+                    let outcome = if group.is_some_and(|group| lease.fallback_group_index() < group)
+                    {
+                        HoldOutcome::Admitted
+                    } else {
+                        HoldOutcome::Fallback
+                    };
+                    return (Admission::Admitted(Box::new(lease)), outcome);
+                }
+                Err(TargetSelectionError::Unavailable) => {}
+                Err(error) => return (Admission::Refused(error), HoldOutcome::Unavailable),
+            }
+            if let Some(outcome) = ended {
+                return (
+                    Admission::Refused(TargetSelectionError::Unavailable),
+                    outcome,
+                );
+            }
+
+            let refresh = refresh.as_mut().expect("pending refresh");
+            let slot = slot.as_ref().expect("counted waiter");
+            tokio::select! {
+                biased;
+                reason = cancelled(cancellation) => return (Admission::Cancelled(reason), HoldOutcome::Cancelled),
+                () = slot.timed_out() => ended = Some(HoldOutcome::TimedOut),
+                () = refresh => ended = Some(HoldOutcome::Unavailable),
+                Ok(()) = target_changes.changed() => {}
+                Ok(()) = route_changes.changed() => {}
+            }
+        }
+    }
+
+    /// Rechecks a held request against its original route and the latest targets. A deleted or
+    /// disabled route stops admitting. A new preferred sleeping member can receive a wake, and a
+    /// route that stops waiting admits from every group.
     async fn hold_until_admitted(
         &self,
-        wakes: &RouterWakes,
+        origin: (&CompiledRouteSnapshot, &InferenceRoute),
         candidates: Vec<ModelDeploymentId>,
         mut held_for: Option<String>,
         request: &InferenceRequest,
         selector: RouteSelector<'_>,
         cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
     ) -> (Admission, HoldOutcome, Option<WakeEnd>) {
+        let wakes = self.wakes();
         let mut target_changes = wakes.target_changes.clone();
         let mut route_changes = self.route_changes();
         let mut wake = wakes.signals.wake(candidates);
@@ -122,7 +308,7 @@ impl InferenceRouter {
             target_changes.mark_unchanged();
             route_changes.mark_unchanged();
 
-            let (routes, route) = match self.resolve_route(request, selector) {
+            let (routes, route) = match self.resolve_held_route(request, selector, origin) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     return (
@@ -160,6 +346,7 @@ impl InferenceRouter {
                 Arc::clone(&route),
                 request,
                 group_limit,
+                selector,
             ) {
                 Ok(lease) => {
                     return (
@@ -181,7 +368,7 @@ impl InferenceRouter {
             // A wake that ended gets one admission attempt after it, then the hold ends.
             if let Some(end) = wake_end {
                 let (admission, outcome) = if waited.is_some() {
-                    self.admit_after_hold(routes, route, request, end)
+                    self.admit_after_hold(routes, route, request, end, selector)
                 } else {
                     (Admission::NotReady(end), ended_outcome(end))
                 };
@@ -212,8 +399,9 @@ impl InferenceRouter {
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
         end: WakeEnd,
+        selector: RouteSelector<'_>,
     ) -> (Admission, HoldOutcome) {
-        match self.admit_route(routes, route, request) {
+        match self.admit_route_up_to(routes, route, request, None, selector) {
             Ok(lease) => (
                 self.admitted_waking_earlier(request, lease),
                 HoldOutcome::Fallback,
@@ -247,6 +435,17 @@ impl InferenceRouter {
     }
 }
 
+async fn cancelled(
+    cancellation: &mut watch::Receiver<Option<RequestCancellationReason>>,
+) -> RequestCancellationReason {
+    cancellation
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|reason| *reason)
+        .unwrap_or(RequestCancellationReason::ClientDisconnected)
+}
+
 /// The hold outcome of a wake that ended without a ready member.
 fn ended_outcome(end: WakeEnd) -> HoldOutcome {
     match end {
@@ -257,6 +456,8 @@ fn ended_outcome(end: WakeEnd) -> HoldOutcome {
 
 #[cfg(test)]
 mod tests {
+    mod friend_refresh;
+
     use std::{task::Poll, time::Duration};
 
     use dotcore_domain::{

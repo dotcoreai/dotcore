@@ -780,7 +780,8 @@ fn manager_services_for(
         recorder: foundation.metric_store.recorder(),
         requests: foundation.recent_requests.recorder(),
         clock: Arc::clone(&foundation.clock),
-    });
+    })
+    .with_friend_refresh(Arc::new(owners.model_controller.clone()));
     let model_controller = &owners.model_controller;
     let scheduler = ModelScheduler::new(
         inputs.site_repository.clone(),

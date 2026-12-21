@@ -16,7 +16,11 @@ use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
     testing::{FakeTunnel, FakeTunnelReach, LocalRelay, ManualClock, ShareString, Timing},
 };
-use dotcore_domain::{deployment::secret::SecretValue, timing::ModelTiming};
+use dotcore_domain::{
+    clock::{Clock, VirtualClock},
+    deployment::secret::SecretValue,
+    timing::ModelTiming,
+};
 use dotcore_proto::dotcore::{
     access::v1::{CreateModelShareRequest, ListModelSharesRequest, RevokeModelShareRequest},
     catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
@@ -1915,6 +1919,116 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     upstream.stop().await;
 }
 
+#[tokio::test]
+async fn a_friends_route_checks_early_and_sends_the_request_once_before_the_periodic_retry() {
+    install_credential_guard();
+    let upstream = ScriptedUpstream::start().await;
+    upstream.share(SHARED_MODEL);
+    let transport = FakeTunnelReach::default();
+    let online = FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL"));
+    transport.set(SHARE_ADDRESS, online.clone());
+    let fixture = upstream_fixture();
+    let configuration = support::configuration(&fixture);
+    let clock = Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH));
+    let overrides = || BackendTestOverrides {
+        tunnel_reach: Some(transport.clone()),
+        clock: Some(clock.clone()),
+        ..BackendTestOverrides::test()
+    };
+    let backend = support::RunningBackend::start_with_overrides(
+        configuration.clone(),
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let share_string = ShareString {
+        address: SecretValue::new(SHARE_ADDRESS),
+        token: SecretValue::new(SHARE_TOKEN),
+        shared_name: SHARED_MODEL.to_owned(),
+        shared_by: "home".to_owned(),
+    }
+    .encode();
+    let (added, _) = add_friends_model_when_ready(
+        &mut backend.model_client(),
+        share_string.expose(),
+        READY_TIMEOUT,
+    )
+    .await;
+    backend.stop().await;
+    wait_for_state_release(&fixture).await;
+
+    transport.set(SHARE_ADDRESS, FakeTunnel::Offline);
+    let backend = support::RunningBackend::start_with_overrides(
+        configuration,
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let offline =
+        wait_for_sharing_site(&mut backend.model_client(), &added, offline_friend()).await;
+    assert_eq!(
+        offline.state.expect("friend state").status(),
+        ModelDeploymentStatus::Unavailable
+    );
+    assert_eq!(
+        json(&request(&backend, "GET", "/v1/models", b"").await)["data"],
+        serde_json::json!([])
+    );
+    let chat = br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}]}"#;
+    let seen = upstream.requests().len();
+    let attempts = upstream.inference_attempt_count();
+    let reaches = transport.reach_count();
+    let image = serde_json::json!({
+        "model": SHARED_MODEL,
+        "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": ONE_PIXEL_PNG}}]}],
+    }).to_string();
+    let incompatible = request(&backend, "POST", "/v1/chat/completions", image.as_bytes()).await;
+    assert_eq!(
+        (
+            incompatible.status,
+            json(&incompatible)["error"]["code"].clone()
+        ),
+        (400, serde_json::json!("image_input_not_supported"))
+    );
+    assert_eq!(
+        transport.reach_count(),
+        reaches,
+        "incompatible input does not trigger verification"
+    );
+    let refused = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        transport.reach_count(),
+        reaches + 1,
+        "one early check, no inference dispatch"
+    );
+    assert_eq!(upstream.requests().len(), seen);
+
+    clock.advance(Timing::test().model.friend_refresh_cooldown);
+    let now = clock.now();
+    transport.set(SHARE_ADDRESS, online);
+    let recovered = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(
+        (
+            recovered.status,
+            json(&recovered)["choices"][0]["message"]["content"].clone()
+        ),
+        (200, serde_json::json!("Scripted response."))
+    );
+    assert_eq!(clock.now(), now, "the periodic retry stayed asleep");
+    assert_one_inference_attempt(&upstream, attempts);
+    let captured = upstream.requests();
+    assert_eq!(
+        captured[seen..]
+            .iter()
+            .map(|request| (request.method.as_str(), request.path.as_str()))
+            .collect::<Vec<_>>(),
+        [("GET", "/v1/models"), ("POST", "/v1/chat/completions")]
+    );
+    backend.stop().await;
+    upstream.stop().await;
+}
+
 /// Two sites share a model for real: the sharing site serves it on simulated inference and its
 /// tunnel server, the receiving site reaches it through its own tunnel, and both meet only at a
 /// relay on the test host.
@@ -2337,9 +2451,28 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     let owner = tokio::time::timeout(READY_TIMEOUT, owner.restart(&relay))
         .await
         .expect("the sharing site starts without waiting for the network");
-    let receiving = tokio::time::timeout(READY_TIMEOUT, receiving.restart(&relay))
-        .await
-        .expect("the receiving site starts without waiting for the network");
+    let RelaySite {
+        backend, fixture, ..
+    } = receiving;
+    backend.stop().await;
+    wait_for_state_release(&fixture).await;
+    let clock = Arc::new(VirtualClock::starting_at(
+        dotcore_domain::real_time::wall_now(),
+    ));
+    let receiving = tokio::time::timeout(
+        READY_TIMEOUT,
+        support::RunningBackend::start_with_overrides(
+            support::configuration(&fixture),
+            BackendOptions::test(),
+            BackendTestOverrides {
+                relays: Some(relay.relays()),
+                clock: Some(clock.clone()),
+                ..BackendTestOverrides::test()
+            },
+        ),
+    )
+    .await
+    .expect("the receiving site starts without waiting for the network");
     let own_chat = |model: &'static str| {
         format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"local"}}]}}"#)
     };
@@ -2351,7 +2484,7 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     )
     .await;
     let receiving_answer = request(
-        &receiving.backend,
+        &receiving,
         "POST",
         "/v1/chat/completions",
         own_chat(PUBLIC_MODEL).as_bytes(),
@@ -2373,32 +2506,45 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
         "each site serves its own models with no network"
     );
 
+    let timing = Timing::test();
+    let mut receiving_models = receiving.model_client();
+    wait_for_sharing_site_while(&mut receiving_models, &added, offline_friend(), || {
+        clock.advance(timing.model.friend_retry_max);
+    })
+    .await;
+    let shared_chat = own_chat(SHARED_LOCAL_MODEL);
+    let still_offline = request(
+        &receiving,
+        "POST",
+        "/v1/chat/completions",
+        shared_chat.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        still_offline.status, 503,
+        "an offline request gets the unavailable answer"
+    );
+
+    // Let another request ask for a check, without reaching the next periodic probe.
+    clock.advance(timing.model.friend_refresh_cooldown);
+    let before_periodic_retry = clock.now();
     relay.set_online(true);
     let address = created.share.address.expose();
     let token = created.share.token.expose();
     wait_for_shared_state(&relay, address, token, "ready").await;
-    let mut receiving_models = receiving.backend.model_client();
-    receiving
-        .clock
-        .advance(Timing::test().model.upstream_healthy_interval * 2);
-    wait_for_lifecycle_with_timeout(
-        &mut receiving_models,
-        &added,
-        ModelDeploymentStatus::Ready,
-        TUNNEL_TIMEOUT,
-    )
-    .await;
     let shared_answer = request_at_with_timeout(
-        receiving.backend.inference_address(),
+        receiving.inference_address(),
         "POST",
         "/v1/chat/completions",
-        format!(
-            r#"{{"model":"{SHARED_LOCAL_MODEL}","messages":[{{"role":"user","content":"hello"}}]}}"#
-        )
-        .as_bytes(),
+        shared_chat.as_bytes(),
         TUNNEL_TIMEOUT,
     )
     .await;
+    assert_eq!(
+        clock.now(),
+        before_periodic_retry,
+        "no periodic retry became due"
+    );
     assert_eq!(
         (
             shared_answer.status,
@@ -2409,7 +2555,7 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     );
 
     owner.backend.stop().await;
-    receiving.backend.stop().await;
+    receiving.stop().await;
     upstream.stop().await;
 }
 
@@ -3280,11 +3426,27 @@ async fn wait_for_shared_state(relay: &LocalRelay, address: &str, token: &str, e
     );
 }
 
+fn offline_friend() -> SharingSiteObservation {
+    SharingSiteObservation {
+        connection: SharingSiteConnection::Offline as i32,
+        ..Default::default()
+    }
+}
+
 /// Waits until the receiving site shows `expected` from the friend's model's sharing site.
 async fn wait_for_sharing_site(
     client: &mut ModelClient,
     deployment: &ModelDeployment,
     expected: SharingSiteObservation,
+) -> ModelDeployment {
+    wait_for_sharing_site_while(client, deployment, expected, || {}).await
+}
+
+async fn wait_for_sharing_site_while(
+    client: &mut ModelClient,
+    deployment: &ModelDeployment,
+    expected: SharingSiteObservation,
+    mut while_waiting: impl FnMut(),
 ) -> ModelDeployment {
     let mut last_observed = None;
     let result = tokio::time::timeout(READY_TIMEOUT, async {
@@ -3305,6 +3467,7 @@ async fn wait_for_sharing_site(
                 return found;
             }
             last_observed = observed;
+            while_waiting();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

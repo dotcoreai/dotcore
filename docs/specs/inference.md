@@ -26,7 +26,7 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 - Use ordered fallback groups and selection among eligible deployments, within bounded retry safety.
 - Call a sleeping model: the request wakes it and is served once it's ready
   ([scheduling](scheduling.md)).
-- Choose, per route, whether a sleeping earlier member is waited for while a later one is ready.
+- Choose whether to wait for an earlier member to wake or reconnect when a later one is ready.
 - Get connection information and integration examples for a route.
 - Share a route with a friend's Dotcore site, which calls it under its own name and sees its state
   ([serving a shared route](#serving-a-shared-route)).
@@ -40,6 +40,7 @@ flowchart TB
   IC["Inference controller"] -->|"identity, eligibility, capabilities"| RM["Route manager"]
   RM -.->|"route policy"| R
   IC -.->|"serving targets"| R
+  R -->|"friend readiness checks"| IC
   APP["Application deployment"] -.->|"links by route identity"| RM
   R -->|"in process or peer endpoint"| EIR["Hosting node: engine integration registry"]
   EIR -->|"local binding"| W["Engine workload"]
@@ -93,8 +94,9 @@ The router resolves the route, admits the request to an eligible member, and inv
 - A request is admitted only to route members whose engine configuration declares its kind, and
   image input when it carries an image. A kind or image input no member declares is an invalid
   request; a friend's model declares image input only as its sharing site last reported it
-  ([models](models.md#adding-a-friends-model)). A declared kind or image input with no ready member is unavailable, unless a member is
-  sleeping ([waking a sleeping route](#waking-a-sleeping-route)).
+  ([models](models.md#adding-a-friends-model)). With no ready member, the route is unavailable unless
+  it can [wake a sleeping member](#waking-a-sleeping-route) or
+  [check an unreachable friend's model](#refreshing-a-friends-model).
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
 - The model list shows each route's context per request: the smallest among its serving targets,
   each counting the context it started with ([models](models.md#running-a-local-deployment)), else
@@ -204,6 +206,8 @@ scheduler to wake one and holds the request until a member is ready.
   outlasts the wait limit, no member may be ready, and the request is unavailable.
 - Requests for a deployment the scheduler closed to new requests before a pause are held like those
   for a sleeping member, never refused, while its admitted requests finish.
+- A held request can follow edits to its route. If the route is deleted, the request never moves to
+  a replacement, even if it has the same name.
 - It hands the scheduler the route's members that could serve the request, by request kind and
   declared capabilities, in fallback order. It never reads rules or desired state: the scheduler
   picks the member to wake.
@@ -222,6 +226,37 @@ scheduler to wake one and holds the request until a member is ready.
 - Model discovery lists every route with a ready or sleeping member, so clients still offer a
   sleeping model.
 
+### Refreshing a friend's model
+
+```mermaid
+flowchart LR
+  REQ["Initial admission"] --> PICK["Pick by fallback group and route preference"]
+  PICK -->|"eligible friend"| OWNER["Model owner checks discovery"]
+  OWNER -->|"verified"| READY["Serving targets"]
+  PICK -->|"request waits"| HOLD["One bounded hold"]
+  READY --> HOLD
+  HOLD -->|"check ends or limit passes"| AGAIN["Admit from current ready members"]
+```
+
+A request to an unreachable friend's model can ask the receiving model owner to
+[check it early](models.md#adding-a-friends-model). A reachable friend whose model is sleeping
+receives the request normally. Only the friend's site can wake that model.
+
+- Pick by fallback group, from members that can serve the request kind and input. A ready member
+  in the same group wins. If both a sleeping local member and a friend can recover in that group,
+  prefer the local wake.
+- When a later group can serve, the default is to use it at once and ask for the earlier check in
+  the background. A route that prefers waiting holds for the earlier member instead. With no
+  ready member, either preference can hold for the first eligible recovery.
+- A friend check uses the existing limits on waiting requests. It has a short deadline within the
+  request and hold limits. Cancellation frees the caller's place without stopping the check.
+- After a check or timeout, admit again against the same route's current membership and serving
+  targets. Use a ready fallback, or answer unavailable. Don't start a second hold, extend a local
+  hold, or send the request twice.
+- Only initial admission on the receiving site can ask for a check. Fallback after dispatch is
+  attempted never asks for one. Model discovery does not treat an offline friend as ready or
+  sleeping.
+
 ### Serving a shared route
 
 ```mermaid
@@ -239,7 +274,8 @@ route from entry to dispatch.
 - The share entry point serves model discovery and chat requests only.
 - It turns the shared name into the route's identity before the route is resolved, so a request
   for any other name never wakes, holds or reaches anything. The router resolves and admits by that
-  identity, through holds and fallback, and dispatches only a local member of that route.
+  identity, through holds and fallback, and dispatches only a local member of that route. It never
+  asks for a friend's readiness check.
 - Answers carry the shared name, which is the route's own name unless you picked another.
 - An engine's client error reaches the friend as is, since it describes their own request; an
   engine's server error is replaced by a fixed message, so your host's details never leave.

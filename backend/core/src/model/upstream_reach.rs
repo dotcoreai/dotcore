@@ -31,6 +31,17 @@ impl UpstreamReach {
         }
     }
 
+    /// Reaches an endpoint for an early transport recheck, letting a tunnel skip its retry pause.
+    pub(crate) async fn refresh(
+        &self,
+        endpoint: &UpstreamEndpoint,
+    ) -> Result<url::Url, TunnelReachError> {
+        match endpoint {
+            UpstreamEndpoint::BaseUrl(url) => Ok(url.clone()),
+            UpstreamEndpoint::Tailcat(address) => self.tunnels.refresh(address).await,
+        }
+    }
+
     /// Resolves provider URLs normally and treats every sharing site as offline.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
