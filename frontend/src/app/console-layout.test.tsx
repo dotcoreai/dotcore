@@ -222,7 +222,7 @@ describe("ConsoleLayout", () => {
     const banner = screen.getByRole("banner");
     expect(banner).toHaveTextContent("dotcore");
     expect(within(banner).getByRole("button", { name: "Toggle Sidebar" })).toHaveClass("md:hidden");
-    expect(within(banner).getByRole("button", { name: "Open profile menu" })).toBeInTheDocument();
+    expect(within(banner).getByRole("button", { name: "Open console menu" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Collapse" })).toBeInTheDocument();
 
     expect(screen.getByRole("link", { name: "Machines" })).toHaveAttribute("href", "/machines");
@@ -269,7 +269,7 @@ describe("ConsoleLayout", () => {
       await user.tab();
       expect(document.activeElement).toHaveAccessibleName("Toggle Sidebar");
       await user.tab();
-      expect(document.activeElement).toHaveAccessibleName("Open profile menu");
+      expect(document.activeElement).toHaveAccessibleName("Open console menu");
 
       for (const path of ["/get-started", "/overview", "/machines"]) {
         await user.tab();
@@ -552,7 +552,7 @@ describe("ConsoleLayout hover peek (R5)", () => {
     const sidebar = document.querySelector('[data-slot="sidebar"]')!;
     expect(sidebar).toHaveAttribute("data-peek", "true");
 
-    act(() => screen.getByRole("button", { name: "Open profile menu" }).focus());
+    act(() => screen.getByRole("button", { name: "Open console menu" }).focus());
 
     expect(sidebar).not.toHaveAttribute("data-peek");
   });
@@ -640,7 +640,7 @@ describe("ConsoleLayout hover peek (R5)", () => {
     writeSidebarCollapsed(storage, true);
     renderLayout("/models", storage);
     const { link } = focusSidebarLink("Routes");
-    act(() => screen.getByRole("button", { name: "Open profile menu" }).focus());
+    act(() => screen.getByRole("button", { name: "Open console menu" }).focus());
     const sidebar = document.querySelector('[data-slot="sidebar"]')!;
     fireEvent.pointerDown(link);
     act(() => link.focus());

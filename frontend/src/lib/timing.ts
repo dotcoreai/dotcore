@@ -57,6 +57,8 @@ export interface Timing {
   commandCountdownTickMs: number;
   /** How often a list of requests in flight redraws their elapsed time. */
   liveElapsedTickMs: number;
+  /** How often sign-in redraws the wait reported after repeated failures. */
+  signInRetryTickMs: number;
 }
 
 /** The console's timing in production. */
@@ -77,6 +79,7 @@ export const productionTiming: Timing = Object.freeze({
   recommendationReadMs: 300,
   commandCountdownTickMs: 1_000,
   liveElapsedTickMs: 1_000,
+  signInRetryTickMs: 1_000,
 });
 
 /** The timing in effect. */

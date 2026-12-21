@@ -1,0 +1,458 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { Code, createClient } from "@connectrpc/connect";
+import { encodeEnvelope } from "@connectrpc/connect/protocol";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+
+import { createConsoleClients } from "@/api/clients";
+import { createConsoleSession } from "@/api/console-session";
+import { ConsoleAccessGate } from "@/app/console-access-gate";
+import { ConsoleHeader } from "@/app/console-header";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import {
+  GetSignInStatusResponseSchema,
+  SignInRequestSchema,
+  SignInResponseSchema,
+  SignOutResponseSchema,
+} from "@/gen/dotcore/access/v1/sessions_pb";
+import { ResourceWatchService } from "@/gen/dotcore/watch/v1/service_pb";
+import { productionTiming, setTiming } from "@/lib/timing";
+import { setTestBrowserUrl } from "@/test/browser-location";
+import { useFakeTimersWithWaits } from "@/test/fake-timers";
+import { clientsWrapper } from "@/test/render-with-clients";
+import { setupUser } from "@/test/user";
+import { ThemeProvider } from "@/theme/theme-provider";
+
+const management = "http://example.test:7000";
+const inference = "http://example.test:7001";
+const originalToken = "fixture.session";
+const destination = "/models/shares?view=list#route";
+
+describe("the console access gate", () => {
+  it("does not mount protected content before sign-in, then restores the exact destination", async () => {
+    const server = fakeSite();
+    const app = openConsole();
+
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    const username = await screen.findByRole("textbox", { name: "Username" });
+    expect(server.calls).toEqual([
+      { name: "GetSignInStatus", authorization: null, redirect: "error" },
+    ]);
+
+    await app.user.type(username, "admin");
+    await app.user.type(screen.getByLabelText("Password"), "test password");
+    await app.user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText(destination)).toBeVisible();
+    expect(server.calls.at(-1)).toEqual({
+      name: "SignIn",
+      authorization: null,
+      redirect: "error",
+    });
+
+    app.unmount();
+    openConsole();
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    expect(await screen.findByText(destination)).toBeVisible();
+    expect(server.calls.at(-1)).toEqual({
+      name: "GetSignInStatus",
+      authorization: `Bearer ${originalToken}`,
+      redirect: "error",
+    });
+  });
+
+  it("never reuses a saved management bearer at another port", async () => {
+    const server = fakeSite();
+    const first = openConsole();
+    await signIn(first.user);
+    first.unmount();
+
+    openConsole("http://example.test:17000");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+    expect(server.calls.at(-1)).toEqual({
+      name: "GetSignInStatus",
+      authorization: null,
+      redirect: "error",
+    });
+    expect(window.localStorage.length).toBe(1);
+  });
+
+  it("keeps wrong credentials on the sign-in screen and does not persist a password", async () => {
+    const server = fakeSite();
+    const { user } = openConsole();
+    await user.type(await screen.findByRole("textbox", { name: "Username" }), "wrong");
+    await user.type(screen.getByLabelText("Password"), "not a valid test password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Wrong username or password.")).toBeVisible();
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(window.localStorage.length).toBe(0);
+    expect(server.calls.at(-1)?.authorization).toBeNull();
+  });
+
+  it("shows the server's wait and re-enables sign-in at its deadline", async () => {
+    setTiming(productionTiming);
+    useFakeTimersWithWaits();
+    const server = fakeSite({
+      throttle: "Too many failed sign-ins from this address; try again in 2s",
+    });
+    const { user } = openConsole();
+    await user.type(await screen.findByRole("textbox", { name: "Username" }), "admin");
+    await user.type(screen.getByLabelText("Password"), "test password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("button", { name: "Try again in 2s" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.getByRole("button", { name: "Try again in 1s" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.getByRole("button", { name: "Sign in" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(server.calls.filter(({ name }) => name === "SignIn")).toHaveLength(1);
+  });
+
+  it("revokes on sign-out, clears local state and aborts open management requests", async () => {
+    const server = fakeSite();
+    const { session, user } = openConsole();
+    await signIn(user);
+    const watch = openWatch(session);
+    await watch.opened;
+
+    await user.click(screen.getByRole("button", { name: "Open profile menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+    expect(screen.queryByText(/session ended/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    expect(await watch.result).toMatchObject({ code: Code.Canceled });
+    expect(watch.signal?.aborted).toBe(true);
+    expect(window.localStorage.length).toBe(0);
+    expect(server.calls).toContainEqual({
+      name: "SignOut",
+      authorization: `Bearer ${originalToken}`,
+      redirect: "error",
+    });
+  });
+
+  it("clears the whole protected view when a running stream reports an ended session", async () => {
+    fakeSite();
+    const { session, user } = openConsole();
+    await signIn(user);
+    const watch = openWatch(session);
+    await watch.opened;
+    await act(async () => {
+      watch.revoke();
+      await watch.result;
+    });
+
+    expect(await screen.findByText(/your session ended/i)).toBeVisible();
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+
+    await signIn(user);
+    expect(screen.getByText(destination)).toBeVisible();
+  });
+
+  it("opens an authentication-disabled site anonymously and leaves no sign-out item", async () => {
+    const server = fakeSite({ disabled: true });
+    const { user } = openConsole();
+    expect(await screen.findByText(destination)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open console menu" }));
+    expect(await screen.findByRole("menuitem", { name: "Preferences" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(server.calls.map(({ name }) => name)).toEqual(["GetSignInStatus"]);
+  });
+
+  it.each([
+    { url: "https://site.example", disabled: false, http: false },
+    { url: "http://site.example", disabled: false, http: true },
+    { url: "https://site.example", disabled: true, http: false },
+    { url: "http://site.example", disabled: true, http: true },
+    { url: "http://node.tailnet.ts.net", disabled: true, http: false },
+  ])(
+    "shows the independent warning reasons on $url (authentication disabled: $disabled)",
+    async ({ url, disabled, http }) => {
+      setTestBrowserUrl(url);
+      fakeSite({ disabled });
+      const { user } = openConsole();
+
+      if (!disabled) {
+        const form = await screen.findByRole("form", { name: "Sign in" });
+        expect(within(form).queryByRole("button", { name: "Not encrypted" }) !== null).toBe(http);
+        expect(within(screen.getByRole("banner")).queryByRole("button")).not.toBeInTheDocument();
+        await signIn(user);
+      } else {
+        expect(await screen.findByText(destination)).toBeVisible();
+      }
+
+      const header = within(screen.getByRole("banner"));
+      const menu = header.getByRole("button", {
+        name: disabled ? "Open console menu" : "Open profile menu",
+      });
+      const warning = header.queryByRole("button", { name: "Insecure" });
+      if (!disabled && !http) {
+        expect(warning).not.toBeInTheDocument();
+        return;
+      }
+
+      expect(header.getAllByRole("button", { name: "Insecure" })).toHaveLength(1);
+      expect(warning?.nextElementSibling).toBe(menu);
+      await user.click(header.getByRole("button", { name: "Insecure" }));
+      const details = within(await screen.findByRole("dialog", { name: "Insecure" }));
+      expect(
+        details.getAllByRole("listitem").map((item) => item.querySelector("strong")?.textContent),
+      ).toEqual([
+        ...(http ? ["Connection not encrypted"] : []),
+        ...(disabled ? ["Authentication disabled"] : []),
+      ]);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Insecure" })).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["http://localhost:8080", false],
+    ["http://127.10.20.30", false],
+    ["http://[0:0:0:0:0:0:0:1]", false],
+    ["http://[::ffff:127.0.0.2]", false],
+    ["http://NODE.TAILNET.TS.NET.:8080", false],
+    ["http://localhost.example", true],
+    ["http://dev.localhost", true],
+    ["http://127.0.0.1.example", true],
+    ["http://128.0.0.1", true],
+    ["http://[::2]", true],
+    ["http://[::ffff:128.0.0.1]", true],
+    ["http://ts.net", true],
+    ["http://prefix-ts.net", true],
+    ["http://node.ts.net.example", true],
+    ["http://node..ts.net", true],
+    ["http://.ts.net", true],
+  ] as const)("uses the browser hostname to decide the HTTP warning on %s", async (url, warn) => {
+    setTestBrowserUrl(url);
+    fakeSite();
+    const { user } = openConsole();
+
+    const form = await screen.findByRole("form", { name: "Sign in" });
+    if (warn) {
+      await user.click(within(form).getByRole("button", { name: "Not encrypted" }));
+      expect(await screen.findByText("Connection not encrypted")).toBeVisible();
+      expect(screen.queryByText("Authentication disabled")).not.toBeInTheDocument();
+    } else {
+      expect(within(form).queryByRole("button", { name: "Not encrypted" })).not.toBeInTheDocument();
+    }
+  });
+
+  it("shows warning details on keyboard focus and leaves the menu next in the tab order", async () => {
+    fakeSite({ disabled: true });
+    const { user } = openConsole();
+    await screen.findByText(destination);
+    const menu = screen.getByRole("button", { name: "Open console menu" });
+    const warning = screen.getByRole("button", { name: "Insecure" });
+
+    act(() => menu.focus());
+    await user.tab({ shift: true });
+    expect(warning).toHaveFocus();
+    expect(await screen.findByText("Authentication disabled")).toBeVisible();
+    await user.tab();
+    expect(menu).toHaveFocus();
+    expect(screen.queryByRole("dialog", { name: "Insecure" })).not.toBeInTheDocument();
+  });
+
+  it("fails closed if the status read fails, then allows retry", async () => {
+    fakeSite({ failStatusOnce: true });
+    const { user } = openConsole();
+    expect(await screen.findByText(/could not check sign-in status/i)).toBeVisible();
+    expect(screen.queryByText(destination)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+  });
+
+  it("keeps console chat and decision requests anonymous, even when upstream refuses them", async () => {
+    fakeSite();
+    const { session, user } = openConsole();
+    await signIn(user);
+    window.__DOTCORE_CONFIG__ = { managementOrigin: management, inferenceOrigin: inference };
+    const backendFetch = globalThis.fetch;
+    const clients = createConsoleClients(session);
+    const calls: Array<{
+      input: string;
+      authorization: string | null;
+      signal?: AbortSignal | null;
+    }> = [];
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+      if (input.startsWith(management)) return backendFetch(input, init);
+      calls.push({
+        input,
+        authorization: new Headers(init.headers).get("Authorization"),
+        signal: init.signal,
+      });
+      return Promise.resolve(new Response(null, { status: 401 }));
+    });
+
+    await clients.chatClient.streamChat({ model: "fixture", messages: [] }).next();
+    await clients.decisionClient.ask({ model: "fixture", body: "{}" });
+    expect(calls.map(({ input, authorization }) => ({ input, authorization }))).toEqual([
+      { input: `${inference}/v1/chat/completions`, authorization: null },
+      { input: `${inference}/v1/systemone`, authorization: null },
+    ]);
+    expect(screen.getByText(destination)).toBeVisible();
+
+    await act(async () => {
+      await session.signOut();
+    });
+    expect(calls.map(({ signal }) => signal?.aborted)).toEqual([true, true]);
+  });
+});
+
+function openConsole(origin = management) {
+  const session = createConsoleSession(origin);
+  const Clients = clientsWrapper({});
+  return {
+    session,
+    user: setupUser(),
+    ...render(
+      <ThemeProvider>
+        <Clients>
+          <MemoryRouter initialEntries={[destination]}>
+            <ConsoleAccessGate session={session}>
+              <SidebarProvider>
+                <ConsoleHeader />
+              </SidebarProvider>
+              <ProtectedLocation />
+            </ConsoleAccessGate>
+          </MemoryRouter>
+        </Clients>
+      </ThemeProvider>,
+    ),
+  };
+}
+
+function ProtectedLocation() {
+  const { pathname, search, hash } = useLocation();
+  return <p>{pathname + search + hash}</p>;
+}
+
+async function signIn(user: ReturnType<typeof setupUser>) {
+  await user.type(await screen.findByRole("textbox", { name: "Username" }), "admin");
+  await user.type(screen.getByLabelText("Password"), "test password");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByText(destination)).toBeVisible();
+}
+
+function fakeSite({
+  disabled = false,
+  failStatusOnce = false,
+  throttle,
+}: { disabled?: boolean; failStatusOnce?: boolean; throttle?: string } = {}) {
+  const calls: { name: string; authorization: string | null; redirect?: RequestRedirect }[] = [];
+  let authorized = false;
+  vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+    const name = input.split("/").at(-1)!;
+    const authorization = new Headers(init.headers).get("Authorization");
+    calls.push({ name, authorization, redirect: init.redirect });
+
+    switch (name) {
+      case "GetSignInStatus":
+        if (failStatusOnce) {
+          failStatusOnce = false;
+          throw new TypeError("Offline");
+        }
+        return grpc(
+          toBinary(
+            GetSignInStatusResponseSchema,
+            create(GetSignInStatusResponseSchema, {
+              authenticationDisabled: disabled,
+              signedIn: authorized && authorization === `Bearer ${originalToken}`,
+            }),
+          ),
+        );
+      case "SignIn": {
+        if (throttle) return grpcFailure(Code.ResourceExhausted, throttle);
+        const request = fromBinary(SignInRequestSchema, (init.body as Uint8Array).subarray(5));
+        if (request.username !== "admin" || request.password !== "test password") {
+          return grpcFailure(16);
+        }
+        authorized = true;
+        return grpc(
+          toBinary(
+            SignInResponseSchema,
+            create(SignInResponseSchema, { sessionToken: originalToken }),
+          ),
+        );
+      }
+      case "SignOut":
+        authorized = false;
+        return grpc(toBinary(SignOutResponseSchema, create(SignOutResponseSchema)));
+      default:
+        throw new Error("Unexpected request: " + name);
+    }
+  });
+  return { calls };
+}
+
+function openWatch(session: ReturnType<typeof createConsoleSession>) {
+  const originalFetch = globalThis.fetch;
+  let controller: ReadableStreamDefaultController<Uint8Array>;
+  let signal: AbortSignal | undefined;
+  vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+    if (!input.endsWith("/WatchResources")) return originalFetch(input, init);
+    signal = init.signal ?? undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(current) {
+        controller = current;
+        signal?.addEventListener("abort", () => current.error(signal?.reason), { once: true });
+      },
+    });
+    return new Response(body, { headers: { "Content-Type": "application/grpc-web+proto" } });
+  });
+  const client = createClient(ResourceWatchService, session.transport);
+  const reader = client.watchResources({})[Symbol.asyncIterator]();
+  const result = reader.next().catch((error: unknown) => error);
+  return {
+    opened: waitFor(() => expect(signal).toBeDefined()),
+    get signal() {
+      return signal;
+    },
+    revoke: () => {
+      controller.enqueue(trailer(16));
+      controller.close();
+    },
+    result,
+  };
+}
+
+function grpc(message: Uint8Array) {
+  const frames = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encodeEnvelope(0, message));
+      controller.enqueue(trailer(0));
+      controller.close();
+    },
+  });
+  return new Response(frames, { headers: { "Content-Type": "application/grpc-web+proto" } });
+}
+
+function grpcFailure(code: number, message = "") {
+  return new Response(null, {
+    headers: {
+      "Content-Type": "application/grpc-web+proto",
+      "Grpc-Status": String(code),
+      "Grpc-Message": encodeURIComponent(message),
+    },
+  });
+}
+
+function trailer(code: number) {
+  return encodeEnvelope(128, new TextEncoder().encode(`grpc-status: ${code}\r\n`));
+}

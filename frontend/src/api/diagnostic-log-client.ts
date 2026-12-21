@@ -1,5 +1,11 @@
 import { create } from "@bufbuild/protobuf";
-import { type CallOptions, Code, ConnectError, createClient } from "@connectrpc/connect";
+import {
+  type CallOptions,
+  Code,
+  ConnectError,
+  createClient,
+  type Transport,
+} from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
 import type {
@@ -10,7 +16,7 @@ import type {
   LogSourceState,
   LogViewerOperations,
 } from "@/api/log-types";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import {
   DiagnosticHistoryContinuationSchema,
   DiagnosticService,
@@ -41,18 +47,10 @@ export class DiagnosticLogError extends Error {
   }
 }
 
-const diagnosticServerUrl = resolveManagementOrigin(
-  import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN,
-  {
-    allowTestFallback: import.meta.env.MODE === "test",
-    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-  },
-);
-
 export function createDiagnosticLogOperations(
-  baseUrl = diagnosticServerUrl,
+  endpoint: string | Transport = consoleManagementOrigin(),
 ): DiagnosticLogOperations {
-  const client = createClient(DiagnosticService, createConsoleTransport(baseUrl));
+  const client = createClient(DiagnosticService, createConsoleTransport(endpoint));
   return createDiagnosticLogAdapter(
     (request, options) => client.readBackendDiagnostics(request, options),
     (request, options) => client.followBackendDiagnostics(request, options),

@@ -2,11 +2,13 @@ import { createContext, useContext } from "react";
 
 import { type ApplicationClient, createApplicationClient } from "@/api/application-client";
 import { type ChatClient, createChatClient } from "@/api/chat-client";
+import type { ConsoleSession } from "@/api/console-session";
 import { createDecisionClient, type DecisionClient } from "@/api/decision-client";
 import {
   createDiagnosticLogOperations,
   type DiagnosticLogOperations,
 } from "@/api/diagnostic-log-client";
+import { consoleInferenceOrigin } from "@/api/inference-origin";
 import { createMetricsClient, type MetricsClient } from "@/api/metrics-client";
 import { createModelClient, type ModelClient } from "@/api/model-client";
 import { createModelShareClient, type ModelShareClient } from "@/api/model-share-client";
@@ -43,21 +45,22 @@ export interface ConsoleClients {
 export const ClientsContext = createContext<ConsoleClients | undefined>(undefined);
 
 /** Creates the production clients, each talking to the backend the console was served with. */
-export function createConsoleClients(): ConsoleClients {
+export function createConsoleClients(session: ConsoleSession): ConsoleClients {
+  const inferenceOrigin = consoleInferenceOrigin();
   return {
-    applicationClient: createApplicationClient(),
-    chatClient: createChatClient(),
-    decisionClient: createDecisionClient(),
-    diagnosticLogOperations: createDiagnosticLogOperations(),
-    metricsClient: createMetricsClient(),
-    modelClient: createModelClient(),
-    modelShareClient: createModelShareClient(),
-    resourceWatchClient: createResourceWatchClient(),
-    routeClient: createRouteClient(),
-    schedulingClient: createSchedulingClient(),
-    siteClient: createSiteClient(),
-    siteMembershipClient: createSiteMembershipClient(),
-    siteRescanClient: createSiteRescanClient(),
+    applicationClient: createApplicationClient(session.transport),
+    chatClient: createChatClient(inferenceOrigin, session.fetchInference),
+    decisionClient: createDecisionClient(inferenceOrigin, session.fetchInference),
+    diagnosticLogOperations: createDiagnosticLogOperations(session.transport),
+    metricsClient: createMetricsClient(session.transport),
+    modelClient: createModelClient(session.transport),
+    modelShareClient: createModelShareClient(session.transport),
+    resourceWatchClient: createResourceWatchClient(session.transport),
+    routeClient: createRouteClient(session.transport),
+    schedulingClient: createSchedulingClient(session.transport),
+    siteClient: createSiteClient(session.transport),
+    siteMembershipClient: createSiteMembershipClient(session.transport),
+    siteRescanClient: createSiteRescanClient(session.transport),
   };
 }
 

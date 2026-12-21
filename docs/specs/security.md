@@ -100,8 +100,9 @@ flowchart LR
 - Configuration that can't be loaded stops the site's start with its reason. The site never falls
   back to plain HTTP on its own.
 - With HTTPS on, no network entry point accepts a credential over plain HTTP.
-- `dotc`, the console and deployed apps work over HTTPS. Without it, the console says its
-  connection isn't encrypted.
+- `dotc`, the console and deployed apps work over HTTPS. The console warns about HTTP except on
+  localhost, loopback addresses and names under `*.ts.net`. These exceptions only affect the warning.
+  A hostname does not prove the connection uses an encrypted tunnel and never grants access.
 - Private node connections and the share tunnel are always encrypted, whatever the entry points
   use.
 - Development sites stay on plain HTTP.

@@ -1,22 +1,41 @@
 import { Timer } from "lucide-react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
+import { ConsoleAccessContext } from "@/app/console-access-context";
+import { ConsoleSecurityWarning } from "@/app/console-security-warning";
 import { ProfileMenu } from "@/app/profile-menu";
 import { Badge } from "@/components/ui/badge";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useDeveloperSettings } from "@/hooks/use-developer-settings";
 
-/**
- * Top bar spanning the full viewport width above the sidebar. The logo mark and the
- * `dotcore` wordmark occupy the left slot; below the `md` breakpoint a sidebar trigger precedes
- * them, since the off-canvas drawer has no control of its own to open it. A reserved empty center
- * awaits a future search or chat control, and the profile menu sits on the right.
- */
+/** The full console header, with navigation and site controls. */
 export function ConsoleHeader() {
+  const authenticationDisabled = useContext(ConsoleAccessContext) === null;
+
+  return (
+    <ConsoleTopBar navigation={<SidebarTrigger className="md:hidden" />}>
+      <LatencySimulationIndicator />
+      <div className="flex shrink-0 items-center gap-2">
+        <ConsoleSecurityWarning authenticationDisabled={authenticationDisabled} />
+        <ProfileMenu />
+      </div>
+    </ConsoleTopBar>
+  );
+}
+
+/** The shared console bar keeps the site's identity visible without requiring access. */
+export function ConsoleTopBar({
+  children,
+  navigation,
+}: {
+  children?: ReactNode;
+  navigation?: ReactNode;
+}) {
   return (
     <header className="z-10 flex h-(--header-height) shrink-0 items-center gap-4.5 border-b border-border bg-card pl-3.25 pr-6.5 max-md:gap-2 max-md:px-3.5">
       <div className="flex min-w-0 items-center gap-3">
-        <SidebarTrigger className="md:hidden" />
+        {navigation}
         <svg
           data-slot="console-mark"
           className="size-5.5 flex-none"
@@ -38,8 +57,7 @@ export function ConsoleHeader() {
         <span className="flex-none text-[15.5px] font-semibold tracking-[0.2px]">dotcore</span>
       </div>
       <div className="flex-1" />
-      <LatencySimulationIndicator />
-      <ProfileMenu />
+      {children}
     </header>
   );
 }
