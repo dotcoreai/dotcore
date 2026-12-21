@@ -164,7 +164,7 @@ configurations:
           equation: >-
             ${hostBaseBytes}
             + ${kv-offloading-size-gib} * GiB
-    # Each minimum is the profile's default estimate on that class.
+    # The device minimums use the profile estimate at 4 x 32,768 tokens.
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-12-16" }

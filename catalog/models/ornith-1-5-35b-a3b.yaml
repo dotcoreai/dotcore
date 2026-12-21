@@ -185,7 +185,7 @@ configurations:
     # 500 MB to the GB10 fit, since the NVFP4 configuration reads up to that much higher on an RTX 5090.
     # mtpBytes is the larger per-group fit; visionBytes is the NVFP4 configuration's, the larger of the two
     # for the same vision tensors. marginBytes covers the largest growth under four concurrent long requests.
-    # The host terms are rough: a GB10 first start at the default 131,072 tokens with vLLM v0.35.0 used
+    # The host terms are rough: a GB10 first start at 131,072 total tokens with vLLM v0.35.0 used
     # 6.22 GB of host memory beside its GPU memory from the start through four concurrent long requests,
     # read as the host's used memory, 5.26 GB of it in the engine container. The per-token term is the
     # Qwen3.6 35B A3B one, which has the same layer layout, and hostBaseBytes adds 0.8 GB, as much as that
@@ -246,8 +246,7 @@ configurations:
           hostBytesPerContextToken: 360
         bindingSizing:
           - bindingId: "fp8"
-      # The minimum keeps 32 GB GPUs out. It is below the default profile estimate of 46.6 GB, so a card
-      # at the minimum needs a smaller context than the default.
+      # The minimum keeps 32 GB GPUs out. It is below the 46.6 GB estimate at 4 x 32,768 tokens.
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-11-19" }
         hardwareRequirements:
@@ -401,8 +400,7 @@ configurations:
           hostBytesPerContextToken: 360
         bindingSizing:
           - bindingId: "nvfp4"
-      # The minimum is below the default profile estimate of 30.0 GB, so a card at the minimum needs a
-      # smaller context than the default.
+      # The minimum is below the 30.0 GB estimate at 4 x 32,768 tokens.
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-32-0", date: "2026-11-19" }
         hardwareRequirements:
@@ -500,7 +498,7 @@ configurations:
     # baseAccelBytes = qwen3-6 base + main-weight tensor difference (GGUF tensors outside the MTP block),
     # mtpBaseBytes = this tier's MTP block + the same 180 MiB draft growth. Per-token, recurrent and
     # margin terms carry over verbatim, and baseAccelBytes excludes the per-slot state (see slotStateBytes). visionBytes = qwen3-6 value + projector file difference (+3,538,560 B).
-    # Every tier is sized on every class; Q8_0 needs more than a 32 GB GPU holds at the default context.
+    # Every tier is sized on every class; Q8_0 needs more than a 32 GB GPU holds at 4 x 32,768 tokens.
     sizing:
       classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
       bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "mtpBaseBytes", "marginBytes", "baseHostBytes"]
@@ -549,7 +547,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-k-m at the defaults (131,072): 1.42 GB. The slope is the engine's
+        # filled prompt cache. q4-k-m at 131,072 total tokens: 1.42 GB. The slope is the engine's
         # (Qwen3.8 27B, Qwen3.5 9B); each base adds 256 MiB for start-to-start spread and the binding's
         # larger CPU-side token embeddings.
         parameters:

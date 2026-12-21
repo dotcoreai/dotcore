@@ -50,7 +50,7 @@ parameterSchema:
       unsignedInteger:
         minimum: "1"
         unit: "requests"
-        defaultValue: "4"
+        defaultValue: "2"
     - parameterId: "prompt-cache-memory-mib"
       displayName: "Prompt cache memory"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"

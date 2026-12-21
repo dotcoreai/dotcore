@@ -403,8 +403,8 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
-        # prompt cache, the n-gram table and the engine's own host memory.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token, the prompt cache, the
+        # n-gram table and the engine's own host memory.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46690000000"
           minimumSystemMemoryBytes: "46690000000"
@@ -412,7 +412,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-xl at the defaults (131,072): 2.51 GB beside the n-gram table. The
+        # filled prompt cache. q4-xl at 131,072 total tokens: 2.51 GB beside the n-gram table. The
         # slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); each base adds 256 MiB for start-to-start
         # spread and the binding's larger CPU-side token embeddings.
         parameters:
@@ -452,7 +452,7 @@ configurations:
               marginBytes: 67108864
               baseHostBytes: 2900000000
       - hardwareClassId: "nvidia-dedicated"
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "30630000000"
         # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
@@ -486,8 +486,8 @@ configurations:
               baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
-        # prompt cache and the n-gram table.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token, the prompt cache and
+        # the n-gram table.
         hardwareRequirements:
           minimumSystemMemoryBytes: "46980000000"
         # Apple Silicon is always unified memory: the prompt cache and the n-gram table share its pool.
@@ -652,7 +652,7 @@ configurations:
     # fp8 is not sized: it needs a dedicated GPU above about 40 GB.
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
-        # The nvfp4 default estimate: 4 parallel requests of 32,768 tokens with 3 MTP draft tokens.
+        # The nvfp4 estimate at 4 x 32,768 tokens includes 3 MTP draft tokens.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32320000000"
           minimumSystemMemoryBytes: "34000000000"
@@ -850,14 +850,13 @@ configurations:
             ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
-        # The system minimum adds the engine's own host memory: about 11 GB in use under load at
-        # the defaults.
+        # The estimate uses 4 x 32,768 tokens, int8 KV and 3 MTP draft tokens. The system minimum
+        # adds the engine's own host memory: about 11 GB in use under that load.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24230000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
-        # The host budget holds the prompt path's borrowed slots at the defaults (5.23 GiB logged).
+        # The host budget holds the prompt path's borrowed slots at 4 x 32,768 tokens (5.23 GiB logged).
         # The margin covers the largest under-prediction, 103,282,061 B.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
@@ -1047,8 +1046,8 @@ configurations:
             ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
-        # The default estimate, accelerator and host memory together: 4 parallel requests of
-        # 32,768 tokens, int8 KV, 3 MTP draft tokens.
+        # The estimate combines accelerator and host memory at 4 x 32,768 tokens, with int8 KV and
+        # 3 MTP draft tokens.
         hardwareRequirements:
           minimumSystemMemoryBytes: "45590000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes.
@@ -1224,7 +1223,7 @@ configurations:
         # No telemetry records: Dotcore's workload recorder reads NVIDIA memory only, so the peaks
         # below were sampled by hand and the constants fitted from two points.
         evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
-        # The default 4 x 32k context estimates about 55.8 GB.
+        # At 4 x 32k context, the estimate is about 55.8 GB.
         hardwareRequirements:
           minimumSystemMemoryBytes: "56000000000"
         # Measured on an M5 Ultra (256 GiB, macOS 27) at 4 parallel requests with a 2 GiB prompt

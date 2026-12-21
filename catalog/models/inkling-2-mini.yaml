@@ -860,8 +860,8 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
-        # The default 4 x 32k context estimates about 36.9 GB with the oQ3e weights and 41.4 GB with
-        # the 4-bit weights.
+        # At 4 x 32k context, the estimates are about 36.9 GB with the oQ3e weights and 41.4 GB
+        # with the 4-bit weights.
         hardwareRequirements:
           minimumSystemMemoryBytes: "37000000000"
         # Derived from config.json and oMLX's Inkling cache code, and extrapolated from the Qwen3.5

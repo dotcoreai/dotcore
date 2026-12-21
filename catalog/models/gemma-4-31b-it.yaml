@@ -179,7 +179,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-xl at the defaults (131,072): 9.68 GB; its prompt states outgrow the
+        # filled prompt cache. q4-xl at 131,072 total tokens: 9.68 GB; its prompt states outgrow the
         # cache and are skipped. The slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); each base adds 256
         # MiB for start-to-start spread and the binding's larger CPU-side token embeddings.
         parameters:
@@ -361,10 +361,10 @@ configurations:
         auxiliaryArtifactIds: ["gemma-chat-template"]
     # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, contexts 8192-32768, text and vision.
     # marginBytes covers this fit's 0.8 MB under-prediction plus the 1.13 GiB vLLM warm growth measured
-    # on this rig for this engine image. vLLM v0.34.0 first starts on the same host, at the default
-    # profile's 4 parallel requests and 32,768 total context, read 2.64 GB above the v0.32.0 base with
+    # on this rig for this engine image. vLLM v0.34.0 first starts on the same host, at 4 parallel
+    # requests and 32,768 total context, read 2.64 GB above the v0.32.0 base with
     # MTP off; modelLoadingBaseBytes carries that shift, and vision was not re-measured. On the GB10, vLLM
-    # v0.35.0 first starts at the default 131,072 and at 262,144 tokens peak 2.70 GB above the estimate,
+    # v0.35.0 first starts at 131,072 and 262,144 tokens peak 2.70 GB above the estimate,
     # 45 s into the start and 2.54 GB above where the GPU memory settles; firstStartBytes carries that
     # peak there, since no dedicated GPU was measured on that release. hostBaseBytes is the largest host
     # memory those GB10 starts used beside their GPU memory, read as the host's used memory from the start
@@ -424,8 +424,7 @@ configurations:
           hostBaseBytes: 7400000000
         bindingSizing:
           - bindingId: "nvfp4"
-      # The minimum is below the default profile estimate of 52.4 GB, so a card at the minimum needs a
-      # smaller context than the default.
+      # The minimum is below the profile estimate of 52.4 GB at 4 x 32,768 tokens.
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "vllm-v0-32-0", date: "2026-11-26" }
         hardwareRequirements:

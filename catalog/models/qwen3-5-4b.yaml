@@ -131,7 +131,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-xl at the defaults (131,072): 1.57 GB. The slope is the engine's
+        # filled prompt cache. q4-xl at 131,072 total tokens: 1.57 GB. The slope is the engine's
         # (Qwen3.8 27B, Qwen3.5 9B); the base adds 256 MiB for start-to-start spread. The bindings' CPU-
         # side token embeddings are the same size.
         parameters:

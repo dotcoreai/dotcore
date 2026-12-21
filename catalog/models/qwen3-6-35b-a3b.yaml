@@ -213,7 +213,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-xl at the defaults (131,072), three starts: 2.14-2.34 GB. The slope is
+        # filled prompt cache. q4-xl at 131,072 total tokens, three starts: 2.14-2.34 GB. The slope is
         # the engine's (Qwen3.8 27B, Qwen3.5 9B); the base adds 256 MiB for start-to-start spread. The
         # bindings' CPU-side token embeddings are the same size.
         parameters:
@@ -423,8 +423,7 @@ configurations:
           hostBytesPerContextToken: 360
         bindingSizing:
           - bindingId: "nvfp4"
-      # The minimum is below the default profile estimate of 33.8 GB, so a card at the minimum needs a
-      # smaller context than the default.
+      # The minimum is below the profile estimate of 33.8 GB at 4 x 32,768 tokens.
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: FITTED, engineReleaseId: "vllm-v0-34-0", date: "2026-11-26" }
         hardwareRequirements:
@@ -745,7 +744,7 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-4", date: "2026-11-26" }
-        # The default 4 x 32k context estimates about 37.9 GB, so a 36 GiB Mac doesn't fit.
+        # At 4 x 32k context, the estimate is about 37.9 GB, too much for a 36 GiB Mac.
         hardwareRequirements:
           minimumSystemMemoryBytes: "48000000000"
         # Unmeasured: no Mac with enough memory was available. Extrapolated from the Qwen3.5 9B

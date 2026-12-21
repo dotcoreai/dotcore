@@ -317,7 +317,7 @@ configurations:
     hardwareSupport:
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
-        # The default 4 x 32k context estimates about 23.4 GB.
+        # At 4 x 32k context, the estimate is about 23.4 GB.
         hardwareRequirements:
           minimumSystemMemoryBytes: "24000000000"
         # Measured on an M3 Max (36 GiB, macOS 26) at 2 parallel requests x 32k context with a 2 GiB
@@ -326,7 +326,7 @@ configurations:
         # term is derived, not measured unthrottled; 4 parallel requests are extrapolated by the
         # KV and state terms. Checked on an M5 Ultra (256 GiB, macOS 27) at 4 x 32k with four
         # concurrent requests of about 29.5k-token prompts, sampled every 0.1 s: peak footprint
-        # 18.76 GB under a 16 GiB ceiling, below the default's.
+        # 18.76 GB under a 16 GiB ceiling.
         bindingSizing:
           - bindingId: "mlx-4bit"
             parameters:
