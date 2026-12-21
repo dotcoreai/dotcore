@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/access/v1/sessions.proto.
  */
 export const file_dotcore_access_v1_sessions: GenFile = /*@__PURE__*/
-  fileDesc("CiBkb3Rjb3JlL2FjY2Vzcy92MS9zZXNzaW9ucy5wcm90bxIRZG90Y29yZS5hY2Nlc3MudjEiGAoWR2V0U2lnbkluU3RhdHVzUmVxdWVzdCJoChdHZXRTaWduSW5TdGF0dXNSZXNwb25zZRIRCglzaWduZWRfaW4YASABKAgSGwoTZGV2ZWxvcG1lbnRfbm9fYXV0aBgCIAEoCBIdChVhZG1pbmlzdHJhdG9yX21pc3NpbmcYAyABKAgiMwoNU2lnbkluUmVxdWVzdBIQCgh1c2VybmFtZRgBIAEoCRIQCghwYXNzd29yZBgCIAEoCSJXCg5TaWduSW5SZXNwb25zZRIVCg1zZXNzaW9uX3Rva2VuGAEgASgJEi4KCmV4cGlyZXNfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhAKDlNpZ25PdXRSZXF1ZXN0IhEKD1NpZ25PdXRSZXNwb25zZTKbAgoOU2Vzc2lvblNlcnZpY2USaAoPR2V0U2lnbkluU3RhdHVzEikuZG90Y29yZS5hY2Nlc3MudjEuR2V0U2lnbkluU3RhdHVzUmVxdWVzdBoqLmRvdGNvcmUuYWNjZXNzLnYxLkdldFNpZ25JblN0YXR1c1Jlc3BvbnNlEk0KBlNpZ25JbhIgLmRvdGNvcmUuYWNjZXNzLnYxLlNpZ25JblJlcXVlc3QaIS5kb3Rjb3JlLmFjY2Vzcy52MS5TaWduSW5SZXNwb25zZRJQCgdTaWduT3V0EiEuZG90Y29yZS5hY2Nlc3MudjEuU2lnbk91dFJlcXVlc3QaIi5kb3Rjb3JlLmFjY2Vzcy52MS5TaWduT3V0UmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("CiBkb3Rjb3JlL2FjY2Vzcy92MS9zZXNzaW9ucy5wcm90bxIRZG90Y29yZS5hY2Nlc3MudjEiGAoWR2V0U2lnbkluU3RhdHVzUmVxdWVzdCJNChdHZXRTaWduSW5TdGF0dXNSZXNwb25zZRIRCglzaWduZWRfaW4YASABKAgSHwoXYXV0aGVudGljYXRpb25fZGlzYWJsZWQYAiABKAgiMwoNU2lnbkluUmVxdWVzdBIQCgh1c2VybmFtZRgBIAEoCRIQCghwYXNzd29yZBgCIAEoCSJXCg5TaWduSW5SZXNwb25zZRIVCg1zZXNzaW9uX3Rva2VuGAEgASgJEi4KCmV4cGlyZXNfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhAKDlNpZ25PdXRSZXF1ZXN0IhEKD1NpZ25PdXRSZXNwb25zZTKbAgoOU2Vzc2lvblNlcnZpY2USaAoPR2V0U2lnbkluU3RhdHVzEikuZG90Y29yZS5hY2Nlc3MudjEuR2V0U2lnbkluU3RhdHVzUmVxdWVzdBoqLmRvdGNvcmUuYWNjZXNzLnYxLkdldFNpZ25JblN0YXR1c1Jlc3BvbnNlEk0KBlNpZ25JbhIgLmRvdGNvcmUuYWNjZXNzLnYxLlNpZ25JblJlcXVlc3QaIS5kb3Rjb3JlLmFjY2Vzcy52MS5TaWduSW5SZXNwb25zZRJQCgdTaWduT3V0EiEuZG90Y29yZS5hY2Nlc3MudjEuU2lnbk91dFJlcXVlc3QaIi5kb3Rjb3JlLmFjY2Vzcy52MS5TaWduT3V0UmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * Asks for the sign-in status of the caller.
@@ -30,7 +30,7 @@ export const GetSignInStatusRequestSchema: GenMessage<GetSignInStatusRequest> = 
   messageDesc(file_dotcore_access_v1_sessions, 0);
 
 /**
- * Returns what the console needs to choose between its sign-in, setup and signed-in screens.
+ * Reports the site's authentication policy and whether the caller has a live session.
  *
  * @generated from message dotcore.access.v1.GetSignInStatusResponse
  */
@@ -43,18 +43,11 @@ export type GetSignInStatusResponse = Message<"dotcore.access.v1.GetSignInStatus
   signedIn: boolean;
 
   /**
-   * Whether the site runs without sign-in for development, so every caller is let in.
+   * Whether setup explicitly disabled authentication for this site.
    *
-   * @generated from field: bool development_no_auth = 2;
+   * @generated from field: bool authentication_disabled = 2;
    */
-  developmentNoAuth: boolean;
-
-  /**
-   * Whether sign-in awaits creation of an administrator on the site's machine.
-   *
-   * @generated from field: bool administrator_missing = 3;
-   */
-  administratorMissing: boolean;
+  authenticationDisabled: boolean;
 };
 
 /**
@@ -151,8 +144,7 @@ export const SignOutResponseSchema: GenMessage<SignOutResponse> = /*@__PURE__*/
   messageDesc(file_dotcore_access_v1_sessions, 5);
 
 /**
- * Sign-in for the management API, called by the console. Sign-in status and sign in are the only
- * public methods of the management API; every other method needs a credential.
+ * Sign-in for the console. When authentication is enabled, only status and sign-in calls are public.
  *
  * @generated from service dotcore.access.v1.SessionService
  */
@@ -169,8 +161,8 @@ export const SessionService: GenService<{
     output: typeof GetSignInStatusResponseSchema;
   },
   /**
-   * Signs in with a username and password. Public. A wrong username and a wrong password get the
-   * same refusal; repeated failures from one source address are slowed down for that source only.
+   * Signs in with a username and password on a protected site. Wrong credentials give the same
+   * refusal; repeated failures from one source address are slowed down for that source only.
    *
    * @generated from rpc dotcore.access.v1.SessionService.SignIn
    */

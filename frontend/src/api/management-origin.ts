@@ -8,3 +8,11 @@ export function resolveManagementOrigin(
 ): string {
   return resolveOrigin("managementOrigin", configuredOrigin, testManagementOrigin, options);
 }
+
+/** The management origin configured for the console. */
+export function consoleManagementOrigin(): string {
+  return resolveManagementOrigin(import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN, {
+    allowTestFallback: import.meta.env.MODE === "test",
+    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
+  });
+}

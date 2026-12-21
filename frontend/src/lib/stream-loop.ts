@@ -17,7 +17,7 @@ export interface StreamLoopOptions<Message> {
   onMessage: (message: Message, markLive: () => void) => void;
   /** Called when an open stream ends or fails and the loop will retry or has stopped for good. */
   onFailure: (error: ConnectError | undefined, terminal: boolean) => void;
-  /** Codes that stop the loop without retry; defaults to invalid argument and not found. */
+  /** Other codes that stop the loop; unauthenticated always stops it. */
   terminalCodes?: readonly Code[];
 }
 
@@ -67,7 +67,8 @@ export function runStreamLoop<Message>(options: StreamLoopOptions<Message>): () 
       }
     } catch (error) {
       failure = ConnectError.from(error);
-      terminal = terminalCodes.includes(failure.code);
+      if (current.signal.aborted || disposed) return;
+      terminal = failure.code === Code.Unauthenticated || terminalCodes.includes(failure.code);
     }
     if (current.signal.aborted || disposed) return;
 

@@ -1,7 +1,7 @@
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import { RouteService } from "@/gen/dotcore/inference/v1/routes_pb";
 
 type RouteServiceClient = Pick<
@@ -13,13 +13,10 @@ export interface RouteClient {
   route: RouteServiceClient;
 }
 
-const routeServerUrl = resolveManagementOrigin(import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN, {
-  allowTestFallback: import.meta.env.MODE === "test",
-  allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-});
-
-export function createRouteClient(baseUrl = routeServerUrl): RouteClient {
-  const transport = createConsoleTransport(baseUrl);
+export function createRouteClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): RouteClient {
+  const transport = createConsoleTransport(endpoint);
   const route = createClient(RouteService, transport);
 
   return {
