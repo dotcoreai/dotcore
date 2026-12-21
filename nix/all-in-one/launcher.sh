@@ -339,13 +339,8 @@ remaining_timeout() {
 # unless an inherited inference address moved the listeners to another specific address. Colors
 # follow the rule of dotc's guided prompts: a terminal, NO_COLOR unset or empty, a usable TERM.
 print_banner() {
-  local url_host="$node_host" site_display="$site_dir"
+  local url_host="$public_origin_host" site_display="$site_dir"
   local bold='' dim='' cyan='' green='' yellow='' reset=''
-
-  if "$inference_addr_inherited" && [[ "$public_host" != 0.0.0.0 ]] \
-    && [[ "${DOTCORE_INFERENCE_ADDR%:*}" != "$node_host" ]]; then
-    url_host="$public_host"
-  fi
   if [[ -n "${HOME:-}" && "$site_dir" == "$HOME"/* ]]; then
     site_display="~${site_dir#"$HOME"}"
   fi
@@ -581,6 +576,13 @@ else
   inference_addr_inherited=true
 fi
 unset DOTCORE_FRONTEND_ORIGIN
+
+# The packaged console and ingress share this origin, regardless of the caller's development shell.
+public_origin_host="$node_host"
+if "$inference_addr_inherited" && [[ "${DOTCORE_INFERENCE_ADDR%:*}" != 0.0.0.0 ]]; then
+  public_origin_host="${DOTCORE_INFERENCE_ADDR%:*}"
+fi
+export DOTCORE_PUBLIC_ORIGIN="http://$public_origin_host:$public_port"
 
 "$dotc_command" ${path_args[@]+"${path_args[@]}"} server start >"$readiness_fifo" &
 backend_pid=$!

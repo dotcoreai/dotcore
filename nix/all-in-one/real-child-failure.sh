@@ -43,7 +43,7 @@ scenario() {
   env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR HOME="$root/home" \
     XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache" \
     "${DOTCORE_FAILURE_BACKEND_COMMAND:?backend command is required}" site init --non-interactive \
-    --site-dir "$root/site" --host 127.0.0.1 --inference simulated --applications simulated \
+    --site-dir "$root/site" --host 127.0.0.1 --inference simulated --applications simulated --no-auth \
     >"$root/site-init.out" 2>"$root/site-init.err" || fail "site init failed: $(cat "$root/site-init.err")"
 
   for ((retry = 0; retry < 5; retry++)); do
