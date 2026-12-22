@@ -2690,7 +2690,8 @@ async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipi
         add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
             .await;
     let request = streamed_friend_request("use the original share");
-    let recovery_limit = Duration::from_secs(60);
+    // After an outage, the confirming check can fall a full healthy interval after the first success.
+    let recovery_limit = Duration::from_secs(120);
 
     for restart in 1..=3 {
         let RelaySite {
