@@ -3,7 +3,7 @@
 //! Each slope comes from the group that exercises it. A parameter the configuration's default
 //! choices use, such as the base, comes from the default group's intercept; one only another
 //! choice uses, such as a vision tower, comes from that group's intercept. The margin is the
-//! largest under-prediction of the proposed equation over every evaluated point, warm peaks
+//! largest under-prediction of the proposed equation over readings from the fitted launches, warm peaks
 //! included. The proposal renders
 //! as a binding entry ready to paste, with a provenance comment naming the hardware class, engine,
 //! ranges and residuals, but never the hosts.
@@ -28,7 +28,7 @@ pub struct Proposal {
     /// Fitted parameters the groups leave undetermined, with the reason.
     pub undetermined: BTreeMap<String, String>,
 
-    /// Largest under-prediction of the proposed equation over every evaluated point, or zero;
+    /// Largest under-prediction of the proposed equation over readings from the fitted launches, or zero;
     /// none while a parameter is undetermined.
     pub margin: Option<u64>,
 
@@ -36,7 +36,7 @@ pub struct Proposal {
     /// uses exactly one.
     pub margin_parameter: Option<String>,
 
-    /// Residuals of every evaluated point against the proposed equation.
+    /// Residuals of readings from the fitted launches against the proposed equation.
     pub residuals: Option<ResidualSummary>,
 
     /// The proposal as a binding sizing entry, with a provenance comment.
@@ -59,7 +59,7 @@ pub(super) struct ProposalInputs<'a> {
 
     /// Fitted parameters with a non-zero coefficient under the configuration's default choices.
     pub(super) default_parameters: &'a BTreeSet<String>,
-    pub(super) evaluated: &'a [Evaluated<'a>],
+    pub(super) evaluated: &'a [&'a Evaluated<'a>],
 }
 
 /// Proposes every fitted parameter's value from the groups, then the margin when all are known.

@@ -34,7 +34,7 @@ pub use individual_workload::{
     RuntimeLogStreamKind, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery,
     WorkloadAssetMaterialization, WorkloadCorrelation, WorkloadId, WorkloadIpcMode, WorkloadLaunch,
     WorkloadMaterializationRequirements, WorkloadObservation, WorkloadRealizationProvenance,
-    WorkloadServiceAccess, WorkloadServiceBinding, WorkloadServiceReference,
+    WorkloadServiceAccess, WorkloadServiceBinding, WorkloadServiceReference, WorkloadStartObserver,
     WorkloadStartupActivity, WorkloadStartupObserver, WorkloadStartupPhase,
     WorkloadStartupProgress, WorkloadStartupProgressUnit, WorkloadStartupRequest,
     WorkloadStorageAttachment, WorkloadStorageKey, WorkloadStorageKind,

@@ -1503,7 +1503,7 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
     // The sizing tools read the worker's records whole: every line parses, every memory line has
     // its launch, and both launches check against the fixed estimate they ran with.
     harness.worker_mut().stop();
-    assert_worker_records_fit(&worker_root, &manager_root);
+    assert_worker_records_read_for_sizing(&worker_root, &manager_root);
 }
 
 #[tokio::test]
@@ -2904,11 +2904,14 @@ fn published_targets(manager_root: &std::path::Path, deployment_id: &str) -> usi
         .count()
 }
 
-/// Checks the worker's records the way the sizing tools read them: every line parses, every
-/// memory line has its launch, and the fixed estimate of the sized fixture model both checks
-/// against and fits every reading of both launches. Each launch line and hourly memory line is
-/// one reading; the stop line of the launch that ended while its backend was down has none.
-fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::path::Path) {
+/// Checks the worker's records with both sizing readers. Every line parses, every memory line
+/// has its launch, and each readable line agrees with the fixture estimate. Neither launch can
+/// establish fitted constants: its first start has no verified layer placement, and its second
+/// is a restart of the same deployment generation.
+fn assert_worker_records_read_for_sizing(
+    worker_root: &std::path::Path,
+    manager_root: &std::path::Path,
+) {
     let read =
         dotcore::telemetry::RecordLines::read_launches_and_memory(&[worker_root.join("telemetry")])
             .expect("worker telemetry records");
@@ -2939,6 +2942,19 @@ fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::
         .collect::<Vec<_>>();
     assert_eq!(unreadable.len(), 1);
 
+    let mut expected_fit_skips = unreadable.clone();
+    expected_fit_skips.extend(lines.iter().filter_map(|line| {
+        let Some(Line::Launch(_)) = &line.line else {
+            return None;
+        };
+        let reason = match line.key.as_ref().expect("launch key").engine_start {
+            1 => "llama.cpp start has no verified full GPU layer placement",
+            2 => "later engine start of this deployment generation",
+            start => panic!("unexpected engine start {start}"),
+        };
+        Some((line.record_id.clone(), reason.to_owned()))
+    }));
+    assert_eq!(expected_fit_skips.len(), 3);
     let catalog = dotcore::composition::load_catalog(
         &support::simulated_master_catalog(),
         Some(&manager_root.join("catalog")),
@@ -3006,33 +3022,19 @@ fn assert_worker_records_fit(worker_root: &std::path::Path, manager_root: &std::
     assert_eq!(skipped(&check.skipped), unreadable);
     assert_eq!(check.series.unmatched_record_count, 0);
 
-    // The estimate's only constant is a configuration parameter, so the fit names it.
-    let fit = dotcore::sizing_fit::fit(
-        &catalog,
-        &dotcore::sizing_fit::FitRequest {
-            parameters: vec!["modelBytes".to_owned()],
-            ..check_request
-        },
-        &lines,
-    )
-    .expect("sizing fit");
-    assert_eq!(
-        fit.joint.parameters,
-        std::collections::BTreeMap::from([("modelBytes".to_owned(), bytes)])
-    );
-    assert_eq!(
-        fit.joint
-            .points
-            .iter()
-            .map(|point| (point.kind, point.observed, point.predicted, point.residual))
-            .collect::<Vec<_>>(),
-        readings
-            .iter()
-            .map(|kind| (*kind, bytes, bytes, 0))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(fit.proposal.margin, Some(0));
-    assert_eq!(skipped(&fit.skipped), unreadable);
+    let Err(dotcore::sizing_fit::FitError::NoUsableRecords { skipped: excluded }) =
+        dotcore::sizing_fit::fit(
+            &catalog,
+            &dotcore::sizing_fit::FitRequest {
+                parameters: vec!["modelBytes".to_owned()],
+                ..check_request
+            },
+            &lines,
+        )
+    else {
+        panic!("no launch provides independent sizing evidence");
+    };
+    assert_eq!(skipped(&excluded), expected_fit_skips);
 }
 
 async fn wait_for_manager_status(

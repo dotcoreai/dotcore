@@ -10,13 +10,16 @@ use std::{
 
 use anyhow::Context;
 use dotcore_domain::real_time;
-use dotcore_proto::dotcore::telemetry::record::v1::{
-    AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun,
-    DevelopmentScenario, HostMemoryMethod, LaunchLine, MeasurementOutcome, MemoryLine,
-    MemoryMethod, RecordLine, RequestLoad, StartedContext, Startup, StartupOutcome,
-    record_line::Line,
+use dotcore_proto::dotcore::{
+    model::v1::ResolvedLocalModelDeploymentSnapshot,
+    telemetry::record::v1::{
+        AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun,
+        DevelopmentScenario, HostMemoryMethod, LaunchLine, MeasurementOutcome, MemoryLine,
+        MemoryMethod, RecordLine, RequestLoad, StartedContext, Startup, StartupOutcome,
+        record_line::Line,
+    },
 };
-use dotcore_runtime::{ObservedWorkload, WorkloadId, WorkloadObservation};
+use dotcore_runtime::{ObservedWorkload, WorkloadId, WorkloadObservation, WorkloadServiceAccess};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -28,7 +31,14 @@ use super::{
 use crate::{
     hardware::memory_reading::HostScope,
     inference::{EngineReadiness, inference_cancellation},
-    model::engine::{self, EngineIntegrationRegistry, started_context::StartedContextRead},
+    model::engine::{
+        self, EngineIntegrationRegistry,
+        started_context::{
+            StartedContextRead, StartupOutput, check_started_context, read_context_report,
+        },
+        startup_facts::read_startup_facts,
+    },
+    sizing_fit::safe_custom_argument_tokens,
     telemetry::{FileTelemetrySink, new_record_id, record_day},
 };
 
@@ -144,11 +154,19 @@ impl DirectWorkloadFacade {
                         .sampler
                         .as_ref()
                         .expect("controlled launch armed its sampler");
-                    tokio::select! {
-                        biased;
-                        end = interrupted(deadline, &cancellation) => end,
-                        end = self.control_windows(handle, sampler, &mut session, facts, &mut input, &output) => end,
-                    }
+                    control_until_interrupted(
+                        deadline,
+                        &cancellation,
+                        self.control_windows(
+                            handle,
+                            sampler,
+                            &mut session,
+                            facts,
+                            &mut input,
+                            &output,
+                        ),
+                    )
+                    .await
                 }
             }
         };
@@ -166,19 +184,11 @@ impl DirectWorkloadFacade {
                 )
                 .await;
             }
-            session.startup.outcome = if session.ready_since.is_some() {
-                StartupOutcome::Ready
-            } else if session.startup.failure.is_some() {
-                StartupOutcome::Failed
-            } else if matches!(cause, End::Interrupted(_)) {
-                StartupOutcome::Stopped
-            } else {
-                StartupOutcome::Unknown
-            }
-            .into();
+            session.startup.outcome = session.startup_outcome(&cause).into();
             launch_record = Some(controlled_launch(
                 handle.handle(),
-                sampler,
+                sampler.started_at,
+                sampler.host_scope,
                 &mut session.startup,
             ));
         }
@@ -261,14 +271,38 @@ impl DirectWorkloadFacade {
         output: &mpsc::Sender<(MeasurementEvent, oneshot::Sender<()>)>,
     ) -> End {
         let observed = loop {
-            tokio::select! {
+            let workload = tokio::select! {
                 biased;
                 control = input.recv() => return before_ready(control),
                 attempt = real_time::bound(PROBE_TIMEOUT, self.check_ready(handle.handle(), &facts.workload_id)) => {
                     match attempt {
-                        Ok(Ok(Some(workload))) => break workload,
+                        Ok(Ok(workload)) => workload,
                         Ok(Err(end)) => return end,
-                        _ => {}
+                        Err(_) => None,
+                    }
+                }
+            };
+            if let Some(workload) = workload {
+                let snapshot = handle
+                    .handle()
+                    .launch_snapshot
+                    .as_ref()
+                    .expect("readiness probe used the resolved launch");
+                let service = engine::http_service(&workload).expect("readiness probe used HTTP");
+                let output = super::DevelopmentWorkloadOutput {
+                    runtime: self.runtime.as_ref(),
+                    workload_id: &workload.workload_id,
+                };
+                // Probe readiness alone does not settle an engine's required context report.
+                tokio::select! {
+                    biased;
+                    control = input.recv() => return before_ready(control),
+                    read = read_controlled_context(snapshot, &service.access, &output, &mut session.startup) => {
+                        match read {
+                            Ok(true) => break workload,
+                            Ok(false) => {}
+                            Err(end) => return end,
+                        }
                     }
                 }
             }
@@ -428,6 +462,7 @@ impl DirectWorkloadFacade {
             ..
         } = observation
             && session.ready_since.is_none()
+            && session.startup.failure.is_none()
         {
             let refusal = self.startup_refusal(snapshot, &process.workload_id).await;
             session.startup.failure = Some(crate::model::realizer::startup_failure(
@@ -436,44 +471,19 @@ impl DirectWorkloadFacade {
                 refusal.as_ref(),
             ));
         }
-        let figures = self.engine_startup_facts(handle, &process.workload_id);
-        let context = async {
-            let WorkloadObservation::Running(workload) = observation else {
-                return None;
-            };
-            session.ready_since?;
-            let service = engine::http_service(&workload)?;
-            let registry = EngineIntegrationRegistry::local_engines();
-            let output = super::DevelopmentWorkloadOutput {
-                runtime: self.runtime.as_ref(),
-                workload_id: &process.workload_id,
-            };
-            match engine::started_context::read_started_context(
-                &registry,
-                snapshot,
-                &service.access,
-                &output,
-            )
-            .await
+        let service = match &observation {
+            WorkloadObservation::Running(workload)
+                if session.ready_since.is_some() || session.startup.started_context.is_some() =>
             {
-                Ok(StartedContextRead::Started { context, .. }) => {
-                    context.map(|context| StartedContext {
-                        total_context_tokens: context.total_context_tokens,
-                        context_tokens_per_request: context.context_tokens_per_request,
-                    })
-                }
-                _ => None,
+                engine::http_service(workload).map(|service| &service.access)
             }
+            _ => None,
         };
-        // Commit the independent facts as they arrive so a slow extractor cannot hide the other.
-        tokio::join!(
-            async {
-                session.startup.engine_figures = figures.await.ok().flatten();
-            },
-            async {
-                session.startup.started_context = context.await;
-            }
-        );
+        let output = super::DevelopmentWorkloadOutput {
+            runtime: self.runtime.as_ref(),
+            workload_id: &process.workload_id,
+        };
+        fill_engine_figures(snapshot, service, &output, &mut session.startup).await;
     }
 }
 
@@ -486,6 +496,19 @@ struct Session {
 }
 
 impl Session {
+    fn startup_outcome(&self, cause: &End) -> StartupOutcome {
+        if self.ready_since.is_some() {
+            StartupOutcome::Ready
+        } else if self.startup.failure.is_some() || matches!(cause, End::InsufficientStartedContext)
+        {
+            StartupOutcome::Failed
+        } else if matches!(cause, End::Interrupted(_)) {
+            StartupOutcome::Stopped
+        } else {
+            StartupOutcome::Unknown
+        }
+    }
+
     fn begin(&mut self, sampler: &Sampler, number: u32, requested: DevelopmentLoad) -> bool {
         if self.open.is_some()
             || number != self.scenarios.len() as u32 + 1
@@ -550,6 +573,8 @@ enum End {
     Interrupted(&'static str),
 
     Failed(&'static str),
+
+    InsufficientStartedContext,
 }
 
 impl End {
@@ -557,7 +582,7 @@ impl End {
         match self {
             Self::Finished => MeasurementOutcome::Finished,
             Self::Interrupted(_) => MeasurementOutcome::Interrupted,
-            Self::Failed(_) => MeasurementOutcome::Failed,
+            Self::Failed(_) | Self::InsufficientStartedContext => MeasurementOutcome::Failed,
         }
     }
 
@@ -565,7 +590,76 @@ impl End {
         match self {
             Self::Finished => "finished",
             Self::Interrupted(reason) | Self::Failed(reason) => reason,
+            Self::InsufficientStartedContext => "insufficient_started_context",
         }
+    }
+}
+
+/// Keeps the context and any figures the engine reported, including a report below the request.
+/// A missing required report is pending; an engine that can start without reporting context is not.
+async fn read_controlled_context(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    service: &WorkloadServiceAccess,
+    output: &dyn StartupOutput,
+    startup: &mut Startup,
+) -> Result<bool, End> {
+    let registry = EngineIntegrationRegistry::local_engines();
+    let StartedContextRead::Started {
+        context,
+        engine_figures,
+    } = read_context_report(&registry, snapshot, service, output).await
+    else {
+        return Ok(false);
+    };
+    startup.engine_figures = engine_figures;
+    if let Some(context) = context {
+        startup.started_context = Some(StartedContext {
+            total_context_tokens: context.total_context_tokens,
+            context_tokens_per_request: context.context_tokens_per_request,
+        });
+        if check_started_context(snapshot, context).is_err() {
+            // A smaller context shows the launch fell short, but does not identify why.
+            return Err(End::InsufficientStartedContext);
+        }
+    }
+    Ok(true)
+}
+
+async fn fill_engine_figures(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    service: Option<&WorkloadServiceAccess>,
+    output: &dyn StartupOutput,
+    startup: &mut Startup,
+) {
+    if startup.engine_figures.is_some() {
+        return;
+    }
+    let registry = EngineIntegrationRegistry::local_engines();
+    startup.engine_figures = if let Some(extractor) = registry.startup_fact_extractor(snapshot) {
+        read_startup_facts(extractor, |query| output.read_page(query))
+            .await
+            .ok()
+            .flatten()
+            .map(|read| read.extracted.facts)
+    } else if let Some(report) =
+        service.and_then(|service| registry.reported_figures(snapshot, service))
+    {
+        report.await
+    } else {
+        None
+    };
+}
+
+/// Drops the in-flight control operation on interruption so cleanup can proceed independently.
+async fn control_until_interrupted(
+    deadline: Instant,
+    cancellation: &CancellationToken,
+    control: impl std::future::Future<Output = End>,
+) -> End {
+    tokio::select! {
+        biased;
+        end = interrupted(deadline, cancellation) => end,
+        end = control => end,
     }
 }
 
@@ -624,17 +718,22 @@ fn valid_load(load: &RequestLoad, outcome: MeasurementOutcome) -> bool {
 
 fn controlled_launch(
     handle: &super::DevelopmentOwnershipHandle,
-    sampler: &Sampler,
+    started_at: u64,
+    host_scope: HostScope,
     startup: &mut Startup,
 ) -> LaunchLine {
     let mut inputs = handle.launch_inputs.clone();
-    // Arbitrary launch tokens can carry operator content even after secret masking. The controlled
-    // evidence needs declared identities and typed settings only.
-    if !inputs.custom_argument_tokens.is_empty() {
-        inputs.custom_argument_tokens = vec!["<omitted>".to_owned()];
-    }
+    // Sensitive-name masking alone does not protect arbitrary operator content.
+    let kind = handle
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.engine_artifact.as_ref())
+        .map(|artifact| artifact.engine_kind())
+        .unwrap_or_default();
+    inputs.custom_argument_tokens =
+        safe_custom_argument_tokens(kind, &inputs.custom_argument_tokens);
     inputs.launch_argument_tokens.clear();
-    let (host, gpu_scope) = match sampler.host_scope {
+    let (host, gpu_scope) = match host_scope {
         HostScope::WithinGpu => (
             HostMemoryMethod::NotApplicable,
             AttributedScope::ProcessTree,
@@ -645,7 +744,7 @@ fn controlled_launch(
         ),
     };
     LaunchLine {
-        started_at_unix_ms: Some(sampler.started_at),
+        started_at_unix_ms: Some(started_at),
         eligibility: Some(telemetry::eligibility()),
         build: handle.build.clone(),
         inputs: Some(inputs),
@@ -684,4 +783,307 @@ fn write_records(
         .append(&launch, day)
         .context("append controlled launch record")?;
     Ok((path, launch.record_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_proto::dotcore::{
+        model::v1::{ModelDeploymentSnapshot, model_deployment_snapshot::Source},
+        telemetry::record::v1::{BasaltFigures, StrataFigures, startup::EngineFigures},
+    };
+    use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery};
+    use tokio::{io::AsyncWriteExt as _, net::TcpListener, task::JoinHandle};
+
+    use super::*;
+    use crate::{
+        inference::{InferenceFuture, memory_mode::MemoryMode},
+        model::engine::test_support::{
+            basalt, http::read_request, loopback_endpoint, strata, unsigned_parameter_values,
+        },
+    };
+
+    #[test]
+    fn controlled_records_keep_only_comparable_logging_arguments() {
+        use dotcore_proto::dotcore::{
+            engine::v1::EngineKind, model::v1::ResolvedEngineArtifact,
+            telemetry::record::v1::LaunchInputs,
+        };
+
+        for (kind, tokens, recorded) in [
+            (
+                EngineKind::LlamaCpp,
+                &["--log-verbosity", "4"][..],
+                &["--log-verbosity", "4"][..],
+            ),
+            (
+                EngineKind::LlamaCpp,
+                &["--log-verbosity=4"],
+                &["--log-verbosity", "4"],
+            ),
+            (
+                EngineKind::LlamaCpp,
+                &["--log-verbosity=4", "--cache-type-k=q8_0"],
+                &["<omitted>"],
+            ),
+            (
+                EngineKind::LlamaCpp,
+                &["--log-verbosity=fixture-private"],
+                &["<omitted>"],
+            ),
+            (EngineKind::Vllm, &["--log-verbosity=4"], &["<omitted>"]),
+            (EngineKind::LlamaCpp, &[], &[]),
+        ] {
+            let handle = super::super::DevelopmentOwnershipHandle::prepared(
+                "fixture".to_owned(),
+                "fixture-runtime".to_owned(),
+                "fixture-owner".to_owned(),
+                1,
+                "fixture-launch".to_owned(),
+                LaunchInputs {
+                    custom_argument_tokens: tokens
+                        .iter()
+                        .map(|token| (*token).to_owned())
+                        .collect(),
+                    launch_argument_tokens: vec!["fixture-private".to_owned()],
+                    ..LaunchInputs::default()
+                },
+                Some(ResolvedLocalModelDeploymentSnapshot {
+                    engine_artifact: Some(ResolvedEngineArtifact {
+                        engine_kind: kind.into(),
+                        ..ResolvedEngineArtifact::default()
+                    }),
+                    ..ResolvedLocalModelDeploymentSnapshot::default()
+                }),
+            )
+            .expect("fixture owner");
+            let line =
+                controlled_launch(&handle, 100, HostScope::Separate, &mut Startup::default());
+            let inputs = line.inputs.expect("launch inputs");
+
+            assert_eq!(
+                inputs.custom_argument_tokens, recorded,
+                "{kind:?} {tokens:?}"
+            );
+            assert_eq!(inputs.launch_argument_tokens, Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn basalt_records_bounded_and_elastic_expert_cache_figures() {
+        let elastic = local(basalt::local_model_snapshot("fixture-basalt"));
+        let mut bounded = elastic.clone();
+        bounded.memory_mode = MemoryMode::ByContext.to_proto().into();
+        bounded
+            .engine_parameter_values
+            .as_mut()
+            .expect("fixture parameters")
+            .values
+            .extend(
+                unsigned_parameter_values([(basalt::EXPERT_VRAM_MIB_PARAMETER_ID, 4096)]).values,
+            );
+        const HEALTH: &str = r#"{"max_context":65536}"#;
+        const STATUS: &str = r#"{"context":{"elastic_kv_ceiling":540672}}"#;
+        const METRICS: &str =
+            r#"{"engine":{"expert_slots":2427,"expert_cache_mib":4096,"vram_elastic":1}}"#;
+
+        for (snapshot, responses, total, fits) in [
+            (&bounded, vec![HEALTH, METRICS], 262_144, true),
+            (&elastic, vec![HEALTH, STATUS, METRICS], 540_672, true),
+            (
+                &elastic,
+                vec![
+                    HEALTH,
+                    r#"{"context":{"elastic_kv_ceiling":32768}}"#,
+                    METRICS,
+                ],
+                32_768,
+                false,
+            ),
+        ] {
+            let (service, server) = serve(responses).await;
+            let mut startup = Startup::default();
+            let read = read_controlled_context(snapshot, &service, &NoOutput, &mut startup).await;
+            if fits {
+                assert!(matches!(read, Ok(true)));
+            } else {
+                let end = read.expect_err("less total context than requested prevents readiness");
+                assert_eq!(end.reason(), "insufficient_started_context");
+            }
+            fill_engine_figures(snapshot, Some(&service), &NoOutput, &mut startup).await;
+            finish_server(server).await;
+
+            assert_eq!(startup.started_context, Some(context(total, 65_536)));
+            assert_eq!(startup.failure, None);
+            assert_eq!(
+                startup.engine_figures,
+                Some(EngineFigures::Basalt(BasaltFigures {
+                    expert_slots: Some(2427),
+                    expert_cache_bytes: Some(4_096 << 20),
+                    elastic_memory: Some(true),
+                }))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strata_distinguishes_pending_insufficient_and_known_context() {
+        let snapshot = local(strata::local_model_snapshot("fixture-strata"));
+        let (service, server) = serve(vec![r#"{"loaded":true,"model":"fixture-strata"}"#]).await;
+        let mut startup = Startup::default();
+        assert!(
+            !read_controlled_context(&snapshot, &service, &NoOutput, &mut startup)
+                .await
+                .expect("required report is pending, not a failure")
+        );
+        finish_server(server).await;
+        assert_eq!(startup, Startup::default());
+
+        for (body, tokens, fits) in [
+            (
+                r#"{"loaded":true,"model":"fixture-strata","max_context":16384}"#,
+                16_384,
+                false,
+            ),
+            (
+                r#"{"loaded":true,"model":"fixture-strata","max_context":32768}"#,
+                32_768,
+                true,
+            ),
+        ] {
+            let (service, server) = serve(vec![body]).await;
+            let mut session = Session::default();
+            let read =
+                read_controlled_context(&snapshot, &service, &NoOutput, &mut session.startup).await;
+            let startup = &mut session.startup;
+            fill_engine_figures(&snapshot, Some(&service), &NoOutput, startup).await;
+            finish_server(server).await;
+
+            assert_eq!(startup.started_context, Some(context(tokens, tokens)));
+            assert_eq!(
+                startup.engine_figures,
+                Some(EngineFigures::Strata(StrataFigures {
+                    reported_maximum_context_tokens: Some(tokens),
+                }))
+            );
+            assert_eq!(
+                startup.failure, None,
+                "no engine memory refusal was observed"
+            );
+            if fits {
+                assert!(matches!(read, Ok(true)));
+            } else {
+                let end = read.expect_err("less context than requested prevents readiness");
+                assert_eq!(end.reason(), "insufficient_started_context");
+                assert_eq!(end.outcome(), MeasurementOutcome::Failed);
+                assert_eq!(session.startup_outcome(&end), StartupOutcome::Failed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_stalled_context_read() {
+        assert_context_read_interrupted("cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn deadline_interrupts_a_stalled_context_read() {
+        assert_context_read_interrupted("deadline").await;
+    }
+
+    async fn assert_context_read_interrupted(reason: &str) {
+        let snapshot = local(strata::local_model_snapshot("fixture-strata"));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("listener");
+        let port = listener.local_addr().expect("bound address").port();
+        let service = WorkloadServiceAccess::Loopback(loopback_endpoint(port));
+        let cancellation = CancellationToken::new();
+        let limit = Duration::from_secs(30);
+        let mut session = Session::default();
+        let end = {
+            let control = control_until_interrupted(Instant::now() + limit, &cancellation, async {
+                let read =
+                    read_controlled_context(&snapshot, &service, &NoOutput, &mut session.startup)
+                        .await;
+                panic!("stalled context read finished before interruption: {read:?}");
+            });
+            tokio::pin!(control);
+            let request = async {
+                let (mut stream, _) = listener.accept().await.expect("engine connection");
+                read_request(&mut stream).await;
+                stream
+            };
+            let _stalled_connection = tokio::select! {
+                end = &mut control => panic!("control finished before context was requested: {end:?}"),
+                socket = real_time::bound(Duration::from_secs(2), request) => socket.expect("context request"),
+            };
+
+            if reason == "deadline" {
+                tokio::time::pause();
+                tokio::time::advance(limit).await;
+            } else {
+                cancellation.cancel();
+            }
+            real_time::bound(Duration::from_secs(2), control)
+                .await
+                .expect("interruption does not wait for the response")
+        };
+        assert_eq!(end.reason(), reason);
+        assert_eq!(end.outcome(), MeasurementOutcome::Interrupted);
+        assert_eq!(session.startup_outcome(&end), StartupOutcome::Stopped);
+        assert_eq!(session.startup, Startup::default());
+    }
+
+    fn local(snapshot: ModelDeploymentSnapshot) -> ResolvedLocalModelDeploymentSnapshot {
+        let Some(Source::Local(snapshot)) = snapshot.source else {
+            panic!("fixture snapshot is local");
+        };
+        snapshot
+    }
+
+    fn context(total: u64, per_request: u64) -> StartedContext {
+        StartedContext {
+            total_context_tokens: Some(total),
+            context_tokens_per_request: Some(per_request),
+        }
+    }
+
+    async fn serve(responses: Vec<&'static str>) -> (WorkloadServiceAccess, JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("listener");
+        let port = listener.local_addr().expect("bound address").port();
+        let server = tokio::spawn(async move {
+            for body in responses {
+                let (mut stream, _) = listener.accept().await.expect("engine connection");
+                read_request(&mut stream).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.expect("reply");
+            }
+        });
+        (
+            WorkloadServiceAccess::Loopback(loopback_endpoint(port)),
+            server,
+        )
+    }
+
+    async fn finish_server(mut server: JoinHandle<()>) {
+        match real_time::bound(Duration::from_secs(2), &mut server).await {
+            Ok(result) => result.expect("fixture server"),
+            Err(_) => {
+                server.abort();
+                panic!("engine did not read every fixture answer");
+            }
+        }
+    }
+
+    struct NoOutput;
+
+    impl StartupOutput for NoOutput {
+        fn read_page<'a>(
+            &'a self,
+            _query: RuntimeLogQuery,
+        ) -> InferenceFuture<'a, anyhow::Result<RuntimeLogHistory>> {
+            panic!("typed engine reports do not need logs")
+        }
+    }
 }

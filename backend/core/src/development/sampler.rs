@@ -10,7 +10,9 @@ use std::{
 };
 
 use dotcore_domain::{
-    clock::Clock, hardware_observation::HardwareSnapshotSource, host_process::HostProcessIdentity,
+    clock::Clock,
+    hardware_observation::{AcceleratorProcessObservation, HardwareSnapshotSource, MemorySample},
+    host_process::HostProcessIdentity,
     real_time,
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
@@ -246,7 +248,8 @@ impl Worker {
             // Completions and window boundaries share this lock. No previously completed reading
             // is queued across an edge, and a pass from an earlier slot cannot enter a later window.
             if let Some(reading) = sample {
-                if ready_since.is_some_and(|ready| slot >= ready)
+                if reading.reading.total_bytes.is_some()
+                    && ready_since.is_some_and(|ready| slot >= ready)
                     && windows.ready_since.is_some()
                     && windows.ready.is_none()
                 {
@@ -295,28 +298,26 @@ impl Worker {
         if lifetime.get_or_insert_with(|| process.clone()) != &process {
             return None;
         }
-        let (mut sample, hardware_at) = sample.ok()?;
-        if !native
-            && process_at
-                .max(hardware_at)
-                .duration_since(process_at.min(hardware_at))
-                > interval
-        {
-            // A late pass can still report a reading, but parts read several slots apart cannot
-            // support a simultaneous GPU and host total.
-            return None;
-        }
+        // A host charge is useful on its own, but hardware read more than one sampling interval
+        // away cannot contribute to its total. A runtime-reported footprint needs no GPU rows.
+        let mut sample = sample
+            .ok()
+            .filter(|(_, hardware_at)| {
+                process_at
+                    .max(*hardware_at)
+                    .duration_since(process_at.min(*hardware_at))
+                    <= interval
+            })
+            .map_or_else(unavailable_memory_sample, |(sample, _)| sample);
         if self.gpus.is_empty() {
             return None;
         }
         let identities = if native {
             BTreeSet::from([process])
         } else {
-            self.runtime.measurement_processes(
-                &workload?.1,
-                process,
-                &mut sample.accelerator_processes,
-            )?
+            self.runtime
+                .measurement_processes(&workload?.1, process, &mut sample.accelerator_processes)
+                .unwrap_or_default()
         };
         let source = if native {
             AttributionSource::RuntimeReported
@@ -333,18 +334,29 @@ impl Worker {
             host_scope: self.host_scope,
             host_used_before_start: self.host_used_before_start,
         });
-        // A partial pass cannot establish coverage of a whole-workload peak. In particular a
-        // cgroup charge and a node-wide delta are not proof the accelerator was observed.
-        reading.total_bytes?;
-        if native || !reading.gpus.iter().all(|gpu| gpu.others_bytes == Some(0)) {
-            // A node-wide delta is not launch evidence when other accelerator use is visible
-            // or the hardware cannot report other process allocations.
+        if reading.host_bytes.is_none() && reading.gpus.is_empty() {
+            return None;
+        }
+        if native
+            || reading.total_bytes.is_none()
+            || !reading.gpus.iter().all(|gpu| gpu.others_bytes == Some(0))
+        {
+            // A node-wide delta does not prove workload use without a whole reading and
+            // visibility into other accelerator allocations.
             reading.host_used_increase_bytes = None;
         }
         Some(Reading {
             reading,
             host_method: host_memory_method(self.host_scope, &observation.host),
         })
+    }
+}
+
+fn unavailable_memory_sample() -> MemorySample {
+    MemorySample {
+        host: None,
+        accelerators: Vec::new(),
+        accelerator_processes: AcceleratorProcessObservation::Unavailable(Default::default()),
     }
 }
 

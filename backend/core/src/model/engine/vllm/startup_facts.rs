@@ -20,7 +20,7 @@ use crate::model::engine::{
 };
 
 /// Version of this extractor, recorded with every figure set it produces.
-pub(crate) const EXTRACTOR_VERSION: u32 = 2;
+pub(crate) const EXTRACTOR_VERSION: u32 = 3;
 
 const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
 
@@ -28,6 +28,8 @@ const BYTES_PER_GIB: f64 = (1_u64 << 30) as f64;
 // range once its last graph is loaded from the cache or compiled.
 const CACHE_LOAD_MARKER: &str = "Directly load the compiled graph(s) for compile range ";
 const COMPILE_MARKER: &str = "Compiling a graph for compile range ";
+// The AOT loader in vllm/compilation/decorators.py reports a successful read from disk.
+const AOT_LOAD_MARKER: &str = "Directly load AOT compilation from ";
 
 /// Bound on reading the startup output for the started context, a real runtime read that holds the
 /// deployment from becoming ready while it runs.
@@ -93,8 +95,8 @@ pub(super) async fn kv_cache_tokens(output: &dyn StartupOutput) -> anyhow::Resul
 /// Whether vLLM's compiled graphs came from its compile cache, and the time compiling took.
 #[derive(Debug, Default, PartialEq)]
 struct CompileFigures {
-    /// True when every compile range loaded from the cache, false when any was compiled; none
-    /// when vLLM printed neither.
+    /// True when vLLM reports reuse without any compile marker, false when it compiles a graph;
+    /// none when neither is observed.
     cache_hit: Option<bool>,
 
     /// Time spent compiling the ranges that weren't cached; none when none was compiled.
@@ -110,7 +112,7 @@ fn compile_figures(output: &str) -> CompileFigures {
     let mut compiled = BTreeMap::<(&str, &str), f64>::new();
     let mut unreadable = false;
     for line in output.lines() {
-        if line.contains(CACHE_LOAD_MARKER) {
+        if line.contains(CACHE_LOAD_MARKER) || line.contains(AOT_LOAD_MARKER) {
             loaded = true;
             continue;
         }
@@ -304,9 +306,41 @@ mod tests {
     }
 
     #[test]
+    fn a_warm_start_loads_aot_compilation_from_the_cache() {
+        for hit in [
+            "Directly load AOT compilation from path /cache/vllm/model",
+            "Directly load AOT compilation from cache",
+        ] {
+            let output = format!(
+                "(EngineCore pid=9) INFO [decorators.py:305] {hit}\n\
+                 (EngineCore pid=9) INFO [monitor.py:62] torch.compile took 0.26 s in total"
+            );
+            let EngineFigures::Vllm(facts) = extract(&output).facts else {
+                panic!("vLLM figures expected");
+            };
+
+            assert_eq!(
+                (facts.compile_cache_hit, facts.compile_ms),
+                (Some(true), None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_cache_directory_without_an_engine_hit_or_compile_marker_is_unknown() {
+        let directory = COLD_COMPILE.lines().next().expect("cache directory line");
+        let output = format!("{directory}\n[monitor.py:62] torch.compile took 1.5 s in total");
+        let EngineFigures::Vllm(facts) = extract(&output).facts else {
+            panic!("vLLM figures expected");
+        };
+
+        assert_eq!((facts.compile_cache_hit, facts.compile_ms), (None, None));
+    }
+
+    #[test]
     fn one_compiled_range_among_loaded_ones_is_a_cache_miss() {
         let output = format!(
-            "{WARM_COMPILE}\n{}",
+            "{WARM_COMPILE}\nDirectly load AOT compilation from path /cache/vllm/model\n{}",
             COLD_COMPILE.lines().nth(3).expect("line")
         );
 

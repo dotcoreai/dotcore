@@ -33,13 +33,32 @@ pub(crate) async fn read_started_context(
     service: &WorkloadServiceAccess,
     output: &dyn StartupOutput,
 ) -> Result<StartedContextRead, StartedBelowDeployment> {
+    let read = read_context_report(registry, snapshot, service, output).await;
+    if let StartedContextRead::Started {
+        context: Some(started),
+        ..
+    } = read
+    {
+        check_started_context(snapshot, started)?;
+    }
+    Ok(read)
+}
+
+/// Reads the engine's actual context and figures before applying the deployment's context limit.
+/// A measurement can retain this evidence even when there was not enough context to serve.
+pub(crate) async fn read_context_report(
+    registry: &EngineIntegrationRegistry,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    service: &WorkloadServiceAccess,
+    output: &dyn StartupOutput,
+) -> StartedContextRead {
     let reported = match registry
         .report_started_context(snapshot, service, output)
         .await
     {
         Ok(reported) => Ok(reported),
         Err(error @ StartedContextReadError::Required(_)) => {
-            return Ok(StartedContextRead::Pending(anyhow::Error::new(error)));
+            return StartedContextRead::Pending(anyhow::Error::new(error));
         }
         Err(StartedContextReadError::Unavailable(error)) => Err(error),
     };
@@ -59,13 +78,10 @@ pub(crate) async fn read_started_context(
             );
             None
         });
-    if let Some(started) = started {
-        check_started_context(snapshot, started)?;
-    }
-    Ok(StartedContextRead::Started {
+    StartedContextRead::Started {
         context: started,
         engine_figures,
-    })
+    }
 }
 
 /// What the engine does when its active requests fill the context it `started` with, when that
@@ -186,7 +202,7 @@ fn started_context(
 
 /// Applies the failure rule: a deployment that sets a context per request fails when the engine
 /// started with less per request, or with a smaller total; one that leaves it empty never fails.
-fn check_started_context(
+pub(crate) fn check_started_context(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     started: StartedContext,
 ) -> Result<(), StartedBelowDeployment> {

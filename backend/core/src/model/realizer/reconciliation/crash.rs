@@ -13,8 +13,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use dotcore_domain::{
@@ -334,17 +334,39 @@ impl ModelRealizerInner {
         Ok(recorded)
     }
 
-    /// The refusal a stopped engine printed, read from the newest page of its output.
-    pub(super) async fn stopped_refusal(
+    /// Builds a read for the stopped attempt's output. The recorder can run it after a restart
+    /// because it accepts only lines in the old start's window.
+    pub(super) fn stopped_refusal_reader(
         &self,
         desired: &ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         workload: &dotcore_runtime::ObservedWorkload,
         launch: &dotcore_runtime::WorkloadLaunch,
-    ) -> Option<StartupRefusal> {
-        self.stopped_output(desired, target, workload, launch)
-            .await
-            .refusal
+    ) -> crate::model::realizer::launch_records::StartupRefusalRead {
+        let runtimes = self.runtimes.clone();
+        let integrations = Arc::clone(&self.engine_integrations);
+        let target_id = target.execution_target_id.clone();
+        let workload_id = workload.workload_id.clone();
+        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let desired = desired.clone();
+        Box::new(move |window| {
+            Box::pin(async move {
+                // Some runtimes truncate history bounds to whole seconds. Read through that
+                // second so the final moments of the old attempt aren't lost, then use exact edges.
+                let before =
+                    dotcore_domain::clock::next_boundary(window.end, Duration::from_secs(1));
+                let mut history =
+                    read_stopped_output(&runtimes, &target_id, &workload_id, Some(before)).await?;
+                history
+                    .entries
+                    .retain(|entry| window.contains(&entry.timestamp));
+                let launch = crate::model::realizer::launch::resolved_launch(&desired).ok()?;
+                stopped_output(history, &protected, &|output| {
+                    integrations.startup_refusal(&launch.snapshot, output)
+                })
+                .refusal
+            })
+        })
     }
 
     /// Reads the newest page of a stopped engine's output for its failure, letting its engine
@@ -356,54 +378,58 @@ impl ModelRealizerInner {
         workload: &dotcore_runtime::ObservedWorkload,
         launch: &dotcore_runtime::WorkloadLaunch,
     ) -> StoppedOutput {
-        let source = dotcore_runtime::RuntimeLogSource {
-            name: crate::model::log_sources::MODEL_LOG_SOURCE_NAME.to_owned(),
-            label: crate::model::log_sources::MODEL_LOG_SOURCE_LABEL.to_owned(),
-        };
-        let history = dotcore_runtime::RuntimeLogQuery::new(
-            std::num::NonZeroU16::new(dotcore_runtime::MAX_RUNTIME_LOG_ENTRIES)
-                .expect("positive stopped output limit"),
+        let Some(history) = read_stopped_output(
+            &self.runtimes,
+            &target.execution_target_id,
+            &workload.workload_id,
             None,
         )
-        .expect("stopped output limit is within runtime bounds");
-        let query = dotcore_runtime::RuntimeWorkloadLogQuery::new(source, history);
-        let protected = protected_startup_values(desired, &launch.spec.environment);
-        match real_time::bound(
-            OUTPUT_READ_TIMEOUT,
-            self.runtimes.read_workload_logs(
-                &target.execution_target_id,
-                &workload.workload_id,
-                &query,
-            ),
-        )
         .await
-        {
-            Ok(Ok(history)) => {
-                let launch = crate::model::realizer::launch::resolved_launch(desired).ok();
-                stopped_output(history, &protected, &|output| {
-                    let launch = launch.as_ref()?;
-                    self.engine_integrations
-                        .startup_refusal(&launch.snapshot, output)
-                })
-            }
-            Ok(Err(_)) => {
-                debug!(
-                    event_kind = "model_startup_output_unavailable",
-                    reason = "read_failed",
-                    "stopped engine output unavailable"
-                );
-                StoppedOutput::default()
-            }
-            Err(_) => {
-                debug!(
-                    event_kind = "model_startup_output_unavailable",
-                    reason = "timeout",
-                    "stopped engine output timed out"
-                );
-                StoppedOutput::default()
-            }
-        }
+        else {
+            return StoppedOutput::default();
+        };
+        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let launch = crate::model::realizer::launch::resolved_launch(desired).ok();
+        stopped_output(history, &protected, &|output| {
+            let launch = launch.as_ref()?;
+            self.engine_integrations
+                .startup_refusal(&launch.snapshot, output)
+        })
     }
+}
+
+async fn read_stopped_output(
+    runtimes: &crate::dispatch::model::RuntimeTargetMap,
+    execution_target_id: &str,
+    workload_id: &dotcore_runtime::WorkloadId,
+    before: Option<SystemTime>,
+) -> Option<dotcore_runtime::RuntimeLogHistory> {
+    let source = dotcore_runtime::RuntimeLogSource {
+        name: crate::model::log_sources::MODEL_LOG_SOURCE_NAME.to_owned(),
+        label: crate::model::log_sources::MODEL_LOG_SOURCE_LABEL.to_owned(),
+    };
+    let history = dotcore_runtime::RuntimeLogQuery::new(
+        std::num::NonZeroU16::new(dotcore_runtime::MAX_RUNTIME_LOG_ENTRIES)
+            .expect("positive stopped output limit"),
+        before,
+    )
+    .expect("stopped output limit is within runtime bounds");
+    let query = dotcore_runtime::RuntimeWorkloadLogQuery::new(source, history);
+    let reason = match real_time::bound(
+        OUTPUT_READ_TIMEOUT,
+        runtimes.read_workload_logs(execution_target_id, workload_id, &query),
+    )
+    .await
+    {
+        Ok(Ok(history)) => return Some(history),
+        Ok(Err(_)) => "read_failed",
+        Err(_) => "timeout",
+    };
+    debug!(
+        event_kind = "model_startup_output_unavailable",
+        reason, "stopped engine output unavailable"
+    );
+    None
 }
 
 /// One deployment's current lifecycle generation on this node.

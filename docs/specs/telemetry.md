@@ -123,6 +123,9 @@ sequenceDiagram
   serving eligibility and don't pass through the inference router.
 - The session exposes an endpoint only when it has proven that endpoint belongs to its launch.
   An endpoint alone is not readiness evidence. Startup outcome and readiness remain separate facts.
+- The packaged recorder identifies the catalog by the build revision only when it uses the
+  bundled catalog without additions. A different catalog or a development overlay leaves the
+  catalog revision unknown without erasing a known recorder revision.
 - It samples memory frequently during startup and records the startup peak separately from each
   numbered scenario's peak. Scenario intervals are disjoint, so a reading belongs to at most one
   scenario. Peaks are sampled observations, not claims about unobserved instants.
@@ -131,6 +134,8 @@ sequenceDiagram
   these requests.
 - Startup coverage spans launch to readiness, including time before the first attributable reading.
   Each scenario has its own coverage. Missing readings or attribution are never treated as zero use.
+  A partial reading can establish a peak for the pool it measured. It cannot fill a gap in
+  coverage of the whole workload. Separate host and GPU peaks never add up to a measured total.
 - The session attempts to clean up its own workload within a bound, including after failure or
   cancellation, and reports cleanup that isn't confirmed. After abrupt termination, the ownership
   handle supports recovery and cleanup of that exact workload without adopting or changing another.
@@ -145,6 +150,10 @@ sequenceDiagram
 - A reading that can't show what a configuration needs is never fitted, and the tools name it with
   the reason: a simulated launch, a start that left layers off the GPU, or a full GPU start that
   stopped at the maximum context.
+- A fit compares like observations from independent launches. It keeps readiness readings apart
+  from measured loads. Missing build or catalog revisions cannot establish a match, and unknown
+  layer placement cannot prove full GPU placement. A reading excluded from a fit can still show
+  that a memory estimate was too low.
 - The highest memory while starting is judged apart from memory once ready, since an engine can take
   warm-up memory only when it is free.
   A controlled startup peak with valid readings but incomplete coverage is reported only as a
@@ -158,6 +167,8 @@ sequenceDiagram
   evidence is absent, incomplete or ineligible. The tools report the reason it is excluded.
 - A fit uses at most one eligible scenario per controlled launch. Startup, readiness and other
   scenarios are reported separately, rather than counted as independent launch fits.
+  The order of records never settles an ambiguous choice. Separate peaks in context and
+  concurrency do not show that a workload reached both at once.
 - A request batch whose launch line was removed is counted as unmatched, never an error.
 
 ## Resources

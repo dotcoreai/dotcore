@@ -6,8 +6,8 @@
 //!
 //! On unified memory one pool holds the accelerator and host estimates, so a record from a unified
 //! device checking the accelerator estimate is judged by its total memory use against both estimates
-//! together. A unified record without a total memory use reading can't be judged, and is reported apart
-//! from the skipped records.
+//! together. A partial observation can expose an overrun, but a record needs a total memory use
+//! reading to establish headroom.
 //!
 //! A deployment's highest readings while its engine started are judged apart from its readings once
 //! ready, since an engine can take warm-up memory then that it takes only when free. On dedicated
@@ -32,9 +32,12 @@ use serde::Serialize;
 use super::{
     CustomArgumentRecord, DefaultedOptions, FitEquation, FitError, FitRequest, IncompleteStartPeak,
     ObservedQuantity, ResidualSummary, SeriesReport, SkippedRecord, admit,
-    capped_at_maximum_context, defaulted_options, fact_values, fit_target,
+    capped_at_maximum_context, defaulted_options,
+    evidence::unknown_placement,
+    fact_values, fit_target,
     groups::ContextRange,
-    readings::{LaunchReading, ReadingKind, TotalMemoryUseReading, launch_readings},
+    growth_exclusion,
+    readings::{HOST_BYTES_READING, LaunchReading, ReadingKind, launch_readings},
     record_inputs, select, signed_difference, total_context,
 };
 
@@ -45,7 +48,7 @@ pub struct CheckReport {
     pub points: Vec<CheckPointReport>,
     pub groups: Vec<CheckGroupReport>,
 
-    /// Points the whole estimate under-predicts, largest shortfall first.
+    /// Readings above the whole estimate, including lower bounds, largest shortfall first.
     pub under_predictions: Vec<CheckPointReport>,
 
     /// Records from a unified device with no total memory use reading, which can't be judged.
@@ -87,7 +90,7 @@ pub struct CheckPointReport {
     pub choices: BTreeMap<String, String>,
     pub total_context: Option<u64>,
 
-    /// The record value read: the requested quantity, or on unified memory the total memory use reading.
+    /// The recorded quantity, which can be a lower bound on unified memory use.
     pub reading: String,
     pub observed: u64,
     pub equation: u64,
@@ -201,10 +204,17 @@ pub fn check(
         None
     };
 
-    let judged = |reading: &LaunchReading<'_>| {
+    let judged = |reading: &LaunchReading<'_>, lower_bound: bool| {
         if summed && reading.unified() {
-            reading.total_memory_use().map(|total| Judged::Summed {
-                reading: total,
+            let (name, bytes) = if lower_bound && reading.controlled() {
+                reading.unified_memory_lower_bound()?
+            } else {
+                let total = reading.total_memory_use()?;
+                (total.name, total.bytes)
+            };
+            Some(Judged::Summed {
+                name,
+                bytes,
                 host: host.as_ref(),
             })
         } else {
@@ -212,6 +222,7 @@ pub fn check(
         }
     };
     let mut points = Vec::new();
+    let mut under_predictions = Vec::new();
     let mut unread_total_memory_use = Vec::new();
     let mut start_peaks = Vec::new();
     let mut incomplete_start_peaks = Vec::new();
@@ -219,12 +230,12 @@ pub fn check(
     let mut checked_readings = Vec::new();
     let mut skipped = selection.left_out.clone();
     for reading in selection.matching.iter().copied() {
-        let admitted = admit(reading, &selection);
+        let admitted = admit(reading);
         if admitted.is_ok()
             && let Some(mut diagnostic) = IncompleteStartPeak::from_reading(reading)
         {
             // A lower bound can show a shortfall, but never positive startup headroom.
-            if let Some(judged @ Judged::Summed { .. }) = judged(reading)
+            if let Some(judged @ Judged::Summed { .. }) = judged(reading, true)
                 && let Ok(point) = check_point(model, configuration, judged, reading)
                 && point.headroom < 0
             {
@@ -239,12 +250,36 @@ pub fn check(
             incomplete_start_peaks.push(diagnostic);
             continue;
         }
-        let checked = admitted.and_then(|()| match judged(reading) {
+        let lower_bound = reading
+            .scenario_exclusion
+            .as_deref()
+            .or_else(|| growth_exclusion(reading, &selection))
+            .or_else(|| {
+                (reading.kind == ReadingKind::Scenario)
+                    .then(|| unknown_placement(&selection, reading))
+                    .flatten()
+            });
+        let checked = admitted.and_then(|()| match judged(reading, lower_bound.is_some()) {
             Some(judged) => check_point(model, configuration, judged, reading).map(Some),
             None => Ok(None),
         });
-        match checked {
-            Ok(Some(point)) => {
+        match (checked, lower_bound) {
+            (Ok(point), Some(reason)) => {
+                // An observed shortfall is real even when the window cannot establish headroom.
+                if let Some(point) = point.filter(|point| point.headroom < 0) {
+                    if reading.kind == ReadingKind::StartPeak {
+                        start_peaks.push(point);
+                    } else {
+                        under_predictions.push(point);
+                    }
+                }
+                skipped.push(SkippedRecord {
+                    record_id: reading.record_id.to_owned(),
+                    reason: reason.to_owned(),
+                });
+                continue;
+            }
+            (Ok(Some(point)), None) => {
                 if reading.kind == ReadingKind::StartPeak {
                     start_peaks.push(point);
                     continue;
@@ -252,8 +287,8 @@ pub fn check(
                 points.push(point);
                 checked_readings.push(reading);
             }
-            Ok(None) => unread_total_memory_use.push(reading.record_id.to_owned()),
-            Err(reason) => {
+            (Ok(None), None) => unread_total_memory_use.push(reading.record_id.to_owned()),
+            (Err(reason), _) => {
                 skipped.push(SkippedRecord {
                     record_id: reading.record_id.to_owned(),
                     reason,
@@ -263,7 +298,7 @@ pub fn check(
         }
         // A start peak without a reading it can be judged by is left out with no point.
         if let Some(start_peak) = reading.start_peak()
-            && let Some(judged) = judged(&start_peak)
+            && let Some(judged) = judged(&start_peak, false)
             && let Ok(point) = check_point(model, configuration, judged, &start_peak)
         {
             start_peaks.push(point);
@@ -297,13 +332,8 @@ pub fn check(
             })
         })
         .collect();
-    let mut under_predictions = points
-        .iter()
-        .filter(|point| point.headroom < 0)
-        .cloned()
-        .collect::<Vec<_>>();
+    under_predictions.extend(points.iter().filter(|point| point.headroom < 0).cloned());
     under_predictions.sort_by_key(|point| point.headroom);
-
     Ok(CheckReport {
         observed: request.observed.name(),
         defaulted_options: defaulted_options(configuration, selection.matching.iter().copied()),
@@ -327,9 +357,10 @@ enum Judged<'a> {
     /// The requested quantity against the checked estimate.
     Alone(&'a ObservedQuantity),
 
-    /// A total memory use reading against the checked estimate and the host estimate together.
+    /// A measurement compared with the host and accelerator estimates of the same unified pool.
     Summed {
-        reading: TotalMemoryUseReading,
+        name: &'static str,
+        bytes: u64,
         host: Option<&'a SizingFitModel>,
     },
 
@@ -367,7 +398,7 @@ fn check_point(
                 .ok_or_else(|| format!("record has no {}", observed.name()))?,
             None,
         ),
-        Judged::Summed { reading, host } => {
+        Judged::Summed { name, bytes, host } => {
             let host_estimate = match host {
                 Some(host)
                     if host
@@ -385,7 +416,7 @@ fn check_point(
                 // An unavailable host estimate counts its memory in the accelerator estimate.
                 _ => 0,
             };
-            (reading.name.to_owned(), reading.bytes, Some(host_estimate))
+            (name.to_owned(), bytes, Some(host_estimate))
         }
         Judged::HostBytes => (
             HOST_BYTES_READING.to_owned(),
@@ -421,9 +452,6 @@ fn check_point(
         ),
     })
 }
-
-/// Name of the host memory reading a host point is judged by.
-const HOST_BYTES_READING: &str = "host-bytes";
 
 fn context_range_of(points: &[&CheckPointReport]) -> Option<ContextRange> {
     let contexts = points

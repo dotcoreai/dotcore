@@ -88,10 +88,34 @@ pub trait RuntimeBackend: Send + Sync {
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation>;
 
+    /// Creates a workload and reports evidence already available during the operation.
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        if let Some(observer) = observer {
+            observer.before_start();
+        }
+        self.create_workload(workload)
+    }
+
     fn start_workload<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation>;
+
+    /// Starts a retained workload and reports evidence already available during the operation.
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        if let Some(observer) = observer {
+            observer.before_start();
+        }
+        self.start_workload(workload_id)
+    }
 
     fn inspect_workload<'a>(
         &'a self,
@@ -155,6 +179,17 @@ pub trait RuntimeBackend: Send + Sync {
             RuntimeBackendError::log_capability_unavailable(),
         )))
     }
+}
+
+/// Receives observations made by a workload's create or start operation. The callbacks only
+/// accept evidence already available and never wait or do I/O.
+pub trait WorkloadStartObserver: Send {
+    /// Reports whether one storage key existed before this operation materializes it.
+    fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool);
+
+    /// Marks the cutoff before a workload can begin running. Nothing observed afterward belongs
+    /// to this start's pre-start evidence.
+    fn before_start(&mut self);
 }
 
 /// Memory one workload's processes used at one instant.
