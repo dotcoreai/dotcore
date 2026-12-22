@@ -1,0 +1,37 @@
+# Turns on auto-merge for each routine Dependabot PR, so GitHub merges it once the required checks pass.
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      # Turning on auto-merge needs both.
+      contents: write
+      pull-requests: write
+    timeout-minutes: 5
+
+    steps:
+      - name: Read the update
+        id: update
+        uses: dependabot/fetch-metadata@v3.1.0
+
+      # Major, GitHub Actions and unrecognized updates wait for a maintainer. Nix inputs move between
+      # commits, so they never carry an update type.
+      - name: Turn on auto-merge
+        if: >-
+          steps.update.outputs.package-ecosystem == 'nix' ||
+          (steps.update.outputs.package-ecosystem != 'github_actions' &&
+          contains(fromJSON('["version-update:semver-minor", "version-update:semver-patch"]'), steps.update.outputs.update-type))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --merge "$PR_URL"

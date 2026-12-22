@@ -13,6 +13,9 @@
   - `check commit prefixes`, in `PR commits`
 - Renaming a required job, or moving it into a reusable workflow (which prefixes job names),
   blocks every PR until the branch rule is updated.
+- `Dependabot auto-merge` merges patch, minor and Nix input updates with no review once the required
+  checks pass, so a check dropped from the branch rule no longer protects `main` from them. Major and
+  GitHub Actions updates wait for a maintainer.
 - The cross-platform task list is in both `ci.yml` and `ci-macos.yml`. Keep them in step with each
   other and with `just ci::check`.
 - Reference actions by full version tag (`actions/checkout@v7.0.1`). `.github/workflows/actions.lock`
