@@ -9,10 +9,11 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_proto::dotcore::{
     catalog::v1::ModelParallelShape,
+    deployment::v1::ExactPlacement,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState,
         ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
-        UpstreamModelDesiredConfiguration,
+        ResolvedLocalModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
 };
@@ -29,7 +30,7 @@ use super::{
     declaration_error::ModelDeclarationError, domain::ModelDeploymentExposureIntent,
     lifecycle::ModelLifecycleError, realizer::ModelRealizationInput,
 };
-use crate::route_manager::RouteDeclarationRepository;
+use crate::route_manager::{RouteRepositoryError, expose_deployment};
 
 /// Manager-owned model declaration acceptance and mutation authority.
 ///
@@ -50,10 +51,12 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
     /// reserved ID is never reused, even when the creation then fails.
     fn reserve_deployment_id(&self, names: &[&str]) -> Result<String, ModelDeclarationError>;
 
-    /// Accepts a resolved local deployment under its reserved ID.
+    /// Accepts a local deployment of the resolved `snapshot` on `placement` under its reserved ID.
     fn accept_local(
         &self,
-        deployment: ModelDeploymentDeclaration,
+        deployment_id: String,
+        placement: &ExactPlacement,
+        snapshot: ResolvedLocalModelDeploymentSnapshot,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
@@ -113,7 +116,6 @@ pub(crate) type DeclaredDeploymentIds<'a> =
 #[derive(Clone)]
 pub struct SiteModelDeclarationRepository {
     site: SiteRepository,
-    routes: RouteDeclarationRepository,
     lifecycle: FileCurrentState,
 }
 
@@ -121,11 +123,7 @@ impl SiteModelDeclarationRepository {
     /// Creates the repository over the site, reserving lifecycle generations in the owner's
     /// current state.
     pub(crate) fn new(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
-        Self {
-            routes: RouteDeclarationRepository::new(site.clone()),
-            site,
-            lifecycle,
-        }
+        Self { site, lifecycle }
     }
 
     pub(crate) fn snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
@@ -195,35 +193,23 @@ impl SiteModelDeclarationRepository {
             .map_err(|error| ModelDeclarationError::LifecycleState(error.into()))
     }
 
-    /// Writes a new deployment with the route its exposure prepares, in one site mutation.
+    /// Writes a new deployment with the route its exposure asks for, in one site mutation.
     fn accept_exposed(
         &self,
         deployment: ModelDeploymentDeclaration,
         exposure: &ModelDeploymentExposureIntent,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        let route = self.prepare_exposure(exposure, &deployment)?;
         self.site
-            .accept_model_deployment_exposure(
-                deployment.clone(),
-                route.map(crate::route_manager::PreparedExposureRoute::into_declaration),
-            )
-            .map_err(composite_error)?;
+            .accept_model_deployment_exposure(deployment.clone(), |transaction| match exposure {
+                ModelDeploymentExposureIntent::Direct { route_name } => expose_deployment(
+                    transaction,
+                    route_name.clone(),
+                    deployment.model_deployment_id.clone(),
+                ),
+                ModelDeploymentExposureIntent::Hidden => Ok(()),
+            })
+            .map_err(exposure_error)?;
         Ok(deployment)
-    }
-
-    fn prepare_exposure(
-        &self,
-        exposure: &ModelDeploymentExposureIntent,
-        deployment: &ModelDeploymentDeclaration,
-    ) -> Result<Option<crate::route_manager::PreparedExposureRoute>, ModelDeclarationError> {
-        match exposure {
-            ModelDeploymentExposureIntent::Direct { route_name } => self
-                .routes
-                .prepare_exposure_route(route_name.clone(), deployment)
-                .map(Some)
-                .map_err(ModelDeclarationError::ExposureRoute),
-            ModelDeploymentExposureIntent::Hidden => Ok(None),
-        }
     }
 }
 
@@ -262,21 +248,34 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
         Ok(self.site.reserve_deployment_id(names)?)
     }
 
-    /// Accepts a resolved local deployment under its reserved ID: it gets its first lifecycle
-    /// generation, its display name and its exposure route.
+    /// Accepts a local deployment of the resolved `snapshot` on `placement` under its reserved ID:
+    /// it gets its first lifecycle generation, its display name and its exposure route.
     fn accept_local(
         &self,
-        mut deployment: ModelDeploymentDeclaration,
+        deployment_id: String,
+        placement: &ExactPlacement,
+        snapshot: ResolvedLocalModelDeploymentSnapshot,
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        deployment.lifecycle_generation =
-            self.reserve_initial_generation(&deployment.model_deployment_id)?;
-        deployment.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
-        let default_name = model_display_name(&deployment);
-        deployment.model_deployment_name =
-            dotcore_domain::deployment::name::normalize_or_default(name, &default_name)
-                .map_err(ModelDeclarationError::InvalidName)?;
+        let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
+        let deployment = ModelDeploymentDeclaration {
+            model_deployment_id: deployment_id,
+            model_deployment_name: dotcore_domain::deployment::name::normalize_or_default(
+                name,
+                &snapshot.model_display_name,
+            )
+            .map_err(ModelDeclarationError::InvalidName)?,
+            placement: Some(placement.clone()),
+            requested_parallel_shape: ModelParallelShape::One as i32,
+            snapshot: Some(ModelDeploymentSnapshot {
+                source: Some(ModelDeploymentSnapshotSource::Local(snapshot)),
+            }),
+            desired_state: ModelDeploymentDesiredState::Present as i32,
+            lifecycle_generation,
+            lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
+            ..Default::default()
+        };
         self.accept_exposed(deployment, exposure)
     }
 
@@ -468,10 +467,13 @@ fn scoped_error(error: ScopedSiteMutationError<ModelDeclarationError>) -> ModelD
     }
 }
 
-fn composite_error(error: SiteRepositoryError) -> ModelDeclarationError {
+fn exposure_error(error: ScopedSiteMutationError<RouteRepositoryError>) -> ModelDeclarationError {
     match error {
-        SiteRepositoryError::InvalidSite(error) => ModelDeclarationError::ExposureConflict(error),
-        error => ModelDeclarationError::Site(error),
+        ScopedSiteMutationError::Owner(error) => ModelDeclarationError::ExposureRoute(error),
+        ScopedSiteMutationError::Repository(SiteRepositoryError::InvalidSite(error)) => {
+            ModelDeclarationError::ExposureConflict(error)
+        }
+        ScopedSiteMutationError::Repository(error) => ModelDeclarationError::Site(error),
     }
 }
 
@@ -539,17 +541,6 @@ fn transition_desired_state(
         }
     }
     Ok(deployment.clone())
-}
-
-fn model_display_name(deployment: &ModelDeploymentDeclaration) -> String {
-    deployment
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| match snapshot.source.as_ref()? {
-            ModelDeploymentSnapshotSource::Local(local) => Some(local.model_display_name.clone()),
-            ModelDeploymentSnapshotSource::Upstream(_) => None,
-        })
-        .expect("local model deployment has a catalog display name")
 }
 
 #[cfg(test)]

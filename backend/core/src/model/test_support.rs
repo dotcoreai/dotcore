@@ -442,28 +442,17 @@ impl ModelDeclarationRepository for TestDesired {
         Ok("deployment".to_owned())
     }
 
-    /// Declares the fixture deployment of the resolved model in place of `deployment`, so owner
-    /// tests launch the test engine whatever the catalog resolved.
+    /// Declares the fixture deployment of the resolved model in place of `snapshot`, so owner tests
+    /// launch the test engine whatever the catalog resolved.
     fn accept_local(
         &self,
-        deployment: ModelDeploymentDeclaration,
+        _deployment_id: String,
+        placement: &ExactPlacement,
+        snapshot: ResolvedLocalModelDeploymentSnapshot,
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        let model_id = match deployment
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.source.as_ref())
-        {
-            Some(ModelDeploymentSnapshotSource::Local(local)) => local.model_id.clone(),
-            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => {
-                panic!("a local deployment resolves a local snapshot")
-            }
-        };
-        self.declare_local(
-            &model_id,
-            deployment.placement.as_ref().expect("local placement"),
-        )
+        self.declare_local(&snapshot.model_id, placement)
     }
 
     /// Declares the upstream deployment as given; exposure and name are not kept.
@@ -1118,7 +1107,7 @@ impl PlanningFixture {
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let inputs = self.inputs(Some(self.inventory.clone()), workloads)?;
         let deployment_id = self.repository.reserve_deployment_id(&[model_id])?;
-        let mut deployment = self.planner.resolve_creation(
+        let snapshot = self.planner.resolve_creation(
             &inputs,
             model_id,
             profile_id,
@@ -1126,8 +1115,8 @@ impl PlanningFixture {
             configuration,
             self.secrets.as_ref(),
         )?;
-        deployment.model_deployment_id = deployment_id;
-        self.repository.accept_local(deployment, exposure, name)
+        self.repository
+            .accept_local(deployment_id, placement, snapshot, exposure, name)
     }
 
     /// Creates an upstream deployment as the owner does: resolve its template, reserve its ID

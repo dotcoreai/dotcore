@@ -343,7 +343,8 @@ recent requests and a deployment's recent attempts as they run
 
 ### Inference route
 
-- Has an identity, a callable name, members, a routing policy, availability and status.
+- Has an identity that's never reused, a callable name, members, a routing policy, availability and
+  status.
 - References deployments. Deployments and catalog models aren't directly callable.
 - Its routing policy includes what happens when an earlier member is sleeping: use the ready member,
   or wait for it to wake ([waking a sleeping route](#waking-a-sleeping-route)).

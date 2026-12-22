@@ -302,8 +302,7 @@ fn accepted_model_snapshot_round_trips_exactly_through_site_yaml_restart() {
         .expect("desired site");
     let deployment = model_deployment("deployment-one", "model-one");
 
-    site.accept_model_deployment_exposure(deployment.clone(), None)
-        .expect("accepted model snapshot");
+    accept_exposure(&site, deployment.clone(), None).expect("accepted model snapshot");
 
     let persisted = fs::read_to_string(&path).expect("persisted site.yaml");
     assert!(persisted.contains("engineKind: ENGINE_KIND_LLAMA_CPP"));
@@ -461,7 +460,7 @@ fn route_conflict_rolls_back_both_owner_sections() {
     conflicting_route.fallback_groups[0].model_deployment_ids =
         vec![deployment.model_deployment_id.clone()];
 
-    let conflict = site.accept_model_deployment_exposure(deployment, Some(conflicting_route));
+    let conflict = accept_exposure(&site, deployment, Some(conflicting_route));
     let after = site.snapshot().expect("Site after conflicting load");
     fs::remove_dir_all(directory).expect("fixture cleanup");
 
@@ -799,7 +798,7 @@ async fn deployment_unload_reports_sorted_application_route_blockers_without_mut
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
     let deployment = model_deployment("deployment-one", "model-one");
-    site.accept_model_deployment_exposure(deployment, Some(sole_member_route()))
+    accept_exposure(&site, deployment, Some(sole_member_route()))
         .expect("focused exposure acceptance");
     site.mutate_application_deployments(|deployments| {
         let mut teardown = route_bound_application("application-three");
@@ -976,7 +975,7 @@ async fn observers_never_receive_a_partial_exposure_pair() {
     });
     let deployment = model_deployment("deployment-one", "model-one");
 
-    site.accept_model_deployment_exposure(deployment, Some(sole_member_route()))
+    accept_exposure(&site, deployment, Some(sole_member_route()))
         .expect("focused exposure acceptance");
     let observed = observer.await.expect("observer task");
     let accepted = site.snapshot().expect("accepted exposure pair");
@@ -1004,8 +1003,7 @@ fn composite_persistence_failure_retains_the_complete_pair_in_authoritative_memo
     .expect("desired site");
     let deployment = model_deployment("deployment-one", "model-one");
 
-    let result =
-        site.accept_model_deployment_exposure(deployment.clone(), Some(sole_member_route()));
+    let result = accept_exposure(&site, deployment.clone(), Some(sole_member_route()));
     let accepted = site.snapshot().expect("authoritative site");
     fs::remove_dir_all(directory).expect("fixture cleanup");
 
@@ -1280,8 +1278,7 @@ fn node_view_assignment_growth_past_the_wire_limit_is_rejected_before_acceptance
     let notifications = counted_notifications(&site);
     let before = fs::read(&path).expect("site.yaml");
 
-    let rejected =
-        site.accept_model_deployment_exposure(node_deployment("deployment-extra", 0), None);
+    let rejected = accept_exposure(&site, node_deployment("deployment-extra", 0), None);
 
     assert!(matches!(
         rejected,
@@ -1294,7 +1291,7 @@ fn node_view_assignment_growth_past_the_wire_limit_is_rejected_before_acceptance
 
     let mut manager_hosted = model_deployment("deployment-manager", "model-one");
     manager_hosted.model_deployment_name = "Manager hosted".to_owned();
-    site.accept_model_deployment_exposure(manager_hosted, None)
+    accept_exposure(&site, manager_hosted, None)
         .expect("another node's view stays within its limits");
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
     fs::remove_dir_all(directory).expect("fixture cleanup");
@@ -1312,8 +1309,11 @@ fn the_manager_node_view_is_bound_by_the_same_assignment_limit() {
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
 
-    let rejected = site
-        .accept_model_deployment_exposure(model_deployment("deployment-extra", "model-one"), None);
+    let rejected = accept_exposure(
+        &site,
+        model_deployment("deployment-extra", "model-one"),
+        None,
+    );
 
     assert!(matches!(
         rejected,
@@ -1376,8 +1376,7 @@ fn node_view_byte_growth_is_rejected_while_an_oversized_view_may_still_shrink() 
         transaction.deployments[0].model_deployment_name = "Longer model name".to_owned();
         Ok::<_, std::convert::Infallible>(())
     });
-    let created =
-        site.accept_model_deployment_exposure(node_deployment("deployment-extra", oversized), None);
+    let created = accept_exposure(&site, node_deployment("deployment-extra", oversized), None);
 
     assert!(matches!(
         renamed,
@@ -1651,6 +1650,22 @@ impl SiteFileWriter for PostRenameFailureWriter {
             "injected parent directory sync failure"
         )))
     }
+}
+
+/// Accepts `deployment` with an already numbered `route`, if any.
+fn accept_exposure(
+    site: &SiteRepository,
+    deployment: ModelDeploymentDeclaration,
+    route: Option<InferenceRoute>,
+) -> Result<(), SiteRepositoryError> {
+    site.accept_model_deployment_exposure(deployment, |transaction| {
+        transaction.routes.extend(route);
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .map_err(|error| {
+        let ScopedSiteMutationError::Repository(error) = error;
+        error
+    })
 }
 
 fn route_bound_application(application_deployment_id: &str) -> ApplicationDeploymentDeclaration {

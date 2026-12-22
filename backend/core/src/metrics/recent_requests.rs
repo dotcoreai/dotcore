@@ -398,16 +398,7 @@ mod tests {
         let fixture = Fixture::start(RecentRequestHistoryConfig::default());
         // Drive one pass directly so the background loop cannot retire the deleted route first.
         fixture.requests._retirement.0.abort();
-        let old_route_id = "retiring-route";
-        // Seed an identity the route allocator will not reuse after deletion.
-        fixture
-            .requests
-            .site
-            .mutate_inference_routes(|site| {
-                site.routes[0].inference_route_id = old_route_id.to_owned();
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .expect("seed route identity");
+        let old_route_id = fixture.route_id.as_str();
         let mut old_row = TrackedRow::new(measured_row(old_route_id));
         fixture.recorder.publish(vec![old_row.update()]);
         let mut old_watch = fixture.watch_route(old_route_id).await;
@@ -466,6 +457,42 @@ mod tests {
         assert_eq!(
             watch.next_event().await.expect("replacement row finished"),
             Event::Upsert(recent_request(row.row.clone()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_route_recreated_with_the_same_name_starts_with_an_empty_history() {
+        let fixture = Fixture::start(RecentRequestHistoryConfig::default());
+        // Without the background loop, the deleted route's rows are still held at recreation.
+        fixture.requests._retirement.0.abort();
+        let mut old_row = TrackedRow::new(measured_row(&fixture.route_id));
+        fixture.recorder.publish(vec![old_row.update()]);
+        fixture
+            .routes
+            .delete(DeleteRouteRequest {
+                inference_route_id: fixture.route_id.clone(),
+                expected_generation: 1,
+            })
+            .expect("deleted route");
+
+        let recreated = create_route(&fixture.routes, "route");
+        let mut watch = fixture.watch_route(&recreated).await;
+
+        assert_eq!(
+            fixture
+                .history
+                .snapshot(&RecentRequestScope::Route(fixture.route_id.clone()))
+                .await
+                .requests,
+            [old_row.row.clone()]
+        );
+        let Ok(Event::Snapshot(snapshot)) = watch.next_event().await else {
+            panic!("a watch starts with a snapshot");
+        };
+        assert_eq!(snapshot.requests, []);
+        assert_eq!(
+            (fixture.route_id.as_str(), recreated.as_str()),
+            ("route-1", "route-2")
         );
     }
 
