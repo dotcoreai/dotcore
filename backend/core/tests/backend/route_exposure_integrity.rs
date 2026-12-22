@@ -118,6 +118,32 @@ async fn direct_load_and_unload_return_with_the_route_snapshot_already_current()
 }
 
 #[tokio::test]
+async fn redeploying_under_the_same_name_gives_the_direct_route_a_new_identity() {
+    let root = support::temporary_fast_fixture();
+    let backend = support::RunningBackend::start(support::configuration(&root)).await;
+    let mut routes = backend.route_client();
+
+    let deployment_id = create_deployment(&backend, direct_exposure("public-model")).await;
+    let first = only_route(&mut routes).await;
+    backend
+        .model_client()
+        .remove_model_deployment(RemoveModelDeploymentRequest {
+            model_deployment_id: deployment_id,
+        })
+        .await
+        .expect("teardown removes the direct route");
+    let deployment_id = create_deployment(&backend, direct_exposure("public-model")).await;
+    let second = only_route(&mut routes).await;
+    backend.stop().await;
+
+    assert_eq!(first.inference_route_id, "route-1");
+    assert_eq!(
+        second,
+        sole_member_route("route-2", "public-model", &deployment_id)
+    );
+}
+
+#[tokio::test]
 async fn hidden_load_persists_one_deployment_without_a_route() {
     let root = support::temporary_fast_fixture();
     let service = support::model_service_for(&support::configuration(&root))

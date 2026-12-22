@@ -54,7 +54,11 @@ export function DeploymentMetricsProvider({
     noCurrentWindow,
     { paused: !active, rangeLabel: cards.range?.label },
   );
-  return <DeploymentMetricsContext value={{ cards, panel }}>{children}</DeploymentMetricsContext>;
+  return (
+    <DeploymentMetricsContext value={{ cards, deploymentId, panel }}>
+      {children}
+    </DeploymentMetricsContext>
+  );
 }
 
 /**
@@ -135,15 +139,24 @@ export function DeploymentMemoryRows({
   );
 }
 
-/** The deployment's `Requests` section, measured per attempt. */
+/**
+ * The deployment's `Requests` section, measured per attempt, with the way to its request stats
+ * page.
+ */
 export function DeploymentRequests() {
-  const { cards } = useDeploymentMetrics();
+  const { cards, deploymentId } = useDeploymentMetrics();
 
-  return <RequestCardsSection headingId="deployment-requests-heading" metrics={cards} />;
+  return (
+    <RequestCardsSection
+      expand={{ id: deploymentId, kind: "deployment" }}
+      headingId="deployment-requests-heading"
+      metrics={cards}
+    />
+  );
 }
 
 const DeploymentMetricsContext = createContext<
-  { cards: MetricCards; panel: MetricPanel } | undefined
+  { cards: MetricCards; deploymentId: string; panel: MetricPanel } | undefined
 >(undefined);
 
 const memoryGroup = "memory";

@@ -39,7 +39,7 @@ use dotcore_proto::dotcore::{
 use dotcore_proto::yaml::{self, RestrictedYamlError};
 use url::Url;
 
-use crate::repository::SiteRepositoryError;
+use crate::{repository::SiteRepositoryError, route_identity};
 
 pub(crate) const DEFAULT_HARDWARE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_HARDWARE_REFRESH_INTERVAL_SECONDS: u32 = 1;
@@ -65,14 +65,16 @@ pub struct SiteDeclarationRules {
         fn(&ModelDeploymentDeclaration) -> Result<(), dotcore_catalog::CatalogError>,
 }
 
-/// Decodes and validates one desired site declaration without loading site store state.
+/// Decodes and validates one desired site declaration without loading site store state. Its route
+/// identity allocator is moved past every declared route, so removing one never frees its identity.
 pub fn load_validated_site(
     path: &Path,
     rules: &SiteDeclarationRules,
 ) -> Result<Site, SiteRepositoryError> {
-    let site = decode_site(path)?;
+    let mut site = decode_site(path)?;
     validate_site(&site, rules)?;
     reject_insecure_credential_file(path, &site)?;
+    route_identity::cover_declared_routes(&mut site);
     Ok(site)
 }
 

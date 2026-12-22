@@ -16,6 +16,7 @@ import {
 import { placementMachine, placementMachineName } from "@/domain/placement";
 import { deploymentScheduleSummary } from "@/domain/scheduling-rules";
 import { upstreamLocalityLabel } from "@/domain/upstream-presentation";
+import { MeasuredCell } from "@/features/metrics/card-panel";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { FRIEND_MODEL_NAME, isFriendModel } from "@/features/models/upstream/friend-model";
@@ -134,13 +135,13 @@ export const modelDeploymentTableDefinition: DataTableDefinition<
       id: "tokenGeneration",
       key: "speed",
       label: "Token generation",
-      sort: { kind: "value", value: (row) => row.traffic?.tokenGeneration ?? undefined },
+      sort: { kind: "value", value: (row) => row.traffic?.tokenGeneration?.value ?? undefined },
     },
     {
       id: "ttft",
       key: "ttft",
       label: "Time to first token",
-      sort: { kind: "value", value: (row) => row.traffic?.ttft ?? undefined },
+      sort: { kind: "value", value: (row) => row.traffic?.ttft?.value ?? undefined },
     },
   ],
   defaultSort: { column: "deployment", direction: "asc" },
@@ -192,9 +193,11 @@ export const modelDeploymentTableUi: DataTableUiDefinition<
     scheduling: { cell: ({ row }) => schedulingCell(row) },
     status: { cell: ({ row }) => <StatusBadge status={row.status} /> },
     tokenGeneration: {
-      cell: ({ row }) => figure(optional("tokensPerSecond", row.traffic?.tokenGeneration)),
+      cell: ({ row }) => (
+        <MeasuredCell reading={row.traffic?.tokenGeneration} unit="tokensPerSecond" />
+      ),
     },
-    ttft: { cell: ({ row }) => figure(optional("seconds", row.traffic?.ttft)) },
+    ttft: { cell: ({ row }) => <MeasuredCell reading={row.traffic?.ttft} unit="seconds" /> },
     vram: {
       cell: ({ row }) =>
         figure(row.vramBytes === undefined ? undefined : formatBytes(row.vramBytes)),
@@ -300,10 +303,6 @@ function machineCell(row: ModelDeploymentRow) {
 
 function schedulingCell(row: ModelDeploymentRow) {
   return row.scheduling ? <span>{row.scheduling}</span> : dash;
-}
-
-function optional(unit: "seconds" | "tokensPerSecond", value: number | null | undefined) {
-  return value === null || value === undefined ? undefined : formatChartValue(unit, value);
 }
 
 function figure(text: string | undefined) {

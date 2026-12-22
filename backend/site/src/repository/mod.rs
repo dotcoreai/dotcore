@@ -20,7 +20,9 @@ use dotcore_proto::{
             ModelDeploymentLifecycleTransition,
         },
         scheduling::v1::SchedulingRule,
-        site::v1::{ConsoleSettings, SchedulingRuleIdentityAllocator, Site},
+        site::v1::{
+            ConsoleSettings, RouteIdentityAllocator, SchedulingRuleIdentityAllocator, Site,
+        },
     },
     yaml,
 };
@@ -29,6 +31,7 @@ use tracing::{error, info, warn};
 use super::{
     deployment_identity,
     persistence::{AtomicSiteFileWriter, SiteFileWriter},
+    route_identity,
     validation::{SiteDeclarationRules, load_validated_site, validate_site},
     view::desired::reject_node_view_growth,
 };
@@ -221,22 +224,25 @@ impl SiteRepository {
         })
     }
 
-    /// Accepts one owner-prepared deployment and its optional Direct-exposure route as one
-    /// authoritative site update.
-    pub fn accept_model_deployment_exposure(
+    /// Accepts one owner-prepared deployment and the routes `expose` declares for it as one
+    /// authoritative site update. `expose` runs the route manager's rules on the locked site, which
+    /// already holds the deployment.
+    pub fn accept_model_deployment_exposure<E: std::error::Error + 'static>(
         &self,
         deployment: ModelDeploymentDeclaration,
-        route: Option<InferenceRoute>,
-    ) -> Result<(), SiteRepositoryError> {
-        let mut current = lock(&self.state)?;
+        expose: impl FnOnce(&mut RouteSiteTransaction<'_>) -> Result<(), E>,
+    ) -> Result<(), ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
         let mut candidate = current.site.clone();
         candidate.model_deployments.push(deployment);
-        if let Some(route) = route {
-            candidate.inference_routes.push(route);
-        }
-        validate_site(&candidate, &self.rules)?;
-        let contents = yaml::to_string(&candidate).map_err(SiteRepositoryError::SerializeYaml)?;
+        expose(&mut RouteSiteTransaction::new(&mut candidate))
+            .map_err(ScopedSiteMutationError::Owner)?;
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let contents = yaml::to_string(&candidate)
+            .map_err(SiteRepositoryError::SerializeYaml)
+            .map_err(ScopedSiteMutationError::Repository)?;
         self.persist_mutation(&mut current, candidate, &contents)
+            .map_err(ScopedSiteMutationError::Repository)
     }
 
     /// Reports whether routes or applications currently block one deployment's unload, without
@@ -311,13 +317,8 @@ impl SiteRepository {
     ) -> Result<T, ScopedSiteMutationError<E>> {
         let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
         let mut candidate = current.site.clone();
-        let mut transaction = RouteSiteTransaction {
-            site_id: &candidate.site_id,
-            deployments: &candidate.model_deployments,
-            applications: &candidate.application_deployments,
-            routes: &mut candidate.inference_routes,
-        };
-        let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
+        let result = operation(&mut RouteSiteTransaction::new(&mut candidate))
+            .map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
         let contents = yaml::to_string(&candidate)
             .map_err(SiteRepositoryError::SerializeYaml)
@@ -1065,6 +1066,26 @@ pub struct RouteSiteTransaction<'a> {
     pub applications:
         &'a [dotcore_proto::dotcore::application::v1::ApplicationDeploymentDeclaration],
     pub routes: &'a mut Vec<InferenceRoute>,
+    pub allocator: &'a mut Option<RouteIdentityAllocator>,
+}
+
+impl<'a> RouteSiteTransaction<'a> {
+    fn new(site: &'a mut Site) -> Self {
+        Self {
+            site_id: &site.site_id,
+            deployments: &site.model_deployments,
+            applications: &site.application_deployments,
+            routes: &mut site.inference_routes,
+            allocator: &mut site.route_identity_allocator,
+        }
+    }
+
+    /// Reserves the next route identity, or `None` once every one is used. Identities are numbered
+    /// from the site's allocator, which only moves forward, so an identity is never reused after
+    /// its route is deleted.
+    pub fn allocate_route_id(&mut self) -> Option<String> {
+        route_identity::allocate(self.allocator, self.routes)
+    }
 }
 
 /// Mutable model-scheduler section plus the deployments its rules may target, for one atomic

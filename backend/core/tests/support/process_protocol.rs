@@ -155,6 +155,7 @@ impl ProcessSettings {
             clock: manual_clock.map(|clock| Arc::new(clock) as Arc<dyn Clock>),
             docker_factory: None,
             metric_recorder: None,
+            recent_request_history: None,
             upstream_transport: None,
             relays: None,
         };

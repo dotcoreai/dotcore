@@ -13,9 +13,16 @@ import {
 } from "@/gen/dotcore/metrics/v1/service_pb";
 import { productionTiming, setTiming } from "@/lib/timing";
 
+import { perStepValues } from "./metric-range-values";
 import type { MetricRange } from "./metric-ranges";
-import { gaugePoint, metricSeries, queryResult } from "./metric-test-support";
-import { type MetricHistoryQuery, useMetricWatch } from "./use-metric-watch";
+import {
+  distributionPoint,
+  gaugePoint,
+  idleRecentRequestsWatch,
+  metricSeries,
+  queryResult,
+} from "./metric-test-support";
+import { type MetricHistoryQuery, useMetricAnswers, useMetricWatch } from "./use-metric-watch";
 
 const range: MetricRange = { durationMs: 900_000, label: "15m", stepMs: 1000 };
 const queries: MetricHistoryQuery[] = [
@@ -234,6 +241,115 @@ describe("useMetricWatch", () => {
     expect(screen.getByTestId("probe")).toHaveTextContent("failed=false incarnation-a|15,6,7,8");
   });
 
+  it.each([
+    ["15m", 900, 20],
+    ["6h", 21_600, 360],
+    ["48h", 172_800, 2880],
+  ])(
+    "preserves sparse distribution groups at %s through live updates and reconnect",
+    async (label, duration, step) => {
+      const watch = new FakeWatch();
+      const client = watch.client();
+      const selectedRange = { durationMs: duration * 1000, label, stepMs: (duration * 1000) / 60 };
+      const watched = [{ groupBy: ["deployment"], matchers: {}, metric: "router.attempt.ttft" }];
+      function StatsProbe() {
+        const answer = useMetricAnswers(client, watched, selectedRange)?.value?.[0]?.stats;
+        return (
+          <output data-testid="stats">
+            {JSON.stringify(
+              answer?.series.map(({ labels, provisional, steps }) => ({
+                group: labels.deployment,
+                open: provisional.flatMap((isOpen, index) => (isOpen ? [index] : [])),
+                values: perStepValues(steps),
+              })) ?? null,
+            )}
+          </output>
+        );
+      }
+      const group = (name: string, samples: [index: number, mean: number, open?: boolean][]) =>
+        metricSeries(
+          { deployment: name },
+          samples.map(([index, mean, open]) =>
+            distributionPoint(index * step, {}, open, { count: 2, sum: mean * 2 }),
+          ),
+        );
+      const send = async (start: number, ...series: ReturnType<typeof metricSeries>[]) => {
+        watch.push(
+          create(WatchMetricsResponseSchema, {
+            event: {
+              case: "upsert",
+              value: {
+                key: "0",
+                result: queryResult({
+                  series,
+                  startOffset: start * step,
+                  stepCount: 6,
+                  stepSeconds: step,
+                }),
+              },
+            },
+          }),
+        );
+        await flush();
+      };
+      const stats = (): unknown => JSON.parse(screen.getByTestId("stats").textContent ?? "null");
+
+      render(<StatsProbe />);
+      await flush();
+      expect(watch.requests[0].queries[0].query).toMatchObject({
+        range: { case: "last", value: { seconds: BigInt(duration) } },
+        stepHint: { seconds: BigInt(duration / 60) },
+      });
+      await send(
+        0,
+        group("a", [
+          [0, 1],
+          [1, 2],
+          [4, 4, true],
+        ]),
+        group("b", [[3, 9]]),
+      );
+      expect(stats()).toBeNull();
+      await watch.backfillComplete();
+      expect(stats()).toEqual([
+        { group: "a", open: [4], values: [1, 2, null, null, 4, null] },
+        { group: "b", open: [], values: [null, null, null, 9, null, null] },
+      ]);
+
+      await send(
+        1,
+        group("a", [
+          [4, 5],
+          [6, 6, true],
+        ]),
+      );
+      expect(stats()).toEqual([
+        { group: "a", open: [5], values: [2, null, null, 5, null, 6] },
+        { group: "b", open: [], values: [null, null, 9, null, null, null] },
+      ]);
+
+      await watch.fail(new ConnectError("connection lost", Code.Unavailable));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(watch.requests).toHaveLength(2);
+      expect(watch.requests[1]).toEqual(watch.requests[0]);
+      await send(
+        2,
+        group("a", [
+          [4, 5],
+          [6, 7],
+        ]),
+        group("b", [
+          [3, 9],
+          [7, 8, true],
+        ]),
+      );
+      await watch.backfillComplete();
+      expect(stats()).toEqual([
+        { group: "a", open: [], values: [null, null, 5, null, 7, null] },
+        { group: "b", open: [5], values: [null, 9, null, null, null, 8] },
+      ]);
+    },
+  );
   it("reopens a cleanly ended stream with the same request", async () => {
     const watch = new FakeWatch();
     render(<Probe client={watch.client()} />);
@@ -435,6 +551,7 @@ class FakeWatch {
           this.signals.push(options?.signal ?? new AbortController().signal);
           return this.open();
         },
+        watchRecentInferenceRequests: idleRecentRequestsWatch(),
       },
     };
   }

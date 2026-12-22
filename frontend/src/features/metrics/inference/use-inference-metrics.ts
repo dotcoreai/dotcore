@@ -3,7 +3,11 @@ import { useMemo } from "react";
 import type { MetricsClient } from "@/api/metrics-client";
 import { dimensionNames } from "@/features/metrics/metric-names";
 import { requestCardIds } from "@/features/metrics/request-card-specs";
-import { type MetricCards, useMetricCards } from "@/features/metrics/use-metric-cards";
+import {
+  type MetricCards,
+  type MetricCardValue,
+  useMetricCards,
+} from "@/features/metrics/use-metric-cards";
 import { useWatchedModelDeployments, useWatchedRoutes } from "@/resource-watch/resource-watch";
 
 import {
@@ -30,9 +34,9 @@ export interface InferenceRowValues {
   generatedTokens: number;
   requests: number;
   /** Mean generation speed, in tokens per second. */
-  tokenGeneration: number | null;
+  tokenGeneration: MetricCardValue;
   /** Mean time to first token, in seconds. */
-  ttft: number | null;
+  ttft: MetricCardValue;
 }
 
 /**
@@ -53,23 +57,27 @@ export function useInferenceMetrics(
     initialSplit: inferenceSplitIds.model,
     splits,
   });
-  const rows = inferenceRowValues(metrics, scope);
+  const empty = idleRow(scope);
+  const rows = inferenceRowValues(metrics, scope, empty);
 
-  return { ...metrics, rowValues: (id) => rows?.get(id) ?? (rows ? idleRow : undefined) };
+  return { ...metrics, rowValues: (id) => rows?.get(id) ?? (rows ? empty : undefined) };
 }
 
 /** An item missing from the answer had no traffic: no requests, but no speed either. */
-const idleRow: InferenceRowValues = {
-  generatedTokens: 0,
-  requests: 0,
-  tokenGeneration: null,
-  ttft: null,
-};
+function idleRow(scope: InferenceScope): InferenceRowValues {
+  return {
+    generatedTokens: 0,
+    requests: 0,
+    tokenGeneration: { samples: { count: 0, kind: "attempt" }, value: null },
+    ttft: { samples: { count: 0, kind: scope === "routes" ? "request" : "attempt" }, value: null },
+  };
+}
 
 /** Each item's traffic by id from the split of the scope; absent until the cards are first read. */
 function inferenceRowValues(
   metrics: MetricCards,
   scope: InferenceScope,
+  empty: InferenceRowValues,
 ): ReadonlyMap<string, InferenceRowValues> | undefined {
   if (!metrics.cards.some((card) => card.reading !== undefined)) return undefined;
 
@@ -81,7 +89,9 @@ function inferenceRowValues(
     new Map(
       metrics.groupValues(splitId, cardId).flatMap((group) => {
         const id = group.labels[dimension];
-        return id === undefined ? [] : [[id, group.value] as const];
+        return id === undefined
+          ? []
+          : [[id, { samples: group.samples, value: group.value }] as const];
       }),
     );
   const requests = byId(requestCardIds.requests);
@@ -99,10 +109,10 @@ function inferenceRowValues(
     [...ids].map((id) => [
       id,
       {
-        generatedTokens: generatedTokens.get(id) ?? 0,
-        requests: requests.get(id) ?? 0,
-        tokenGeneration: tokenGeneration.get(id) ?? null,
-        ttft: ttft.get(id) ?? null,
+        generatedTokens: generatedTokens.get(id)?.value ?? 0,
+        requests: requests.get(id)?.value ?? 0,
+        tokenGeneration: tokenGeneration.get(id) ?? empty.tokenGeneration,
+        ttft: ttft.get(id) ?? empty.ttft,
       },
     ]),
   );

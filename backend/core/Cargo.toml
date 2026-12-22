@@ -40,9 +40,9 @@ serde_yaml_ng.workspace = true
 hex.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-# CHECK(https://github.com/dotcoreai/tailcat-rs): idle TCP streams no longer cut at 60 s and no fixed
-# 2 ms tick upstream -> move off this fork pin
-tailcat = { git = "https://github.com/dotcoreai/tailcat-rs", rev = "bd8f76724195f80afec7e973950153b06d265523", default-features = false }
+# CHECK(https://github.com/spullara/tailcat-rs): TCP liveness, idle wakeup, learned source retention
+# and peer warning coalescing fixes released upstream -> move off this fork pin
+tailcat = { git = "https://github.com/dotcoreai/tailcat-rs", rev = "08a15d785621912d2046c7f8766df33f2c963a0a", default-features = false }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 sysinfo.workspace = true
 thiserror.workspace = true

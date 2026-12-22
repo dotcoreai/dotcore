@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package dotcore.metrics.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// Every row one scope holds, newest start first, with the scope's coverage. Rows sort by start time, then request identity, then attempt, all descending, and an update never moves a row.
+message RecentInferenceRequestsSnapshot {
+  // Rows in flight and the latest finished ones, in display order.
+  repeated RecentInferenceRequest requests = 1;
+
+  // What the rows may be missing.
+  RecentInferenceRequestsCoverage coverage = 2;
+}
+
+// What a scope's rows cover and may be missing. Rows are lossy operational telemetry: they never imply a request that wasn't recorded didn't happen.
+message RecentInferenceRequestsCoverage {
+  // When the history started: the site manager's start. Older requests have no rows.
+  google.protobuf.Timestamp retained_since = 1;
+
+  // Lifecycle updates of the scope the history could not record since then, because they were dropped on the way or the in-flight bound was full. Nonzero means rows may be missing, or show stale or absent values.
+  uint64 lost_updates = 2;
+}
+
+// One public request on a route scope, or one attempt on a model deployment scope. Measurements are absent until known and stay absent when the request or attempt never produced them; they follow the same rules as the router's metrics. Never holds prompts, replies, credentials, headers, failure text or caller identity.
+message RecentInferenceRequest {
+  // Stable identity of the row.
+  RecentInferenceRequestKey key = 1;
+
+  // Lifecycle state; one of the finished states exactly once, after which only removal follows.
+  RecentInferenceRequestState state = 2;
+
+  // Whether the response streams; non-streamed responses have no first token or speeds.
+  bool streaming = 3;
+
+  // When the route resolved the request, before any wait, or when the attempt was dispatched, by the site manager's wall clock.
+  google.protobuf.Timestamp started_at = 4;
+
+  // When the request or attempt finished, by the site manager's wall clock; absent while in flight.
+  google.protobuf.Timestamp finished_at = 5;
+
+  // Route the request was sent to; the scope itself on route rows, the counterpart on deployment rows.
+  string inference_route_id = 6;
+
+  // Deployment of the current or last attempt on route rows, absent before the first dispatch; the scope itself on deployment rows.
+  string model_deployment_id = 7;
+
+  // Attempts dispatched so far, on route rows; more than one means the request moved to another deployment. Zero on deployment rows.
+  uint32 attempt_count = 8;
+
+  // Time held while a sleeping route member woke, on route rows that waited; elapsed and first token latency start after it.
+  google.protobuf.Duration waited = 9;
+
+  // Time from the start, after any wait, until the request or attempt finished; absent while in flight.
+  google.protobuf.Duration elapsed = 10;
+
+  // Time from the start, after any wait, until the first generated content; on route rows it includes failed attempts before the last.
+  google.protobuf.Duration first_token_latency = 11;
+
+  // Prompt tokens of the last attempt as its usage reports, cached ones included.
+  optional uint64 input_tokens = 12;
+
+  // Prompt tokens of the last attempt served from the engine's prompt cache, when its engine reports them.
+  optional uint64 cached_input_tokens = 13;
+
+  // Generated tokens of the last attempt as its usage reports.
+  optional uint64 output_tokens = 14;
+
+  // Prompt processing speed of the last attempt, in tokens per second: its uncached prompt tokens over its own time to first token.
+  optional double prompt_tokens_per_second = 15;
+
+  // Generation speed of the last attempt, in tokens per second: its tokens after the first over its generating time.
+  optional double generation_tokens_per_second = 16;
+}
+
+// Stable identity of a row within one site manager lifetime; never reused, never derived from caller data.
+message RecentInferenceRequestKey {
+  // Opaque identity the router gives a public request when its route resolves.
+  string request_id = 1;
+
+  // Ordinal of the attempt within its request, from 1, on deployment rows; zero on route rows.
+  uint32 attempt = 2;
+}
+
+// Lifecycle state of a request or attempt; finished states match the outcomes of the router's request and attempt metrics.
+enum RecentInferenceRequestState {
+  // Missing state is invalid.
+  RECENT_INFERENCE_REQUEST_STATE_UNSPECIFIED = 0;
+
+  // Resolved to the route but not dispatched yet, such as while a sleeping member wakes; route rows only.
+  RECENT_INFERENCE_REQUEST_STATE_WAITING = 1;
+
+  // Dispatched, with no generated content yet.
+  RECENT_INFERENCE_REQUEST_STATE_PROCESSING = 2;
+
+  // Generated content is arriving.
+  RECENT_INFERENCE_REQUEST_STATE_GENERATING = 3;
+
+  // Finished with a complete response.
+  RECENT_INFERENCE_REQUEST_STATE_SUCCEEDED = 4;
+
+  // Finished with an error response, a failed stream or exhausted fallbacks; an attempt that failed before a fallback ends here while its request goes on.
+  RECENT_INFERENCE_REQUEST_STATE_FAILED = 5;
+
+  // Finished because the client went away, the request timed out, or its route or deployment was revoked.
+  RECENT_INFERENCE_REQUEST_STATE_CANCELLED = 6;
+
+  // Refused after the route resolved, with no attempt: invalid for the route, or no eligible member; route rows only.
+  RECENT_INFERENCE_REQUEST_STATE_REJECTED = 7;
+
+  // Held while a sleeping route member woke until the wait limit passed; route rows only.
+  RECENT_INFERENCE_REQUEST_STATE_TIMED_OUT_WAITING = 8;
+
+  // Finished without a recorded outcome, because its last update was lost; its finish time is when the history stopped waiting for it, and its measurements may be incomplete.
+  RECENT_INFERENCE_REQUEST_STATE_UNKNOWN = 9;
+}

@@ -1,6 +1,7 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { EmptySchema } from "@bufbuild/protobuf/wkt";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import type uPlot from "uplot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +23,7 @@ import {
   gaugePoint,
   gridStartSeconds,
   idleMetricsClient,
+  idleRecentRequestsWatch,
   metricsClientWith,
   metricSeries,
   queryResult,
@@ -253,6 +255,7 @@ describe("DeploymentMemoryRows", () => {
       metrics: {
         listMetricDescriptors: () => Promise.reject(new Error("unavailable")),
         watchMetrics: staticWatch(emptyAnswer),
+        watchRecentInferenceRequests: idleRecentRequestsWatch(),
       },
     });
 
@@ -280,12 +283,18 @@ describe("DeploymentRequests", () => {
       ["Token generation", "42 tokens/s"],
     ]);
     expect(within(section).queryByRole("img")).not.toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "Open request stats" })).toHaveAttribute(
+      "href",
+      "/models/dep-1/requests?range=15m",
+    );
 
     await user.click(within(section).getByRole("button", { name: /^Time to first token/ }));
     expect(
       await within(section).findByRole("img", { name: "Time to first token history plot" }),
     ).toBeVisible();
-    expect(within(section).getByText("p95")).toBeVisible();
+    expect(within(section).getByText("Mean")).toBeVisible();
+    expect(within(section).getAllByText("2 measured attempts")).toHaveLength(4);
+    expect(within(section).queryByText("p95")).not.toBeInTheDocument();
 
     await user.click(within(section).getByRole("button", { name: /^Time to first token/ }));
     expect(within(section).queryByRole("img")).not.toBeInTheDocument();
@@ -317,6 +326,7 @@ describe("DeploymentRequests", () => {
         <DeploymentMemoryRows deployment={gemma} state={ready([gemma])} />
         <DeploymentRequests />
       </DeploymentMetricsProvider>,
+      { wrapper: MemoryRouter },
     );
 
     await user.click(screen.getByRole("button", { expanded: false, name: "VRAM" }));
@@ -336,6 +346,7 @@ describe("DeploymentRequests", () => {
         <DeploymentMemoryRows deployment={gemma} state={ready([gemma])} />
         <DeploymentRequests />
       </DeploymentMetricsProvider>,
+      { wrapper: MemoryRouter },
     );
     await user.click(screen.getByRole("button", { expanded: false, name: "VRAM" }));
     await screen.findByRole("img", { name: "Deployment memory history plot" });
@@ -360,7 +371,7 @@ describe("DeploymentRequests", () => {
         <DeploymentRequests />
       </DeploymentMetricsProvider>
     );
-    const { rerender } = render(provider(true));
+    const { rerender } = render(provider(true), { wrapper: MemoryRouter });
     const section = screen.getByRole("region", { name: "Requests" });
     await waitFor(() => expect(cardValues(section)[4]).toEqual(["Time to first token", "250 ms"]));
 
@@ -422,8 +433,6 @@ function requestAnswer({ active }: { active: boolean }) {
     active ? [metricSeries({}, [distributionPoint(0, { 0.95: 1.5 }, false, { count, sum })])] : [];
   const answers: Record<string, ReturnType<typeof metricSeries>[]> = {
     "router.attempt.decode_rate": distribution(2, 84),
-    "router.attempt.decode_time": counter(2),
-    "router.attempt.decode_tokens": counter(84),
     "router.attempt.prefill_rate": distribution(2, 1800),
     "router.attempt.ttft": distribution(2, 0.5),
     "router.attempts": counter(3),
@@ -457,6 +466,7 @@ function renderRequests(client: MetricsClient) {
     <DeploymentMetricsProvider active client={client} deployment={deployment("dep-1", "gpu1")}>
       <DeploymentRequests />
     </DeploymentMetricsProvider>,
+    { wrapper: MemoryRouter },
   );
 }
 

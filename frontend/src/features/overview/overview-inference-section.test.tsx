@@ -64,9 +64,9 @@ describe("OverviewInferenceSection", () => {
       "Requests | 5",
       "Processed tokens | 150 | 40% cached",
       "Generated tokens | 40 | 10 per request",
-      "Prompt processing | 467 tokens/s",
-      "Time to first token | 250 ms",
-      "Token generation | 50 tokens/s",
+      "Prompt processing | 467 tokens/s | 3 measured attempts",
+      "Time to first token | 250 ms | 2 measured requests",
+      "Token generation | 50 tokens/s | 4 measured attempts",
     ]);
     expect(screen.queryByRole("heading", { level: 4 })).toBeNull();
   });
@@ -77,14 +77,19 @@ describe("OverviewInferenceSection", () => {
     const { metrics } = renderSection(metricsClientWith(watchMetrics));
     await waitFor(() => expect(metrics.current.cards[0].reading).toBeDefined());
 
-    // Ten inference queries for six cards, three app queries for three cards and seventeen
-    // machine queries for seven cards (a mean and an extreme per gauge), plus each inference card
-    // regrouped for the model and route splits, token generation with its divisor; the app and
-    // machine cards chart their split from their own answers.
+    // Each inference card also reads both splits; app and machine cards split their own answers.
     expect(watchMetrics).toHaveBeenCalledTimes(1);
     const queries = watchMetrics.mock.calls[0][0].queries ?? [];
-    expect(queries.length).toBe(10 + 3 + 17 + (inferenceCardIds.length + 1) * 2);
-    expect(overviewCardSpecs().reduce((count, spec) => count + spec.queries.length, 0)).toBe(30);
+    expect(queries.length).toBe(8 + 3 + 17 + inferenceCardIds.length * 2);
+    expect(overviewCardSpecs().reduce((count, spec) => count + spec.queries.length, 0)).toBe(28);
+    expect(
+      queries.flatMap(({ query }) =>
+        query &&
+        /router\.(request\.ttft|attempt\.(ttft|prefill_rate|decode_rate))/.test(query.metric ?? "")
+          ? [query.percentiles ?? []]
+          : [],
+      ),
+    ).toEqual(Array.from({ length: 9 }, () => []));
 
     await user.click(screen.getByRole("button", { name: /^Requests/ }));
     await user.click(screen.getByRole("radio", { name: "Total" }));
@@ -94,6 +99,88 @@ describe("OverviewInferenceSection", () => {
     expect(watchMetrics).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["ttft", "Time to first token", "router.request.ttft", "request"],
+    ["prompt-processing", "Prompt processing", "router.attempt.prefill_rate", "attempt"],
+    ["token-generation", "Token generation", "router.attempt.decode_rate", "attempt"],
+  ] as const)(
+    "uses measured bucket and range means in all splits of %s",
+    async (id, label, metric, kind) => {
+      const user = setupUser();
+      const modelTtft = "router.attempt.ttft";
+      const { metrics } = renderSection(
+        metricsClientWith(
+          staticWatch((query) => {
+            if (query?.metric !== metric && query?.metric !== modelTtft) return busyAnswer(query);
+
+            const byModel = query.groupBy?.includes("deployment");
+            const byRoute = query.groupBy?.includes("route");
+            const labels: Record<string, string> = byModel
+              ? { deployment: "dep-a" }
+              : byRoute
+                ? { route: "route-a" }
+                : {};
+            const series = [
+              metricSeries(labels, [
+                distributionPoint(0, {}, false, { count: 1, sum: 10 }),
+                distributionPoint(lastStep, {}, true, { count: 3, sum: 90 }),
+              ]),
+            ];
+            if (query.metric === modelTtft) {
+              series.push(
+                metricSeries({ deployment: "dep-b" }, [
+                  distributionPoint(lastStep, {}, true, { count: 1, sum: 0 }),
+                ]),
+              );
+            }
+            return queryResult({ series, stepCount: 60, stepSeconds: 15 });
+          }),
+        ),
+      );
+      const reading = () => metrics.current.cards.find((card) => card.id === id)?.reading;
+      const range = { value: 25, samples: { count: 4, kind } };
+      const slots = [
+        [10, 1],
+        [null, 0],
+        [30, 3],
+      ];
+      await waitFor(() => expect(reading()).toMatchObject(range));
+      expect([0, 1, 59].map((index) => reading()?.sparkline[index])).toEqual([10, null, 30]);
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${label}`) }));
+
+      const valuesAndCounts = () =>
+        metrics.current.chart?.series.map((series) => ({
+          label: series.label,
+          range: series.measurements?.range,
+          slots: [0, 1, 59].map((index) => [
+            series.values[index],
+            series.measurements?.counts[index],
+          ]),
+        }));
+      const modelRange = { ...range, samples: { ...range.samples, kind: "attempt" } };
+      expect(valuesAndCounts()).toEqual([
+        { label: "Gemma", range: modelRange, slots },
+        ...(id === "ttft"
+          ? [
+              {
+                label: "Qwen",
+                range: { value: 0, samples: { count: 1, kind: "attempt" } },
+                slots: [
+                  [null, 0],
+                  [null, 0],
+                  [0, 1],
+                ],
+              },
+            ]
+          : []),
+      ]);
+
+      await user.click(screen.getByRole("radio", { name: "By route" }));
+      expect(valuesAndCounts()).toEqual([{ label: "chat", range, slots }]);
+      await user.click(screen.getByRole("radio", { name: "Total" }));
+      expect(valuesAndCounts()).toEqual([{ label: "Mean", range, slots }]);
+    },
+  );
   it("charts requests by model as attempts per deployment name, the default split", async () => {
     const user = setupUser();
     const { metrics } = renderSection(metricsClientWith(staticWatch(busyAnswer)));
@@ -143,9 +230,9 @@ describe("OverviewInferenceSection", () => {
       "Requests | 0",
       "Processed tokens | 0",
       "Generated tokens | 0",
-      "Prompt processing | —",
-      "Time to first token | —",
-      "Token generation | —",
+      "Prompt processing | — | 0 measured attempts",
+      "Time to first token | — | 0 measured requests",
+      "Token generation | — | 0 measured attempts",
     ]);
   });
 
@@ -246,10 +333,6 @@ function busyAnswer(query: MessageInitShape<typeof MetricQuerySchema> | undefine
             distributionPoint(lastStep, { 0.95: 400 }, true, { count: 1, sum: 400 }),
           ]),
         ];
-      case "router.attempt.decode_tokens":
-        return [counter(200)];
-      case "router.attempt.decode_time":
-        return [counter(4)];
       case "router.attempt.decode_rate":
         return [
           metricSeries({}, [distributionPoint(0, { 0.95: 90 }, false, { count: 4, sum: 200 })]),

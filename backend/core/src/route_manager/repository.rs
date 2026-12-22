@@ -1,6 +1,6 @@
 //! Owner-scoped persistence operations for inference route declarations.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use dotcore_domain::inference_route::{RouteShapeError, is_valid_route_name, validate_route_shape};
 use dotcore_domain::valid_id;
@@ -9,7 +9,7 @@ use dotcore_proto::dotcore::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
         ReplaceRouteRequest,
     },
-    model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
+    model::v1::ModelDeploymentDesiredState,
     site::v1::Site,
 };
 use dotcore_site::{
@@ -56,36 +56,6 @@ impl RouteDeclarationRepository {
         self.site.register_change_observer(observer);
     }
 
-    /// Builds the single-member route for a deployment's Direct exposure without accepting either
-    /// owner delta.
-    pub(crate) fn prepare_exposure_route(
-        &self,
-        name: String,
-        deployment: &ModelDeploymentDeclaration,
-    ) -> Result<PreparedExposureRoute, RouteRepositoryError> {
-        let mut candidate = self.site.snapshot().map_err(site_error)?;
-        candidate.model_deployments.push(deployment.clone());
-        let route = InferenceRoute {
-            inference_route_id: next_route_id(&candidate.inference_routes),
-            name,
-            enabled: true,
-            fallback_groups: vec![FallbackGroup {
-                selection: FallbackGroupSelection::Single as i32,
-                model_deployment_ids: vec![deployment.model_deployment_id.clone()],
-            }],
-            generation: 1,
-            ..Default::default()
-        };
-        let transaction = RouteSiteTransaction {
-            site_id: &candidate.site_id,
-            deployments: &candidate.model_deployments,
-            applications: &candidate.application_deployments,
-            routes: &mut candidate.inference_routes,
-        };
-        validate_new_route(&transaction, &route)?;
-        Ok(PreparedExposureRoute::new(route))
-    }
-
     /// Persists one server-created complete route declaration.
     pub(crate) fn create(
         &self,
@@ -94,7 +64,7 @@ impl RouteDeclarationRepository {
         self.site
             .mutate_inference_routes(|transaction| {
                 let route = InferenceRoute {
-                    inference_route_id: next_route_id(transaction.routes),
+                    inference_route_id: allocate_route_id(transaction)?,
                     name: request.name,
                     enabled: request.enabled,
                     fallback_groups: request.fallback_groups,
@@ -200,19 +170,27 @@ impl RouteDeclarationRepository {
     }
 }
 
-/// Single-member route for a deployment's Direct exposure, prepared for focused acceptance.
-pub(crate) struct PreparedExposureRoute {
-    declaration: InferenceRoute,
-}
-
-impl PreparedExposureRoute {
-    fn new(declaration: InferenceRoute) -> Self {
-        Self { declaration }
-    }
-
-    pub(crate) fn into_declaration(self) -> InferenceRoute {
-        self.declaration
-    }
+/// Declares the single-member route of a deployment's Direct exposure, inside the site update that
+/// accepts the deployment.
+pub(crate) fn expose_deployment(
+    transaction: &mut RouteSiteTransaction<'_>,
+    name: String,
+    model_deployment_id: String,
+) -> Result<(), RouteRepositoryError> {
+    let route = InferenceRoute {
+        inference_route_id: allocate_route_id(transaction)?,
+        name,
+        enabled: true,
+        fallback_groups: vec![FallbackGroup {
+            selection: FallbackGroupSelection::Single as i32,
+            model_deployment_ids: vec![model_deployment_id],
+        }],
+        generation: 1,
+        ..Default::default()
+    };
+    validate_new_route(transaction, &route)?;
+    transaction.routes.push(route);
+    Ok(())
 }
 
 /// Route declaration persistence outcomes exposed to the route manager.
@@ -320,15 +298,14 @@ fn validate_route(
     Ok(())
 }
 
-fn next_route_id(routes: &[InferenceRoute]) -> String {
-    let route_ids = routes
-        .iter()
-        .map(|route| route.inference_route_id.as_str())
-        .collect::<BTreeSet<_>>();
-    (1_u64..)
-        .map(|number| format!("route-{number}"))
-        .find(|candidate| !route_ids.contains(candidate.as_str()))
-        .expect("unbounded route identity space")
+fn allocate_route_id(
+    transaction: &mut RouteSiteTransaction<'_>,
+) -> Result<String, RouteRepositoryError> {
+    transaction.allocate_route_id().ok_or_else(|| {
+        RouteRepositoryError::FailedPrecondition(
+            "the site has used all route identities".to_owned(),
+        )
+    })
 }
 
 fn invalid<T>(message: impl Into<String>) -> Result<T, RouteRepositoryError> {
@@ -368,7 +345,9 @@ mod tests {
         },
         catalog::v1::{ModelParallelShape, OciPlatform},
         deployment::v1::ExactPlacement,
-        inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
+        inference::v1::{
+            CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
+        },
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition,
@@ -382,7 +361,7 @@ mod tests {
     };
     use dotcore_site::{
         persistence::SiteStorageError,
-        repository::{RouteSiteTransaction, SiteRepository, SiteRepositoryError},
+        repository::{RouteSiteTransaction, SiteRepository, SiteRepositoryError, SiteWriteFault},
     };
 
     use super::{RouteRepositoryError, site_error, validate_route};
@@ -514,6 +493,104 @@ mod tests {
         };
         assert_eq!(conflict.model_share_id, "share-1");
         assert_eq!(site.snapshot().expect("site after refusal"), original);
+    }
+
+    #[test]
+    fn a_recreated_route_gets_a_new_identity_even_after_the_highest_is_deleted_and_reloaded() {
+        let directory = crate::test_support::canonical_tempdir().expect("Site directory");
+        let path = directory.path().join("site.yaml");
+        write_site(&path, &routed_site());
+        let routes = load_routes(&path);
+        assert_eq!(create_route(&routes, "chat"), "route-1");
+        assert_eq!(create_route(&routes, "code"), "route-2");
+
+        routes.delete("route-1", 1).expect("deleted lower route");
+        assert_eq!(create_route(&routes, "chat"), "route-3");
+        routes.delete("route-3", 1).expect("deleted highest route");
+        drop(routes);
+
+        assert_eq!(create_route(&load_routes(&path), "chat"), "route-4");
+    }
+
+    #[test]
+    fn deleting_a_hand_written_route_never_frees_its_identity() {
+        let directory = crate::test_support::canonical_tempdir().expect("Site directory");
+        let path = directory.path().join("site.yaml");
+        let mut site = routed_site();
+        site.inference_routes.push(InferenceRoute {
+            inference_route_id: "route-7".to_owned(),
+            name: "chat".to_owned(),
+            ..site.inference_routes[0].clone()
+        });
+        write_site(&path, &site);
+        load_routes(&path)
+            .delete("route-7", 1)
+            .expect("deleted hand-written route");
+
+        assert_eq!(create_route(&load_routes(&path), "chat"), "route-8");
+    }
+
+    #[test]
+    fn failed_route_writes_never_free_an_identity() {
+        let directory = crate::test_support::canonical_tempdir().expect("Site directory");
+        let path = directory.path().join("site.yaml");
+        write_site(&path, &routed_site());
+        let (site, faults) =
+            SiteRepository::load_with_write_faults_for_test(&path).expect("desired site");
+        let routes = super::RouteDeclarationRepository::new(site);
+
+        faults.push(SiteWriteFault::Storage);
+        assert!(matches!(
+            routes.create(route_request("chat")),
+            Err(RouteRepositoryError::Persistence(_))
+        ));
+        // The failed creation stays accepted in memory, so it can be deleted.
+        routes.delete("route-1", 1).expect("deleted unsaved route");
+        assert_eq!(create_route(&routes, "chat"), "route-2");
+
+        faults.push(SiteWriteFault::Storage);
+        assert!(matches!(
+            routes.delete("route-2", 1),
+            Err(RouteRepositoryError::Persistence(_))
+        ));
+        assert_eq!(create_route(&routes, "chat"), "route-3");
+        drop(routes);
+
+        assert_eq!(create_route(&load_routes(&path), "code"), "route-4");
+    }
+
+    fn write_site(path: &std::path::Path, site: &Site) {
+        std::fs::write(
+            path,
+            dotcore_proto::yaml::to_string(site).expect("desired site YAML"),
+        )
+        .expect("desired site fixture");
+    }
+
+    fn load_routes(path: &std::path::Path) -> super::RouteDeclarationRepository {
+        super::RouteDeclarationRepository::new(
+            SiteRepository::load(path, crate::test_support::site_declaration_rules())
+                .expect("desired site"),
+        )
+    }
+
+    fn create_route(routes: &super::RouteDeclarationRepository, name: &str) -> String {
+        routes
+            .create(route_request(name))
+            .expect("created route")
+            .inference_route_id
+    }
+
+    fn route_request(name: &str) -> CreateRouteRequest {
+        CreateRouteRequest {
+            name: name.to_owned(),
+            enabled: true,
+            fallback_groups: vec![FallbackGroup {
+                selection: FallbackGroupSelection::Single as i32,
+                model_deployment_ids: vec!["deployment-one".to_owned()],
+            }],
+            ..Default::default()
+        }
     }
 
     /// A site with one model deployment on a simulated target, the sole-member route serving it,
@@ -650,6 +727,7 @@ mod tests {
             deployments: &deployments,
             applications: &[],
             routes: &mut Vec::new(),
+            allocator: &mut None,
         };
         validate_route(&transaction, &route, None)
     }

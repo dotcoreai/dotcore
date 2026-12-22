@@ -103,6 +103,7 @@ impl InitialSiteInputs {
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
             model_shares: Vec::new(),
+            route_identity_allocator: None,
             deployment_identity_allocator: Some(DeploymentIdentityAllocator {
                 suffix_key: crate::deployment_identity::format_suffix_key(
                     identities.deployment_suffix_key(),

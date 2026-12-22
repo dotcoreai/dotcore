@@ -441,6 +441,7 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "scheduling_rules",
             "scheduling_rule_identity_allocator",
             "model_shares",
+            "route_identity_allocator",
         ]
     );
     let deployment = descriptor_file(&descriptor, "dotcore/application/v1/deployment.proto");

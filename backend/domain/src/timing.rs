@@ -634,7 +634,8 @@ pub struct DeploymentTiming {
 /// Timing of the metric store and the metric streams from nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricsTiming {
-    /// How often the metric store trims expired history and records its own health.
+    /// How often the metric store trims expired history and records its own health, and the
+    /// recent request history ends the rows whose last update never arrived.
     pub store_sweep_interval: Duration,
 
     /// Silence after which the site manager ends a node's metric bucket stream.

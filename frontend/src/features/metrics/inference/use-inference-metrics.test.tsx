@@ -28,21 +28,21 @@ describe("useInferenceMetrics", () => {
     expect(metrics.current.rowValues("dep-a")).toEqual({
       generatedTokens: 30,
       requests: 3,
-      tokenGeneration: 50,
-      ttft: 0.25,
+      tokenGeneration: { samples: { count: 4, kind: "attempt" }, value: 50 },
+      ttft: { samples: { count: 2, kind: "attempt" }, value: 0.25 },
     });
     expect(metrics.current.rowValues("dep-b")).toEqual({
       generatedTokens: 10,
       requests: 1,
-      tokenGeneration: null,
-      ttft: null,
+      tokenGeneration: { samples: { count: 0, kind: "attempt" }, value: null },
+      ttft: { samples: { count: 0, kind: "attempt" }, value: null },
     });
     // A deployment the answer leaves out had no traffic.
     expect(metrics.current.rowValues("dep-idle")).toEqual({
       generatedTokens: 0,
       requests: 0,
-      tokenGeneration: null,
-      ttft: null,
+      tokenGeneration: { samples: { count: 0, kind: "attempt" }, value: null },
+      ttft: { samples: { count: 0, kind: "attempt" }, value: null },
     });
     expect(metrics.current.cards.find((card) => card.id === "requests")?.reading?.value).toBe(4);
     expect(watchMetrics).toHaveBeenCalledTimes(1);
@@ -55,8 +55,8 @@ describe("useInferenceMetrics", () => {
     expect(metrics.current.rowValues("route-a")).toEqual({
       generatedTokens: 40,
       requests: 2,
-      tokenGeneration: 50,
-      ttft: 0.5,
+      tokenGeneration: { samples: { count: 4, kind: "attempt" }, value: 50 },
+      ttft: { samples: { count: 2, kind: "request" }, value: 0.5 },
     });
     expect(metrics.current.cards.find((card) => card.id === "requests")?.reading?.value).toBe(2);
   });
@@ -123,12 +123,9 @@ function trafficAnswer(query: MessageInitShape<typeof MetricQuerySchema> | undef
           return [counter(30, { deployment: "dep-a" }), counter(10, { deployment: "dep-b" })];
         }
         return [counter(40, groupBy.includes("route") ? { route: "route-a" } : {})];
-      case "router.attempt.decode_tokens":
-        if (groupBy.includes("deployment")) return [counter(200, { deployment: "dep-a" })];
-        return [counter(200, groupBy.includes("route") ? { route: "route-a" } : {})];
-      case "router.attempt.decode_time":
-        if (groupBy.includes("deployment")) return [counter(4, { deployment: "dep-a" })];
-        return [counter(4, groupBy.includes("route") ? { route: "route-a" } : {})];
+      case "router.attempt.decode_rate":
+        if (groupBy.includes("deployment")) return [mean(200, 4, { deployment: "dep-a" })];
+        return [mean(200, 4, groupBy.includes("route") ? { route: "route-a" } : {})];
       case "router.attempt.ttft":
         if (groupBy.includes("deployment")) return [mean(0.5, 2, { deployment: "dep-a" })];
         return [mean(0.5, 2)];

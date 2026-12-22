@@ -31,18 +31,14 @@ describe("request card specs", () => {
         "router.tokens.completion deployment=deployment-a sum",
         "router.attempts deployment=deployment-a,outcome=success sum",
       ],
-      "prompt-processing": ["router.attempt.prefill_rate deployment=deployment-a p95"],
+      "prompt-processing": ["router.attempt.prefill_rate deployment=deployment-a mean"],
       "prompt-tokens": [
         "router.tokens.prompt deployment=deployment-a sum",
         "router.tokens.cached_prompt deployment=deployment-a sum",
       ],
       requests: ["router.attempts deployment=deployment-a sum"],
-      "token-generation": [
-        "router.attempt.decode_tokens deployment=deployment-a sum",
-        "router.attempt.decode_time deployment=deployment-a sum",
-        "router.attempt.decode_rate deployment=deployment-a p95",
-      ],
-      ttft: ["router.attempt.ttft deployment=deployment-a p95"],
+      "token-generation": ["router.attempt.decode_rate deployment=deployment-a mean"],
+      ttft: ["router.attempt.ttft deployment=deployment-a mean"],
     });
   });
 
@@ -52,18 +48,14 @@ describe("request card specs", () => {
         "router.tokens.completion route=route-a sum",
         "router.requests outcome=success,route=route-a sum",
       ],
-      "prompt-processing": ["router.attempt.prefill_rate route=route-a p95"],
+      "prompt-processing": ["router.attempt.prefill_rate route=route-a mean"],
       "prompt-tokens": [
         "router.tokens.prompt route=route-a sum",
         "router.tokens.cached_prompt route=route-a sum",
       ],
       requests: ["router.requests route=route-a sum"],
-      "token-generation": [
-        "router.attempt.decode_tokens route=route-a sum",
-        "router.attempt.decode_time route=route-a sum",
-        "router.attempt.decode_rate route=route-a p95",
-      ],
-      ttft: ["router.request.ttft route=route-a p95"],
+      "token-generation": ["router.attempt.decode_rate route=route-a mean"],
+      ttft: ["router.request.ttft route=route-a mean"],
       "wake-wait": [
         "router.request.wait outcome=admitted,route=route-a p95",
         "router.request.wait outcome=timed_out,route=route-a p95",
@@ -130,43 +122,62 @@ describe("request card specs", () => {
     const cards = deploymentRequestCards("a");
     const card = (id: string) => cards.find((spec) => spec.id === id);
 
-    expect(card(requestCardIds.requests)?.groupValue?.(counter.series[0], counter)).toBe(36);
-    expect(card(requestCardIds.ttft)?.groupValue?.(latency.series[0], latency)).toBe(0.25);
+    const requests = card(requestCardIds.requests)!;
+    const ttft = card(requestCardIds.ttft)!;
+    expect(requests.groupValue?.(counter.series[0], requests.queries[0])).toEqual({ value: 36 });
+    expect(ttft.groupValue?.(latency.series[0], ttft.queries[0])).toEqual({
+      samples: { count: 4, kind: "attempt" },
+      value: 0.25,
+    });
   });
 
-  it("weighs token generation by generated tokens, not by request", () => {
-    const card = deploymentRequestCards("a").find(
-      (spec) => spec.id === requestCardIds.tokenGeneration,
-    );
-    // A 10-token response generated in 0.01s, then a 1,000-token one in 4s.
-    const tokens = answer(10, 1000);
-    const seconds = answer(0.01, 4);
-    const figures = card?.read([tokens, seconds]);
-
-    // Not the 625 mean of the two per-request speeds.
-    expect(figures?.value).toBeCloseTo(1010 / 4.01, 10);
-    expect(figures?.sparkline).toEqual([1000, 250]);
-    expect(card?.chart([tokens, seconds]).map(({ label, values }) => ({ label, values }))).toEqual([
-      { label: "Mean", values: [1000, 250] },
-      { label: "p95", values: [null, null] },
+  it.each([
+    [requestCardIds.tokenGeneration, "attempt"],
+    [requestCardIds.promptProcessing, "attempt"],
+    [requestCardIds.ttft, "request"],
+  ])("charts %s by measured sample, not by bucket or elapsed time", (id, kind) => {
+    const card = routeRequestCards("r").find((spec) => spec.id === id)!;
+    // Unequal elapsed times would give a different result if the speed were total tokens / time.
+    const first = [{ tokens: 10, seconds: 1 }];
+    const second = [
+      { tokens: 120, seconds: 4 },
+      { tokens: 210, seconds: 7 },
+      { tokens: 300, seconds: 10 },
+    ];
+    const rates = (attempts: typeof first) => ({
+      count: attempts.length,
+      sum: attempts.reduce((sum, { seconds, tokens }) => sum + tokens / seconds, 0),
+    });
+    const measured = waits(rates(first), rates(second));
+    const samples = { count: 4, kind };
+    expect(card.read([measured])).toEqual({ samples, sparkline: [10, 30], value: 25 });
+    expect(card.chart([measured])).toEqual([
+      expect.objectContaining({
+        label: "Mean",
+        measurements: { counts: [1, 3], range: { samples, value: 25 } },
+        values: [10, 30],
+      }),
     ]);
-    expect(
-      card?.groupValue?.(tokens.stats!.series[0], tokens.stats!, seconds.stats!.series[0]),
-    ).toBeCloseTo(1010 / 4.01, 10);
-    expect(card?.splitValues?.(tokens.stats!.series[0], 1000, seconds.stats!.series[0])).toEqual([
-      1000, 250,
-    ]);
+    expect(card.groupValue?.(measured.stats!.series[0], card.queries[0])).toEqual({
+      samples,
+      value: 25,
+    });
   });
 
-  it("reads no token generation speed when no generation time was recorded", () => {
-    const card = deploymentRequestCards("a").find(
-      (spec) => spec.id === requestCardIds.tokenGeneration,
-    );
-    const tokens = answer(10);
+  it("distinguishes measured zero from an empty distribution bucket and a missing bucket", () => {
+    const card = deploymentRequestCards("a").find((spec) => spec.id === requestCardIds.ttft)!;
+    const measured = waits({ count: 1, sum: 0 }, { count: 0, sum: 0 }, null);
 
-    expect(card?.read([tokens, answer(0)]).value).toBeNull();
-    expect(card?.read([]).value).toBeNull();
-    expect(card?.groupValue?.(tokens.stats!.series[0], tokens.stats!)).toBeNull();
+    expect(card.read([measured])).toEqual({
+      samples: { count: 1, kind: "attempt" },
+      sparkline: [0, null, null],
+      value: 0,
+    });
+    expect(card.read([])).toEqual({
+      samples: { count: 0, kind: "attempt" },
+      sparkline: [],
+      value: null,
+    });
   });
 
   it("never names prefill or decode in card or chart copy", () => {
@@ -194,7 +205,7 @@ function cardQueries(cards: ReturnType<typeof routeRequestCards>) {
         const reads =
           query.reduce === MetricReduce.SUM
             ? "sum"
-            : (query.percentiles ?? []).map((quantile) => `p${quantile * 100}`).join(",");
+            : (query.percentiles ?? []).map((quantile) => `p${quantile * 100}`).join(",") || "mean";
         return `${query.metric} ${matchers} ${reads}`;
       }),
     ]),
@@ -202,12 +213,12 @@ function cardQueries(cards: ReturnType<typeof routeRequestCards>) {
 }
 
 /** A distribution answer over two one-second steps, one per sample count and sum. */
-function waits(...steps: { count: number; sum: number }[]): MetricAnswer {
+function waits(...steps: ({ count: number; sum: number } | null)[]): MetricAnswer {
   const result = queryResult({
     series: [
       metricSeries(
         {},
-        steps.map((step, offset) => distributionPoint(offset, {}, false, step)),
+        steps.flatMap((step, offset) => (step ? [distributionPoint(offset, {}, false, step)] : [])),
       ),
     ],
     stepCount: steps.length,

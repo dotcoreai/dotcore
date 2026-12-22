@@ -257,13 +257,16 @@ fn ended_outcome(end: WakeEnd) -> HoldOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::task::Poll;
+    use std::{task::Poll, time::Duration};
 
     use dotcore_domain::{
         clock::VirtualClock,
         timing::{SchedulingTiming, Timing},
     };
-    use dotcore_observability::test_support::CapturingRecorder;
+    use dotcore_observability::{
+        RecentRequestState,
+        test_support::{CapturingRecorder, CapturingRequestRecorder},
+    };
     use dotcore_proto::dotcore::inference::v1::{
         DeleteRouteRequest, FallbackGroup, FallbackGroupSelection, ReplaceRouteRequest,
         SleepingMemberPolicy,
@@ -274,7 +277,7 @@ mod tests {
     use crate::serving_state::deployment_id_for_test;
     use crate::{
         router::{
-            metrics::{REQUEST_WAIT, RouterMetrics},
+            metrics::{REQUEST_WAIT, RequestOutcome, RouterMetrics},
             selection::test_support::{RoutingFixture, group, request},
         },
         serving_state::{
@@ -410,7 +413,7 @@ mod tests {
     async fn a_wait_its_fallback_answered_is_measured_apart_from_one_that_timed_out() {
         let timing = Timing::test().scheduling;
         let fixture = SleepingPrimary::new(timing, true);
-        let (metrics, recorder) = fixture.metrics();
+        let (metrics, recorder, requests) = fixture.metrics();
         let wait_past_the_limit = |held: &mut HeldRequest| {
             let mut admission = Box::pin(held.admit(&fixture.router));
             assert!(admission.as_mut().now_or_never().is_none());
@@ -421,16 +424,80 @@ mod tests {
         let mut answered = HeldRequest::metered("waits", &metrics);
         let lease = admitted_lease(Poll::Ready(wait_past_the_limit(&mut answered)));
         assert_eq!(lease.deployment_id(), "fallback");
+        answered.meter.admitted();
+        answered.meter.start_attempt(lease.target());
         drop(lease);
         fixture.ready(&[]);
         let mut unanswered = HeldRequest::metered("waits", &metrics);
         let admission = wait_past_the_limit(&mut unanswered);
+        let HeldRequest { meter, .. } = unanswered;
+        meter.finish(RequestOutcome::TimedOutWaiting);
 
         assert!(
             matches!(admission, Admission::NotReady(WakeEnd::WaitLimit)),
             "nothing ready after the wait limit"
         );
         assert_eq!(hold_outcomes(&recorder), ["fallback", "timed_out"]);
+        // Each request shows as waiting while held, keeps its wait once it ends, and starts its
+        // elapsed time after it.
+        let waited = Some(timing.wait_limit);
+        let fallback = Some("fallback");
+        assert_eq!(
+            requests
+                .rows()
+                .iter()
+                .map(|row| (
+                    row.key.request_id.as_str(),
+                    row.key.attempt,
+                    row.state,
+                    row.waited,
+                    row.elapsed,
+                    row.model_deployment_id.as_deref(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "0000000000000001",
+                    0,
+                    RecentRequestState::Waiting,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "0000000000000001",
+                    1,
+                    RecentRequestState::Processing,
+                    None,
+                    None,
+                    fallback
+                ),
+                (
+                    "0000000000000001",
+                    0,
+                    RecentRequestState::Processing,
+                    waited,
+                    None,
+                    fallback
+                ),
+                (
+                    "0000000000000002",
+                    0,
+                    RecentRequestState::Waiting,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "0000000000000002",
+                    0,
+                    RecentRequestState::TimedOutWaiting,
+                    waited,
+                    Some(Duration::ZERO),
+                    None
+                ),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -664,7 +731,7 @@ mod tests {
         let timing = Timing::test().scheduling;
         let mut fixture = SleepingPrimary::new(timing, true);
         fixture.ready(&[]);
-        let (metrics, recorder) = fixture.metrics();
+        let (metrics, recorder, _) = fixture.metrics();
         let mut held = HeldRequest::metered("waits", &metrics);
         let mut admission = std::pin::pin!(held.admit(&fixture.router));
         assert!(futures_util::poll!(admission.as_mut()).is_pending());
@@ -808,15 +875,24 @@ mod tests {
                 .expect("replaced route");
         }
 
-        /// Router metrics on the fixture's clock, and the recorder that captures them.
-        fn metrics(&self) -> (RouterMetrics, Arc<CapturingRecorder>) {
+        /// Router metrics on the fixture's clock, and the recorders that capture their samples
+        /// and request rows.
+        fn metrics(
+            &self,
+        ) -> (
+            RouterMetrics,
+            Arc<CapturingRecorder>,
+            Arc<CapturingRequestRecorder>,
+        ) {
             let recorder = Arc::new(CapturingRecorder::default());
+            let requests = Arc::new(CapturingRequestRecorder::default());
             let metrics = RouterMetrics::start(
                 Arc::clone(&recorder) as Arc<dyn dotcore_observability::MetricRecorder>,
+                Arc::clone(&requests) as Arc<dyn dotcore_observability::RecentRequestRecorder>,
                 Arc::new(self.clock.clone()),
                 None,
             );
-            (metrics, recorder)
+            (metrics, recorder, requests)
         }
 
         /// Requests in flight on the primary and the fallback.
@@ -853,7 +929,7 @@ mod tests {
         /// A request for route `model_id` measured on `metrics`.
         fn metered(model_id: &str, metrics: &RouterMetrics) -> Self {
             let mut held = Self::new(model_id);
-            held.meter = metrics.meter(held.request.kind());
+            held.meter = metrics.meter(held.request.kind(), held.request.streams());
             held
         }
 
@@ -865,6 +941,7 @@ mod tests {
             let (routes, route) = router
                 .resolve_route(&self.request, RouteSelector::Named)
                 .expect("route");
+            self.meter.resolved(&route.inference_route_id);
             router.admit_or_hold(
                 routes,
                 route,

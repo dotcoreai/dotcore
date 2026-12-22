@@ -1,15 +1,20 @@
-//! Test support for metric writers, compiled for this crate's unit tests and, through the
-//! `test-support` feature, for the tests of the crates above it.
+//! Test support for metric and recent request writers, compiled for this crate's unit tests and,
+//! through the `test-support` feature, for the tests of the crates above it.
 //!
 //! A capturing recorder keeps every batch a writer hands it, in order. Tests read the records
 //! back, take the batches one at a time, or wait until a record they expect arrives, always under
-//! a deadline instead of a fixed sleep.
+//! a deadline instead of a fixed sleep. A capturing request recorder keeps every row update the
+//! same way, for tests that follow requests without a history.
 
 use std::{sync::Mutex, time::Duration};
 
 use tokio::sync::watch;
 
-use crate::{record::MetricRecord, store::MetricRecorder};
+use crate::{
+    recent_requests::{RecentRequest, RecentRequestRecorder, RecentRequestUpdate},
+    record::MetricRecord,
+    store::MetricRecorder,
+};
 
 /// How long a test waits for a writer to record before it fails.
 const RECORD_DEADLINE: Duration = Duration::from_secs(10);
@@ -87,4 +92,31 @@ impl MetricRecorder for CapturingRecorder {
 struct Captured {
     batches: Vec<Vec<MetricRecord>>,
     taken: usize,
+}
+
+/// Recent request recorder keeping every row update it is handed, in order.
+#[derive(Default)]
+pub struct CapturingRequestRecorder {
+    updates: Mutex<Vec<RecentRequestUpdate>>,
+}
+
+impl CapturingRequestRecorder {
+    /// Every row as each update carried it, in publishing order.
+    pub fn rows(&self) -> Vec<RecentRequest> {
+        self.updates
+            .lock()
+            .expect("captured updates")
+            .iter()
+            .map(|update| update.row().clone())
+            .collect()
+    }
+}
+
+impl RecentRequestRecorder for CapturingRequestRecorder {
+    fn publish(&self, updates: Vec<RecentRequestUpdate>) {
+        self.updates
+            .lock()
+            .expect("captured updates")
+            .extend(updates);
+    }
 }

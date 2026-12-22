@@ -7,9 +7,11 @@ import { ApplicationsSection } from "@/features/applications/applications-sectio
 import { ChatPage } from "@/features/chat/chat-page";
 import { ConsoleRootRedirect } from "@/features/get-started/console-root-redirect";
 import { GetStartedPage } from "@/features/get-started/get-started-page";
+import { RouteRequestStatsPage } from "@/features/inference-routes/route-request-stats-page";
 import { RoutesPage } from "@/features/inference-routes/routes-page";
 import { MachinesPage } from "@/features/machines/machines-page";
 import { ModelCatalogPage } from "@/features/models/catalog/model-catalog-page";
+import { DeploymentRequestStatsPage } from "@/features/models/deployed/deployment-request-stats-page";
 import { ModelsPage } from "@/features/models/deployed/models-page";
 import { CoverageView } from "@/features/models/maintainer/maintainer-grid";
 import { MaintainerPage } from "@/features/models/maintainer/maintainer-page";
@@ -60,6 +62,10 @@ export const routes = [
             element: createElement(ModelCatalogPage),
           },
           {
+            path: ":modelDeploymentId/requests",
+            element: createElement(DeploymentRequestStatsPage),
+          },
+          {
             path: "maintainer",
             element: createElement(MaintainerPage),
             children: [
@@ -86,6 +92,10 @@ export const routes = [
       {
         path: "/routes",
         element: createElement(RoutesPage),
+      },
+      {
+        path: "/routes/:inferenceRouteId/requests",
+        element: createElement(RouteRequestStatsPage),
       },
       {
         path: "/chat",

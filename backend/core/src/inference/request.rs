@@ -40,6 +40,14 @@ impl InferenceRequest {
             Self::Decision(request) => &request.model_id,
         }
     }
+
+    /// Whether the client asked for its answer as a stream.
+    pub(crate) fn streams(&self) -> bool {
+        match self {
+            Self::Chat(request) => request.stream.unwrap_or(false),
+            Self::Decision(_) => false,
+        }
+    }
 }
 
 /// A canonical request that no target may serve, with only a safe category and recognized field.

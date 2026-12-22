@@ -16,6 +16,7 @@ frontend/src/
 │   ├── deployments/  the shared deploy wizard and what deployment dialogs and editors share
 │   ├── machines/add-machine/  the add machine dialog, its steps and the fingerprint pattern
 │   ├── metrics/inference/  the inference request metrics section and its cards
+│   ├── metrics/recent-requests/  the request stats page, its live table and its watch
 │   ├── models/       model deployment errors and exposure shared by the subfolders below
 │   │   ├── polling/     the shared view of catalog models and live deployments
 │   │   ├── profiles/    model and profile rows, compatibility, sizing scenarios, profile tables

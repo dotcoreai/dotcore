@@ -6,7 +6,7 @@ import { MetricsService } from "@/gen/dotcore/metrics/v1/service_pb";
 
 type MetricsServiceClient = Pick<
   Client<typeof MetricsService>,
-  "listMetricDescriptors" | "watchMetrics"
+  "listMetricDescriptors" | "watchMetrics" | "watchRecentInferenceRequests"
 >;
 
 export interface MetricsClient {
@@ -26,6 +26,7 @@ export function createMetricsClient(baseUrl = metricsServerUrl): MetricsClient {
     metrics: {
       listMetricDescriptors: metrics.listMetricDescriptors,
       watchMetrics: metrics.watchMetrics,
+      watchRecentInferenceRequests: metrics.watchRecentInferenceRequests,
     },
   };
 }

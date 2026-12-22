@@ -434,6 +434,7 @@ describe("desired site and current-state contracts", () => {
       "scheduling_rules",
       "scheduling_rule_identity_allocator",
       "model_shares",
+      "route_identity_allocator",
     ]);
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",

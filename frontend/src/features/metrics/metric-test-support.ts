@@ -140,6 +140,7 @@ export function staticWatch(
  */
 export function metricsClientWith(
   watchMetrics: MetricsClient["metrics"]["watchMetrics"],
+  watchRecentInferenceRequests = idleRecentRequestsWatch(),
 ): MetricsClient {
   return {
     metrics: {
@@ -159,6 +160,7 @@ export function metricsClientWith(
           }),
         ),
       watchMetrics,
+      watchRecentInferenceRequests,
     },
   };
 }
@@ -176,6 +178,19 @@ export function idleMetricsClient(): MetricsClient {
           });
           yield* [];
         })(),
+      watchRecentInferenceRequests: idleRecentRequestsWatch(),
     },
   };
+}
+
+/** A recent requests watch that never answers and stays open until the caller aborts it. */
+export function idleRecentRequestsWatch(): MetricsClient["metrics"]["watchRecentInferenceRequests"] {
+  return (_, options) =>
+    (async function* () {
+      await new Promise<void>((resolve) => {
+        if (options?.signal?.aborted) resolve();
+        options?.signal?.addEventListener("abort", () => resolve());
+      });
+      yield* [];
+    })();
 }

@@ -1,5 +1,6 @@
-//! Observability metrics for the site: typed metric descriptors, samples aggregated into time
-//! buckets aligned to the Unix epoch, and the store boundary that retains and queries them.
+//! Observability for the site: typed metric descriptors, samples aggregated into time buckets
+//! aligned to the Unix epoch, the store boundary that retains and queries them, and the recent
+//! request history that keeps the latest requests of each route and deployment apart from them.
 //!
 //! Writers measure and record through a write-only, non-blocking recorder; the store owns
 //! retention and answers queries whose points line up across every source, because each bucket
@@ -16,6 +17,7 @@ mod ingest;
 pub mod labels;
 mod memory;
 mod query;
+mod recent_requests;
 mod record;
 mod retention;
 mod store;
@@ -44,6 +46,12 @@ pub use memory::{InMemoryMetricStore, InMemoryStoreConfig, StoreStartError};
 pub use query::{
     DistributionPoint, MAX_PERCENTILES, MetricQuery, Point, PointValue, QueryError, QueryRange,
     QueryResult, Reduce, ResultSeries, SeriesAggregate, StoreIncarnation,
+};
+pub use recent_requests::{
+    RecentRequest, RecentRequestEvent, RecentRequestHistory, RecentRequestHistoryConfig,
+    RecentRequestKey, RecentRequestMessage, RecentRequestRecorder, RecentRequestScope,
+    RecentRequestState, RecentRequestUpdate, RecentRequestWatch, RecentRequestWatchError,
+    RecentRequestsCoverage, RecentRequestsSnapshot, TrackedRow,
 };
 pub use record::{MetricRecord, RecordValue};
 pub use retention::{RetentionConfig, RetentionError, RetentionTier, aligned_bucket_start};

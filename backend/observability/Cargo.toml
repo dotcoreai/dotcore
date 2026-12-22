@@ -1,6 +1,6 @@
 [package]
 name = "dotcore-observability"
-description = "Observability metrics: typed metric descriptors, time-aligned bucket aggregates, the metric store boundary and its in-memory store, and the node metric forwarder and bucket stream ingest."
+description = "Observability: typed metric descriptors, time-aligned bucket aggregates, the metric store boundary and its in-memory store, the node metric forwarder and bucket stream ingest, and the recent request history."
 version.workspace = true
 edition = "2024"
 license.workspace = true

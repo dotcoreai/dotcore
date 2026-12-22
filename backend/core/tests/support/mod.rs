@@ -318,30 +318,6 @@ where
     .await
 }
 
-/// Prepares a manager backend on loopback whose simulated engines run under
-/// `simulated_inference`.
-pub async fn prepare_backend_with_simulated_inference<F>(
-    site_paths: dotcore_domain::SitePaths,
-    simulated_inference: SimulatedInferenceTestSupport,
-    shutdown: F,
-) -> dotcore::composition::CompositionResult<dotcore::composition::Backend>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    prepare_backend_under(
-        site_paths,
-        "127.0.0.1".parse().expect("loopback bind address"),
-        Default::default(),
-        shutdown,
-        dotcore::composition::BackendOptions::test_development(),
-        dotcore::composition::BackendTestOverrides {
-            simulated_inference: Some(simulated_inference),
-            ..dotcore::composition::BackendTestOverrides::test()
-        },
-    )
-    .await
-}
-
 async fn prepare_backend_under<F>(
     site_paths: dotcore_domain::SitePaths,
     bind_address: std::net::IpAddr,

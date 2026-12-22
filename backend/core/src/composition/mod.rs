@@ -31,7 +31,8 @@ use dotcore_domain::{
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
-    MetricDescriptor, forwarder_metric_descriptors,
+    MetricDescriptor, RecentRequestHistory, RecentRequestHistoryConfig,
+    forwarder_metric_descriptors,
 };
 use dotcore_site::{
     SITE_FILE,
@@ -409,6 +410,9 @@ struct ManagerFoundation {
     /// Site-wide metric history, kept for this process's lifetime.
     metric_store: Arc<InMemoryMetricStore>,
 
+    /// Recent requests of each route and deployment, kept for this process's lifetime.
+    recent_requests: Arc<RecentRequestHistory>,
+
     /// Receiver of every node's metric bucket stream.
     metric_buckets: Arc<MetricBucketIngest>,
 
@@ -492,6 +496,22 @@ where
             CompositionError::composition_with_source("start the metric store", error)
         })?,
     );
+    let start_recent_requests = || {
+        Arc::new(RecentRequestHistory::start(
+            RecentRequestHistoryConfig::default(),
+            timing.metrics,
+            timing.watch,
+            Arc::clone(&clock),
+        ))
+    };
+    #[cfg(not(feature = "test-support"))]
+    let recent_requests = start_recent_requests();
+    #[cfg(feature = "test-support")]
+    let recent_requests = settings
+        .overrides
+        .recent_request_history
+        .clone()
+        .unwrap_or_else(start_recent_requests);
     let metric_buckets = Arc::new(MetricBucketIngest::new(
         metric_store.ingestor(),
         timing.metrics,
@@ -533,6 +553,7 @@ where
             node_control,
             node_registry,
             metric_store,
+            recent_requests,
             metric_buckets,
             upstream_transport: settings.upstream_transport(crate::tailcat::TailcatClients::new(
                 trust_root.clone(),
@@ -754,6 +775,7 @@ fn manager_services_for(
         ),
         upstream_transport: Arc::clone(&foundation.upstream_transport),
         recorder: foundation.metric_store.recorder(),
+        requests: foundation.recent_requests.recorder(),
         clock: Arc::clone(&foundation.clock),
     });
     let model_controller = &owners.model_controller;
@@ -818,7 +840,13 @@ fn manager_services_for(
         sharing,
         site_service,
         diagnostic_service,
-        metrics_service: crate::metrics::MetricsService::new(foundation.metric_store.clone()),
+        metrics_service: crate::metrics::MetricsService::new(
+            foundation.metric_store.clone(),
+            crate::metrics::RecentRequests::new(
+                Arc::clone(&foundation.recent_requests),
+                inputs.site_repository.clone(),
+            ),
+        ),
         capacity_service: crate::capacity::CapacityService::new(node_memory),
         resource_watch,
         metric_buckets: Arc::clone(&foundation.metric_buckets),

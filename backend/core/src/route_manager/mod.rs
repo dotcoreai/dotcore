@@ -5,7 +5,5 @@ mod repository;
 mod service;
 
 pub(crate) use projection::{CompiledRouteSnapshot, RouteAvailabilityTargetsSource};
-pub(crate) use repository::{
-    PreparedExposureRoute, RouteDeclarationRepository, RouteRepositoryError,
-};
+pub(crate) use repository::{RouteDeclarationRepository, RouteRepositoryError, expose_deployment};
 pub(crate) use service::{RouteManager, RouteService};

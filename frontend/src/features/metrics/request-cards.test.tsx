@@ -39,9 +39,9 @@ describe("RequestCards", () => {
       "Requests | 3",
       "Processed tokens | 100 | 40% cached",
       "Generated tokens | 30 | 10 per request",
-      "Prompt processing | 500 tokens/s",
-      "Time to first token | 250 ms",
-      "Token generation | 50 tokens/s",
+      "Prompt processing | 500 tokens/s | 2 measured attempts",
+      "Time to first token | 250 ms | 2 measured attempts",
+      "Token generation | 50 tokens/s | 4 measured attempts",
     ]);
     expect(within(section).queryByRole("img")).not.toBeInTheDocument();
 
@@ -75,9 +75,9 @@ describe("RequestCards", () => {
       "Requests | 0",
       "Processed tokens | 0",
       "Generated tokens | 0",
-      "Prompt processing | —",
-      "Time to first token | —",
-      "Token generation | —",
+      "Prompt processing | — | 0 measured attempts",
+      "Time to first token | — | 0 measured attempts",
+      "Token generation | — | 0 measured attempts",
     ]);
   });
 
@@ -197,10 +197,6 @@ function busyAnswer(
         return counter(30);
       case "router.attempt.prefill_rate":
         return distribution(2, 1000);
-      case "router.attempt.decode_tokens":
-        return counter(200);
-      case "router.attempt.decode_time":
-        return counter(4);
       case "router.attempt.decode_rate":
         return distribution(4, 200);
       case "router.attempt.ttft":

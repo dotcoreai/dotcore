@@ -1,12 +1,16 @@
 import { useMemo, useRef, useState } from "react";
 
 import type { MetricsClient } from "@/api/metrics-client";
-import type { ChartSeries, ChartUnit } from "@/components/metrics/time-series-chart/chart-data";
+import type {
+  ChartSampleCount,
+  ChartSeries,
+  ChartUnit,
+} from "@/components/metrics/time-series-chart/chart-data";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useWatchPaused } from "@/hooks/use-watch-pause";
 
 import type { MetricStatsGrid, MetricStatsSeries } from "./metric-grid";
-import { coveredTime, perStepValues } from "./metric-range-values";
+import { coveredTime, perStepValues, stepSampleCounts } from "./metric-range-values";
 import { cardRanges, type MetricRange } from "./metric-ranges";
 import { useMetricRanges } from "./use-metric-ranges";
 import { type MetricAnswer, type MetricHistoryQuery, useMetricAnswers } from "./use-metric-watch";
@@ -25,16 +29,8 @@ export interface MetricCardSpec {
   label: string;
   /** How its per-step values draw: bars for counts, a line for the rest. */
   mark: "bars" | "line";
-  /**
-   * A split group's value over the range, such as its total or its mean, from the group's series
-   * of the regrouped query, and of the regrouped `splitDivisor` when the card has one. A card
-   * without one lists no group values.
-   */
-  groupValue?: (
-    series: MetricStatsSeries,
-    grid: MetricStatsGrid,
-    divisor?: MetricStatsSeries,
-  ) => number | null;
+  /** A group's range value, with the query identifying what was counted. */
+  groupValue?: (series: MetricStatsSeries, query: MetricHistoryQuery) => MetricCardValue;
   /** The queries it reads; a split regroups the first one unless `splitQueries` names another. */
   queries: readonly MetricHistoryQuery[];
   /** Its figures over the range, from its answers in query order. */
@@ -54,33 +50,22 @@ export interface MetricCardSpec {
    * split's groups apart, such as readings kept per machine. Such a card adds no regrouped query.
    */
   splitChart?: (own: readonly MetricAnswer[], split: MetricCardSplit) => ChartSeries[];
-  /**
-   * A second query a split regroups along with the first, for a card whose value divides one
-   * counter by another. Each group's series of it reaches `groupValue` and `splitValues` as the
-   * group's divisor; a group it holds no series for gets none.
-   */
-  splitDivisor?: MetricHistoryQuery;
-  /**
-   * A split group's per-step chart values, for a card whose chart does not plot the raw per-step
-   * values of its query, such as a counter charted as a rate. Defaults to the raw values.
-   */
-  splitValues?: (
-    series: MetricStatsSeries,
-    stepMs: number,
-    divisor?: MetricStatsSeries,
-  ) => (number | null)[];
   unit: MetricCardUnit;
 }
 
 /** What a card shows over the range: its value, an optional figure below, and per-step values. */
-interface MetricCardFigures {
+interface MetricCardFigures extends MetricCardValue {
   line?: MetricCardLine;
   /** Per-step values for a sparkline, gaps kept as `null`. */
   sparkline: (number | null)[];
+}
+
+/** A card's range value, with the sample count when it represents a mean. */
+export interface MetricCardValue {
+  samples?: ChartSampleCount;
   /** `null` when the range holds no data. */
   value: number | null;
 }
-
 /** A figure below a card's value, such as the share of prompt tokens served from cache. */
 export interface MetricCardLine {
   label: string;
@@ -101,9 +86,8 @@ export interface MetricCardSplit {
 }
 
 /** One group of a split with the card's value over the range; `null` when it holds no data. */
-interface MetricCardGroupValue {
+interface MetricCardGroupValue extends MetricCardValue {
   labels: Readonly<Record<string, string>>;
-  value: number | null;
 }
 
 /** One card of the panel; its reading is absent until the first answer. */
@@ -161,6 +145,8 @@ export interface MetricCards {
 export interface MetricCardsOptions {
   /** The range label to start at, such as the range of the page the panel opened from. */
   initialRange?: string;
+  /** The card selected at first, whose chart shows; none by default. */
+  initialSelected?: string;
   initialSplit?: string;
   /** Pauses the panel, such as for a sidebar hidden behind another view. */
   paused?: boolean;
@@ -168,13 +154,8 @@ export interface MetricCardsOptions {
 }
 
 /**
- * The metric state of a card panel. One stream at the selected range carries every card's
- * queries and, for each split, every card's first query and split divisor regrouped (unless the
- * card charts the split from its own answers), so selecting a card or a split reads the same answers and only a
- * range change reopens it. Cards start at the given range, or the finest one the store serves,
- * with no card selected. A card's reading is recomputed only when its answers change. A paused
- * panel holds no stream and keeps showing what it last read: while a log viewer is open anywhere
- * in the console, or when the caller pauses it.
+ * Reads the selected range for every card and split in one stream, so switching cards or splits
+ * does not reopen it. A paused panel keeps the last values while its stream is closed.
  */
 export function useMetricCards(
   client: MetricsClient,
@@ -186,7 +167,7 @@ export function useMetricCards(
   const splits = options.splits ?? noSplits;
   const served = useMetricRanges(client);
   const [rangeLabel, setRange] = useState(options.initialRange);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(options.initialSelected);
   const [split, setSplit] = useState(options.initialSplit);
   const readings = useRef(new Map<string, { answers: unknown[]; reading: MetricCardReading }>());
 
@@ -233,11 +214,10 @@ const noSplits: readonly MetricCardSplit[] = [];
 
 /**
  * Where each card's answers sit in the stream: its own queries as a slice, then its regrouped
- * query and regrouped split divisor by split id. Every reader of the answers goes through it.
+ * query by split id. Every reader of the answers goes through it.
  */
 interface CardQueryPlan {
   cards: {
-    divisors: ReadonlyMap<string, number>;
     grouped: ReadonlyMap<string, number>;
     own: { end: number; start: number };
   }[];
@@ -246,8 +226,7 @@ interface CardQueryPlan {
 
 /**
  * The stream's queries: every card's own queries in card order, then, split by split, the
- * regrouped query of each card the split applies to and does not chart from its own answers,
- * followed by its regrouped split divisor when it has one.
+ * regrouped query of each applicable card that does not split its own answers.
  */
 function planCardQueries(
   specs: readonly MetricCardSpec[],
@@ -258,7 +237,6 @@ function planCardQueries(
     const start = queries.length;
     queries.push(...spec.queries);
     return {
-      divisors: new Map<string, number>(),
       grouped: new Map<string, number>(),
       own: { end: queries.length, start },
     };
@@ -270,10 +248,6 @@ function planCardQueries(
 
       cards[index].grouped.set(split.id, queries.length);
       queries.push(regroup(spec.splitQueries?.[split.id] ?? spec.queries[0], split.groupBy));
-      if (!spec.splitDivisor) return;
-
-      cards[index].divisors.set(split.id, queries.length);
-      queries.push(regroup(spec.splitDivisor, split.groupBy));
     });
   }
 
@@ -319,16 +293,15 @@ function selectedChart(
   const own = ownAnswers(plan, answers, specIndex);
   const split = splits.find((entry) => entry.id === splitId);
   const applies = split !== undefined && appliesTo(spec, split.id);
-  const grouped = applies ? groupedAnswer(plan, answers, specIndex, split.id)?.stats : undefined;
-  const divisors = applies ? divisorAnswer(plan, answers, specIndex, split.id)?.stats : undefined;
-  const layout = grouped ?? own[0]?.stats;
+  const grouped = applies ? groupedAnswer(plan, answers, specIndex, split.id) : undefined;
+  const layout = grouped?.grid ?? own[0]?.stats;
   if (!layout) return undefined;
 
   const series =
     applies && spec.splitChart
       ? spec.splitChart(own, split)
       : applies && grouped
-        ? splitSeries(spec, split, grouped, divisors)
+        ? splitSeries(spec, split, grouped)
         : spec.chart(own);
 
   return {
@@ -353,14 +326,12 @@ function splitGroupValues(
 ): MetricCardGroupValue[] {
   const specIndex = specs.findIndex((spec) => spec.id === cardId);
   const groupValue = specs[specIndex]?.groupValue;
-  const grid = groupedAnswer(plan, answers, specIndex, splitId)?.stats;
-  if (!groupValue || !grid) return [];
+  const grouped = groupedAnswer(plan, answers, specIndex, splitId);
+  if (!groupValue || !grouped) return [];
 
-  const divisors = divisorAnswer(plan, answers, specIndex, splitId)?.stats;
-
-  return grid.series.map((series) => ({
+  return grouped.grid.series.map((series) => ({
     labels: series.labels,
-    value: groupValue(series, grid, sameGroup(divisors, series)),
+    ...groupValue(series, grouped.query),
   }));
 }
 
@@ -368,21 +339,24 @@ function splitGroupValues(
 function splitSeries(
   spec: MetricCardSpec,
   split: MetricCardSplit,
-  grid: MetricStatsGrid,
-  divisors: MetricStatsGrid | undefined,
+  { grid, query }: GroupedAnswer,
 ): ChartSeries[] {
-  return grid.series.map((series: MetricStatsSeries) => {
+  return grid.series.map((series) => {
     // The raw label values name the group, so its color follows the group whatever its label.
     const key = split.groupBy.map((name) => series.labels[name] ?? "").join(" / ");
+    const range = spec.groupValue?.(series, query);
+    const measurements = range?.samples && {
+      counts: stepSampleCounts(series.steps),
+      range: { samples: range.samples, value: range.value },
+    };
     return {
       color: { resource: split.seriesColorKey?.(series.labels) ?? key },
       id: key,
       label: split.seriesLabel?.(series.labels) ?? key,
       mark: spec.mark === "bars" ? "stackedBars" : "line",
       provisional: series.provisional,
-      values:
-        spec.splitValues?.(series, grid.stepMs, sameGroup(divisors, series)) ??
-        perStepValues(series.steps),
+      values: perStepValues(series.steps),
+      ...(measurements ? { measurements } : {}),
     };
   });
 }
@@ -412,33 +386,17 @@ function groupedAnswer(
   answers: readonly MetricAnswer[],
   specIndex: number,
   splitId: string,
-): MetricAnswer | undefined {
+): GroupedAnswer | undefined {
   const index = plan.cards[specIndex]?.grouped.get(splitId);
-  return index === undefined ? undefined : answers[index];
+  if (index === undefined) return undefined;
+
+  const grid = answers[index]?.stats;
+  return grid ? { grid, query: plan.queries[index] } : undefined;
 }
 
-function divisorAnswer(
-  plan: CardQueryPlan,
-  answers: readonly MetricAnswer[],
-  specIndex: number,
-  splitId: string,
-): MetricAnswer | undefined {
-  const index = plan.cards[specIndex]?.divisors.get(splitId);
-  return index === undefined ? undefined : answers[index];
-}
-
-/** The series of the divisor grid carrying the same labels as a group's series. */
-function sameGroup(
-  divisors: MetricStatsGrid | undefined,
-  series: MetricStatsSeries,
-): MetricStatsSeries | undefined {
-  const names = Object.keys(series.labels);
-
-  return divisors?.series.find(
-    (divisor) =>
-      Object.keys(divisor.labels).length === names.length &&
-      names.every((name) => divisor.labels[name] === series.labels[name]),
-  );
+interface GroupedAnswer {
+  grid: MetricStatsGrid;
+  query: MetricHistoryQuery;
 }
 
 function regroup(query: MetricHistoryQuery, groupBy: readonly string[]): MetricHistoryQuery {

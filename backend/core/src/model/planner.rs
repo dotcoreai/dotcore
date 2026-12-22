@@ -9,16 +9,14 @@ use std::sync::Arc;
 
 use dotcore_catalog::{Catalog, CatalogModelId};
 use dotcore_proto::dotcore::{
-    catalog::v1::{ModelParallelShape, UseCase},
+    catalog::v1::UseCase,
     deployment::v1::ExactPlacement,
     model::v1::{
         EstimateLocalModelResourcesResponse, ListCatalogSupportResponse,
         ListModelProfileCompatibilityResponse, LocalModelDeploymentConfiguration,
-        ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-        ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelRecommendationFit,
-        RecommendedModelProfile, RecommendedProfileTarget, ResolvedLocalModelDeploymentSnapshot,
+        ModelDeploymentSnapshot, ModelRecommendationFit, RecommendedModelProfile,
+        RecommendedProfileTarget, ResolvedLocalModelDeploymentSnapshot,
         UseCaseModelRecommendations,
-        model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     site::v1::{ExecutionTarget, execution_target},
 };
@@ -148,7 +146,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
-        let deployment = self.resolve(
+        let mut snapshot = self.resolve(
             inputs,
             model_id,
             profile_id,
@@ -156,23 +154,13 @@ impl ModelPlanner {
             configuration,
             ResolutionPurpose::Preview,
         )?;
-        match deployment.snapshot.and_then(|snapshot| snapshot.source) {
-            Some(ModelDeploymentSnapshotSource::Local(mut local)) => {
-                crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(
-                    &mut local,
-                );
-                Ok(local)
-            }
-            Some(ModelDeploymentSnapshotSource::Upstream(_)) | None => Err(
-                ModelDeclarationError::InvalidState("local preview resolved a non-local snapshot"),
-            ),
-        }
+        crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(&mut snapshot);
+        Ok(snapshot)
     }
 
-    /// Resolves the declaration of a local deployment being created on its exact placement: its
-    /// claim must fit in the memory the workloads leave, and once sized, `secrets` completes its
-    /// missing secret engine parameter values. Identity, name and lifecycle are left for the
-    /// acceptance to fill in.
+    /// Resolves the snapshot of a local deployment being created on its exact placement: its claim
+    /// must fit in the memory the workloads leave, and once sized, `secrets` completes its missing
+    /// secret engine parameter values.
     pub(crate) fn resolve_creation(
         &self,
         inputs: &PlanningInputs,
@@ -181,7 +169,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         secrets: &dyn SecretGenerator,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
         self.resolve(
             inputs,
             model_id,
@@ -282,7 +270,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         purpose: ResolutionPurpose<'_>,
-    ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
         validate_model_profile(
             &catalog_model_id,
@@ -325,21 +313,7 @@ impl ModelPlanner {
                 "Catalog snapshot does not match the selected model profile",
             ));
         }
-        Ok(ModelDeploymentDeclaration {
-            model_deployment_id: next_deployment_id(&inputs.site.deployments),
-            placement: Some(placement.clone()),
-            model_deployment_name: String::new(),
-            requested_parallel_shape: ModelParallelShape::One as i32,
-            snapshot: Some(ModelDeploymentSnapshot {
-                source: Some(ModelDeploymentSnapshotSource::Local(local)),
-            }),
-            desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: None,
-            lifecycle_generation: 0,
-            lifecycle_transition: ModelDeploymentLifecycleTransition::Unspecified as i32,
-            lifecycle_recovery_required: false,
-            node_resolved_launch_identities: Vec::new(),
-        })
+        Ok(local)
     }
 
     #[cfg(test)]
@@ -348,7 +322,7 @@ impl ModelPlanner {
     }
 }
 
-/// What a deployment declaration is resolved for.
+/// What a deployment snapshot is resolved for.
 enum ResolutionPurpose<'a> {
     /// A deployment being created, which launches and gets its missing secrets from the
     /// generator.
@@ -577,19 +551,6 @@ pub(super) fn validate_model_profile(
             profile_id: profile_id.to_owned(),
         })
     }
-}
-
-fn next_deployment_id(deployments: &[ModelDeploymentDeclaration]) -> String {
-    for sequence in 1.. {
-        let candidate = format!("deployment-{sequence}");
-        if deployments
-            .iter()
-            .all(|deployment| deployment.model_deployment_id != candidate)
-        {
-            return candidate;
-        }
-    }
-    unreachable!("unbounded deployment ID sequence must find an unused ID")
 }
 
 #[cfg(test)]

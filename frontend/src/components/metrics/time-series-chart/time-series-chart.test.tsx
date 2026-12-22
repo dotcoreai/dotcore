@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type uPlot from "uplot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,7 +8,12 @@ import type { ChartSeries } from "./chart-data";
 import { TimeSeriesChart } from "./time-series-chart";
 
 const plots = vi.hoisted(() => ({
-  created: [] as { data: unknown[][]; opts: uPlot.Options }[],
+  created: [] as {
+    cursor: { idx: number | null };
+    data: unknown[][];
+    opts: uPlot.Options;
+    over: HTMLElement;
+  }[],
   setData: vi.fn(),
 }));
 
@@ -16,8 +21,14 @@ vi.mock("uplot", () => ({
   default: class {
     static paths = { bars: (opts: uPlot.Series.BarsPathBuilderOpts) => ({ bars: opts }) };
 
+    bbox = { height: 100, left: 0, top: 0, width: 600 };
+    cursor = { idx: null as number | null };
+    over = document.createElement("div");
+    setCursor = vi.fn();
+    valToPos = vi.fn(() => 0);
+
     constructor(opts: uPlot.Options, data: unknown[][]) {
-      plots.created.push({ data, opts });
+      plots.created.push({ cursor: this.cursor, data, opts, over: this.over });
     }
     setData = plots.setData;
     redraw = vi.fn();
@@ -249,5 +260,93 @@ describe("TimeSeriesChart", () => {
     act(() => setCursor({ cursor: { idx: 1 } }));
     expect(screen.getByText("Node A").nextElementSibling).toHaveTextContent("2");
     expect(screen.getByText("Node B").nextElementSibling).toHaveTextContent("No data");
+  });
+
+  it("shows each measured series' range mean at rest and the selected bucket on hover", async () => {
+    await renderChart({
+      series: [
+        {
+          color: "chart-1",
+          id: "a",
+          label: "Route A",
+          measurements: {
+            counts: [1, 3, 0],
+            range: { samples: { count: 4, kind: "request" }, value: 25 },
+          },
+          values: [10, 30, null],
+        },
+        {
+          color: "chart-2",
+          id: "b",
+          label: "Route B",
+          measurements: {
+            counts: [0, 0, 1],
+            range: { samples: { count: 1, kind: "request" }, value: 0 },
+          },
+          values: [null, null, 0],
+        },
+      ],
+      unit: "seconds",
+    });
+    const setCursor = plots.created[0].opts.hooks?.setCursor?.[0] as (plot: unknown) => void;
+    const line = (label: string) => screen.getByText(label).parentElement;
+
+    expect(line("Route A")).toHaveTextContent("25 s");
+    expect(line("Route A")).toHaveTextContent("4 measured requests");
+    expect(line("Route B")).toHaveTextContent("0 µs");
+    expect(line("Route B")).toHaveTextContent("1 measured request");
+
+    act(() => setCursor({ cursor: { idx: 0 } }));
+    expect(line("Route A")).toHaveTextContent("10 s");
+    expect(line("Route A")).toHaveTextContent("1 measured request");
+    act(() => setCursor({ cursor: { idx: 1 } }));
+    expect(line("Route A")).toHaveTextContent("30 s");
+    expect(line("Route A")).toHaveTextContent("3 measured requests");
+    act(() => setCursor({ cursor: { idx: 2 } }));
+    expect(line("Route A")).toHaveTextContent("No data");
+    expect(line("Route A")).toHaveTextContent("0 measured requests");
+    expect(line("Route B")).toHaveTextContent("0 µs");
+
+    act(() => setCursor({ cursor: {} }));
+    expect(line("Route A")).toHaveTextContent("25 s");
+  });
+
+  it("selects a clicked step, clears it on a second click, and reads the selected step at rest", async () => {
+    const onSelectStep = vi.fn();
+    const { rerender } = await renderChart({ onSelectStep });
+    const plot = plots.created[0];
+
+    plot.cursor.idx = 2;
+    act(() => plot.over.click());
+    expect(onSelectStep).toHaveBeenLastCalledWith(2);
+
+    rerender(
+      <TimeSeriesChart
+        label="RAM history"
+        onSelectStep={onSelectStep}
+        selectedStep={2}
+        series={[used]}
+        startMs={0}
+        stepMs={1000}
+        unit="bytes"
+      />,
+    );
+    expect(screen.getByText("4.5 GiB")).toBeInTheDocument();
+    act(() => plot.over.click());
+    expect(onSelectStep).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("moves between steps with the arrow keys and selects one with Enter", async () => {
+    const onSelectStep = vi.fn();
+    await renderChart({ onSelectStep });
+    const plot = screen.getByRole("group", { name: "RAM history plot" });
+
+    act(() => plot.focus());
+    fireEvent.keyDown(plot, { key: "Home" });
+    fireEvent.keyDown(plot, { key: "ArrowRight" });
+    fireEvent.keyDown(plot, { key: "ArrowRight" });
+    fireEvent.keyDown(plot, { key: "Enter" });
+
+    expect(onSelectStep).toHaveBeenLastCalledWith(2);
   });
 });

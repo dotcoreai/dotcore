@@ -7,6 +7,7 @@ import { formatChartValue } from "@/components/metrics/time-series-chart/chart-d
 import { ResourceMarker } from "@/components/ui/resource-marker";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { projectRouteHealth } from "@/domain/route-projection";
+import { MeasuredCell } from "@/features/metrics/card-panel";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { StatusProjection } from "@/lib/status-projection";
@@ -70,13 +71,13 @@ export const routeTableDefinition: DataTableDefinition<
       id: "tokenGeneration",
       key: "token-generation",
       label: "Token generation",
-      sort: { kind: "value", value: (row) => row.traffic?.tokenGeneration ?? undefined },
+      sort: { kind: "value", value: (row) => row.traffic?.tokenGeneration?.value ?? undefined },
     },
     {
       id: "ttft",
       key: "ttft",
       label: "Time to first token",
-      sort: { kind: "value", value: (row) => row.traffic?.ttft ?? undefined },
+      sort: { kind: "value", value: (row) => row.traffic?.ttft?.value ?? undefined },
     },
   ],
   defaultSort: { column: "route", direction: "asc" },
@@ -114,10 +115,12 @@ export const routeTableUi: DataTableUiDefinition<RouteRow, RouteRow, RouteColumn
     route: { cell: ({ row }) => routeCell(row) },
     status: { cell: ({ row }) => <StatusBadge status={row.status} /> },
     tokenGeneration: {
-      cell: ({ row }) => figure(optional("tokensPerSecond", row.traffic?.tokenGeneration)),
+      cell: ({ row }) => (
+        <MeasuredCell reading={row.traffic?.tokenGeneration} unit="tokensPerSecond" />
+      ),
       showFrom: "64rem",
     },
-    ttft: { cell: ({ row }) => figure(optional("seconds", row.traffic?.ttft)) },
+    ttft: { cell: ({ row }) => <MeasuredCell reading={row.traffic?.ttft} unit="seconds" /> },
   },
   definition: routeTableDefinition,
   fields: { status: { icon: ActivityIcon } },
@@ -161,10 +164,6 @@ function routeCell(row: RouteRow) {
       {row.name}
     </div>
   );
-}
-
-function optional(unit: "seconds" | "tokensPerSecond", value: number | null | undefined) {
-  return value === null || value === undefined ? undefined : formatChartValue(unit, value);
 }
 
 function figure(text: string | undefined) {

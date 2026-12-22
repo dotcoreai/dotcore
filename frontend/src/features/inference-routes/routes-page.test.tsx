@@ -22,6 +22,7 @@ import { PanelNavigationProvider } from "@/components/ui/panel-navigation-provid
 import {
   counterPoint,
   distributionPoint,
+  idleRecentRequestsWatch,
   metricsClientWith,
   metricSeries,
   queryResult,
@@ -98,6 +99,7 @@ const idleMetricsClient: MetricsClient = {
         }),
       ),
     watchMetrics: staticWatch(() => queryResult({ series: [], stepCount: 1 })),
+    watchRecentInferenceRequests: idleRecentRequestsWatch(),
   },
 };
 
@@ -647,16 +649,6 @@ describe("RoutesPage", () => {
             series: [metricSeries(labels, [counterPoint(0, 0, false, 4000)])],
             stepCount: 1,
           });
-        case "router.attempt.decode_tokens":
-          return queryResult({
-            series: [metricSeries(labels, [counterPoint(0, 0, false, 200)])],
-            stepCount: 1,
-          });
-        case "router.attempt.decode_time":
-          return queryResult({
-            series: [metricSeries(labels, [counterPoint(0, 0, false, 4)])],
-            stepCount: 1,
-          });
         case "router.attempt.decode_rate":
           return queryResult({
             series: [
@@ -687,9 +679,15 @@ describe("RoutesPage", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent);
     await waitFor(() => expect(cells("busy")[2]).toBe("1,200"));
-    expect(cells("busy")).toEqual(["busy", "Available", "1,200", "4,000", "50 tokens/s"]);
+    expect(cells("busy")).toEqual([
+      "busy",
+      "Available",
+      "1,200",
+      "4,000",
+      "50 tokens/s 4 measured attempts",
+    ]);
     // No traffic in the range: zero counts, no speed.
-    expect(cells("idle")).toEqual(["idle", "Available", "0", "0", "—"]);
+    expect(cells("idle")).toEqual(["idle", "Available", "0", "0", "— 0 measured attempts"]);
     // Members are not a column; the View menu does not offer them either.
     expect(screen.queryByRole("columnheader", { name: "Members" })).not.toBeInTheDocument();
     // Time to first token is hidden until the View menu shows it.

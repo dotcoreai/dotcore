@@ -1,10 +1,13 @@
 //! Serves the management metrics API over the site's metric store: the declared metrics, the
 //! resolutions history is kept at, aligned history queries, and live watches carrying several of
-//! those queries on one stream.
+//! those queries on one stream. It also serves the recent request history of one route or
+//! deployment at a time.
 //!
 //! The service only translates between the public contract and the store; retention, alignment,
 //! gap, and closing rules belong to the store. Invalid queries fail with an explicit status rather
 //! than an empty answer, and a watch ends with one as soon as any of its queries cannot continue.
+
+mod recent_requests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,7 +26,7 @@ use dotcore_proto::{
     dotcore::metrics::v1::{
         self as proto, ListMetricDescriptorsRequest, ListMetricDescriptorsResponse,
         QueryMetricsRequest, QueryMetricsResponse, WatchMetricsRequest, WatchMetricsResponse,
-        metric_point, metric_query,
+        WatchRecentInferenceRequestsRequest, metric_point, metric_query,
         metrics_service_server::{MetricsService as MetricsServiceContract, MetricsServiceServer},
         watch_metrics_response,
     },
@@ -35,16 +38,19 @@ use futures_util::{
 };
 use tonic::{Request, Response, Status};
 
-/// Public management `MetricsService` over one metric store.
+pub(crate) use self::recent_requests::RecentRequests;
+
+/// Public management `MetricsService` over one metric store and the recent request history.
 #[derive(Clone)]
 pub(crate) struct MetricsService {
     store: Arc<dyn MetricStore>,
+    requests: RecentRequests,
 }
 
 impl MetricsService {
-    /// Creates the service reading `store`.
-    pub(crate) fn new(store: Arc<dyn MetricStore>) -> Self {
-        Self { store }
+    /// Creates the service reading `store` and `requests`.
+    pub(crate) fn new(store: Arc<dyn MetricStore>, requests: RecentRequests) -> Self {
+        Self { store, requests }
     }
 
     /// Wraps the service for route assembly.
@@ -120,6 +126,18 @@ impl MetricsServiceContract for MetricsService {
                 }
             },
         ))))
+    }
+
+    type WatchRecentInferenceRequestsStream = recent_requests::RecentRequestsStream;
+
+    async fn watch_recent_inference_requests(
+        &self,
+        request: Request<WatchRecentInferenceRequestsRequest>,
+    ) -> Result<Response<Self::WatchRecentInferenceRequestsStream>, Status> {
+        self.requests
+            .watch(request.into_inner())
+            .await
+            .map(Response::new)
     }
 }
 
@@ -882,7 +900,11 @@ mod tests {
 
         /// Opens a watch of `queries`, as (key, metric) pairs, through the service.
         async fn watch(self: &Arc<Self>, queries: &[(&str, &str)]) -> Watch {
-            let service = MetricsService::new(Arc::clone(self) as Arc<dyn MetricStore>);
+            let (site, _directory) = crate::test_support::routed_site_repository(&["deployment"]);
+            let service = MetricsService::new(
+                Arc::clone(self) as Arc<dyn MetricStore>,
+                RecentRequests::new(Arc::new(recent_request_history()), site),
+            );
             let request = WatchMetricsRequest {
                 queries: queries
                     .iter()
@@ -1010,9 +1032,23 @@ mod tests {
             )
             .expect("start store"),
         );
+        let (site, _directory) = crate::test_support::routed_site_repository(&["deployment"]);
         (
-            MetricsService::new(Arc::clone(&store) as Arc<dyn MetricStore>),
+            MetricsService::new(
+                Arc::clone(&store) as Arc<dyn MetricStore>,
+                RecentRequests::new(Arc::new(recent_request_history()), site),
+            ),
             store,
+        )
+    }
+
+    /// An empty recent request history the metric store tests never read.
+    fn recent_request_history() -> dotcore_observability::RecentRequestHistory {
+        dotcore_observability::RecentRequestHistory::start(
+            dotcore_observability::RecentRequestHistoryConfig::default(),
+            Timing::test().metrics,
+            Timing::test().watch,
+            Arc::new(ManualClock::new()),
         )
     }
 

@@ -471,7 +471,7 @@ async fn execute_load(
         .reserve_deployment_id(&[model_id])
         .and_then(|deployment_id| {
             // A reserved ID stays used even when the resolution then fails.
-            let mut deployment = inner.planner.resolve_creation(
+            let snapshot = inner.planner.resolve_creation(
                 &inputs,
                 model_id,
                 profile_id,
@@ -479,8 +479,9 @@ async fn execute_load(
                 configuration,
                 inner.secrets.as_ref(),
             )?;
-            deployment.model_deployment_id = deployment_id;
-            inner.desired.accept_local(deployment, exposure, name)
+            inner
+                .desired
+                .accept_local(deployment_id, placement, snapshot, exposure, name)
         });
     let desired = match created {
         Ok(desired) => desired,

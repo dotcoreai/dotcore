@@ -15,7 +15,7 @@ import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider"
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
 
 import { metricDescriptorsFor } from "./metric-descriptors";
-import { queryResult } from "./metric-test-support";
+import { idleRecentRequestsWatch, queryResult } from "./metric-test-support";
 import { useMetricRanges } from "./use-metric-ranges";
 import { useMetricWatch } from "./use-metric-watch";
 
@@ -138,7 +138,11 @@ function descriptorsClient() {
     );
   });
   const client: MetricsClient = {
-    metrics: { listMetricDescriptors, watchMetrics: () => (async function* () {})() },
+    metrics: {
+      listMetricDescriptors,
+      watchMetrics: () => (async function* () {})(),
+      watchRecentInferenceRequests: idleRecentRequestsWatch(),
+    },
   };
 
   return { client, listMetricDescriptors };

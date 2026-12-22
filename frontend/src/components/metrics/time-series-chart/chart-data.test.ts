@@ -4,7 +4,9 @@ import {
   buildChartData,
   chartAxisIncrements,
   formatChartAxisValue,
+  formatChartTimeTick,
   formatChartValue,
+  formatTime,
 } from "./chart-data";
 
 describe("buildChartData", () => {
@@ -186,5 +188,20 @@ describe("formatChartValue for hardware units", () => {
     expect(chartAxisIncrements("ratio")).toContain(0.25);
     expect(chartAxisIncrements("celsius")).toContain(10);
     expect(chartAxisIncrements("watts")).toContain(100);
+  });
+});
+
+describe("time labels", () => {
+  // 15:05:09 local, whatever the zone the tests run in.
+  const at = new Date(2026, 11, 21, 15, 5, 9).getTime();
+
+  it("uses a 24-hour clock on axis ticks", () => {
+    expect(formatChartTimeTick(at / 1000, 300)).toBe("15:05");
+    expect(formatChartTimeTick(at / 1000, 10)).toBe("15:05:09");
+  });
+
+  it("uses a 24-hour clock in hover readouts", () => {
+    expect(formatTime(at, false)).toBe("15:05:09");
+    expect(formatTime(at, true)).toMatch(/15:05:09$/);
   });
 });
