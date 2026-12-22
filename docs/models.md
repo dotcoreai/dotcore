@@ -43,7 +43,11 @@ To share a model, use **Share** in the model's menu on the **Models** page, on t
 
 Your shares are under **Shares**, in **Models**, where you can see their use and revoke them. Revoking is permanent.
 
-To use a friend's model, paste their share string, or the whole message it came in, on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models. If your friend's model is asleep, the first request can fail while it wakes; send it again once it's ready.
+To use a friend's model, paste their share string, or the whole message it came in, on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`. It gets a route like your other models.
+
+If your friend's model is asleep, your request can wait while it wakes. Keep Dotcore up to date on both sites so the connection stays open during a long wait.
+
+If your friend's site goes offline, Dotcore reconnects automatically. The model may take a minute or two to show as ready again. A new request can trigger an earlier check or use another model, depending on your route's fallback settings.
 
 ---
 
