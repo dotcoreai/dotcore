@@ -17,6 +17,8 @@ workflows:
         - 'cachix/install-nix-action@v31.11.3'
         - 'mic92/hestia@v3.1.0'
         - 'swatinem/rust-cache@v2.9.3'
+    '.github/workflows/dependabot-auto-merge.yml':
+        - 'dependabot/fetch-metadata@v3.1.0'
     '.github/workflows/pr-commits.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
@@ -35,6 +37,11 @@ dependencies:
         commit: 'sha1-f0447bf06aa65bf41cbcb8dc59be1676534b620c'
         owner_id: 36824654
         repo_id: 212301524
+    'dependabot/fetch-metadata@v3.1.0':
+        ref: 'v3.1.0'
+        commit: 'sha1-25dd0e34f4fe68f24cc83900b1fe3fe149efef98'
+        owner_id: 27347476
+        repo_id: 371068214
     'mic92/hestia@v3.1.0':
         ref: 'v3.1.0'
         commit: 'sha1-dfed9ced335d28978ba74e513939a10db1f71025'
