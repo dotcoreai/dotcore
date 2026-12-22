@@ -1,0 +1,134 @@
+# Strata's CUDA 13 build plus Dotcore's keyless start wrapper, built by
+# `engines/strata/docker-image.nix` from the pins in its release folder,
+# `engines/strata/releases/0-2-38/`, loaded from its stored image or built locally on the hosting
+# node.
+engineReleaseId: "strata-0-2-38"
+engineKind: "ENGINE_KIND_STRATA"
+version: "0.2.38"
+releasedOn: "2026-12-22"
+parameterSchema:
+  # Each parallel request has its own context window. These launch paths don't use a shared
+  # context pool or move requests to a separate host cache when all slots are busy.
+  contextBehavior:
+    requestShares: {}
+  # The main engine can size its own expert accelerator cache, and on the pack path it can also
+  # size its own expert host cache. The Inkling engine takes neither budget.
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+  parameterGroups:
+    - groupId: "expert-memory"
+      displayName: "Expert memory"
+      description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
+      summary: "Where the model keeps its experts; faster memory runs it faster."
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to hold context moved out of accelerator memory."
+      summary: "Host memory that holds context beside accelerator memory."
+  parameters:
+    # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
+    - parameterId: "total-context"
+      displayName: "Total context"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Memory the model holds for all requests at once. Each parallel request gets its own share as large as the context per request, so it is always the parallel requests times the context per request; change those two instead."
+      summary: "Context memory for all requests: always context per request times parallel requests."
+      # At least Dotcore's context floor. No Strata argument: the context behavior keeps it the
+      # parallel requests times the context per request.
+      unsignedInteger:
+        minimum: "512"
+        unit: "tokens"
+    - parameterId: "context-per-request"
+      displayName: "Context per request"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Largest context one request may use; every parallel request can grow to this much. The main engine sets it aside for every request from the start, used or not; the Inkling engine takes memory as requests grow and keeps it. Keep it as small as your longest request needs."
+      summary: "Longest conversation each parallel request can hold."
+      # Dotcore's floor is above the Qwen3.6 path's 256-token minimum. The main engine accepts up
+      # to 2,147,483,639 tokens inclusive because it stores positions as signed 32-bit integers.
+      unsignedInteger:
+        minimum: "512"
+        maximum: "2147483639"
+        unit: "tokens"
+        defaultValue: "32768"
+    - parameterId: "parallel-requests"
+      displayName: "Parallel requests"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Requests generated at once; more wait for a free one. Each holds its own context per request, so raising it multiplies the memory used; raise it only when several callers use the model together."
+      summary: "How many requests run at the same time; each adds its own context memory."
+      # 1 to 8, as Dotcore's wrapper enforces; Strata's own launcher allows more.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "8"
+        unit: "requests"
+        defaultValue: "1"
+    - parameterId: "expert-vram-mib"
+      displayName: "Expert accelerator memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Accelerator memory for the model's most used experts; the others run from host memory or disk, which is slower. The model's sizing sets it; raise it to speed up generation if memory allows, or lower it to free accelerator memory. Where the model offers expert host memory, lowering this one leaves the extra experts on disk unless you raise that one too."
+      summary: "Accelerator memory for the most used experts; more runs the model faster."
+      # The wrapper requires a positive budget. On the pack path it must fit at least one slot.
+      # There is no budget maximum; the cache never holds more than one slot per expert.
+      unsignedInteger:
+        minimum: "1"
+        unit: "MiB"
+        memoryPool: "MEMORY_POOL_ACCELERATOR"
+    - parameterId: "expert-host-memory-mib"
+      displayName: "Expert host memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Host memory kept for the most used experts that don't fit in expert accelerator memory; the rest are read from disk when needed, which is slower. 0 reads all of them from disk. Room beyond those experts keeps long prompts from reading experts from disk. The model's sizing sets it; lower it to free host memory, or raise it to speed up generation when you lower expert accelerator memory."
+      summary: "Host memory for experts beyond accelerator memory; the rest are read from disk."
+      # The budget can be zero. Strata trims a budget above free host memory, so no maximum.
+      unsignedInteger:
+        minimum: "0"
+        unit: "MiB"
+        memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "kv-resident-tokens"
+      displayName: "KV resident tokens"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Keeps each request's whole context in page-locked host memory and only this many tokens of it in accelerator memory, which frees accelerator memory at long context. It costs host memory for every request's full context and decodes a few percent slower at short context. Strata raises a value below its floor to that floor. By context, the freed memory holds more experts only if you raise expert accelerator memory too; in full GPU the engine's expert cache takes it. 0 turns it off."
+      summary: "Keeps context in host memory, only this many tokens in accelerator memory; 0 turns it off."
+      # Zero keeps context in accelerator memory. Strata raises a positive window smaller than
+      # its floor; it sets no parameter maximum.
+      # In full GPU the host estimate counts only the host memory parameters that are set, so it
+      # leaves out this copy of the context, as it leaves out the expert host memory Strata sizes
+      # there. Strata pins the copy at start, before it sizes its host copy of the experts from the
+      # memory still free, so the engine makes room for it itself; placement of other workloads
+      # doesn't see it. That order was observed on 0.2.31 by context, not in full GPU.
+      unsignedInteger:
+        minimum: "0"
+        unit: "tokens"
+        defaultValue: "0"
+# The deployment's own folder for the tokenizer extracted from the model, Strata's run configuration
+# and its engine log; the wrapper rebuilds whatever is missing.
+storageBindings:
+  - bindingName: "data"
+    mountPath: "/data"
+    kind: "STORAGE_KIND_CACHE"
+    placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+# Each build carries kernels for its own GPUs: the amd64 build for dedicated-memory cards, the
+# arm64 build for unified-memory GB10 hosts. The selectors' memory architecture says so.
+artifacts:
+  - artifactId: "linux-amd64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.strata-0-2-38.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "amd64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
+        # The CUDA 13 image runs on the R580 driver branch.
+        minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "linux-arm64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.strata-0-2-38.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "arm64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
+        # The CUDA 13 engine package runs on the R580 driver branch.
+        minimumNvidiaDriverMajorVersion: 580
