@@ -295,8 +295,6 @@ def pack_engine_args(args: argparse.Namespace, pack: Path) -> list[str]:
     memory, the experts are mapped from their files so the GPU's cache holds them without a second
     copy, using upstream's measured settings for that part. Otherwise a host memory budget keeps the
     hottest experts the GPU doesn't hold pinned in host memory and maps the rest from their files.
-    A KV resident count above 0 keeps each request's whole context in pinned host memory and only
-    that many tokens of it on the GPU.
     """
     cache = "auto" if args.expert_vram_mib is None else str(expert_cache_slots(pack, args.expert_vram_mib))
     engine_args = [
@@ -318,8 +316,6 @@ def pack_engine_args(args: argparse.Namespace, pack: Path) -> list[str]:
     elif args.expert_host_memory_mib is not None:
         # The engine takes GiB; MiB / 1024 is exact, so the budget is the MiB asked for.
         engine_args += ["--resident-budget-gib", repr(args.expert_host_memory_mib / 1024)]
-    if args.kv_resident:
-        engine_args += ["--kv-resident", str(args.kv_resident)]
     return engine_args
 
 
@@ -377,6 +373,10 @@ def write_config(args: argparse.Namespace, engine_args: list[str], tokenizer: Pa
         config["env"] = {"STRATA_INK_OOM_RETRY": "0"}
     elif args.draft_layer is not None:
         config["drafting"] = "mtp"
+        if not args.unified_memory:
+            # An omitted window means all on the GPU. Mark it explicit so the server's fit cannot
+            # silently move cache to host memory that Dotcore has not accounted for.
+            config["user_args"] = ["--kv-resident", str(args.kv_resident or 0)]
 
     path = DATA / "strata.json"
     temporary = path.with_suffix(".json.tmp")

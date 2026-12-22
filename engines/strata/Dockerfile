@@ -15,6 +15,7 @@ ARG ENGINE_VERSION
 ARG INKLING_URL
 ARG INKLING_CHECKSUM
 ARG INKLING_VERSION
+ARG ARM64_PACKAGES=base
 
 # linux/amd64: upstream's published image.
 FROM ${AMD64_IMAGE} AS strata-amd64
@@ -23,7 +24,7 @@ FROM ${AMD64_IMAGE} AS strata-amd64
 # glibc 2.38 or newer.
 FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS ubuntu
 
-FROM ubuntu AS fetch-arm64
+FROM ubuntu AS fetch-arm64-base
 ARG CONTROL_URL CONTROL_CHECKSUM ENGINE_URL ENGINE_CHECKSUM ENGINE_VERSION INKLING_URL INKLING_CHECKSUM INKLING_VERSION
 ADD --checksum=${CONTROL_CHECKSUM} ${CONTROL_URL} /fetch/control.tar.gz
 ADD --checksum=${ENGINE_CHECKSUM} ${ENGINE_URL} /fetch/engine.tar.gz
@@ -35,6 +36,20 @@ RUN set -e; \
     tar -xzf /fetch/control.tar.gz -C /out/terminal --no-same-owner; \
     tar -xzf /fetch/engine.tar.gz -C "$engine" --no-same-owner; \
     tar -xzf /fetch/inkling.tar.gz -C "$inkling" --no-same-owner
+
+# Releases without extra shape packages never reach their download stage.
+FROM fetch-arm64-base AS fetch-arm64-extended
+ARG NEMOCHONK_URL NEMOCHONK_CHECKSUM NEMOCHONK_VERSION GLIMMER_URL GLIMMER_CHECKSUM GLIMMER_VERSION
+ADD --checksum=${NEMOCHONK_CHECKSUM} ${NEMOCHONK_URL} /fetch/nemochonk.tar.gz
+ADD --checksum=${GLIMMER_CHECKSUM} ${GLIMMER_URL} /fetch/glimmer.tar.gz
+RUN set -e; \
+    nemochonk=/out/components/shapes/nemochonk/engine/${NEMOCHONK_VERSION}-linux-aarch64-cuda-cuda13; \
+    glimmer=/out/components/shapes/glimmer/engine/${GLIMMER_VERSION}-linux-aarch64-cuda-cuda13; \
+    mkdir -p "$nemochonk" "$glimmer"; \
+    tar -xzf /fetch/nemochonk.tar.gz -C "$nemochonk" --no-same-owner; \
+    tar -xzf /fetch/glimmer.tar.gz -C "$glimmer" --no-same-owner
+
+FROM fetch-arm64-${ARM64_PACKAGES} AS fetch-arm64
 
 FROM ubuntu AS strata-arm64
 ENV DEBIAN_FRONTEND=noninteractive

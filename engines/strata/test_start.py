@@ -137,6 +137,7 @@ class StartWrapperTest(unittest.TestCase):
 
         self.assertFalse((self.data / "pack").exists())
         self.assertEqual(config["tokenizer"], str(model / "pack" / "tokenizer"))
+        self.assertNotIn("user_args", config)
         self.assertEqual(config["args"], [
             "--pack", str(model / "pack"),
             "--native", str(model / "dense.gguf"),
@@ -182,17 +183,23 @@ class StartWrapperTest(unittest.TestCase):
             self.assertEqual(stopped.exception.code, 2)
             self.assertIn(f"error: {message}", stderr.getvalue())
 
-    def test_the_pack_path_keeps_context_in_host_memory_with_kv_resident(self):
+    def test_the_pack_path_keeps_the_cache_placement_explicit(self):
         model = self.files("model", ["IQ2_XS/m-00001-of-00002.gguf", "IQ2_XS/m-00002-of-00002.gguf"])
         pack = ["--model", model, "--draft-layer", self.draft, "--expert-vram-mib", "100", "--expert-host-memory-mib", "1536"]
 
         on = self.run_wrapper(*pack, "--kv-resident", "20480")
         off = self.run_wrapper(*pack, "--kv-resident", "0")
         unset = self.run_wrapper(*pack)
+        engine_sized = self.run_wrapper("--model", model, "--draft-layer", self.draft)
 
-        self.assertEqual(on["args"][-4:], ["--resident-budget-gib", "1.5", "--kv-resident", "20480"])
-        self.assertEqual(on["args"][:-2], unset["args"])
+        self.assertEqual(on["user_args"], ["--kv-resident", "20480"])
+        self.assertEqual(off["user_args"], ["--kv-resident", "0"])
         self.assertEqual(off, unset)
+        self.assertEqual(on["args"], off["args"])
+        self.assertEqual(on["args"][-2:], ["--resident-budget-gib", "1.5"])
+        args = engine_sized["args"]
+        self.assertEqual(args[args.index("--expert-cache") + 1], "auto")
+        self.assertEqual(engine_sized["user_args"], ["--kv-resident", "0"])
 
     def test_kv_resident_is_refused_where_the_engine_path_takes_none(self):
         gguf = self.files("single", ["model.gguf"]) / "model.gguf"

@@ -1,0 +1,28 @@
+{
+  "linux/amd64": {
+    "recipeHash": "39a6287d151efc21c7998101415d1be7",
+    "hash": "sha256-J+F81RpchjB/2ltcbEKpSaIesAHVYLg0owYwYdiYZZI=",
+    "diffIds": [
+      "sha256:855889d32447ce372fa8c98ee62f260af318983a1580b4470812cfb1e5a75124",
+      "sha256:3bbc1ad010192bd6561b816170aae0975b4e33716469ca6d817f2e4f84c2a470",
+      "sha256:a8489863c9a317a7fb992ac53b121840caaab247d01854193e00e86b7d7a74e8",
+      "sha256:56fc6734bee91d965dd8933f554fd77ee11fbd55365ccb968ed067c42e28f7e6",
+      "sha256:69b911a22ef52461b134c08e26c553c391b9530ccff7e348d5fe1ea949e4bce0",
+      "sha256:a610cfce1dcdca02799a803b241b8cd0bbd74aca249ab891ef185cab85beb934",
+      "sha256:996be4bfc1589391b822f09cbcaac201ead3e893701940f1aef5efbd3920f92e",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:08917113cee45286ae575c6091272e529fda7b9f46c2a819c1ae0661de20cbde"
+    ]
+  },
+  "linux/arm64": {
+    "recipeHash": "d820104cdd83914f4630c9b2b7f6945f",
+    "hash": "sha256-kqL2aV27DOvBqnxUZzFtOoic02KlS0Cxiy67I92wtmY=",
+    "diffIds": [
+      "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+      "sha256:f7976eb37a040b2bfb5f624bc923a1d73d248c38c3877e5812106a799dd40f75",
+      "sha256:3698ca6d6b8a96a0d07ef7623035a420144d0717108deb8e497ebab550585410",
+      "sha256:15bf2ace0db00deaa3532f1fa4f2a0c7694319abf165d5a46f0261ca6b621e81"
+    ]
+  }
+}

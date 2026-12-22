@@ -4,13 +4,45 @@ import '../../nix/docker-images/dockerfile-releases.just'
 help:
     @just --list
 
-# Load release <key>'s image, check that the keyless start wrapper refuses bad inputs and writes each model file layout's run configuration, then start Strata's server keyless and offline with its mock engine and wait for /health to report it loaded.
+# Check a release's engine binaries and libraries, wrapper behavior, and keyless mock server on this host's platform.
 [group('image')]
 image-test key:
     #!/usr/bin/env sh
     set -eu
     cd ../..
-    image=$(nix run .#engines.{{engine}}-{{key}}.docker | jq -r .reference)
+    image=$(nix run .#engines.{{ engine }}-{{ key }}.docker | jq -r .reference)
+    pins="engines/strata/releases/{{ key }}/docker-image.pins.json"
+    nemochonk=$(jq -r '.NEMOCHONK_VERSION // ""' "$pins")
+    glimmer=$(jq -r '.GLIMMER_VERSION // ""' "$pins")
+    docker run --rm --network none "$image" /bin/sh -eu -c '
+      check_component() {
+        if [ "$#" -ne 1 ] || [ ! -x "$1" ]; then
+          echo "expected one executable for: $*" >&2
+          exit 1
+        fi
+
+        # The GPU driver library comes from the host; the image must supply the rest.
+        if ! linked=$(ldd "$1" 2>&1) || printf "%s\n" "$linked" |
+          grep -v "^[[:space:]]*libcuda\.so\.1 => not found$" | grep -q "not found"; then
+          printf "cannot resolve dependencies for %s:\n%s\n" "$1" "$linked" >&2
+          exit 1
+        fi
+        echo "component dependencies resolve: $1"
+      }
+
+      components=${STRATA_COMPONENTS_DIR:?}
+      target=linux-$(uname -m)-cuda-cuda13
+      check_component "$components"/engine/*-"$target"/strata
+      check_component "$components"/engine/*-"$target"/strata-vision
+      check_component "$components"/shapes/inkling2/engine/*-"$target"/strata-inkling
+      if [ -n "$1" ]; then
+        check_component "$components/shapes/nemochonk/engine/$1-$target/strata-nemochonk"
+      fi
+      if [ -n "$2" ]; then
+        check_component "$components/shapes/glimmer/engine/$2-$target/strata-glimmer"
+      fi
+    ' strata-components "$nemochonk" "$glimmer"
+
     name=dotcore-strata-image-test
     trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 
