@@ -76,7 +76,8 @@ in the same change that adds, removes or renames a folder it lists.
 - The product and architecture specs (`docs/specs/`) hold the product intent and the target
   architecture. They don't describe current implementation status.
 - Dotcore has no deployments to stay compatible with. Align decisions with the specs and the
-  future design, not with existing code, unless there is a concrete need.
+  future design, not with existing code, unless there is a concrete need. Don't add compatibility
+  code or raise compatibility as a risk.
 - If a request conflicts with a spec, name the affected decision, propose the spec change, and ask
   for a brief confirmation. Don't refuse, and don't change the decision silently.
 - A technical plan selects or changes design, architecture, ownership boundaries, protocols,
