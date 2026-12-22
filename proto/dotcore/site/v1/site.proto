@@ -48,6 +48,10 @@ message Site {
   // Model shares owned by the identity and access manager, active and revoked; never part of node
   // desired views.
   repeated dotcore.access.v1.ModelShare model_shares = 12;
+
+  // Route-manager-owned allocation state for never-reused inference route IDs; never part of node
+  // desired views.
+  RouteIdentityAllocator route_identity_allocator = 13;
 }
 
 // Operator choices about the console that apply to the whole site, not to one browser or user.
@@ -68,6 +72,12 @@ message DeploymentIdentityAllocator {
 // Durable allocator for scheduling rule identities within this site.
 message SchedulingRuleIdentityAllocator {
   // Next sequence to reserve; values below it are never reused.
+  uint64 next_sequence = 1;
+}
+
+// Durable allocator for inference route identities within this site.
+message RouteIdentityAllocator {
+  // Next sequence to reserve; values below it are never reused. Declared route IDs beyond it raise it.
   uint64 next_sequence = 1;
 }
 
