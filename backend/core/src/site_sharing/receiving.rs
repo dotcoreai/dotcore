@@ -27,18 +27,15 @@ use dotcore_domain::{
 use tailcat::{Client, ConnInfo, PrivateKey};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Notify, watch},
+    sync::{Notify, oneshot, watch},
     time::Instant,
 };
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use super::{AbortOnDrop, Relays, SHARE_PORT, identity::IdentityFolder};
-use crate::upstream_transport::{
-    EndpointUnreachable, ReachFuture, UpstreamEndpoint, UpstreamTransport,
-};
+use crate::upstream_endpoint::{TunnelReach, TunnelReachError, TunnelReachFuture};
 
-/// The site's tunnels to sharing sites, one per tailcat address; base URLs pass through as they
-/// are. Clones share the tunnels.
+/// The site's tunnels to sharing sites, one per tailcat address. Clones share the tunnels.
 #[derive(Clone)]
 pub(crate) struct TailcatClients {
     shared: Arc<ClientsShared>,
@@ -74,10 +71,7 @@ impl TailcatClients {
     /// and its connections count against the sharing site's limit for this site's key. Hosts are
     /// trusted to run only their own users and apps, so a local process holding connections open
     /// can crowd out this site's requests; the share token still protects the model itself.
-    fn tunnel(
-        &self,
-        address: &SecretValue,
-    ) -> std::io::Result<(watch::Receiver<TunnelState>, u16)> {
+    fn tunnel(&self, address: &SecretValue) -> Result<TunnelReachHandle, TunnelReachError> {
         let mut tunnels = self
             .shared
             .tunnels
@@ -88,14 +82,23 @@ impl TailcatClients {
                 .last_reach
                 .lock()
                 .unwrap_or_else(|reach| reach.into_inner()) = self.shared.connection.clock.now();
-            return Ok((tunnel.state.clone(), tunnel.port));
+            return Ok(tunnel.reach.clone());
         }
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(listener)?;
-        let port = listener.local_addr()?.port();
+        let (listener, port) = loopback_listener().map_err(|error| {
+            warn!(
+                event_kind = "tailcat_tunnel_failed",
+                error = %diagnostic_chain(&error),
+                "tunnel to a sharing site could not open its loopback port"
+            );
+            TunnelReachError::Offline
+        })?;
         let id = self.shared.next_tunnel.fetch_add(1, Ordering::Relaxed);
         let (state, observed) = watch::channel(TunnelState::Connecting);
+        let reach = TunnelReachHandle {
+            state: observed,
+            port,
+            reconnect: Arc::new(Mutex::new(Reconnect::default())),
+        };
         let last_reach = Arc::new(Mutex::new(self.shared.connection.clock.now()));
         let task = TunnelTask {
             id,
@@ -104,6 +107,7 @@ impl TailcatClients {
             state,
             client: watch::channel(None).0,
             check: Arc::new(Notify::new()),
+            reconnect: Arc::clone(&reach.reconnect),
             last_reach: Arc::clone(&last_reach),
             tunnels: Arc::downgrade(&self.shared),
         };
@@ -115,13 +119,12 @@ impl TailcatClients {
             address.expose().to_owned(),
             Tunnel {
                 id,
-                state: observed.clone(),
-                port,
+                reach: reach.clone(),
                 last_reach,
                 _task: AbortOnDrop(tokio::spawn(task.run(listener).instrument(span))),
             },
         );
-        Ok((observed, port))
+        Ok(reach)
     }
 
     /// The site's receiving key, as sharing sites see it.
@@ -135,12 +138,12 @@ impl TailcatClients {
             .public()
     }
 
-    /// Reaches `endpoint` until its tunnel connects.
+    /// Reaches the sharing site at `address` until its tunnel connects.
     #[cfg(test)]
-    pub(crate) async fn wait_connected(&self, endpoint: &UpstreamEndpoint) -> url::Url {
+    pub(crate) async fn wait_connected(&self, address: &SecretValue) -> url::Url {
         tokio::time::timeout(super::test_relay::WAIT_DEADLINE, async {
             loop {
-                if let Ok(url) = self.reach(endpoint, Duration::from_millis(100)).await {
+                if let Ok(url) = self.reach(address, Duration::from_millis(100)).await {
                     return url;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -150,17 +153,13 @@ impl TailcatClients {
         .expect("the tunnel connects")
     }
 
-    /// The share entry point's answer through `endpoint`, tried again, `attempt` at most each
+    /// The share entry point's answer through the tunnel to `address`, tried for `attempt` each
     /// time, until the tunnel and the sharing site serve it.
     #[cfg(test)]
-    pub(super) async fn get_when_served(
-        &self,
-        endpoint: &UpstreamEndpoint,
-        attempt: Duration,
-    ) -> String {
+    pub(super) async fn get_when_served(&self, address: &SecretValue, attempt: Duration) -> String {
         tokio::time::timeout(super::test_relay::WAIT_DEADLINE, async {
             loop {
-                let url = self.wait_connected(endpoint).await;
+                let url = self.wait_connected(address).await;
                 if let Ok(Some(answer)) =
                     tokio::time::timeout(attempt, super::test_relay::try_get(&url)).await
                 {
@@ -180,47 +179,108 @@ impl TailcatClients {
             .lock()
             .expect("tunnels")
             .get(address)
-            .map(|tunnel| tunnel.port)
+            .map(|tunnel| tunnel.reach.port)
     }
 }
 
-impl UpstreamTransport for TailcatClients {
+impl TunnelReach for TailcatClients {
     fn reach<'a>(
         &'a self,
-        endpoint: &'a UpstreamEndpoint,
+        address: &'a SecretValue,
         connect_within: Duration,
-    ) -> ReachFuture<'a> {
+    ) -> TunnelReachFuture<'a> {
         Box::pin(async move {
-            let address = match endpoint {
-                UpstreamEndpoint::BaseUrl(url) => return Ok(url.clone()),
-                UpstreamEndpoint::Tailcat(address) => address,
-            };
-            let (mut state, port) = self.tunnel(address).map_err(|error| {
-                warn!(
-                    event_kind = "tailcat_tunnel_failed",
-                    error = %diagnostic_chain(&error),
-                    "tunnel to a sharing site could not open its loopback port"
-                );
-                EndpointUnreachable::Offline
-            })?;
-            let settled = real_time::bound(
+            let mut tunnel = self.tunnel(address)?;
+            let _ = real_time::bound(
                 connect_within,
-                state.wait_for(|state| *state != TunnelState::Connecting),
+                tunnel
+                    .state
+                    .wait_for(|state| *state != TunnelState::Connecting),
             )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .map(|state| *state);
-            match settled.unwrap_or_else(|| *state.borrow()) {
-                TunnelState::Connected => Ok(format!("http://127.0.0.1:{port}/v1")
-                    .parse()
-                    .expect("loopback base URL")),
-                TunnelState::Connecting => Err(EndpointUnreachable::Connecting),
-                TunnelState::Offline => Err(EndpointUnreachable::Offline),
-                TunnelState::Invalid => Err(EndpointUnreachable::InvalidAddress),
-            }
+            .await;
+            tunnel.base_url()
         })
     }
+
+    fn refresh<'a>(&'a self, address: &'a SecretValue) -> TunnelReachFuture<'a> {
+        Box::pin(async move {
+            let mut tunnel = self.tunnel(address)?;
+            let state = *tunnel.state.borrow_and_update();
+            if state == TunnelState::Offline {
+                let connection = &self.shared.connection;
+                tunnel.reconnect.lock().expect("reconnect gate").request(
+                    connection.clock.now(),
+                    connection.timing.tunnel_retry.initial,
+                );
+            }
+            if matches!(state, TunnelState::Connecting | TunnelState::Offline) {
+                tunnel
+                    .state
+                    .changed()
+                    .await
+                    .map_err(|_| TunnelReachError::Offline)?;
+            }
+            tunnel.base_url()
+        })
+    }
+}
+
+#[derive(Clone)]
+struct TunnelReachHandle {
+    state: watch::Receiver<TunnelState>,
+    port: u16,
+    reconnect: Arc<Mutex<Reconnect>>,
+}
+
+impl TunnelReachHandle {
+    fn base_url(&self) -> Result<url::Url, TunnelReachError> {
+        match *self.state.borrow() {
+            TunnelState::Connected => Ok(format!("http://127.0.0.1:{}/v1", self.port)
+                .parse()
+                .expect("loopback base URL")),
+            TunnelState::Connecting => Err(TunnelReachError::Connecting),
+            TunnelState::Offline => Err(TunnelReachError::Offline),
+            TunnelState::Invalid => Err(TunnelReachError::InvalidAddress),
+        }
+    }
+}
+
+/// Lets an early check interrupt one pause, but never queues an extra attempt while one runs.
+#[derive(Default)]
+struct Reconnect {
+    pending: Option<oneshot::Sender<()>>,
+    next_request_at: Option<Instant>,
+}
+
+impl Reconnect {
+    fn arm(&mut self) -> oneshot::Receiver<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.pending = Some(sender);
+        receiver
+    }
+
+    fn disarm(&mut self) {
+        self.pending = None;
+    }
+
+    fn request(&mut self, now: Instant, cooldown: Duration) {
+        if self.next_request_at.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        if let Some(sender) = self.pending.take()
+            && sender.send(()).is_ok()
+        {
+            self.next_request_at = Some(now + cooldown);
+        }
+    }
+}
+
+fn loopback_listener() -> std::io::Result<(TcpListener, u16)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
+    let port = listener.local_addr()?.port();
+    Ok((listener, port))
 }
 
 /// Where a tunnel to a sharing site is.
@@ -273,8 +333,7 @@ impl Connection {
 /// One open tunnel; dropping it closes the tunnel.
 struct Tunnel {
     id: u64,
-    state: watch::Receiver<TunnelState>,
-    port: u16,
+    reach: TunnelReachHandle,
     last_reach: Arc<Mutex<Instant>>,
     _task: AbortOnDrop,
 }
@@ -291,6 +350,7 @@ struct TunnelTask {
 
     /// Asks for a check of the sharing site now.
     check: Arc<Notify>,
+    reconnect: Arc<Mutex<Reconnect>>,
     last_reach: Arc<Mutex<Instant>>,
     tunnels: Weak<ClientsShared>,
 }
@@ -330,35 +390,43 @@ impl TunnelTask {
         let mut retry = RetrySchedule::new(timing.tunnel_retry);
         let client = loop {
             let pause = retry.next(None);
-            match self.connect().await {
+            let error = match self.connect().await {
                 Ok(client) => break Arc::new(client),
-                Err(error) => {
-                    self.publish(TunnelState::Offline);
-                    debug!(
-                        event_kind = "tailcat_tunnel_connect_failed",
-                        error = %diagnostic_chain(&*error),
-                        retry_in_ms = pause.as_millis(),
-                        "tunnel to a sharing site could not connect; retrying"
-                    );
-                }
+                Err(error) => error,
+            };
+            let wake = self.reconnect.lock().expect("reconnect gate").arm();
+            self.publish(TunnelState::Offline);
+            debug!(
+                event_kind = "tailcat_tunnel_connect_failed",
+                error = %diagnostic_chain(&*error),
+                retry_in_ms = pause.as_millis(),
+                "tunnel to a sharing site could not connect; retrying"
+            );
+            tokio::select! {
+                () = clock.sleep(pause) => {}
+                _ = wake => {}
             }
-            clock.sleep(pause).await;
+            self.reconnect.lock().expect("reconnect gate").disarm();
             if self.close_when_idle() {
                 return;
             }
         };
         self.client.send_replace(Some(Arc::clone(&client)));
+        let mut wake = self.reconnect.lock().expect("reconnect gate").arm();
         self.publish(TunnelState::Connected);
         loop {
             tokio::select! {
                 () = clock.sleep(timing.tunnel_ping_interval) => {}
                 () = self.check.notified() => {}
+                _ = &mut wake => {}
             }
+            self.reconnect.lock().expect("reconnect gate").disarm();
             if self.close_when_idle() {
                 return;
             }
             // A check also registers the tunnel again with a sharing site that restarted.
             let answered = client.ping().await.is_ok();
+            wake = self.reconnect.lock().expect("reconnect gate").arm();
             self.publish(if answered {
                 TunnelState::Connected
             } else {
@@ -498,23 +566,7 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
-    use crate::tailcat::test_relay::{LocalRelay, WAIT_DEADLINE};
-
-    #[tokio::test]
-    async fn base_urls_pass_through_without_a_tunnel() {
-        let trust = tempfile::tempdir().expect("trust folder");
-        let clients = clients(&trust, Relays::public(), Timing::test().sharing);
-        let base = UpstreamEndpoint::BaseUrl("https://provider.example/v1".parse().expect("URL"));
-
-        let reached = clients.reach(&base, Duration::ZERO).await;
-
-        assert_eq!(
-            reached.map(|url| url.to_string()),
-            Ok("https://provider.example/v1".to_owned())
-        );
-        assert!(clients.shared.tunnels.lock().expect("tunnels").is_empty());
-        assert!(!trust.path().join("tailcat-client.json").exists());
-    }
+    use crate::site_sharing::test_relay::{LocalRelay, WAIT_DEADLINE};
 
     #[tokio::test]
     async fn an_offline_tunnel_answers_offline_and_refuses_connections_at_once() {
@@ -523,10 +575,10 @@ mod tests {
         relay.set_online(false);
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, relay.relays(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address.clone()));
+        let secret_address = SecretValue::new(address.clone());
 
-        let first = clients.reach(&endpoint, WAIT_DEADLINE).await;
-        let again = clients.reach(&endpoint, Duration::ZERO).await;
+        let first = clients.reach(&secret_address, WAIT_DEADLINE).await;
+        let again = clients.reach(&secret_address, Duration::ZERO).await;
         let port = clients.tunnel_port(&address).expect("one tunnel");
         let mut refused = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
             .await
@@ -536,8 +588,8 @@ mod tests {
             .await
             .expect("closed at once");
 
-        assert_eq!(first, Err(EndpointUnreachable::Offline));
-        assert_eq!(again, Err(EndpointUnreachable::Offline));
+        assert_eq!(first, Err(TunnelReachError::Offline));
+        assert_eq!(again, Err(TunnelReachError::Offline));
         assert!(read.is_err() || received.is_empty(), "{received:?}");
         assert_eq!(clients.shared.tunnels.lock().expect("tunnels").len(), 1);
     }
@@ -546,11 +598,31 @@ mod tests {
     async fn an_invalid_address_never_connects() {
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, Relays::public(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new("not-an-address"));
+        let secret_address = SecretValue::new("not-an-address");
 
-        let reached = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let reached = clients.reach(&secret_address, WAIT_DEADLINE).await;
 
-        assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
+        assert_eq!(reached, Err(TunnelReachError::InvalidAddress));
+    }
+
+    #[test]
+    fn a_reconnect_request_only_wakes_one_pause_and_respects_the_address_cooldown() {
+        let now = Instant::now();
+        let cooldown = Timing::test().sharing.tunnel_retry.initial;
+        let mut reconnect = Reconnect::default();
+        let mut first_pause = reconnect.arm();
+        reconnect.request(now, cooldown);
+        assert_eq!(first_pause.try_recv(), Ok(()));
+
+        reconnect.request(now, cooldown);
+        let mut next_pause = reconnect.arm();
+        reconnect.request(now, cooldown);
+        assert_eq!(
+            next_pause.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        reconnect.request(now + cooldown, cooldown);
+        assert_eq!(next_pause.try_recv(), Ok(()));
     }
 
     #[test]
@@ -624,11 +696,11 @@ mod tests {
         let address = info.addr().expect("address");
         let trust = tempfile::tempdir().expect("trust folder");
         let clients = clients(&trust, relay.relays(), Timing::test().sharing);
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address));
+        let secret_address = SecretValue::new(address);
 
-        let reached = clients.reach(&endpoint, WAIT_DEADLINE).await;
+        let reached = clients.reach(&secret_address, WAIT_DEADLINE).await;
 
-        assert_eq!(reached, Err(EndpointUnreachable::InvalidAddress));
+        assert_eq!(reached, Err(TunnelReachError::InvalidAddress));
     }
 
     #[tokio::test]
@@ -643,9 +715,9 @@ mod tests {
             ..Timing::test().sharing
         };
         let clients = clients_on(&trust, relay.relays(), timing, Arc::new(clock.clone()));
-        let endpoint = UpstreamEndpoint::Tailcat(SecretValue::new(address.clone()));
+        let secret_address = SecretValue::new(address.clone());
 
-        let reached = clients.reach(&endpoint, Duration::ZERO).await;
+        let reached = clients.reach(&secret_address, Duration::ZERO).await;
         let opened = clients.tunnel_port(&address).is_some();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let open_before = clients.tunnel_port(&address).is_some();
@@ -658,7 +730,7 @@ mod tests {
         .await
         .expect("the unused tunnel closes");
 
-        assert_eq!(reached, Err(EndpointUnreachable::Connecting));
+        assert_eq!(reached, Err(TunnelReachError::Connecting));
         assert!(opened);
         assert!(open_before);
     }

@@ -88,6 +88,7 @@ where
                     let router = router.clone();
                     let deadline = tokio::time::Instant::now() + CONNECTION_BOUND;
                     connections.spawn(async move {
+                        let _permit = permit;
                         let result = real_time::bound_until(
                             deadline,
                             async {
@@ -96,7 +97,6 @@ where
                                     reader,
                                     writer,
                                     router,
-                                    permit,
                                     REQUEST_TIMEOUT,
                                     &crate::router::http::PublicListenerPolicy,
                                 )

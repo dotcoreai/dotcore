@@ -1,8 +1,8 @@
 //! Owned reqwest transport for OpenAI-compatible upstream model targets.
 //!
 //! Each request makes exactly one provider call with no redirects or retries, under the
-//! provider's private model id and credentials, at the address the upstream transport reaches the
-//! endpoint at. It always asks the provider not to store the request, since Dotcore itself stores
+//! provider's private model id and credentials, at the configured URL or through a tunnel to the
+//! sharing site. It always asks the provider not to store the request, since Dotcore itself stores
 //! none. A response counts only when it ends as its framing says, so a connection cut mid-answer
 //! is an error, never a shorter answer.
 
@@ -18,26 +18,25 @@ use crate::inference::{
     ChatResponse, InferenceError, InferencePassthroughResponse, TransportError,
 };
 use crate::{
-    inference::openai_compatible_codec as codec, router::cancellation::RequestCancellation,
-    serving_state::UpstreamServingTarget, upstream_transport::UpstreamTransport,
+    inference::openai_compatible_codec as codec, model::upstream_reach::UpstreamReach,
+    router::cancellation::RequestCancellation, serving_state::UpstreamServingTarget,
 };
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_SSE_FRAME_BYTES: usize = 1024 * 1024;
 
-/// Dispatches exactly one OpenAI-compatible Chat request for an eligible target, reaching its
-/// endpoint through `transport`.
+/// Dispatches one OpenAI-compatible chat request for an eligible upstream target.
 pub(crate) async fn invoke(
     target: UpstreamServingTarget,
     request: ChatRequest,
     mut cancellation: RequestCancellation,
-    transport: &dyn UpstreamTransport,
+    reach: &UpstreamReach,
 ) -> Result<ChatResponse, InferenceError> {
     validate_capabilities(&target, &request)?;
     let body = request_body(&target, &request)?;
     let endpoint = &target.dispatch().endpoint;
     // Nothing reached the endpoint, so the route may fall back to its next member.
-    let base_url = transport
+    let base_url = reach
         .reach(endpoint, Duration::ZERO)
         .await
         .map_err(|unreachable| {

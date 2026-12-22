@@ -2775,16 +2775,11 @@ impl MeteredRouter {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let router = self.router.clone();
         let handler = tokio::spawn(async move {
-            let permit = Arc::new(tokio::sync::Semaphore::new(1))
-                .acquire_owned()
-                .await
-                .expect("request permit");
             let (reader, writer) = tokio::io::split(server);
             super::handle_inference_connection(
                 reader,
                 writer,
                 router,
-                permit,
                 Duration::from_secs(3600),
                 policy,
             )
@@ -2810,16 +2805,11 @@ impl MeteredRouter {
             .expect("router connection");
         let router = self.router.clone();
         let handler = tokio::spawn(async move {
-            let permit = Arc::new(tokio::sync::Semaphore::new(1))
-                .acquire_owned()
-                .await
-                .expect("request permit");
             let (reader, writer) = server.into_split();
             super::handle_inference_connection(
                 reader,
                 writer,
                 router,
-                permit,
                 Duration::from_secs(3600),
                 &super::PublicListenerPolicy,
             )

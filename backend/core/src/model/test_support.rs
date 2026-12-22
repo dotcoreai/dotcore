@@ -863,7 +863,7 @@ pub(super) fn test_strata_desired_deployment_with_api_key(
     }
 }
 
-pub(super) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
+pub(crate) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         model_deployment_id: "upstream-deployment".to_owned(),
         snapshot: Some(ModelDeploymentSnapshot {

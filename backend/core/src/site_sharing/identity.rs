@@ -222,7 +222,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::tailcat::test_relay::LocalRelay;
+    use crate::site_sharing::test_relay::LocalRelay;
 
     #[tokio::test]
     async fn identities_are_created_owner_only_once_and_kept() {

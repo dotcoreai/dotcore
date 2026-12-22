@@ -30,6 +30,9 @@ use crate::serving_state::{
 pub(crate) struct CompiledRouteSnapshot {
     routes: Arc<[InferenceRoute]>,
 
+    // Carried across accepted snapshots only while a route ID remains present.
+    continuity: BTreeMap<String, Arc<()>>,
+
     /// What each route member declares it serves, keyed by deployment id, whether or not it is
     /// ready.
     members: Arc<BTreeMap<String, DeclaredMember>>,
@@ -80,6 +83,9 @@ impl CompiledRouteSnapshot {
                         request_kinds: declared_request_kinds(deployment),
                         supports_text: declared_text_support(deployment),
                         supports_image: declared_image_support(deployment),
+                        local: deployment.snapshot.as_ref().is_some_and(|snapshot| {
+                            matches!(snapshot.source, Some(Source::Local(_)))
+                        }),
                     },
                 );
             }
@@ -104,12 +110,33 @@ impl CompiledRouteSnapshot {
             })
             .collect();
         Self {
+            continuity: routes
+                .iter()
+                .map(|route| (route.inference_route_id.clone(), Arc::new(())))
+                .collect(),
             routes: Arc::from(routes),
             members: Arc::new(declared),
             request_kinds: Arc::new(request_kinds),
             context_per_request: Arc::new(context_per_request),
             member_context_per_request: Arc::new(member_context_per_request),
         }
+    }
+
+    // Snapshot equality compares the declaration, not the address of a continuity token.
+    pub(super) fn inherit_continuity(&mut self, previous: &Self) {
+        for (id, token) in &mut self.continuity {
+            if let Some(previous) = previous.continuity.get(id) {
+                *token = Arc::clone(previous);
+            }
+        }
+    }
+
+    /// Whether the route has been present in every accepted snapshot since `previous`.
+    pub(crate) fn continues_route(&self, previous: &Self, route_id: &str) -> bool {
+        self.continuity
+            .get(route_id)
+            .zip(previous.continuity.get(route_id))
+            .is_some_and(|(now, then)| Arc::ptr_eq(now, then))
     }
 
     /// Returns routes in callable-name order for management projection.
@@ -146,6 +173,13 @@ impl CompiledRouteSnapshot {
         })
     }
 
+    /// Whether this member runs on one of the site's own nodes.
+    pub(crate) fn member_is_local(&self, deployment_id: &str) -> bool {
+        self.members
+            .get(deployment_id)
+            .is_some_and(|member| member.local)
+    }
+
     /// Returns the largest context one request may use on the route, in tokens: the smallest
     /// context per request its members declare, ready or not. None when no member declares one
     /// or the route is unknown.
@@ -177,6 +211,7 @@ struct DeclaredMember {
     request_kinds: BTreeSet<InferenceRequestKind>,
     supports_text: bool,
     supports_image: bool,
+    local: bool,
 }
 
 /// Returns the context per request a local deployment's snapshot resolved, in tokens. Upstream

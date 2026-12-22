@@ -26,8 +26,8 @@ pub use crate::{
     access::ShareString,
     composition::NodeLiveness,
     inference::simulated::SimulatedInferenceTestSupport,
-    tailcat::{Relays, test_relay::LocalRelay},
-    upstream_transport::{FakeTailcatTransport, FakeTunnel},
+    site_sharing::{Relays, test_relay::LocalRelay},
+    upstream_endpoint::{FakeTunnel, FakeTunnelReach},
 };
 
 /// Bytes a host pool of `total` bytes keeps free for the operating system and a starting

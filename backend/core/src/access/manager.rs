@@ -2,13 +2,12 @@
 //!
 //! It keeps the site's active shares in memory, synchronized with every accepted site change, and
 //! answers which route a presented share token allows, so a revocation applies from the next
-//! request. While a share stays active it also holds the share's request slots and the sites that
-//! presented its token; revoking it drops both. It keeps each share's usage too: the first use is
-//! written to the site once, off the request path, while the last use and the request count stay
-//! in memory. The receiving site's add is recorded the same way, as the share's acceptance.
+//! request. A share keeps request slots and remembers a bounded set of recently checked peers;
+//! revoking it removes both from access decisions. The first use and acceptance are written to
+//! the site off the request path. The last use and request count stay in memory.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, RwLock},
     time::SystemTime,
 };
@@ -85,7 +84,7 @@ impl AccessManager {
     }
 
     /// The grant a share token presented by `peer` holds: none for an unknown, revoked or wrong
-    /// token. A granted token makes `peer` known to its share while the share stays active.
+    /// token. A successful check remembers `peer` in the share's bounded cache.
     pub(crate) fn authorize(&self, presented: &str, peer: TunnelPeer) -> Option<ShareGrant> {
         let model_share_id = token::share_id(presented)?;
         let active = self.shared.active();
@@ -93,12 +92,7 @@ impl AccessManager {
         if !token::matches(presented, &share.token_sha256) {
             return None;
         }
-        share
-            .runtime
-            .peers
-            .lock()
-            .unwrap_or_else(|value| value.into_inner())
-            .insert(peer);
+        share.runtime.remember(peer);
         Some(ShareGrant {
             model_share_id: model_share_id.to_owned(),
             inference_route_id: share.inference_route_id.clone(),
@@ -107,7 +101,7 @@ impl AccessManager {
         })
     }
 
-    /// Whether `peer` presented the token of a share that is still active.
+    /// Whether an active share remembers this peer. This affects connection limits, not access.
     pub(crate) fn knows(&self, peer: TunnelPeer) -> bool {
         self.shared.active().values().any(|share| {
             share
@@ -457,12 +451,13 @@ struct ActiveShare {
     runtime: Arc<ShareRuntime>,
 }
 
-/// One active share's request slots and the sites that presented its token.
+/// One active share's request slots and bounded cache of recently checked peers.
 #[derive(Debug)]
 struct ShareRuntime {
     chat: Arc<Semaphore>,
     listings: Arc<Semaphore>,
-    peers: Mutex<HashSet<TunnelPeer>>,
+    peers: Mutex<VecDeque<TunnelPeer>>,
+    peer_limit: usize,
 }
 
 impl ShareRuntime {
@@ -471,7 +466,15 @@ impl ShareRuntime {
             chat: Arc::new(Semaphore::new(timing.chat_requests_per_share)),
             listings: Arc::new(Semaphore::new(timing.listings_per_share)),
             peers: Mutex::default(),
+            peer_limit: timing.remembered_peers_per_share,
         }
+    }
+
+    fn remember(&self, peer: TunnelPeer) {
+        let mut peers = self.peers.lock().unwrap_or_else(|value| value.into_inner());
+        peers.retain(|&known| known != peer);
+        peers.push_front(peer);
+        peers.truncate(self.peer_limit);
     }
 }
 
@@ -680,6 +683,54 @@ mod tests {
             slots.upgrade().is_none(),
             "revoking drops the share's slots"
         );
+    }
+
+    #[tokio::test]
+    async fn peer_memory_is_bounded_and_never_replaces_token_checks() {
+        let fixture = Fixture::new();
+        let access = fixture.access();
+        let share = fixture.create(&access, "route-1", "chat").await;
+        let token = share.token.expose();
+        let limit = u8::try_from(Timing::test().sharing.remembered_peers_per_share)
+            .expect("small peer memory");
+        let peers: Vec<_> = (0..=limit).map(|key| TunnelPeer([key; 32])).collect();
+        let (new, initial) = peers.split_last().expect("peers");
+        let [recent, evicted, ..] = initial else {
+            panic!("at least two peer places");
+        };
+        for &peer in initial {
+            assert!(access.authorize(token, peer).is_some());
+        }
+        assert!(access.authorize(token, *recent).is_some());
+        assert!(access.authorize("share-1.invalid", *evicted).is_none());
+
+        assert!(access.authorize(token, *new).is_some());
+        assert_eq!(
+            peers
+                .iter()
+                .copied()
+                .filter(|&peer| !access.knows(peer))
+                .collect::<Vec<_>>(),
+            [*evicted],
+        );
+        assert!(access.authorize("share-1.invalid", *evicted).is_none());
+        assert!(access.authorize(token, *evicted).is_some());
+        assert!(access.knows(*evicted));
+        assert_eq!(
+            peers
+                .iter()
+                .copied()
+                .filter(|&peer| access.knows(peer))
+                .count(),
+            usize::from(limit)
+        );
+
+        let restarted = fixture.restarted();
+        assert!(peers.iter().all(|&peer| !restarted.knows(peer)));
+        assert!(restarted.authorize("share-1.invalid", *evicted).is_none());
+        assert!(restarted.authorize(token, *evicted).is_some());
+        assert!(restarted.knows(*evicted));
+        assert!(restarted.authorize("share-1.invalid", *evicted).is_none());
     }
 
     #[tokio::test]

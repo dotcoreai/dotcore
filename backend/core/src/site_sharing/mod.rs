@@ -1,11 +1,8 @@
-//! Tailcat tunnels between Dotcore sites, which model shares travel over: account-less WireGuard
-//! tunnels that connect directly when the networks allow it and through a relay otherwise.
+//! Private tunnels for model shares between Dotcore sites.
 //!
-//! The sharing side runs one tunnel server per site while the site has an active share, and hands
-//! its connections to the share entry point. The receiving side keeps one tunnel to each sharing
-//! site it reaches, behind a loopback port its upstream requests go to. Tunnel identities live
-//! with the site's trust state, so a site's address stays the same across restarts; nothing
-//! contacts a relay before sharing is used, and no tunnel type leaves this module.
+//! The sharing site runs a tunnel server for its share entry point; the receiving site keeps
+//! one tunnel per address behind a loopback port. Tunnel identities live with site trust state,
+//! so addresses survive restarts. This module owns connections, not model selection or access.
 
 mod identity;
 mod receiving;

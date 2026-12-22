@@ -1,10 +1,7 @@
-//! How the site reaches an upstream model endpoint: a base URL as it is, or another Dotcore site's
-//! tailcat address through a tunnel the site keeps to it.
+//! Addresses of upstream model providers and sharing sites.
 //!
-//! Upstream verification and dispatch both ask this seam where each request goes, so a friend's
-//! model is verified and served like any other upstream model; only how its endpoint is reached
-//! differs. An endpoint never prints its address, since a base URL may embed a credential and a
-//! tailcat address carries the tunnel's key.
+//! An endpoint names one base URL or one sharing site. This module validates that choice,
+//! defines the capability to reach a sharing site, and keeps addresses out of debug output.
 
 use std::{fmt, future::Future, pin::Pin, time::Duration};
 
@@ -13,21 +10,6 @@ use dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration;
 use dotcore_site::validation::{EndpointProblem, check_upstream_endpoint};
 
 use crate::access::{SHARE_VERSION, SHARE_VERSION_HEADER};
-
-/// The future a reach returns.
-pub(crate) type ReachFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<url::Url, EndpointUnreachable>> + Send + 'a>>;
-
-/// Answers where requests to an upstream endpoint go now.
-pub(crate) trait UpstreamTransport: Send + Sync {
-    /// The base URL requests to `endpoint` go to now. For a tunnelled endpoint whose tunnel is
-    /// still connecting, waits up to `connect_within` for it before answering.
-    fn reach<'a>(
-        &'a self,
-        endpoint: &'a UpstreamEndpoint,
-        connect_within: Duration,
-    ) -> ReachFuture<'a>;
-}
 
 /// Where an upstream model's endpoint is: a base URL, or another Dotcore site's tailcat address.
 #[derive(Clone, PartialEq, Eq)]
@@ -86,9 +68,28 @@ impl fmt::Debug for UpstreamEndpoint {
 #[error("upstream endpoint {0}")]
 pub(crate) struct InvalidEndpoint(pub(crate) EndpointProblem);
 
-/// Why an endpoint can't be reached now. It never names the endpoint.
+/// Reaches a sharing site through its tunnel, without knowing which models use it.
+pub(crate) trait TunnelReach: Send + Sync {
+    /// Gives the tunnel's loopback base URL. If the tunnel is still connecting, waits up to
+    /// `connect_within` for it.
+    fn reach<'a>(
+        &'a self,
+        address: &'a SecretValue,
+        connect_within: Duration,
+    ) -> TunnelReachFuture<'a>;
+
+    /// Reaches the tunnel, waking its existing connection loop if it is backing off. The caller
+    /// bounds the wait; dropping it does not stop the shared connection loop.
+    fn refresh<'a>(&'a self, address: &'a SecretValue) -> TunnelReachFuture<'a>;
+}
+
+/// The pending result of reaching a sharing site through its tunnel.
+pub(crate) type TunnelReachFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<url::Url, TunnelReachError>> + Send + 'a>>;
+
+/// Why a sharing site's tunnel can't be reached now. It never names the address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum EndpointUnreachable {
+pub(crate) enum TunnelReachError {
     #[error("the tunnel to the sharing site is still connecting")]
     Connecting,
 
@@ -100,7 +101,7 @@ pub(crate) enum EndpointUnreachable {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use fake::{FakeTailcatTransport, FakeTunnel};
+pub use fake::{FakeTunnel, FakeTunnelReach};
 
 #[cfg(test)]
 mod tests {
@@ -175,19 +176,21 @@ mod tests {
     }
 }
 
-/// A transport whose tailcat tunnels a test opens and closes, each reaching a local base URL.
 #[cfg(any(test, feature = "test-support"))]
 mod fake {
     use std::{
         collections::BTreeMap,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
-    use dotcore_domain::real_time;
+    use dotcore_domain::{deployment::secret::SecretValue, real_time};
     use tokio::sync::watch;
 
-    use super::{EndpointUnreachable, ReachFuture, UpstreamEndpoint, UpstreamTransport};
+    use super::{TunnelReach, TunnelReachError, TunnelReachFuture};
 
     /// The state a test gives the tunnel to one tailcat address.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,14 +208,16 @@ mod fake {
         Invalid,
     }
 
-    /// An upstream transport for tests: base URLs as they are, and each tailcat address through
-    /// the tunnel state the test sets; an address it never set is offline.
+    /// Test tunnels whose state is set per address. An unset address is offline.
     #[derive(Clone, Default)]
-    pub struct FakeTailcatTransport {
+    pub struct FakeTunnelReach {
         tunnels: Arc<Mutex<BTreeMap<String, watch::Sender<FakeTunnel>>>>,
+        reaches: Arc<AtomicUsize>,
+        #[cfg(test)]
+        refreshes: Arc<AtomicUsize>,
     }
 
-    impl FakeTailcatTransport {
+    impl FakeTunnelReach {
         /// Sets the tunnel to `address`, waking reaches waiting on it.
         pub fn set(&self, address: &str, tunnel: FakeTunnel) {
             let mut tunnels = self.tunnels.lock().expect("fake tunnels");
@@ -226,6 +231,17 @@ mod fake {
             }
         }
 
+        /// Counts every request to reach a tunnel.
+        #[cfg(feature = "test-support")]
+        pub fn reach_count(&self) -> usize {
+            self.reaches.load(Ordering::Relaxed)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn refresh_count(&self) -> usize {
+            self.refreshes.load(Ordering::Relaxed)
+        }
+
         fn tunnel(&self, address: &str) -> watch::Receiver<FakeTunnel> {
             self.tunnels
                 .lock()
@@ -236,18 +252,15 @@ mod fake {
         }
     }
 
-    impl UpstreamTransport for FakeTailcatTransport {
+    impl TunnelReach for FakeTunnelReach {
         fn reach<'a>(
             &'a self,
-            endpoint: &'a UpstreamEndpoint,
+            address: &'a SecretValue,
             connect_within: Duration,
-        ) -> ReachFuture<'a> {
+        ) -> TunnelReachFuture<'a> {
+            self.reaches.fetch_add(1, Ordering::Relaxed);
             Box::pin(async move {
-                let address = match endpoint {
-                    UpstreamEndpoint::BaseUrl(url) => return Ok(url.clone()),
-                    UpstreamEndpoint::Tailcat(address) => address.expose().to_owned(),
-                };
-                let mut tunnel = self.tunnel(&address);
+                let mut tunnel = self.tunnel(address.expose());
                 // Waits on the tunnel's state changes, as a real tunnel reports its connection.
                 let settled = real_time::bound(
                     connect_within,
@@ -260,11 +273,17 @@ mod fake {
                 let state = settled.unwrap_or_else(|| tunnel.borrow().clone());
                 match state {
                     FakeTunnel::Connected(url) => Ok(url),
-                    FakeTunnel::Connecting => Err(EndpointUnreachable::Connecting),
-                    FakeTunnel::Offline => Err(EndpointUnreachable::Offline),
-                    FakeTunnel::Invalid => Err(EndpointUnreachable::InvalidAddress),
+                    FakeTunnel::Connecting => Err(TunnelReachError::Connecting),
+                    FakeTunnel::Offline => Err(TunnelReachError::Offline),
+                    FakeTunnel::Invalid => Err(TunnelReachError::InvalidAddress),
                 }
             })
+        }
+
+        fn refresh<'a>(&'a self, address: &'a SecretValue) -> TunnelReachFuture<'a> {
+            #[cfg(test)]
+            self.refreshes.fetch_add(1, Ordering::Relaxed);
+            self.reach(address, Duration::ZERO)
         }
     }
 }

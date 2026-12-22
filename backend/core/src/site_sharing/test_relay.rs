@@ -236,7 +236,7 @@ mod entry_point {
     };
 
     use super::{WAIT_DEADLINE, read_head};
-    use crate::tailcat::sharing::{ShareConnections, StopServing};
+    use crate::site_sharing::sharing::{ShareConnections, StopServing};
 
     /// What a test share entry point served: its runs and the sites its connections came from.
     #[derive(Clone, Default)]

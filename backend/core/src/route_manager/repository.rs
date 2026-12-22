@@ -33,11 +33,18 @@ impl RouteDeclarationRepository {
         Self { site }
     }
 
-    /// Compiles the complete current declaration set into an immutable route snapshot.
-    pub(crate) fn compiled_snapshot(&self) -> Result<CompiledRouteSnapshot, RouteRepositoryError> {
+    /// Reads a compiled route snapshot without interleaving an accepted site change.
+    pub(crate) fn with_compiled_snapshot<T>(
+        &self,
+        read: impl FnOnce(CompiledRouteSnapshot) -> T,
+    ) -> Result<T, RouteRepositoryError> {
         self.site
-            .snapshot()
-            .map(|site| CompiledRouteSnapshot::new(site.inference_routes, &site.model_deployments))
+            .with_site(|site| {
+                read(CompiledRouteSnapshot::new(
+                    site.inference_routes.clone(),
+                    &site.model_deployments,
+                ))
+            })
             .map_err(site_error)
     }
 

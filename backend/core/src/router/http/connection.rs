@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use dotcore_domain::real_time;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{OwnedSemaphorePermit, watch},
+    sync::watch,
 };
 use tracing::{Instrument, Span, debug, field, info, warn};
 
@@ -47,7 +47,6 @@ pub(crate) async fn handle_inference_connection<R, W>(
     mut reader: R,
     mut writer: W,
     router: crate::router::selection::InferenceRouter,
-    _request_permit: OwnedSemaphorePermit,
     timeout: Duration,
     policy: &dyn RequestHeadPolicy,
 ) -> Result<(), ConnectionError>
@@ -285,7 +284,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
             request.clone(),
             target_cancellation.clone(),
             router.peer_client(),
-            router.upstream_transport(),
+            router.upstream_reach(),
         )
         .instrument(span.clone())
         .await;
@@ -305,6 +304,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                     &request,
                     fallback_group_index.saturating_add(1),
                     &attempted_deployments,
+                    scope.selector(),
                 )
             }) {
                 Ok(next) if !scope.admits(&next, span) => {

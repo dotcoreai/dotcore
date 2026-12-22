@@ -10,6 +10,7 @@ use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
 use dotcore_proto::dotcore::inference::v1::{
     AvailableModel, AvailableModels, FallbackGroupSelection, InferenceRoute, SleepingMemberPolicy,
 };
+use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 use tracing::{debug, debug_span, field, warn};
 
@@ -20,6 +21,10 @@ use super::{
 };
 use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
+    model::{
+        owner::{FriendRefresh, InferenceController},
+        upstream_reach::UpstreamReach,
+    },
     route_manager::{CompiledRouteSnapshot, RouteManager},
     serving_state::{
         NodeServingTarget, ServingTarget, ServingTargetsLease, ServingTargetsSource,
@@ -27,7 +32,6 @@ use crate::{
         activity::{ActivityClaim, ActivityTracker},
         wake::{WakeSignals, WakeableDeployments},
     },
-    upstream_transport::UpstreamTransport,
 };
 
 type RouteCounterKey = (String, u64, usize);
@@ -45,11 +49,12 @@ pub(crate) struct InferenceRouter {
     source: ServingTargetsSource,
     routes: RouteManager,
     peers: PeerInferenceClient,
-    upstream_transport: Arc<dyn UpstreamTransport>,
+    upstream_reach: UpstreamReach,
     counters: Arc<Mutex<RouteCounters>>,
     metrics: RouterMetrics,
     activity: ActivityTracker,
     wakes: RouterWakes,
+    friend_refresh: Option<Arc<dyn FriendReadiness>>,
 }
 
 /// What the router reads, records and signals, each built before it.
@@ -71,7 +76,7 @@ pub(crate) struct RouterDependencies {
     pub(crate) peers: PeerInferenceClient,
 
     /// Reaches upstream targets' endpoints, directly or through a tunnel to another site.
-    pub(crate) upstream_transport: Arc<dyn UpstreamTransport>,
+    pub(crate) upstream_reach: UpstreamReach,
 
     /// Receives every request's metrics.
     pub(crate) recorder: Arc<dyn dotcore_observability::MetricRecorder>,
@@ -109,7 +114,7 @@ impl RouterDependencies {
             activity,
             wakes,
             peers: PeerInferenceClient::for_test(),
-            upstream_transport: Arc::new(crate::upstream_transport::FakeTailcatTransport::default()),
+            upstream_reach: UpstreamReach::for_test(),
             recorder: Arc::new(dotcore_observability::test_support::CapturingRecorder::default()),
             requests: Arc::new(
                 dotcore_observability::test_support::CapturingRequestRecorder::default(),
@@ -133,7 +138,48 @@ pub(super) struct RouterWakes {
     wakeable: WakeableDeployments,
 }
 
-/// The sleeping member a request to a waiting route is held for.
+/// The model owner's readiness check for an unreachable friend's model.
+pub(crate) trait FriendReadiness: Send + Sync {
+    fn candidate<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Option<u64>>;
+    fn refresh<'a>(
+        &'a self,
+        deployment_id: &'a str,
+        generation: u64,
+    ) -> BoxFuture<'a, Option<FriendRefresh>>;
+}
+
+impl FriendReadiness for InferenceController {
+    fn candidate<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, Option<u64>> {
+        Box::pin(self.friend_refresh_candidate(deployment_id))
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        deployment_id: &'a str,
+        generation: u64,
+    ) -> BoxFuture<'a, Option<FriendRefresh>> {
+        Box::pin(self.request_friend_refresh(deployment_id, generation))
+    }
+}
+
+/// The first member that might serve after a local wake or a friend readiness check.
+pub(super) enum Recovery {
+    Wake(WaitedMember),
+    Refresh {
+        member: WaitedMember,
+        generation: u64,
+    },
+}
+
+impl Recovery {
+    pub(super) fn group_count(&self) -> usize {
+        match self {
+            Self::Wake(member) | Self::Refresh { member, .. } => member.group_count,
+        }
+    }
+}
+
+/// A member the router might hold for.
 pub(super) struct WaitedMember {
     pub(super) deployment_id: String,
 
@@ -213,7 +259,7 @@ impl InferenceRouter {
             activity,
             wakes,
             peers,
-            upstream_transport,
+            upstream_reach,
             recorder,
             requests,
             clock,
@@ -225,16 +271,23 @@ impl InferenceRouter {
             source: serving_targets,
             routes,
             peers,
-            upstream_transport,
+            upstream_reach,
             counters: Arc::new(Mutex::new(RouteCounters::default())),
             metrics,
             activity,
+            friend_refresh: None,
             wakes: RouterWakes {
                 wakeable: wakes.wakeable(),
                 signals: wakes,
                 target_changes,
             },
         }
+    }
+
+    /// Connects initial admission to the model owner's existing readiness checks.
+    pub(crate) fn with_friend_refresh(mut self, owner: Arc<dyn FriendReadiness>) -> Self {
+        self.friend_refresh = Some(owner);
+        self
     }
 
     /// A meter for `request`, whose route handling starts now.
@@ -247,9 +300,9 @@ impl InferenceRouter {
         &self.peers
     }
 
-    /// Returns the transport that reaches upstream targets' endpoints.
-    pub(crate) fn upstream_transport(&self) -> &dyn UpstreamTransport {
-        self.upstream_transport.as_ref()
+    /// Returns the helper that reaches upstream targets' endpoints.
+    pub(crate) fn upstream_reach(&self) -> &UpstreamReach {
+        &self.upstream_reach
     }
 
     #[cfg(test)]
@@ -360,6 +413,25 @@ impl InferenceRouter {
         request: &InferenceRequest,
         selector: RouteSelector<'_>,
     ) -> Result<(Arc<CompiledRouteSnapshot>, Arc<InferenceRoute>), TargetSelectionError> {
+        self.resolve_route_with_origin(request, selector, None)
+    }
+
+    /// Resolves a held request on the same route, allowing edits but not deletion and recreation.
+    pub(super) fn resolve_held_route(
+        &self,
+        request: &InferenceRequest,
+        selector: RouteSelector<'_>,
+        origin: (&CompiledRouteSnapshot, &InferenceRoute),
+    ) -> Result<(Arc<CompiledRouteSnapshot>, Arc<InferenceRoute>), TargetSelectionError> {
+        self.resolve_route_with_origin(request, selector, Some(origin))
+    }
+
+    fn resolve_route_with_origin(
+        &self,
+        request: &InferenceRequest,
+        selector: RouteSelector<'_>,
+        origin: Option<(&CompiledRouteSnapshot, &InferenceRoute)>,
+    ) -> Result<(Arc<CompiledRouteSnapshot>, Arc<InferenceRoute>), TargetSelectionError> {
         validate_request(request).map_err(TargetSelectionError::InvalidRequest)?;
         let routes = self.routes.snapshot();
         let route = routes
@@ -368,44 +440,67 @@ impl InferenceRouter {
             .find(|route| selector.picks(route, request) && route.enabled)
             .cloned()
             .ok_or(TargetSelectionError::NotFound)?;
-        if !routes
-            .request_kinds(&route.inference_route_id)
-            .contains(&request.kind())
+        if let Some((previous, original)) = origin
+            && (route.inference_route_id != original.inference_route_id
+                || !routes.continues_route(previous, &route.inference_route_id))
         {
+            return Err(TargetSelectionError::NotFound);
+        }
+        let serves_kind = if selector.local_only() {
+            route
+                .fallback_groups
+                .iter()
+                .flat_map(|group| &group.model_deployment_ids)
+                .any(|id| {
+                    routes.member_is_local(id) && routes.member_declares(id, request.kind(), false)
+                })
+        } else {
+            routes
+                .request_kinds(&route.inference_route_id)
+                .contains(&request.kind())
+        };
+        if !serves_kind {
             return Err(TargetSelectionError::RequestKindNotServed);
         }
         if request_requires_image(request)
-            && !self.route_takes_image(&routes, &route, request.kind())
+            && !self.route_takes_image(&routes, &route, request.kind(), selector)
         {
             return Err(TargetSelectionError::ImageInputNotServed);
         }
         Ok((routes, Arc::new(route)))
     }
 
-    /// Atomically admits one of a resolved route's eligible deployment targets, from its first
-    /// fallback group on.
+    /// Atomically admits one of a resolved route's eligible targets, from its first group on.
+    #[cfg(test)]
     pub(crate) fn admit_route(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
-        self.admit_route_groups(routes, route, request, 0, None, &BTreeSet::new())
+        self.admit_route_up_to(routes, route, request, None, RouteSelector::Named)
     }
 
-    /// Atomically admits one of the eligible deployment targets of a resolved route's first
-    /// `group_limit` fallback groups, or of all of them without a limit.
+    /// Admits one eligible target among the first groups of a resolved route, within its scope.
     pub(super) fn admit_route_up_to(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
         group_limit: Option<usize>,
+        selector: RouteSelector<'_>,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
-        self.admit_route_groups(routes, route, request, 0, group_limit, &BTreeSet::new())
+        self.admit_route_groups(
+            routes,
+            route,
+            request,
+            (0, group_limit),
+            &BTreeSet::new(),
+            selector,
+        )
     }
 
-    /// Admits the next declared fallback group from an already admitted route.
+    /// Admits the next declared fallback group without signalling a wake or refresh.
     pub(crate) fn admit_fallback(
         &self,
         routes: Arc<CompiledRouteSnapshot>,
@@ -413,14 +508,15 @@ impl InferenceRouter {
         request: &InferenceRequest,
         first_group_index: usize,
         attempted_deployments: &BTreeSet<String>,
+        selector: RouteSelector<'_>,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
         self.admit_route_groups(
             routes,
             route,
             request,
-            first_group_index,
-            None,
+            (first_group_index, None),
             attempted_deployments,
+            selector,
         )
     }
 
@@ -429,9 +525,9 @@ impl InferenceRouter {
         routes: Arc<CompiledRouteSnapshot>,
         route: Arc<InferenceRoute>,
         request: &InferenceRequest,
-        first_group: usize,
-        group_limit: Option<usize>,
+        (first_group, group_limit): (usize, Option<usize>),
         attempted_deployments: &BTreeSet<String>,
+        selector: RouteSelector<'_>,
     ) -> Result<InferenceTargetLease, TargetSelectionError> {
         let span = debug_span!(
             "inference_route_admit",
@@ -449,6 +545,7 @@ impl InferenceRouter {
             let activity = self.activity.admission();
             let targets = targets
                 .iter()
+                .filter(|target| !selector.local_only() || matches!(target, ServingTarget::Node(_)))
                 .filter(|target| activity.admits(target.deployment_id()))
                 .cloned()
                 .map(router_target)
@@ -578,7 +675,8 @@ impl InferenceRouter {
             .flat_map(|group| &group.model_deployment_ids)
         {
             let candidate = ModelDeploymentId(deployment_id.clone());
-            if routes.member_declares(deployment_id, request.kind(), requires_image)
+            if routes.member_is_local(deployment_id)
+                && routes.member_declares(deployment_id, request.kind(), requires_image)
                 && !admittable(&candidate)
                 && !candidates.contains(&candidate)
             {
@@ -586,6 +684,93 @@ impl InferenceRouter {
             }
         }
         candidates
+    }
+
+    /// Finds the first eligible recovery in fallback order. Within a tied group a local wake
+    /// takes precedence. This reads eligibility only; admission decides whether to signal it.
+    pub(super) async fn first_recovery(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        request: &InferenceRequest,
+        group_limit: Option<usize>,
+        selector: RouteSelector<'_>,
+    ) -> Option<Recovery> {
+        let wakeable = self.wakes.wakeable.current();
+        let wake_candidates = self.wake_candidates(routes, route, request, group_limit);
+        let owner = self
+            .friend_refresh
+            .as_ref()
+            .filter(|_| !selector.local_only());
+        let requires_image = request_requires_image(request);
+        for (index, group) in route
+            .fallback_groups
+            .iter()
+            .enumerate()
+            .take(group_limit.unwrap_or(route.fallback_groups.len()))
+        {
+            let member = |deployment_id: &String| WaitedMember {
+                deployment_id: deployment_id.clone(),
+                group_count: index + 1,
+            };
+            if let Some(local) = group.model_deployment_ids.iter().find(|id| {
+                let id = ModelDeploymentId((*id).clone());
+                wakeable.contains(&id) && wake_candidates.contains(&id)
+            }) {
+                return Some(Recovery::Wake(member(local)));
+            }
+            if let Some(owner) = owner {
+                for id in &group.model_deployment_ids {
+                    if !routes.member_is_local(id)
+                        && routes.member_declares(id, request.kind(), requires_image)
+                        && let Some(generation) = owner.candidate(id).await
+                    {
+                        return Some(Recovery::Refresh {
+                            member: member(id),
+                            generation,
+                        });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Requests a check only while the snapshot used to choose it is still current.
+    pub(super) async fn request_refresh(
+        &self,
+        routes: &Arc<CompiledRouteSnapshot>,
+        member: &WaitedMember,
+        generation: u64,
+    ) -> Option<FriendRefresh> {
+        if !self.is_current_snapshot(routes) {
+            return None;
+        }
+        self.friend_refresh
+            .as_ref()?
+            .refresh(&member.deployment_id, generation)
+            .await
+    }
+
+    /// Whether the same friend is still eligible in the current route, and which group it is in.
+    pub(super) fn refresh_group(
+        &self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        request: &InferenceRequest,
+        member: &WaitedMember,
+    ) -> Option<usize> {
+        let id = &member.deployment_id;
+        if routes.member_is_local(id)
+            || !routes.member_declares(id, request.kind(), request_requires_image(request))
+        {
+            return None;
+        }
+        route
+            .fallback_groups
+            .iter()
+            .position(|group| group.model_deployment_ids.contains(id))
+            .map(|index| index + 1)
     }
 
     /// The member a request to a resolved route waits for when the route waits for its sleeping
@@ -621,6 +806,11 @@ impl InferenceRouter {
             })
     }
 
+    /// Whether a selection still refers to the route snapshot readers see.
+    pub(super) fn is_current_snapshot(&self, routes: &Arc<CompiledRouteSnapshot>) -> bool {
+        Arc::ptr_eq(routes, &self.routes.snapshot())
+    }
+
     /// Follows the route snapshots the router admits from.
     pub(super) fn route_changes(&self) -> watch::Receiver<()> {
         self.routes.changes()
@@ -642,16 +832,21 @@ impl InferenceRouter {
         routes: &CompiledRouteSnapshot,
         route: &InferenceRoute,
         kind: InferenceRequestKind,
+        selector: RouteSelector<'_>,
     ) -> bool {
         let targets = self.router_targets();
         route
             .fallback_groups
             .iter()
             .flat_map(|group| &group.model_deployment_ids)
+            .filter(|id| !selector.local_only() || routes.member_is_local(id))
             .any(|deployment_id| {
                 routes.member_declares(deployment_id, kind, true)
                     || unique_ready_target(&targets, deployment_id).is_some_and(|target| {
-                        target.request_kinds.contains(&kind) && target_supports_images(target)
+                        (!selector.local_only()
+                            || matches!(target.target, SelectedInferenceTarget::Peer(_)))
+                            && target.request_kinds.contains(&kind)
+                            && target_supports_images(target)
                     })
             })
     }
@@ -687,6 +882,10 @@ pub(crate) enum RouteSelector<'a> {
 }
 
 impl RouteSelector<'_> {
+    /// A shared request reaches only targets on this site's nodes.
+    fn local_only(self) -> bool {
+        matches!(self, Self::Identity(_))
+    }
     fn picks(self, route: &InferenceRoute, request: &InferenceRequest) -> bool {
         match self {
             Self::Named => route.name == request.model_id(),
@@ -1035,9 +1234,9 @@ mod tests {
                 snapshot,
                 route,
                 &image_request("route", 1),
-                0,
-                None,
+                (0, None),
                 &BTreeSet::new(),
+                RouteSelector::Named,
             )
         });
 
@@ -1205,9 +1404,9 @@ mod tests {
                 Arc::clone(&snapshot),
                 Arc::clone(&route),
                 &request,
-                0,
-                None,
+                (0, None),
                 &BTreeSet::new(),
+                RouteSelector::Named,
             )
             .expect("peer target admitted");
         assert_eq!(lease.deployment_id(), "peer");
@@ -1218,7 +1417,7 @@ mod tests {
             request.clone(),
             cancellation,
             router.peer_client(),
-            router.upstream_transport(),
+            router.upstream_reach(),
         )
         .await;
 
@@ -1242,6 +1441,7 @@ mod tests {
                 &request,
                 1,
                 &BTreeSet::from(["peer".to_owned()]),
+                RouteSelector::Named,
             )
             .expect("next group admitted");
         assert_eq!(fallback.deployment_id(), "fallback");
@@ -1512,7 +1712,7 @@ mod tests {
                 request.clone(),
                 cancellation,
                 router.peer_client(),
-                router.upstream_transport(),
+                router.upstream_reach(),
             )
             .await;
 
@@ -1536,6 +1736,7 @@ mod tests {
                     &request,
                     1,
                     &BTreeSet::from([first_deployment]),
+                    RouteSelector::Named,
                 )
                 .expect("next group admitted");
             assert_eq!(fallback.deployment_id(), "fallback");
@@ -1970,7 +2171,7 @@ mod tests {
 /// the groups and requests they declare.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::sync::Arc;
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, sync::Arc};
 
     use dotcore_proto::dotcore::{
         catalog::v1::InferenceRequestKind,
@@ -2065,11 +2266,18 @@ pub(crate) mod test_support {
         ) -> Self {
             let directory = crate::test_support::canonical_tempdir().expect("site directory");
             let path = directory.path().join("site.yaml");
-            std::fs::write(
-                &path,
-                dotcore_proto::yaml::to_string(site).expect("site YAML"),
-            )
-            .expect("site fixture");
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+                .expect("site fixture")
+                .write_all(
+                    dotcore_proto::yaml::to_string(site)
+                        .expect("site YAML")
+                        .as_bytes(),
+                )
+                .expect("write site fixture");
             let site = dotcore_site::repository::SiteRepository::load(
                 &path,
                 crate::test_support::site_declaration_rules(),

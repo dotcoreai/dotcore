@@ -21,8 +21,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::{ListedModelState, SharedModelListing, is_version_mismatch},
-    upstream_transport::{EndpointUnreachable, UpstreamEndpoint, UpstreamTransport},
+    upstream_endpoint::{TunnelReachError, UpstreamEndpoint},
 };
+
+use super::upstream_reach::UpstreamReach;
 
 /// Longest one verification of an upstream endpoint may take.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,7 +244,7 @@ pub(crate) struct HealthDependencies {
     pub(crate) verification_http: std::sync::Arc<dyn VerificationHttp>,
 
     /// Reaches each endpoint, directly or through a tunnel to another site.
-    pub(crate) transport: std::sync::Arc<dyn UpstreamTransport>,
+    pub(crate) reach: UpstreamReach,
 
     pub(crate) jitter: std::sync::Arc<dyn HealthJitter>,
 }
@@ -255,6 +257,7 @@ pub(crate) struct HealthSchedule {
     retry: RetrySchedule,
     last_success_at: Option<Instant>,
     next_probe_at: Instant,
+    next_refresh_at: Instant,
 }
 
 impl HealthSchedule {
@@ -272,6 +275,7 @@ impl HealthSchedule {
             retry: RetrySchedule::new(backoff),
             last_success_at: None,
             next_probe_at: now,
+            next_refresh_at: now,
         }
     }
     pub(crate) fn due(&self, now: Instant) -> bool {
@@ -282,6 +286,34 @@ impl HealthSchedule {
     }
     pub(crate) fn ready(&self) -> bool {
         self.health.ready()
+    }
+
+    /// A requested refresh has its own cooldown, independent of scheduled retry delays.
+    pub(crate) fn refresh_due(&self, now: Instant) -> bool {
+        now >= self.next_refresh_at
+    }
+
+    pub(crate) fn finish_refresh(&mut self, now: Instant) {
+        self.next_refresh_at = now + self.timing.friend_refresh_cooldown;
+    }
+
+    /// Applies an extra probe without spending a scheduled retry. Once confirmed, health goes
+    /// back to its healthy pace. A first success alone does not push the scheduled retry out.
+    pub(crate) fn record_early(
+        &mut self,
+        now: Instant,
+        classification: ProbeClassification,
+        jitter_fraction: f64,
+    ) {
+        self.health.record(classification);
+        if classification == ProbeClassification::Success {
+            self.last_success_at = Some(now);
+            if self.health.ready() {
+                self.retry.reset();
+                self.next_probe_at =
+                    now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
+            }
+        }
     }
     /// Applies one result at monotonic time `now` and returns eligibility change.
     pub(crate) fn record(
@@ -463,11 +495,11 @@ impl VerificationTarget {
 
 /// What a friend's model's sharing site shows when the transport can't reach it; never ends
 /// readiness at once, since a tunnel reconnects.
-pub(crate) fn unreachable_sharing_site(error: EndpointUnreachable) -> SharingSiteObservation {
+pub(crate) fn unreachable_sharing_site(error: TunnelReachError) -> SharingSiteObservation {
     sharing_site(match error {
-        EndpointUnreachable::Connecting => SharingSiteConnection::Connecting,
-        EndpointUnreachable::Offline => SharingSiteConnection::Offline,
-        EndpointUnreachable::InvalidAddress => SharingSiteConnection::Failed,
+        TunnelReachError::Connecting => SharingSiteConnection::Connecting,
+        TunnelReachError::Offline => SharingSiteConnection::Offline,
+        TunnelReachError::InvalidAddress => SharingSiteConnection::Failed,
     })
 }
 
@@ -1019,7 +1051,7 @@ mod tests {
             );
         }
         assert_eq!(
-            unreachable_sharing_site(EndpointUnreachable::Connecting),
+            unreachable_sharing_site(TunnelReachError::Connecting),
             SharingSiteObservation {
                 connection: SharingSiteConnection::Connecting as i32,
                 ..Default::default()

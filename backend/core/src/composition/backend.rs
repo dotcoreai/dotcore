@@ -588,7 +588,7 @@ pub(super) enum BackendLifecycleHandles {
         _nodes: ManagerNodeControlCoordinator,
         _node_targets: crate::model::owner::NodeTargetProjectorTask,
         _scheduler: crate::scheduler::SchedulerTask,
-        _sharing: crate::tailcat::SharingTask,
+        _sharing: crate::site_sharing::SharingTask,
         _node: super::node::NodeLifecycle,
     },
     Worker {
@@ -735,13 +735,12 @@ pub struct BackendTestOverrides {
     /// Recent request history the manager serves, so a test can observe its watch permits.
     pub recent_request_history: Option<Arc<dotcore_observability::RecentRequestHistory>>,
 
-    /// Upstream transport reaching tailcat addresses through tunnels the test controls, instead
-    /// of a site without tailcat.
-    pub upstream_transport: Option<crate::upstream_transport::FakeTailcatTransport>,
+    /// Reaches sharing sites through tunnels the test controls, instead of opening real tunnels.
+    pub tunnel_reach: Option<crate::upstream_endpoint::FakeTunnelReach>,
 
     /// Relays the site's tailcat tunnels meet through, such as a local test relay, instead of the
     /// public tailcat relays.
-    pub relays: Option<crate::tailcat::Relays>,
+    pub relays: Option<crate::site_sharing::Relays>,
 }
 
 #[cfg(feature = "test-support")]
@@ -825,24 +824,24 @@ impl BackendSettings {
 
     /// The relays the site's tailcat tunnels meet through: the public ones unless a test names
     /// others.
-    pub(super) fn relays(&self) -> crate::tailcat::Relays {
+    pub(super) fn relays(&self) -> crate::site_sharing::Relays {
         #[cfg(feature = "test-support")]
         if let Some(relays) = &self.overrides.relays {
             return relays.clone();
         }
-        crate::tailcat::Relays::public()
+        crate::site_sharing::Relays::public()
     }
 
-    /// How the site manager reaches upstream endpoints: a test's fake tunnels, else `tailcat`.
-    pub(super) fn upstream_transport(
+    /// How the site manager reaches sharing sites: test tunnels if supplied, real tunnels otherwise.
+    pub(super) fn tunnel_reach(
         &self,
-        tailcat: crate::tailcat::TailcatClients,
-    ) -> Arc<dyn crate::upstream_transport::UpstreamTransport> {
+        clients: crate::site_sharing::TailcatClients,
+    ) -> Arc<dyn crate::upstream_endpoint::TunnelReach> {
         #[cfg(feature = "test-support")]
-        if let Some(transport) = &self.overrides.upstream_transport {
-            return Arc::new(transport.clone());
+        if let Some(fake) = &self.overrides.tunnel_reach {
+            return Arc::new(fake.clone());
         }
-        Arc::new(tailcat)
+        Arc::new(clients)
     }
 
     /// Store paths by engine package a node pins instead of evaluating its development source;

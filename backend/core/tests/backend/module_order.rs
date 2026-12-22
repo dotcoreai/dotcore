@@ -33,7 +33,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
     ],
     &["inference"],
     &["access"],
-    &["upstream_transport"],
+    &["upstream_endpoint"],
     &["capacity"],
     &["hardware", "dispatch", "deployment_logs", "telemetry"],
     &["serving_state"],
@@ -47,7 +47,7 @@ const TOP_LEVEL_ROWS: &[&[&str]] = &[
         "sizing_fit",
     ],
     &["resource_watch", "server"],
-    &["tailcat"],
+    &["site_sharing"],
     &["composition", "development", "testing", "test_support"],
 ];
 
@@ -56,6 +56,7 @@ const MODEL_ROWS: &[&[&str]] = &[
     &["domain"],
     &["log_sources"],
     &["current_state"],
+    &["upstream_reach"],
     &["upstream_verification"],
     &["engine"],
     &["engine_artifact_selection"],

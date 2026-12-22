@@ -14,15 +14,22 @@ use std::{
 
 use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
-    testing::{FakeTailcatTransport, FakeTunnel, LocalRelay, ManualClock, ShareString, Timing},
+    testing::{
+        FakeTunnel, FakeTunnelReach, LocalRelay, ManualClock, ShareString,
+        SimulatedInferenceTestSupport, Timing,
+    },
 };
-use dotcore_domain::{deployment::secret::SecretValue, timing::ModelTiming};
+use dotcore_domain::{
+    clock::{Clock, VirtualClock},
+    deployment::secret::SecretValue,
+    timing::ModelTiming,
+};
 use dotcore_proto::dotcore::{
     access::v1::{CreateModelShareRequest, ListModelSharesRequest, RevokeModelShareRequest},
     catalog::v1::{UpstreamModelBoundary, UpstreamModelDataEgressClass, UpstreamModelLocality},
     inference::v1::{
         CreateRouteRequest, FallbackGroup, FallbackGroupSelection, InferenceRoute,
-        InferenceRouteView, ListRoutesRequest, ReplaceRouteRequest,
+        InferenceRouteView, ListRoutesRequest, ReplaceRouteRequest, chat_message,
     },
     model::v1::{
         CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
@@ -33,6 +40,10 @@ use dotcore_proto::dotcore::{
         SharingSiteObservation, UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
         UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
         create_model_deployment_request, model_deployment_exposure,
+    },
+    scheduling::v1::{
+        CreateSchedulingRuleRequest, IdleRule, ListSchedulingRulesRequest,
+        create_scheduling_rule_request,
     },
 };
 use dotcore_proto::google::protobuf::FieldMask;
@@ -1708,7 +1719,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
     upstream.share(SHARED_MODEL);
-    let transport = FakeTailcatTransport::default();
+    let transport = FakeTunnelReach::default();
     transport.set(
         SHARE_ADDRESS,
         FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
@@ -1718,7 +1729,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     // Health checks of a ready model run only when the test advances this clock.
     let clock = ManualClock::new();
     let overrides = || BackendTestOverrides {
-        upstream_transport: Some(transport.clone()),
+        tunnel_reach: Some(transport.clone()),
         clock: Some(Arc::new(clock.clone())),
         ..BackendTestOverrides::test()
     };
@@ -1915,6 +1926,116 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     upstream.stop().await;
 }
 
+#[tokio::test]
+async fn a_friends_route_checks_early_and_sends_the_request_once_before_the_periodic_retry() {
+    install_credential_guard();
+    let upstream = ScriptedUpstream::start().await;
+    upstream.share(SHARED_MODEL);
+    let transport = FakeTunnelReach::default();
+    let online = FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL"));
+    transport.set(SHARE_ADDRESS, online.clone());
+    let fixture = upstream_fixture();
+    let configuration = support::configuration(&fixture);
+    let clock = Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH));
+    let overrides = || BackendTestOverrides {
+        tunnel_reach: Some(transport.clone()),
+        clock: Some(clock.clone()),
+        ..BackendTestOverrides::test()
+    };
+    let backend = support::RunningBackend::start_with_overrides(
+        configuration.clone(),
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let share_string = ShareString {
+        address: SecretValue::new(SHARE_ADDRESS),
+        token: SecretValue::new(SHARE_TOKEN),
+        shared_name: SHARED_MODEL.to_owned(),
+        shared_by: "home".to_owned(),
+    }
+    .encode();
+    let (added, _) = add_friends_model_when_ready(
+        &mut backend.model_client(),
+        share_string.expose(),
+        READY_TIMEOUT,
+    )
+    .await;
+    backend.stop().await;
+    wait_for_state_release(&fixture).await;
+
+    transport.set(SHARE_ADDRESS, FakeTunnel::Offline);
+    let backend = support::RunningBackend::start_with_overrides(
+        configuration,
+        BackendOptions::test(),
+        overrides(),
+    )
+    .await;
+    let offline =
+        wait_for_sharing_site(&mut backend.model_client(), &added, offline_friend()).await;
+    assert_eq!(
+        offline.state.expect("friend state").status(),
+        ModelDeploymentStatus::Unavailable
+    );
+    assert_eq!(
+        json(&request(&backend, "GET", "/v1/models", b"").await)["data"],
+        serde_json::json!([])
+    );
+    let chat = br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}]}"#;
+    let seen = upstream.requests().len();
+    let attempts = upstream.inference_attempt_count();
+    let reaches = transport.reach_count();
+    let image = serde_json::json!({
+        "model": SHARED_MODEL,
+        "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": ONE_PIXEL_PNG}}]}],
+    }).to_string();
+    let incompatible = request(&backend, "POST", "/v1/chat/completions", image.as_bytes()).await;
+    assert_eq!(
+        (
+            incompatible.status,
+            json(&incompatible)["error"]["code"].clone()
+        ),
+        (400, serde_json::json!("image_input_not_supported"))
+    );
+    assert_eq!(
+        transport.reach_count(),
+        reaches,
+        "incompatible input does not trigger verification"
+    );
+    let refused = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        transport.reach_count(),
+        reaches + 1,
+        "one early check, no inference dispatch"
+    );
+    assert_eq!(upstream.requests().len(), seen);
+
+    clock.advance(Timing::test().model.friend_refresh_cooldown);
+    let now = clock.now();
+    transport.set(SHARE_ADDRESS, online);
+    let recovered = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(
+        (
+            recovered.status,
+            json(&recovered)["choices"][0]["message"]["content"].clone()
+        ),
+        (200, serde_json::json!("Scripted response."))
+    );
+    assert_eq!(clock.now(), now, "the periodic retry stayed asleep");
+    assert_one_inference_attempt(&upstream, attempts);
+    let captured = upstream.requests();
+    assert_eq!(
+        captured[seen..]
+            .iter()
+            .map(|request| (request.method.as_str(), request.path.as_str()))
+            .collect::<Vec<_>>(),
+        [("GET", "/v1/models"), ("POST", "/v1/chat/completions")]
+    );
+    backend.stop().await;
+    upstream.stop().await;
+}
+
 /// Two sites share a model for real: the sharing site serves it on simulated inference and its
 /// tunnel server, the receiving site reaches it through its own tunnel, and both meet only at a
 /// relay on the test host.
@@ -1950,6 +2071,7 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     // keeps no deployment and the share keeps waiting for the friend.
     let mut receiving_models = receiving.backend.model_client();
     let checked = check_shared_model(&mut receiving_models, &created.share_string).await;
+    let relay_connections_after_check = relay.connections();
     let waiting = owner_share(&mut shares, &model_share_id).await;
     assert_eq!(
         checked,
@@ -2024,6 +2146,11 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     )
     .await;
     assert_eq!(streamed.status, 200);
+    assert_eq!(
+        relay.connections(),
+        relay_connections_after_check,
+        "checking, adding, probing, and dispatching reuse the receiving site's tunnel"
+    );
     assert_eq!(
         streamed_answer(&streamed.body),
         (
@@ -2295,6 +2422,363 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     upstream.stop().await;
 }
 
+#[tokio::test]
+async fn a_friend_request_wakes_the_owners_model_and_a_dropped_request_releases_its_hold() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0).with_model_transition_gates();
+    runtime.release_preparation_gate();
+    runtime.release_readiness_gate();
+    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+        overrides.simulated_runtime = Some(runtime.clone());
+    })
+    .await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    let mut owner_models = owner.backend.model_client();
+    let local = create_ready_local_model(
+        &mut owner_models,
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let mut receiving_models = receiving.backend.model_client();
+    let (added, _) =
+        add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
+            .await;
+    owner
+        .backend
+        .scheduling_rule_client()
+        .create_scheduling_rule(CreateSchedulingRuleRequest {
+            display_name: "Wake on request".to_owned(),
+            model_deployment_ids: vec![local.model_deployment_id.clone()],
+            kind: Some(create_scheduling_rule_request::Kind::Idle(IdleRule {
+                wake_on_request: true,
+                ..Default::default()
+            })),
+        })
+        .await
+        .expect("create owner wake rule");
+    sleep_shared_model(
+        &owner,
+        &relay,
+        &created.share,
+        &receiving,
+        &added,
+        &local,
+        &runtime,
+    )
+    .await;
+
+    let address = receiving.backend.inference_address();
+    let request = streamed_friend_request("wake the owner");
+    let held = send_request_at(address, "POST", "/v1/chat/completions", &request).await;
+    wait_for_owner_waiters(&owner, &local, 1).await;
+    tokio::time::timeout(READY_TIMEOUT, runtime.wait_for_readiness_gate())
+        .await
+        .expect("the owner starts waking its model");
+    support::sleeping_route::SleepingRoute::assert_unanswered(&held);
+
+    let cancelled = send_request_at(address, "POST", "/v1/chat/completions", &request).await;
+    wait_for_owner_waiters(&owner, &local, 2).await;
+    let cancelled_at = std::time::Instant::now();
+    drop(cancelled);
+    wait_for_owner_waiters(&owner, &local, 1).await;
+    eprintln!(
+        "owner released cancelled hold in {:?}",
+        cancelled_at.elapsed()
+    );
+
+    runtime.release_readiness_gate();
+    let answer = read_response(held, TUNNEL_TIMEOUT).await;
+    assert_eq!(answer.status, 200);
+    assert_simulated_friend_stream(&answer.body);
+    wait_for_owner_waiters(&owner, &local, 0).await;
+
+    sleep_shared_model(
+        &owner,
+        &relay,
+        &created.share,
+        &receiving,
+        &added,
+        &local,
+        &runtime,
+    )
+    .await;
+    let abandoned = send_request_at(address, "POST", "/v1/chat/completions", &request).await;
+    wait_for_owner_waiters(&owner, &local, 1).await;
+    support::sleeping_route::SleepingRoute::assert_unanswered(&abandoned);
+    let stopped_at = std::time::Instant::now();
+    tokio::join!(
+        receiving.backend.stop(),
+        wait_for_owner_waiters(&owner, &local, 0)
+    );
+    eprintln!(
+        "recipient shutdown released its hold in {:?}",
+        stopped_at.elapsed()
+    );
+    runtime.release_readiness_gate();
+    wait_for_lifecycle(&mut owner_models, &local, ModelDeploymentStatus::Ready).await;
+    owner.backend.stop().await;
+}
+
+/// A separate test from scheduler wake: the same admitted stream must survive five real minutes
+/// without response bytes, then deliver all its remaining events and the end marker.
+#[tokio::test]
+#[ignore = "five-minute tunnel qualification; select net_friend_stream_survives_five_minutes with just backend::test --run-ignored only"]
+async fn net_friend_stream_survives_five_minutes() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
+    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+        overrides.simulated_inference = Some(simulation.clone());
+    })
+    .await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    create_ready_local_model(
+        &mut owner.backend.model_client(),
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let connect_started = std::time::Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        add_friends_model_when_ready(
+            &mut receiving.backend.model_client(),
+            &created.share_string,
+            TUNNEL_TIMEOUT,
+        ),
+    )
+    .await
+    .expect("both sites meet via the test relay in under ten seconds");
+    let connections = relay.connections();
+    assert!(connections >= 2, "both sites connected to the test relay");
+    eprintln!(
+        "site connect and preflight completed in {:?}",
+        connect_started.elapsed()
+    );
+
+    let content: String = ('a'..='z').cycle().take(8 * 1024 * 1024).collect();
+    let request = streamed_friend_request(&content);
+    let mut stream = tokio::time::timeout(
+        TUNNEL_TIMEOUT,
+        send_request_at(
+            receiving.backend.inference_address(),
+            "POST",
+            "/v1/chat/completions",
+            &request,
+        ),
+    )
+    .await
+    .expect("eight MiB request written in time");
+    let mut bytes = read_stream_prefix(&mut stream).await;
+    let silent_since = std::time::Instant::now();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(300), stream.read_u8())
+            .await
+            .is_err(),
+        "stream produced an early byte or closed before five minutes ({:?})",
+        silent_since.elapsed()
+    );
+    let quiet = silent_since.elapsed();
+    assert!(quiet >= Duration::from_secs(300));
+    simulation.release_blocked_inference();
+    tokio::time::timeout(TUNNEL_TIMEOUT, stream.read_to_end(&mut bytes))
+        .await
+        .expect("stream completes after the silence")
+        .expect("rest of the streamed answer");
+    let answer = parse_response(&bytes);
+    assert_eq!(answer.status, 200);
+    assert_simulated_friend_stream(&answer.body);
+    let requests = simulation.received_chat_requests();
+    let [request] = requests.as_slice() else {
+        panic!("owner received {} requests, expected one", requests.len());
+    };
+    let Some(chat_message::Content::TextContent(received)) = &request.messages[0].content else {
+        panic!("missing text at the owner");
+    };
+    assert!(
+        received == &content,
+        "eight MiB request payload changed in transit"
+    );
+    eprintln!(
+        "owner received {} identical payload bytes once; complete stream after {quiet:?}",
+        received.len()
+    );
+    receiving.backend.stop().await;
+    owner.backend.stop().await;
+}
+
+#[tokio::test]
+async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
+    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+        overrides.simulated_inference = Some(simulation.clone());
+    })
+    .await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    create_ready_local_model(
+        &mut owner.backend.model_client(),
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    add_friends_model_when_ready(
+        &mut receiving.backend.model_client(),
+        &created.share_string,
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    let request = streamed_friend_request("cancel after the first token");
+    let mut stream = send_request_at(
+        receiving.backend.inference_address(),
+        "POST",
+        "/v1/chat/completions",
+        &request,
+    )
+    .await;
+    read_stream_prefix(&mut stream).await;
+    let cancelled_at = std::time::Instant::now();
+    drop(stream);
+    tokio::time::timeout(READY_TIMEOUT, simulation.wait_for_stream_disconnect())
+        .await
+        .expect("the owner sees the disconnect in under five seconds");
+    eprintln!(
+        "owner cancelled committed stream in {:?}",
+        cancelled_at.elapsed()
+    );
+    assert_eq!(simulation.received_chat_requests().len(), 1);
+
+    let mut abandoned = send_request_at(
+        receiving.backend.inference_address(),
+        "POST",
+        "/v1/chat/completions",
+        &request,
+    )
+    .await;
+    read_stream_prefix(&mut abandoned).await;
+    let stopped_at = std::time::Instant::now();
+    let ((), disconnect) = tokio::join!(
+        receiving.backend.stop(),
+        tokio::time::timeout(READY_TIMEOUT, simulation.wait_for_stream_disconnect()),
+    );
+    disconnect.expect("the owner sees the receiving site stop in under five seconds");
+    eprintln!(
+        "recipient shutdown cancelled its committed stream in {:?}",
+        stopped_at.elapsed()
+    );
+    assert_eq!(simulation.received_chat_requests().len(), 2);
+    owner.backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipient_restart() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let mut owner = RelaySite::start_sharing(&relay).await;
+    let receiving = RelaySite::start_receiving(&relay).await;
+    let local = create_ready_local_model(
+        &mut owner.backend.model_client(),
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let mut receiving_models = receiving.backend.model_client();
+    let (added, _) =
+        add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
+            .await;
+    let request = streamed_friend_request("use the original share");
+    // After an outage, the confirming check can fall a full healthy interval after the first success.
+    let recovery_limit = Duration::from_secs(120);
+
+    for restart in 1..=3 {
+        let RelaySite {
+            backend,
+            fixture,
+            clock,
+            simulated,
+        } = owner;
+        backend.stop().await;
+        wait_for_state_release(&fixture).await;
+        receiving
+            .clock
+            .advance(Timing::test().model.upstream_healthy_interval * 2);
+        let offline = wait_for_lifecycle_with_timeout(
+            &mut receiving_models,
+            &added,
+            ModelDeploymentStatus::Unavailable,
+            RECOVERY_TIMEOUT,
+        )
+        .await;
+        assert_eq!(
+            offline.state.and_then(|state| state.sharing_site),
+            Some(offline_friend())
+        );
+
+        owner = RelaySite::start(&relay, fixture, clock, simulated, |_| {}).await;
+        wait_for_lifecycle(
+            &mut owner.backend.model_client(),
+            &local,
+            ModelDeploymentStatus::Ready,
+        )
+        .await;
+        let ready_at = std::time::Instant::now();
+        let recovered = wait_for_lifecycle_with_timeout(
+            &mut receiving_models,
+            &added,
+            ModelDeploymentStatus::Ready,
+            recovery_limit,
+        )
+        .await;
+        assert_eq!(
+            recovered.state.and_then(|state| state.sharing_site),
+            Some(friends_model_observation(SharedModelState::Ready))
+        );
+        let answer = request_at_with_timeout(
+            receiving.backend.inference_address(),
+            "POST",
+            "/v1/chat/completions",
+            &request,
+            TUNNEL_TIMEOUT,
+        )
+        .await;
+        assert_eq!(answer.status, 200);
+        assert_simulated_friend_stream(&answer.body);
+        assert!(
+            ready_at.elapsed() < recovery_limit,
+            "the original share served in {:?}",
+            ready_at.elapsed()
+        );
+        eprintln!(
+            "owner restart {restart}: original share served in {:?} from owner readiness",
+            ready_at.elapsed()
+        );
+    }
+
+    let receiving = receiving.restart(&relay).await;
+    wait_for_lifecycle_with_timeout(
+        &mut receiving.backend.model_client(),
+        &added,
+        ModelDeploymentStatus::Ready,
+        recovery_limit,
+    )
+    .await;
+    let answer = request_at_with_timeout(
+        receiving.backend.inference_address(),
+        "POST",
+        "/v1/chat/completions",
+        &request,
+        TUNNEL_TIMEOUT,
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    assert_simulated_friend_stream(&answer.body);
+    receiving.backend.stop().await;
+    owner.backend.stop().await;
+}
+
 /// Sites that restart while the network is down start at once, keep serving their own models, and
 /// reconnect to each other when the network returns.
 #[tokio::test]
@@ -2331,9 +2815,28 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     let owner = tokio::time::timeout(READY_TIMEOUT, owner.restart(&relay))
         .await
         .expect("the sharing site starts without waiting for the network");
-    let receiving = tokio::time::timeout(READY_TIMEOUT, receiving.restart(&relay))
-        .await
-        .expect("the receiving site starts without waiting for the network");
+    let RelaySite {
+        backend, fixture, ..
+    } = receiving;
+    backend.stop().await;
+    wait_for_state_release(&fixture).await;
+    let clock = Arc::new(VirtualClock::starting_at(
+        dotcore_domain::real_time::wall_now(),
+    ));
+    let receiving = tokio::time::timeout(
+        READY_TIMEOUT,
+        support::RunningBackend::start_with_overrides(
+            support::configuration(&fixture),
+            BackendOptions::test(),
+            BackendTestOverrides {
+                relays: Some(relay.relays()),
+                clock: Some(clock.clone()),
+                ..BackendTestOverrides::test()
+            },
+        ),
+    )
+    .await
+    .expect("the receiving site starts without waiting for the network");
     let own_chat = |model: &'static str| {
         format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"local"}}]}}"#)
     };
@@ -2345,7 +2848,7 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     )
     .await;
     let receiving_answer = request(
-        &receiving.backend,
+        &receiving,
         "POST",
         "/v1/chat/completions",
         own_chat(PUBLIC_MODEL).as_bytes(),
@@ -2367,32 +2870,45 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
         "each site serves its own models with no network"
     );
 
+    let timing = Timing::test();
+    let mut receiving_models = receiving.model_client();
+    wait_for_sharing_site_while(&mut receiving_models, &added, offline_friend(), || {
+        clock.advance(timing.model.friend_retry_max);
+    })
+    .await;
+    let shared_chat = own_chat(SHARED_LOCAL_MODEL);
+    let still_offline = request(
+        &receiving,
+        "POST",
+        "/v1/chat/completions",
+        shared_chat.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        still_offline.status, 503,
+        "an offline request gets the unavailable answer"
+    );
+
+    // Let another request ask for a check, without reaching the next periodic probe.
+    clock.advance(timing.model.friend_refresh_cooldown);
+    let before_periodic_retry = clock.now();
     relay.set_online(true);
     let address = created.share.address.expose();
     let token = created.share.token.expose();
     wait_for_shared_state(&relay, address, token, "ready").await;
-    let mut receiving_models = receiving.backend.model_client();
-    receiving
-        .clock
-        .advance(Timing::test().model.upstream_healthy_interval * 2);
-    wait_for_lifecycle_with_timeout(
-        &mut receiving_models,
-        &added,
-        ModelDeploymentStatus::Ready,
-        TUNNEL_TIMEOUT,
-    )
-    .await;
     let shared_answer = request_at_with_timeout(
-        receiving.backend.inference_address(),
+        receiving.inference_address(),
         "POST",
         "/v1/chat/completions",
-        format!(
-            r#"{{"model":"{SHARED_LOCAL_MODEL}","messages":[{{"role":"user","content":"hello"}}]}}"#
-        )
-        .as_bytes(),
+        shared_chat.as_bytes(),
         TUNNEL_TIMEOUT,
     )
     .await;
+    assert_eq!(
+        clock.now(),
+        before_periodic_retry,
+        "no periodic retry became due"
+    );
     assert_eq!(
         (
             shared_answer.status,
@@ -2403,7 +2919,7 @@ async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_ret
     );
 
     owner.backend.stop().await;
-    receiving.backend.stop().await;
+    receiving.stop().await;
     upstream.stop().await;
 }
 
@@ -2763,7 +3279,16 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
     let first_upstream = ScriptedUpstream::start().await;
     let second_upstream = ScriptedUpstream::start().await;
     let fixture = upstream_fixture();
-    let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
+    let tunnel = FakeTunnelReach::default();
+    let backend = support::RunningBackend::start_with_overrides(
+        support::configuration(&fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            tunnel_reach: Some(tunnel.clone()),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
     let mut model = backend.model_client();
 
     let first = model
@@ -2841,6 +3366,7 @@ async fn deployments_with_shared_provider_model_id_dispatch_to_their_own_endpoin
     );
 
     backend.stop().await;
+    assert_eq!(tunnel.reach_count(), 0, "provider URLs need no tunnel");
     first_upstream.stop().await;
     second_upstream.stop().await;
 }
@@ -3264,11 +3790,27 @@ async fn wait_for_shared_state(relay: &LocalRelay, address: &str, token: &str, e
     );
 }
 
+fn offline_friend() -> SharingSiteObservation {
+    SharingSiteObservation {
+        connection: SharingSiteConnection::Offline as i32,
+        ..Default::default()
+    }
+}
+
 /// Waits until the receiving site shows `expected` from the friend's model's sharing site.
 async fn wait_for_sharing_site(
     client: &mut ModelClient,
     deployment: &ModelDeployment,
     expected: SharingSiteObservation,
+) -> ModelDeployment {
+    wait_for_sharing_site_while(client, deployment, expected, || {}).await
+}
+
+async fn wait_for_sharing_site_while(
+    client: &mut ModelClient,
+    deployment: &ModelDeployment,
+    expected: SharingSiteObservation,
+    mut while_waiting: impl FnMut(),
 ) -> ModelDeployment {
     let mut last_observed = None;
     let result = tokio::time::timeout(READY_TIMEOUT, async {
@@ -3289,6 +3831,7 @@ async fn wait_for_sharing_site(
                 return found;
             }
             last_observed = observed;
+            while_waiting();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -3414,22 +3957,29 @@ struct RelaySite {
 impl RelaySite {
     /// A site that runs simulated models and shares them.
     async fn start_sharing(relay: &LocalRelay) -> Self {
+        Self::start_sharing_with(relay, |_| {}).await
+    }
+
+    async fn start_sharing_with(
+        relay: &LocalRelay,
+        configure: impl FnOnce(&mut BackendTestOverrides),
+    ) -> Self {
         let fixture = support::temporary_fast_fixture();
         fs::set_permissions(fixture.join("site.yaml"), fs::Permissions::from_mode(0o600))
             .expect("Site permissions");
-        Self::start(relay, fixture, ManualClock::new(), true).await
+        Self::start(relay, fixture, ManualClock::new(), true, configure).await
     }
 
     /// A site with no models of its own that adds friends' models.
     async fn start_receiving(relay: &LocalRelay) -> Self {
-        Self::start(relay, upstream_fixture(), ManualClock::new(), false).await
+        Self::start(relay, upstream_fixture(), ManualClock::new(), false, |_| {}).await
     }
 
     /// Stops the site and starts it again on its stored state and clock.
     async fn restart(self, relay: &LocalRelay) -> Self {
         self.backend.stop().await;
         wait_for_state_release(&self.fixture).await;
-        Self::start(relay, self.fixture, self.clock, self.simulated).await
+        Self::start(relay, self.fixture, self.clock, self.simulated, |_| {}).await
     }
 
     async fn start(
@@ -3437,6 +3987,7 @@ impl RelaySite {
         fixture: support::TemporaryFixture,
         clock: ManualClock,
         simulated: bool,
+        configure: impl FnOnce(&mut BackendTestOverrides),
     ) -> Self {
         let mut overrides = BackendTestOverrides {
             relays: Some(relay.relays()),
@@ -3446,6 +3997,7 @@ impl RelaySite {
         if simulated {
             overrides.simulated_runtime = Some(SimulatedRuntimeTestSupport::with_stop_failures(0));
         }
+        configure(&mut overrides);
         let backend = support::RunningBackend::start_with_overrides(
             support::configuration(&fixture),
             BackendOptions::test(),
@@ -3618,6 +4170,16 @@ async fn request_at_with_timeout(
     body: &[u8],
     timeout: Duration,
 ) -> HttpResponse {
+    let stream = send_request_at(address, method, path, body).await;
+    read_response(stream, timeout).await
+}
+
+async fn send_request_at(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> TcpStream {
     let mut stream = TcpStream::connect(address)
         .await
         .expect("inference connection");
@@ -3630,12 +4192,114 @@ async fn request_at_with_timeout(
         .await
         .expect("inference request");
     stream.write_all(body).await.expect("inference body");
+    stream
+}
+
+async fn read_response(mut stream: TcpStream, timeout: Duration) -> HttpResponse {
     let mut bytes = Vec::new();
     tokio::time::timeout(timeout, stream.read_to_end(&mut bytes))
         .await
         .expect("inference response timeout")
         .expect("inference response");
     parse_response(&bytes)
+}
+
+fn streamed_friend_request(content: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "model": SHARED_LOCAL_MODEL,
+        "messages": [{"role": "user", "content": content}],
+        "stream": true
+    }))
+    .expect("chat request JSON")
+}
+
+fn assert_simulated_friend_stream(body: &[u8]) {
+    assert_eq!(
+        streamed_answer(body),
+        (
+            vec![SHARED_LOCAL_MODEL.to_owned()],
+            "Simulated response.".to_owned()
+        )
+    );
+}
+
+async fn read_stream_prefix(stream: &mut TcpStream) -> Vec<u8> {
+    let marker = br#""content":"Simulated""#;
+    tokio::time::timeout(TUNNEL_TIMEOUT, async {
+        let mut bytes = Vec::new();
+        while bytes.len() < 4096 {
+            bytes.push(stream.read_u8().await.expect("first streamed text frame"));
+            if bytes.ends_with(b"\n\n")
+                && bytes.windows(marker.len()).any(|window| window == marker)
+            {
+                return bytes;
+            }
+        }
+        panic!("first streamed text did not appear in the response prefix");
+    })
+    .await
+    .expect("deadline for first streamed text")
+}
+
+async fn sleep_shared_model(
+    owner: &RelaySite,
+    relay: &LocalRelay,
+    share: &ShareString,
+    receiving: &RelaySite,
+    added: &ModelDeployment,
+    local: &ModelDeployment,
+    runtime: &SimulatedRuntimeTestSupport,
+) {
+    runtime.close_readiness_gate();
+    let mut owner_models = owner.backend.model_client();
+    owner_models
+        .pause_model(PauseModelRequest {
+            model_deployment_id: local.model_deployment_id.clone(),
+        })
+        .await
+        .expect("pause owner's model");
+    wait_for_lifecycle(&mut owner_models, local, ModelDeploymentStatus::Paused).await;
+    wait_for_shared_state(
+        relay,
+        share.address.expose(),
+        share.token.expose(),
+        "sleeping",
+    )
+    .await;
+    receiving
+        .clock
+        .advance(Timing::test().model.upstream_healthy_interval * 2);
+    wait_for_sharing_site(
+        &mut receiving.backend.model_client(),
+        added,
+        friends_model_observation(SharedModelState::Sleeping),
+    )
+    .await;
+}
+
+async fn wait_for_owner_waiters(owner: &RelaySite, local: &ModelDeployment, expected: u32) {
+    let mut client = owner.backend.scheduling_rule_client();
+    let mut last = None;
+    tokio::time::timeout(READY_TIMEOUT, async {
+        loop {
+            last = client
+                .list_scheduling_rules(ListSchedulingRulesRequest {})
+                .await
+                .expect("owner scheduling rules")
+                .into_inner()
+                .rules
+                .into_iter()
+                .flat_map(|rule| rule.members)
+                .find(|member| member.model_deployment_id == local.model_deployment_id)
+                .map(|member| member.waiting_requests);
+            if last == Some(expected) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("owner should have {expected} waiters; last was {last:?}"));
 }
 
 async fn wait_for_signal(signal: &AtomicBool, notification: &Notify, description: &str) {

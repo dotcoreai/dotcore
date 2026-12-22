@@ -93,6 +93,23 @@ impl WakeSignals {
         }
     }
 
+    /// Counts a request waiting for friend verification against the same limits as scheduler
+    /// waits. This reserves a slot without signalling the scheduler.
+    pub(crate) fn reserve_refresh(
+        &self,
+        deployment_id: &ModelDeploymentId,
+    ) -> Option<RefreshWaitSlot> {
+        let mut slot = WaitSlot::reserve(&self.board, self.timing.waiting_requests_total)?;
+        if !slot.assign(deployment_id, self.timing.waiting_requests_per_deployment) {
+            return None;
+        }
+        Some(RefreshWaitSlot {
+            _slot: slot,
+            clock: Arc::clone(&self.clock),
+            deadline: self.clock.now() + self.timing.wait_limit,
+        })
+    }
+
     /// Signals a wake of the first wakeable deployment among `candidates` that no request waits
     /// for, such as a sleeping primary while a fallback serves. Only candidates the scheduler
     /// published as wakeable are signalled, and none when the first of them already wakes, so
@@ -168,6 +185,20 @@ impl WakeableDeployments {
             .await
             .ok()
             .map(|current| Arc::clone(&current))
+    }
+}
+
+/// A held refresh's place among waiting requests. Dropping it doesn't cancel verification.
+pub(crate) struct RefreshWaitSlot {
+    _slot: WaitSlot,
+    clock: Arc<dyn Clock>,
+    deadline: Instant,
+}
+
+impl RefreshWaitSlot {
+    /// Ends the request's wait at the shared admission wait limit.
+    pub(crate) async fn timed_out(&self) {
+        self.clock.sleep_until(self.deadline).await;
     }
 }
 

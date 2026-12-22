@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::model::deployment_state::configuration;
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::serving_state::{ServingTarget, UpstreamDispatch, UpstreamServingTarget};
-use crate::upstream_transport::UpstreamEndpoint;
+use crate::upstream_endpoint::UpstreamEndpoint;
 
 /// Builds one eligible generic remote route from generation-scoped declarations. A friend's
 /// model takes image input and context per request from `sharing_site`, what its sharing site

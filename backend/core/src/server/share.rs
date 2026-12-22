@@ -112,6 +112,8 @@ impl ShareListener {
     {
         loop {
             let connection = tokio::select! {
+                // Reap completed tasks before accepting more connections.
+                biased;
                 () = shutdown.as_mut() => return None,
                 Some(result) = serving.join_next(), if !serving.is_empty() => {
                     if let Err(error) = result {
@@ -133,11 +135,12 @@ impl ShareListener {
         }
     }
 
-    /// Serves one connection's request within the connection bound, then closes it.
+    /// Serves one request within the connection bound, then closes even if the peer asks to reuse
+    /// the connection. The connection and request places stay held through the final flush.
     async fn serve_connection<S>(
         self,
         stream: S,
-        permit: OwnedSemaphorePermit,
+        _permit: OwnedSemaphorePermit,
         policy: ShareConnectionPolicy,
     ) where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -153,7 +156,6 @@ impl ShareListener {
                 reader,
                 &mut writer,
                 self.router,
-                permit,
                 self.timing.request_timeout,
                 &policy,
             )
@@ -218,8 +220,7 @@ mod tests {
             NodeDispatch, NodeServingTarget, NodeTransport, node_target_for_test,
             wake::{WakeEnd, WakeInbox, WakeSignals, wake_channel},
         },
-        tailcat::{TailcatClients, TailcatServer, test_relay::LocalRelay},
-        upstream_transport::UpstreamEndpoint,
+        site_sharing::{TailcatClients, TailcatServer, test_relay::LocalRelay},
     };
 
     #[tokio::test]
@@ -289,9 +290,7 @@ mod tests {
                 async move { listener.serve(connections, stop).await }
             });
             let address = server.address().await.expect("address");
-            let url = clients
-                .wait_connected(&UpstreamEndpoint::Tailcat(address.clone()))
-                .await;
+            let url = clients.wait_connected(&address).await;
             let mut client = TcpStream::connect((
                 url.host_str().expect("host"),
                 url.port().expect("loopback port"),
@@ -552,6 +551,173 @@ mod tests {
         assert_eq!(listing.status, 200, "{listing:?}");
         assert_eq!(listing.json()["data"][0]["dotcore"]["state"], "ready");
         assert_eq!(sharing.node.invoker.invoked_models().len(), limit);
+    }
+
+    #[tokio::test]
+    async fn shared_chat_across_distinct_shares_leaves_connections_for_discovery() {
+        let timing = SharingTiming {
+            header_deadline: WAIT_DEADLINE * 2,
+            connections: 4,
+            chat_requests_total: 2,
+            chat_requests_per_share: 1,
+            listings_per_share: 1,
+            connections_per_peer: 1,
+            unknown_peer_connections: 1,
+            ..Timing::test().sharing
+        };
+        let sharing = Sharing::start_within(Script::AwaitCancellation, timing).await;
+        let mut friends = vec![(FRIEND, "friend-chat".to_owned(), sharing.token.clone())];
+        for index in 2..=4 {
+            let name = format!("friend-chat-{index}");
+            let token = sharing.share_again(&name).await;
+            friends.push((TunnelPeer([index; 32]), name, token));
+        }
+        let chat = |index: usize| {
+            let (peer, name, token) = &friends[index];
+            (
+                *peer,
+                request_with(token, "POST", "/v1/chat/completions", &chat_body(name)),
+            )
+        };
+        let listing = |index: usize| {
+            let (peer, _, token) = &friends[index];
+            (*peer, request_with(token, "GET", "/v1/models", ""))
+        };
+        for index in 0..friends.len() {
+            let (peer, request) = listing(index);
+            assert_eq!(sharing.exchange_from(peer, request).await.status, 200);
+        }
+
+        let (peer, request) = chat(0);
+        let mut first = sharing.send_from(peer, request).await;
+        let (peer, request) = chat(1);
+        let second = sharing.send_from(peer, request).await;
+        sharing.wait_for_invocations(2).await;
+        let (peer, request) = chat(2);
+        let excess = sharing.send_from(peer, request).await;
+        let (peer, request) = chat(3);
+        let another_excess = sharing.send_from(peer, request).await;
+
+        let (peer, request) = listing(2);
+        let listed = sharing
+            .exchange_from(
+                peer,
+                request.replace("\r\n\r\n", "\r\nConnection: keep-alive\r\n\r\n"),
+            )
+            .await;
+        assert_eq!(listed.status, 200, "{listed:?}");
+        assert_eq!(listed.json()["data"][0]["id"], friends[2].1);
+        assert_eq!(listed.headers["connection"], "close");
+        for client in [excess, another_excess] {
+            let refused = Sharing::read_response(client).await;
+            assert_eq!(refused.status, 429, "{refused:?}");
+            assert_eq!(refused.json()["error"]["code"], "share_busy");
+            assert_eq!(refused.headers["retry-after"], "1");
+        }
+        assert_eq!(sharing.node.invoker.invoked_models().len(), 2);
+
+        // An idle unknown peer can hold its pool without blocking a remembered friend.
+        let idle = sharing
+            .send_from(TunnelPeer([5; 32]), unfinished(sharing.models()))
+            .await;
+        let another_unknown = sharing
+            .send_from(TunnelPeer([6; 32]), sharing.models())
+            .await;
+        assert!(read_closed(another_unknown).await.is_empty());
+        let (peer, request) = listing(2);
+        assert_eq!(sharing.exchange_from(peer, request).await.status, 200);
+        drop(idle);
+
+        // Revoking refuses new requests but leaves already admitted chat to finish normally.
+        sharing.access.revoke("share-1").expect("revoked");
+        let (peer, request) = listing(0);
+        let revoked = sharing.exchange_from(peer, request).await;
+        assert_eq!(revoked.status, 401, "{revoked:?}");
+        assert!(!sharing.access.knows(friends[0].0));
+        assert_eq!(sharing.node.invoker.invoked_models().len(), 2);
+
+        // A disconnected client returns an aggregate place for a different share.
+        first.shutdown().await.expect("client disconnects");
+        let cancelled = Sharing::read_response(first).await;
+        assert_eq!(cancelled.status, 499, "{cancelled:?}");
+        let (peer, request) = chat(2);
+        let replacement = sharing.send_from(peer, request).await;
+        sharing.wait_for_invocations(3).await;
+        assert_eq!(sharing.node.invoker.invoked_models()[2], friends[2].1);
+        drop((second, replacement));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_chat_returns_both_its_share_and_site_slots() {
+        let timing = SharingTiming {
+            request_timeout: Duration::from_secs(2),
+            connections: 3,
+            chat_requests_total: 1,
+            chat_requests_per_share: 1,
+            listings_per_share: 1,
+            connections_per_peer: 1,
+            unknown_peer_connections: 1,
+            ..Timing::test().sharing
+        };
+        let sharing = Sharing::start_within(Script::AwaitCancellation, timing).await;
+        let first = sharing.send(sharing.chat("friend-chat", false)).await;
+        sharing.wait_for_invocations(1).await;
+        let busy = sharing.exchange(sharing.chat("friend-chat", false)).await;
+        assert_eq!(busy.status, 429, "{busy:?}");
+
+        let expired = Sharing::read_response(first).await;
+        assert_eq!(expired.status, 504, "{expired:?}");
+        assert_eq!(expired.json()["error"]["type"], "request_timeout");
+
+        let replacement = sharing.send(sharing.chat("friend-chat", false)).await;
+        sharing.wait_for_invocations(2).await;
+        assert_eq!(
+            sharing.node.invoker.invoked_models(),
+            ["friend-chat", "friend-chat"]
+        );
+        drop(replacement);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_peer_uses_the_unknown_pool_until_its_token_is_checked_again() {
+        let timing = SharingTiming {
+            remembered_peers_per_share: 1,
+            unknown_peer_connections: 1,
+            ..Timing::test().sharing
+        };
+        let sharing = Sharing::start_within(Script::Complete, timing).await;
+        let other = TunnelPeer([2; 32]);
+        assert_eq!(sharing.exchange(sharing.models()).await.status, 200);
+        assert_eq!(
+            sharing.exchange_from(other, sharing.models()).await.status,
+            200
+        );
+        assert!(!sharing.access.knows(FRIEND));
+
+        let unknown = TunnelPeer([3; 32]);
+        let idle = sharing
+            .send_from(unknown, unfinished(sharing.models()))
+            .await;
+        let refused = read_closed(sharing.send(sharing.models()).await).await;
+        assert!(refused.is_empty());
+        assert_eq!(
+            sharing.exchange_from(other, sharing.models()).await.status,
+            200
+        );
+
+        let expired = Sharing::read_response(idle).await;
+        assert_eq!(expired.status, 504, "{expired:?}");
+        assert_eq!(
+            sharing
+                .exchange(request_with("share-1.invalid", "GET", "/v1/models", ""))
+                .await
+                .status,
+            401,
+        );
+        assert!(!sharing.access.knows(FRIEND));
+        assert_eq!(sharing.exchange(sharing.models()).await.status, 200);
+        assert!(sharing.access.knows(FRIEND));
+        assert!(!sharing.access.knows(other));
     }
 
     #[tokio::test]
@@ -843,7 +1009,7 @@ mod tests {
                 .to_owned();
 
             let listener = ShareListener::new(router, access.clone(), timing);
-            let (connections, accepted) = mpsc::channel(16);
+            let (connections, accepted) = mpsc::channel(timing.connections);
             let (stop, stopped) = oneshot::channel::<()>();
             let serving = listener.clone();
             tokio::spawn(async move {
@@ -994,7 +1160,13 @@ mod tests {
             let mut received = Vec::new();
             tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
                 .await
-                .expect("response deadline")
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "response deadline after {} bytes (stream end marker: {})",
+                        received.len(),
+                        received.ends_with(b"data: [DONE]\n\n")
+                    )
+                })
                 .expect("response bytes");
             let received = String::from_utf8(received).expect("UTF-8 response");
             let (head, body) = received.split_once("\r\n\r\n").expect("response head");
@@ -1026,7 +1198,7 @@ mod tests {
         async fn wait_for_invocations(&self, count: usize) {
             tokio::time::timeout(WAIT_DEADLINE, async {
                 while self.node.invoker.invoked_models().len() < count {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    self.node.invoker.invoked.notified().await;
                 }
             })
             .await
