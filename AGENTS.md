@@ -184,6 +184,9 @@ in the same change that adds, removes or renames a folder it lists.
     console and `dotc` guide each task, so these docs don't describe what the screen or command
     already shows. Write to the reader as "you", in the words the console uses, never component,
     crate or code names.
+    Describe behavior only when it changes what users should do or helps them make a decision.
+    When a fix makes a warning obsolete, prefer removing the warning over explaining the fix.
+    Keep internal policies, timing and recovery mechanics in the specs.
   - Development docs, for people changing Dotcore: `docs/development/`, `CONTRIBUTING.md` and the
     folder READMEs, such as `apps/` and `engines/`. They say how to set up, build, test and change
     each area, and what a folder holds and how it fits. Write them as steps and facts a newcomer can
