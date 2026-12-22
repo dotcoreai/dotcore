@@ -15,7 +15,8 @@ Code: `backend/core/src/access/` (decisions), `backend/core/src/server/` and
   ([running without authentication](#running-without-authentication)). Each app that uses models and
   each coding agent gets its own key, limited to inference.
 - Share one model with a friend's site without exposing anything else.
-- Serve the site over HTTPS, and see when the console's connection isn't encrypted.
+- Reach the site over HTTPS through a proxy you run, and see when the console's connection isn't
+  encrypted.
 - See when site authentication is disabled, in release and development builds.
 
 ## Architecture
@@ -69,7 +70,7 @@ Each layer, what it enforces, and the page that owns its rules:
 | Node to node | Site-issued node identities, exact pins, joins you approve | [Access: connecting nodes](access.md#connecting-nodes) |
 | Workloads | No platform credentials or control-plane access; an app's key reaches inference only | [Runtime: workloads](runtime.md#workloads) |
 | Secrets | Who holds each secret, and where it may appear | [Access: secrets](access.md#secrets) |
-| Connections | HTTPS when you configure it, and a notice when the console's connection isn't encrypted | [Encrypting connections](#encrypting-connections) |
+| Connections | Encrypted private node connections and share tunnels, and a notice when the console's connection isn't encrypted | [Encrypting connections](#encrypting-connections) |
 | Authentication policy | An explicit choice at creation or reset, kept across starts | [Running without authentication](#running-without-authentication) |
 
 What Dotcore trusts, by design:
@@ -88,24 +89,21 @@ What Dotcore trusts, by design:
 
 ```mermaid
 flowchart LR
-  CL["Console, dotc, SDKs, apps"] -->|"HTTPS when configured"| EP["Site entry points"]
-  CFG["Your certificate configuration"] -->|"loaded at start"| EP
+  CL["Console, SDKs"] -->|"HTTP"| EP["Site entry points"]
+  CL -->|"HTTPS"| OP["Your own proxy"] -->|"HTTP"| EP
   N["Worker nodes"] <-->|"always encrypted, mutually authenticated"| PN["Private node interfaces"]
   RS["Receiving site"] -->|"always encrypted tunnel"| SHE["Share entry point"]
 ```
 
-- A site serves its entry points over plain HTTP until you give it certificate configuration: a
-  certificate you own, or one obtained for a hostname you name. It then serves the console, the
-  management API and the inference API over HTTPS.
-- Configuration that can't be loaded stops the site's start with its reason. The site never falls
-  back to plain HTTP on its own.
-- With HTTPS on, no network entry point accepts a credential over plain HTTP.
-- `dotc`, the console and deployed apps work over HTTPS. The console warns about HTTP except on
-  localhost, loopback addresses and names under `*.ts.net`. These exceptions only affect the warning.
-  A hostname does not prove the connection uses an encrypted tunnel and never grants access.
+- A site serves the console, the management API and the inference API over plain HTTP. Dotcore never
+  obtains, generates or loads certificates for them.
+- For HTTPS, you run your own proxy in front of the site. You own its certificates, and you keep the
+  site's plain HTTP addresses off networks you don't trust.
+- The console warns about HTTP except on localhost, loopback addresses and names under `*.ts.net`.
+  These exceptions only affect the warning. A hostname does not prove the connection uses an
+  encrypted tunnel and never grants access.
 - Private node connections and the share tunnel are always encrypted, whatever the entry points
   use.
-- Development sites stay on plain HTTP.
 
 ### Running without authentication
 
@@ -157,11 +155,5 @@ flowchart TB
 
 ## Future direction
 
-- Managing a site from another machine, with management API keys over HTTPS
+- Managing a site from another machine, with management API keys over an encrypted connection
   ([access](access.md#future-direction)).
-
-## Open decisions
-
-- How a site gets a certificate beyond your own configuration: guided options such as certificate
-  files, a tailnet or a generated authority.
-- How app workloads and SDKs trust a certificate authority the site generates.

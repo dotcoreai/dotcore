@@ -551,7 +551,7 @@ route.
 
 - Single sign-on, machine-local secrets and audit identity.
 - Managing a site from another machine, with `dotc` or scripts, through management API keys over
-  HTTPS. Revoking such a key won't undo what it did, such as approving a machine.
+  an encrypted connection. Revoking such a key won't undo what it did, such as approving a machine.
 - Changing your password from a signed-in session.
 - Team and identity operations, with visibility into team capacity and consumption.
 - Customer-approved remote-access boundaries.

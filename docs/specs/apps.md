@@ -209,5 +209,8 @@ What an application deployment keeps from creation:
 
 ## Open decisions
 
+- How the app proxy gives each app its own address on a network without DNS.
+- How webhooks and an app's own API get through the app proxy without a browser session, such as with
+  API tokens, and what a caller that can't send a token does.
 - App access topology, identity forwarding and federation, provisioning and role mapping.
 - App data retention, identity integration and lifecycle policy.
