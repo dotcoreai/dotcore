@@ -28,7 +28,8 @@ Security problems never go to Discussions. Follow [SECURITY.md](SECURITY.md) ins
 You can use AI tools, but you own the result:
 
 - Say in the pull request whether you used AI, and which tool.
-- You must understand the change and be able to explain it in review without the tool.
+- You must understand the overall design, be able to explain it in review without the tool, and
+  vouch for the quality of the change.
 - Discussions and pull request descriptions drafted with AI must be read and edited by you before posting.
 
 Pull requests that look generated and unreviewed get closed.

@@ -9,6 +9,6 @@
 ## AI disclosure
 
 - [ ] I used AI tools for this change. Tool: <!-- name it -->
-- [ ] I understand every line of this change and can explain it in review.
+- [ ] I understand the overall design of this change and vouch for its quality.
 
 See [AI tools](https://github.com/dotcoreai/dotcore/blob/main/CONTRIBUTING.md#ai-tools) in the contributing guide.
