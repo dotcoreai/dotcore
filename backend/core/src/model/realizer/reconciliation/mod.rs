@@ -2567,7 +2567,7 @@ impl ModelRealizerInner {
                         generation,
                     )
                 })??;
-                let mark = self.engine_start_mark(&execution_target_id, launch).await;
+                let mut start_observer = self.observe_engine_start(launch);
                 let started = self
                     .runtimes
                     .start_workload_admitted(
@@ -2575,10 +2575,11 @@ impl ModelRealizerInner {
                         &execution_target_id,
                         &workload.workload_id,
                         &protected,
+                        start_observer.as_mut().map(|observer| observer as _),
                     )
                     .await?;
                 self.record_engine_ran(desired, activation_state);
-                self.record_engine_started(mark, desired, target, &started);
+                self.record_engine_started(start_observer, desired, target, &started);
                 self.announce_started_workload(desired);
                 self.commit_operation(&operation, || {
                     self.persist_resume_activation(
@@ -2660,25 +2661,24 @@ impl ModelRealizerInner {
                 }
                 StoppedAction::Start { record_loading } => record_loading,
             };
-        // A launch that never became ready failed to start, and keeps the refusal its engine
-        // printed; the output is read only then, so a restart after ready waits for nothing.
-        let refusal = if self.engine_launch_starting(desired) {
-            self.stopped_refusal(desired, target, &workload, launch)
-                .await
-        } else {
-            None
-        };
-        self.record_engine_ended(
-            desired,
-            crate::model::realizer::launch_records::LaunchEnd::Exited {
-                exit_status,
-                out_of_memory_killed,
+        if let Some(attribution) = &self.accelerator_attribution {
+            // Only the old launch's recorder needs this output; the replacement can start now.
+            let refusal = (!out_of_memory_killed
+                && attribution.engine_starting(&desired.model_deployment_id))
+            .then(|| self.stopped_refusal_reader(desired, target, &workload, launch));
+            attribution.engine_ended_with_refusal(
+                &desired.model_deployment_id,
+                crate::model::realizer::launch_records::LaunchEnd::Exited {
+                    exit_status,
+                    out_of_memory_killed,
+                    refusal: None,
+                },
                 refusal,
-            },
-        );
+            );
+        }
         self.engine_integrations
             .retire_inactive_deployment(&desired.model_deployment_id);
-        let mark = self.engine_start_mark(execution_target_id, launch).await;
+        let mut start_observer = self.observe_engine_start(launch);
         let started = match self
             .runtimes
             .start_workload_admitted(
@@ -2686,6 +2686,7 @@ impl ModelRealizerInner {
                 execution_target_id,
                 &workload.workload_id,
                 protected,
+                start_observer.as_mut().map(|observer| observer as _),
             )
             .await
         {
@@ -2709,7 +2710,7 @@ impl ModelRealizerInner {
             }
         };
         self.record_engine_ran(desired, activation_state);
-        self.record_engine_started(mark, desired, target, &started);
+        self.record_engine_started(start_observer, desired, target, &started);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(started.into())
@@ -2732,15 +2733,21 @@ impl ModelRealizerInner {
             .as_ref()
             .ok_or_else(|| configuration("local model deployment has no exact placement"))?
             .execution_target_id;
-        let mark = self.engine_start_mark(execution_target_id, launch).await;
+        let mut start_observer = self.observe_engine_start(launch);
         let created = self
             .runtimes
-            .create_workload_admitted(operation, execution_target_id, launch, protected)
+            .create_workload_admitted(
+                operation,
+                execution_target_id,
+                launch,
+                protected,
+                start_observer.as_mut().map(|observer| observer as _),
+            )
             .await?;
         self.preparations
             .settle_replacement(&desired.model_deployment_id);
         self.record_engine_ran(desired, activation_state);
-        self.record_engine_started(mark, desired, target, &created);
+        self.record_engine_started(start_observer, desired, target, &created);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(Some(created.into()))
@@ -3283,88 +3290,32 @@ impl ModelRealizerInner {
         });
     }
 
-    /// Marks the moment just before this node starts the deployment's engine from `launch`, for
-    /// its launch record, with whether the engine's cache existed then.
-    async fn engine_start_mark(
+    /// Begins collecting evidence after any preceding workload was observed stopped or removed.
+    fn observe_engine_start(
         &self,
-        execution_target_id: &str,
         launch: &dotcore_runtime::WorkloadLaunch,
-    ) -> Option<crate::model::realizer::launch_records::EngineStartMark> {
-        let mark = self
-            .accelerator_attribution
+    ) -> Option<crate::model::realizer::launch_records::EngineStartObservation> {
+        self.accelerator_attribution
             .as_ref()
-            .and_then(|attribution| attribution.engine_start_mark())?;
-        // Both reads are bounded and run together, so the start waits for the slower one only.
-        let (mark, engine_cache) =
-            tokio::join!(mark, self.engine_cache_state(execution_target_id, launch));
-        Some(mark.with_engine_cache(engine_cache))
-    }
-
-    /// Whether the engine caches `launch` attaches exist on its target: cold when any is missing,
-    /// existing when all are there. `None` when the launch attaches none, or the runtime can't
-    /// tell within a short bound, so the check never holds up the start for long.
-    async fn engine_cache_state(
-        &self,
-        execution_target_id: &str,
-        launch: &dotcore_runtime::WorkloadLaunch,
-    ) -> Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState> {
-        tokio::select! {
-            state = self.check_engine_cache(execution_target_id, launch) => state,
-            () = self.clock.sleep(crate::model::realizer::ENGINE_CACHE_CHECK_TIMEOUT) => {
-                debug!(
-                    event_kind = "telemetry_engine_cache_unknown",
-                    execution_target_id,
-                    "engine cache state is not recorded: its storage check did not answer in time"
-                );
-                None
-            }
-        }
-    }
-
-    /// Asks the runtime whether each engine cache `launch` attaches exists, stopping at the first
-    /// one missing.
-    async fn check_engine_cache(
-        &self,
-        execution_target_id: &str,
-        launch: &dotcore_runtime::WorkloadLaunch,
-    ) -> Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState> {
-        let runtimes = &self.runtimes;
-        crate::model::realizer::engine_cache_state(&launch.spec.storage, |key| async move {
-            runtimes.storage_exists(execution_target_id, &key).await
-        })
-        .await
-        .unwrap_or_else(|error| {
-            debug!(
-                event_kind = "telemetry_engine_cache_unknown",
-                execution_target_id,
-                error = %error,
-                "engine cache state is not recorded: its storage could not be checked"
-            );
-            None
-        })
+            .and_then(|attribution| attribution.observe_engine_start(&launch.spec.storage))
     }
 
     /// Records that this node started the deployment's engine, as `observation` shows it.
     fn record_engine_started(
         &self,
-        mark: Option<crate::model::realizer::launch_records::EngineStartMark>,
+        start: Option<crate::model::realizer::launch_records::EngineStartObservation>,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         observation: &WorkloadObservation,
     ) {
         if let Some(attribution) = &self.accelerator_attribution {
-            attribution.engine_started(mark, desired, target, observation);
+            attribution.engine_started(
+                start.and_then(|start| start.into_mark()),
+                desired,
+                target,
+                observation,
+            );
         }
-    }
-
-    /// Whether the deployment's recorded launch is still starting.
-    fn engine_launch_starting(
-        &self,
-        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-    ) -> bool {
-        self.accelerator_attribution
-            .as_ref()
-            .is_some_and(|attribution| attribution.engine_starting(&desired.model_deployment_id))
     }
 
     /// Ends the deployment's recorded launch the way its engine ended.

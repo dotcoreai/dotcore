@@ -25,8 +25,8 @@ use dotcore_runtime::{
     RuntimeLogHistory, RuntimeLogSourceHistory, RuntimeLogSourceSelection, RuntimeLogSourceStream,
     RuntimeLogStream, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
     WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch, WorkloadGroupObservation,
-    WorkloadId, WorkloadLaunch, WorkloadObservation, WorkloadServiceBinding, WorkloadStorageKey,
-    WorkloadUnitName, WorkloadUnitResourceObservation,
+    WorkloadId, WorkloadLaunch, WorkloadObservation, WorkloadServiceBinding, WorkloadStartObserver,
+    WorkloadStorageKey, WorkloadUnitName, WorkloadUnitResourceObservation,
 };
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -37,7 +37,7 @@ use super::{
     configuration::DockerBackendFuture,
     request::{DockerPort, PreparedWorkload},
     site_data::remove_folder_tree,
-    storage::{materialize_storage, retained_storage_folders, storage_key_path},
+    storage::{materialize_storage_observed, retained_storage_folders, storage_key_path},
 };
 
 pub const BACKEND_ID: &str = "runtime/docker";
@@ -211,7 +211,7 @@ impl DockerRuntimeBackend {
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
         self.adapter()
             .await?
-            .create_stopped_workload(workload)
+            .create_stopped_workload(workload, &mut None)
             .await
     }
 
@@ -261,12 +261,23 @@ impl RuntimeBackend for DockerRuntimeBackend {
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.create_workload_observed(workload, None)
+    }
+
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
             let daemon = self.connected().await?;
             workload
                 .spec
                 .validate_runtime_platform(&daemon.execution_platform)?;
-            daemon.adapter.create_workload(workload).await
+            daemon
+                .adapter
+                .create_workload_observed(workload, observer)
+                .await
         })
     }
 
@@ -274,7 +285,20 @@ impl RuntimeBackend for DockerRuntimeBackend {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(async move { self.adapter().await?.start_workload(workload_id).await })
+        self.start_workload_observed(workload_id, None)
+    }
+
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .start_workload_observed(workload_id, observer)
+                .await
+        })
     }
 
     fn inspect_workload<'a>(
@@ -748,12 +772,25 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.create_workload_observed(workload, None)
+    }
+
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        mut observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
-            let observation = self.create_stopped_workload(workload).await?;
+            let observation = self
+                .create_stopped_workload(workload, &mut observer)
+                .await?;
             match observation {
                 WorkloadObservation::Stopped {
                     workload: observed, ..
-                } => self.start_workload(&observed.workload_id).await,
+                } => {
+                    self.start_retained_container(&observed.workload_id, &mut observer)
+                        .await
+                }
                 observation => Ok(observation),
             }
         })
@@ -763,38 +800,17 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.start_workload_observed(workload_id, None)
+    }
+
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        mut observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
-            let known = self.live_known_workload(workload_id).await?;
-            let inspection = self
-                .client
-                .inspect_container(&known.container_id)
+            self.start_retained_container(workload_id, &mut observer)
                 .await
-                .map_err(|error| {
-                    RuntimeBackendError::docker_with_source(
-                        format!(
-                            "Docker container mount inspection failed for workload {}",
-                            known.container_id
-                        ),
-                        error,
-                    )
-                })?;
-            materialize_storage(
-                &self.config,
-                retained_storage_folders(&self.config, &inspection.bind_sources)?,
-            )?;
-            self.client
-                .start_container(&known.container_id)
-                .await
-                .map_err(|error| {
-                    RuntimeBackendError::docker_with_source(
-                        format!(
-                            "Docker container start failed for workload {}",
-                            known.container_id
-                        ),
-                        error,
-                    )
-                })?;
-            self.inspect_known_workload(workload_id).await
         })
     }
 
@@ -906,6 +922,7 @@ impl<C: DockerClient> DockerAdapter<C> {
     async fn create_stopped_workload(
         &self,
         workload: &WorkloadLaunch,
+        observer: &mut Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
         let prepared = PreparedWorkload::from_launch(
             workload,
@@ -941,7 +958,11 @@ impl<C: DockerClient> DockerAdapter<C> {
                 prepared.request.name
             )));
         }
-        materialize_storage(&self.config, workload.spec.storage.iter().map(Into::into))?;
+        materialize_storage_observed(
+            &self.config,
+            workload.spec.storage.iter().map(Into::into),
+            observer,
+        )?;
         let container_id = self
             .client
             .create_container(&prepared.request)
@@ -966,6 +987,51 @@ impl<C: DockerClient> DockerAdapter<C> {
             },
         );
         Ok(WorkloadObservation::stopped(prepared.identity))
+    }
+
+    /// Validates the retained mounts and starts the workload's container.
+    async fn start_retained_container(
+        &self,
+        workload_id: &WorkloadId,
+        observer: &mut Option<&mut dyn WorkloadStartObserver>,
+    ) -> Result<WorkloadObservation, RuntimeBackendError> {
+        let known = self.live_known_workload(workload_id).await?;
+        let inspection = self
+            .client
+            .inspect_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container mount inspection failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        materialize_storage_observed(
+            &self.config,
+            retained_storage_folders(&self.config, &inspection.bind_sources)?,
+            observer,
+        )?;
+        if !inspection.running
+            && let Some(observer) = observer
+        {
+            observer.before_start();
+        }
+        self.client
+            .start_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container start failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        self.inspect_known_workload(workload_id).await
     }
 
     #[cfg(test)]
@@ -2369,6 +2435,7 @@ mod tests {
         let root = root.canonicalize().expect("canonical cache root");
         let cache = root.join("site-one/deployment/deployment-one/engine-cache");
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        client.stopped_exit_status = Some(0);
         client.bind_sources = vec![
             dotcore_domain::test_support::canonical_temp_dir(),
             cache.clone(),
@@ -2377,13 +2444,37 @@ mod tests {
         adapter.config.workload_cache_root = root.clone();
         assert!(!cache.exists());
 
-        adapter
-            .start_workload(&workload_id)
-            .await
-            .expect("retained workload start");
-
-        assert!(cache.is_dir());
+        let key = WorkloadStorageKey {
+            kind: dotcore_runtime::WorkloadStorageKind::Cache,
+            namespace: "deployment".to_owned(),
+            key: "deployment-one".to_owned(),
+        };
+        for existed in [false, true] {
+            let mut observed = StartStorageEvidence::default();
+            adapter
+                .start_workload_observed(&workload_id, Some(&mut observed))
+                .await
+                .expect("retained workload start");
+            assert!(cache.is_dir());
+            assert_eq!(observed.before_start, Some((key.clone(), existed)));
+        }
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[derive(Default)]
+    struct StartStorageEvidence {
+        checked: Option<(WorkloadStorageKey, bool)>,
+        before_start: Option<(WorkloadStorageKey, bool)>,
+    }
+
+    impl WorkloadStartObserver for StartStorageEvidence {
+        fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool) {
+            self.checked = Some((key, existed));
+        }
+
+        fn before_start(&mut self) {
+            self.before_start = self.checked.take();
+        }
     }
 
     #[tokio::test]

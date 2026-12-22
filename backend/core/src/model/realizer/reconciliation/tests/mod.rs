@@ -3734,6 +3734,94 @@ async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
 }
 
 #[tokio::test]
+async fn a_workload_is_created_without_waiting_for_the_telemetry_memory_probe() {
+    use super::workload_transition::WorkloadTransition;
+    use futures_util::FutureExt as _;
+
+    let mut harness = EffectHarness::serving().await;
+    let site = test_site();
+    let desired = harness
+        .desired
+        .state
+        .lock()
+        .expect("desired state")
+        .model_deployments[0]
+        .clone();
+    let target = selected_target(&site, &desired).expect("execution target");
+    let resolved = resolved_launch(&desired).expect("resolved launch");
+    let prepared = harness
+        .inner
+        .artifacts
+        .expected_model_paths(&resolved.artifacts)
+        .expect("artifact paths");
+    let launch = workload_launch(&desired, target, &prepared).expect("workload launch");
+    let records = tempfile::tempdir().expect("records folder");
+    let (_publisher, inventory) =
+        dotcore_site::node::hardware_inventory::HardwareInventoryPublisher::new();
+    let (release, blocked) = std::sync::mpsc::channel();
+    harness.inner.accelerator_attribution = Some(
+        crate::model::realizer::AcceleratorAttribution::new(Arc::new(inventory))
+            .with_launch_recording(Some(crate::model::realizer::LaunchRecording {
+                sink: Arc::new(crate::telemetry::FileTelemetrySink::new(
+                    records.path().to_owned(),
+                )),
+                memory: Arc::new(BlockedLaunchMemory(Mutex::new(blocked))),
+                node_revision: None,
+                timing: Timing::test().telemetry,
+                clock: Arc::new(SystemClock),
+            })),
+    );
+    harness.create(Some(WorkloadObservation::Starting(
+        harness.workload.clone(),
+    )));
+
+    let result = harness
+        .inner
+        .transition_workload(
+            &desired,
+            target,
+            &launch,
+            WorkloadTransition::Create {
+                engine_vanished: false,
+            },
+            None,
+        )
+        .now_or_never();
+    drop(release);
+
+    let observation = result
+        .expect("the create must proceed while the memory probe is blocked")
+        .expect("create the workload")
+        .expect("created observation")
+        .observation;
+    assert_eq!(observation, WorkloadObservation::Starting(harness.workload));
+}
+
+struct BlockedLaunchMemory(Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl dotcore_domain::hardware_observation::HardwareSnapshotSource for BlockedLaunchMemory {
+    fn collect_snapshot(&self) -> dotcore_proto::dotcore::observation::v1::HardwareSnapshot {
+        unreachable!("the launch uses a light memory probe")
+    }
+
+    fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+        unreachable!("the launch uses a light memory probe")
+    }
+
+    fn sample_memory(&self) -> dotcore_domain::hardware_observation::MemorySample {
+        let _ = self.0.lock().expect("probe gate").recv();
+        dotcore_domain::hardware_observation::MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes:
+                dotcore_domain::hardware_observation::AcceleratorProcessObservation::Observed(
+                    Vec::new(),
+                ),
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_stale_workload_is_withdrawn_stopped_and_removed_before_its_replacement_is_created() {
     let harness = EffectHarness::serving().await;
     let mut stale = harness.workload.clone();
@@ -4734,194 +4822,6 @@ async fn teardown_deletes_the_deployment_storage_that_pause_keeps_and_leaves_sha
             .collect::<Vec<_>>(),
         "teardown deletes the deployment's own storage and keeps the engine artifact's"
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_engine_cache_is_cold_until_the_runtime_holds_every_one_the_launch_attaches() {
-    use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
-    use dotcore_runtime::{WorkloadStorageAttachment, WorkloadStorageKey, WorkloadStorageKind};
-
-    let runtime_support = SimulatedRuntimeTestSupport::with_stop_failures(0);
-    let controller = cache_test_controller(InMemoryRuntimeBackend::with_config(
-        SimulatedRuntimeConfig {
-            test_support: Some(runtime_support.clone()),
-            ..Default::default()
-        },
-    ));
-    let silent = cache_test_controller(UnansweredStorageRuntime);
-    let attachment = |name: &str, namespace: &str, key: &str| WorkloadStorageAttachment {
-        name: name.to_owned(),
-        destination: format!("/{name}"),
-        kind: WorkloadStorageKind::Cache,
-        namespace: namespace.to_owned(),
-        key: key.to_owned(),
-        read_only: false,
-        expires_when_unused: namespace != "deployment",
-    };
-    let launch = |storage: Vec<WorkloadStorageAttachment>| {
-        let mut launch = cache_test_launch();
-        launch.spec.storage = storage;
-        launch
-    };
-    let cached = launch(vec![
-        attachment("engine-cache", "engine-artifact", "sha256-one"),
-        attachment("data", "deployment", "deployment"),
-    ]);
-    let state = |target: &'static str, launch: dotcore_runtime::WorkloadLaunch| {
-        let controller = &controller;
-        async move { controller.inner.engine_cache_state(target, &launch).await }
-    };
-
-    // The deployment's own storage doesn't count, existing or not.
-    runtime_support.insert_storage(WorkloadStorageKey {
-        kind: WorkloadStorageKind::Cache,
-        namespace: "deployment".to_owned(),
-        key: "deployment".to_owned(),
-    });
-    assert_eq!(
-        state("target-one", cached.clone()).await,
-        Some(EngineCacheState::Cold)
-    );
-    runtime_support.insert_storage(WorkloadStorageKey {
-        kind: WorkloadStorageKind::Cache,
-        namespace: "engine-artifact".to_owned(),
-        key: "sha256-one".to_owned(),
-    });
-    assert_eq!(
-        state("target-one", cached.clone()).await,
-        Some(EngineCacheState::Existing)
-    );
-    assert_eq!(
-        state(
-            "target-one",
-            launch(vec![attachment("data", "deployment", "deployment")])
-        )
-        .await,
-        None,
-        "a launch without an engine cache"
-    );
-    assert_eq!(
-        state("target-missing", cached.clone()).await,
-        None,
-        "a runtime that can't tell"
-    );
-    assert_eq!(
-        silent.inner.engine_cache_state("target-one", &cached).await,
-        None,
-        "a runtime that never answers"
-    );
-}
-
-/// A model realizer for the site's one target, run by `runtime`.
-fn cache_test_controller(
-    runtime: impl RuntimeBackend + 'static,
-) -> crate::model::realizer::ModelRealizer {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut runtime_builder = RuntimeTargetMapBuilder::new();
-    runtime_builder
-        .insert("target-one", runtime)
-        .expect("runtime");
-    crate::model::realizer::ModelRealizer::for_test_with_dependencies(
-        TestDesired::new(calls.clone()),
-        TestCurrent::new(calls),
-        runtime_builder.build().expect("Runtime map"),
-        Vec::new(),
-        "/test-cache".into(),
-        crate::model::realizer::construction::ModelControllerDependencies {
-            target_capabilities: crate::model::test_support::test_target_capability_source(),
-            artifacts: ArtifactDependencies::default(),
-            engine_integrations: crate::model::test_support::test_engine_integrations(),
-            accelerator_attribution: None,
-            workload_processes: crate::model::realizer::WorkloadProcesses::default(),
-        },
-    )
-    .expect("controller")
-}
-
-/// A runtime whose storage check never answers; nothing else is asked of it.
-struct UnansweredStorageRuntime;
-
-impl RuntimeBackend for UnansweredStorageRuntime {
-    fn backend_id(&self) -> RuntimeBackendId {
-        RuntimeBackendId(dotcore_runtime_backends::simulated::BACKEND_ID.to_owned())
-    }
-
-    fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
-        Box::pin(ready(Ok(Vec::new())))
-    }
-
-    fn create_workload<'a>(
-        &'a self,
-        _workload: &'a WorkloadLaunch,
-    ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(ready(Err(test_runtime_error())))
-    }
-
-    fn start_workload<'a>(
-        &'a self,
-        _workload_id: &'a WorkloadId,
-    ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(ready(Err(test_runtime_error())))
-    }
-
-    fn inspect_workload<'a>(
-        &'a self,
-        _workload_id: &'a WorkloadId,
-    ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(ready(Err(test_runtime_error())))
-    }
-
-    fn stop_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
-        Box::pin(ready(Ok(())))
-    }
-
-    fn remove_workload<'a>(&'a self, _workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
-        Box::pin(ready(Ok(())))
-    }
-
-    fn storage_exists<'a>(
-        &'a self,
-        _: &'a dotcore_runtime::WorkloadStorageKey,
-    ) -> RuntimeFuture<'a, bool> {
-        Box::pin(std::future::pending())
-    }
-
-    fn remove_storage<'a>(
-        &'a self,
-        _: &'a dotcore_runtime::WorkloadStorageKey,
-    ) -> RuntimeFuture<'a, ()> {
-        Box::pin(ready(Ok(())))
-    }
-}
-
-/// A minimal engine launch, whose storage each test sets.
-fn cache_test_launch() -> dotcore_runtime::WorkloadLaunch {
-    dotcore_runtime::WorkloadLaunch::new(
-        "deployment",
-        dotcore_runtime::ExecutionTarget {
-            managed_node_id: dotcore_domain::SiteNodeId::parse("node")
-                .expect("valid test node identity"),
-            accelerator_device_ids: Vec::new(),
-        },
-        dotcore_runtime::WorkloadSpec {
-            executable: dotcore_runtime::WorkloadExecutable {
-                artifact: dotcore_runtime::WorkloadExecutableArtifact::OciImage(
-                    "example.test/engine@sha256:abc".to_owned(),
-                ),
-                path: "serve".to_owned(),
-            },
-            required_platform: dotcore_domain::ExecutionPlatform::linux_amd64(),
-            arguments: Vec::new(),
-            environment: BTreeMap::new(),
-            artifacts: Vec::new(),
-            storage: Vec::new(),
-            ports: Vec::new(),
-            accelerator_device_ids: Vec::new(),
-            required_accelerator_device_count: 0,
-            ipc_mode: dotcore_runtime::WorkloadIpcMode::Isolated,
-            expected_memory: Default::default(),
-        },
-    )
 }
 
 #[tokio::test]

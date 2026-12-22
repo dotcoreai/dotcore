@@ -817,12 +817,13 @@ fn handle_root(master_catalog: &Path) -> Result<PathBuf> {
 }
 
 async fn connect(paths: &RootPathArgs, args: &CommonArgs) -> Result<DirectWorkloadFacade> {
+    let (build_revision, bundled_catalog_root) = crate::config::workload_provenance();
     DirectWorkloadFacade::connect(DirectWorkloadFacadeConfig {
         master_catalog_root: paths.master_catalog()?,
         development_catalog_root: args.development_catalog.clone(),
         development_source: args.development_source.clone(),
-        // An unreadable revision leaves the records without one rather than failing the command.
-        build_revision: crate::config::packaged_revision().ok().flatten(),
+        bundled_catalog_root,
+        build_revision,
         cache_root: paths.cache_root()?,
         runtime_scope: args.runtime_scope.clone(),
         runtime: match args.runtime() {

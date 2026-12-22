@@ -47,12 +47,7 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     node.set_engine((41, 700), 3_000, 200);
     node.advance(Duration::from_millis(250));
@@ -138,12 +133,7 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
     node.set_engine((41, 700), 1_000, 100);
 
     // Both signals wait for the task, as when a reading or the disk load is slow.
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.advance(Duration::from_millis(300));
     records.ready("deployment", Some(context(32_768, 8_192)), no_figures);
     records.ended(
@@ -190,12 +180,7 @@ async fn a_start_number_assigned_after_ready_is_published_and_announced() {
     node.set_engine((41, 700), 1_000, 100);
 
     // The disk load that assigns the number is stalled while the engine becomes ready.
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.advance(Duration::from_millis(300));
     records.ready("deployment", None, no_figures);
     assert_eq!(
@@ -251,12 +236,7 @@ async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
     node.set_engine((41, 700), 1_000, 100);
     let (figures, read_figures) = tokio::sync::oneshot::channel();
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     node.set_engine((41, 700), 2_000, 150);
     records.ready("deployment", None, move || {
@@ -316,12 +296,7 @@ async fn a_figures_read_that_never_answers_leaves_the_ready_line_without_figures
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", Some(context(32_768, 8_192)), || {
         Box::pin(std::future::pending())
@@ -349,7 +324,7 @@ async fn a_blocked_sink_never_holds_up_the_hooks_reconciliation_calls() {
     node.set_engine((41, 700), 1_000, 100);
 
     // The disk load and every write block until released; each hook still returns at once.
-    let (first, second) = (node.mark(&records).await, node.mark(&records).await);
+    let (first, second) = (node.mark(), node.mark());
     let calls = tokio::task::spawn_blocking(move || {
         records.started(first, &desired(), &docker_target(), &engine(41, 700));
         records.ready("deployment", None, no_figures);
@@ -397,12 +372,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", Some(context(32_768, 8_192)), vllm_figures);
     node.lines(1).await;
@@ -419,12 +389,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let after_crash = records.identity("deployment", 3);
     node.advance(Duration::from_secs(5));
     node.set_engine((42, 900), 1_000, 100);
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(42, 900),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     node.reading(3).await;
     node.advance(Duration::from_millis(400));
     records.ready("deployment", Some(context(16_384, 4_096)), no_figures);
@@ -499,12 +464,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     node.advance(Duration::from_millis(400));
     node.reading(2).await;
@@ -564,12 +524,7 @@ async fn an_out_of_memory_kill_is_the_failed_starts_reason_over_what_the_engine_
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ended(
         "deployment",
@@ -603,6 +558,128 @@ async fn an_out_of_memory_kill_is_the_failed_starts_reason_over_what_the_engine_
 }
 
 #[tokio::test]
+async fn a_start_freezes_memory_and_the_first_cache_evidence_at_its_cutoff() {
+    use dotcore_runtime::WorkloadStorageKind;
+
+    let node = Node::new(None);
+    let key = WorkloadStorageKey {
+        kind: WorkloadStorageKind::Cache,
+        namespace: "engine-artifact".to_owned(),
+        key: "artifact".to_owned(),
+    };
+    for (ready, expired, preexisting) in [
+        (true, false, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        let (send, receive) = oneshot::channel();
+        let mut start = EngineStartObservation {
+            clock: Arc::new(node.clock.clone()),
+            collection: node.collection(),
+            memory: Some(receive),
+            deadline: node.clock.now() + START_READ_TIMEOUT,
+            caches: BTreeMap::from([(key.clone(), None)]),
+            mark: None,
+        };
+        let mut sample = Some(node.memory.sample_memory());
+        let mut send = Some(send);
+        if ready {
+            send.take()
+                .expect("probe sender")
+                .send(sample.take().expect("sample"))
+                .expect("before cutoff");
+        }
+        if expired {
+            node.advance(2 * START_READ_TIMEOUT);
+        }
+        start.storage_checked(key.clone(), preexisting);
+        start.storage_checked(key.clone(), true);
+        start.before_start();
+        start.storage_checked(key.clone(), false);
+        if let Some(send) = send {
+            assert!(
+                send.send(sample.expect("sample")).is_err(),
+                "late sample was not accepted"
+            );
+        }
+        let mark = start.into_mark().expect("start recorded");
+        assert_eq!(mark.before_start.is_some(), ready && !expired);
+        assert_eq!(
+            mark.engine_cache,
+            Some(if preexisting {
+                EngineCacheState::Existing
+            } else {
+                EngineCacheState::Cold
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_start_is_recorded_while_the_prior_starts_refusal_is_pending() {
+    let node = Node::new(None);
+    let records = node.records();
+    let desired = desired();
+    let target = docker_target();
+    let (release, refusal) = oneshot::channel();
+    let (report_window, window) = oneshot::channel();
+    records.started(node.mark(), &desired, &target, &engine(41, 700));
+    node.reading(1).await;
+    node.advance(Duration::from_millis(250));
+    records.ended_with_refusal(
+        "deployment",
+        LaunchEnd::Exited {
+            exit_status: Some(1),
+            out_of_memory_killed: false,
+            refusal: None,
+        },
+        Some(Box::new(move |range| {
+            Box::pin(async move {
+                report_window.send(range).expect("refusal window");
+                refusal.await.expect("refusal release")
+            })
+        })),
+    );
+    let range = real_time::bound(Duration::from_secs(10), window)
+        .await
+        .expect("recorder read deadline")
+        .expect("read reached the recorder");
+    assert_eq!(range, t0()..t0() + Duration::from_millis(250));
+    records.started(node.mark(), &desired, &target, &engine(41, 701));
+    node.reading(2).await;
+    records.ready("deployment", None, no_figures);
+    let first = node.lines(1).await;
+    assert_eq!(first[0].0.key, Some(key(2)));
+    release
+        .send(Some(StartupRefusal::InsufficientFreeMemory {
+            needed_bytes: 30_000 * MIB,
+            free_bytes: 28_000 * MIB,
+            line: "insufficient startup memory".to_owned(),
+        }))
+        .expect("refusal result");
+    let lines = node.lines(2).await;
+    let old = lines
+        .iter()
+        .find(|(line, _)| line.key == Some(key(1)))
+        .expect("prior start");
+    let Some(Line::Launch(launch)) = &old.0.line else {
+        panic!("launch line")
+    };
+    let startup = launch.startup.as_ref().expect("startup");
+    assert_eq!(startup.duration_ms, 250);
+    assert_eq!(
+        startup.failure,
+        Some(StartupFailure {
+            reason: StartupFailureReason::InsufficientFreeMemory.into(),
+            needed_bytes: Some(30_000 * MIB),
+            available_bytes: Some(28_000 * MIB),
+            context_tokens: None,
+            exit_code: Some(1),
+        })
+    );
+}
+
+#[tokio::test]
 async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one_keeps_none() {
     let cached = desired_with_engine_cache();
     let cases = [
@@ -629,7 +706,10 @@ async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one
         node.set_engine((41, 700), 1_000, 100);
 
         records.started(
-            node.mark(&records).await.with_engine_cache(seen),
+            EngineStartMark {
+                engine_cache: seen,
+                ..node.mark()
+            },
             desired,
             &docker_target(),
             &engine(41, 700),
@@ -652,12 +732,7 @@ async fn an_unavailable_reading_is_recorded_as_empty_never_as_zero() {
     let records = node.records();
     node.set_unavailable();
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", None, no_figures);
     let lines = node.lines(1).await;
@@ -683,12 +758,7 @@ async fn a_running_launch_repeats_its_line_with_the_same_identity_in_each_day_fi
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", None, no_figures);
     node.lines(1).await;
@@ -706,12 +776,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
     node.advance(Duration::from_secs(120));
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", None, no_figures);
     node.reading(2).await;
@@ -802,12 +867,7 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
         node.advance(Duration::from_secs(120));
         node.set_engine((41, 700), 1_000, 100);
 
-        records.started(
-            node.mark(&records).await,
-            &desired(),
-            &docker_target(),
-            &engine(41, 700),
-        );
+        records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
         node.reading(1).await;
         records.ready("deployment", None, no_figures);
         node.reading(2).await;
@@ -857,12 +917,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
     let before = node.records();
     node.advance(Duration::from_secs(120));
     node.set_engine((41, 700), 1_000, 100);
-    before.started(
-        node.mark(&before).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     before.ready("deployment", None, no_figures);
     node.reading(2).await;
@@ -957,12 +1012,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
     let node = Node::new(Some(file_sink(directory.path())));
     let before = node.records();
     node.set_engine((41, 700), 1_000, 100);
-    before.started(
-        node.mark(&before).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     before.ready("deployment", None, no_figures);
     node.reading(2).await;
@@ -1041,12 +1091,7 @@ async fn an_engine_seen_running_after_a_restart_is_closed_when_dotcore_stops_it(
         let before = node.records();
         node.advance(Duration::from_secs(120));
         node.set_engine((41, 700), 1_000, 100);
-        before.started(
-            node.mark(&before).await,
-            &desired(),
-            &docker_target(),
-            &engine(41, 700),
-        );
+        before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
         node.reading(1).await;
         before.ready("deployment", None, no_figures);
         node.lines(1).await;
@@ -1094,12 +1139,7 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
     let node = Node::new(Some(Arc::clone(&sink)));
     let before = node.records();
     node.set_engine((41, 700), 1_000, 100);
-    before.started(
-        node.mark(&before).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     // Not a whole millisecond: the launch line keeps whole ones, and both sides read the same.
     node.advance(Duration::from_micros(300_700));
@@ -1132,12 +1172,7 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
             out_of_memory_killed: false,
         },
     );
-    after.started(
-        node.mark(&after).await,
-        &desired(),
-        &docker_target(),
-        &engine(42, 900),
-    );
+    after.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = node.identity(&after).await;
     // An engine the backend never saw start, with no line on disk, is numbered after them, the
     // restart's number included although its line isn't written before it is ready.
@@ -1191,12 +1226,7 @@ async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_nu
     let node = Node::new(Some(file_sink(directory.path())));
     let before = node.records();
     node.set_engine((41, 700), 1_000, 100);
-    before.started(
-        node.mark(&before).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     node.advance(Duration::from_millis(300));
     before.ready("deployment", None, no_figures);
@@ -1239,12 +1269,7 @@ async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_nu
             out_of_memory_killed: false,
         },
     );
-    after.started(
-        node.mark(&after).await,
-        &desired(),
-        &docker_target(),
-        &engine(42, 900),
-    );
+    after.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = node.identity(&after).await;
 
     assert_eq!(
@@ -1275,12 +1300,7 @@ async fn an_unreadable_day_file_leaves_the_others_read_and_keeps_its_launch_open
     let node = Node::new(Some(file_sink(directory.path())));
     let before = node.records();
     node.set_engine((41, 700), 1_000, 100);
-    before.started(
-        node.mark(&before).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     node.advance(Duration::from_millis(300));
     before.ready("deployment", None, no_figures);
@@ -1386,12 +1406,7 @@ async fn a_replaced_launch_ends_unknown_in_its_generation_and_stopped_by_a_new_o
     let node = Node::new(None);
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     records.ready("deployment", None, no_figures);
     node.lines(1).await;
@@ -1411,7 +1426,7 @@ async fn a_replaced_launch_ends_unknown_in_its_generation_and_stopped_by_a_new_o
         ..desired()
     };
     records.started(
-        node.mark(&records).await,
+        node.mark(),
         &next_generation,
         &docker_target(),
         &engine(43, 100),
@@ -1449,21 +1464,11 @@ async fn a_launch_is_starting_until_its_engine_is_ready_or_ends() {
     node.set_engine((41, 700), 1_000, 100);
 
     let before = records.starting("deployment");
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(41, 700),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     let started = records.starting("deployment");
     records.ready("deployment", None, no_figures);
     let ready = records.starting("deployment");
-    records.started(
-        node.mark(&records).await,
-        &desired(),
-        &docker_target(),
-        &engine(42, 900),
-    );
+    records.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = records.starting("deployment");
     records.ended("deployment", LaunchEnd::Stopped);
 
@@ -1576,10 +1581,15 @@ impl Node {
 
     /// Marks an engine start; its memory read isn't one of the launch's readings, so it isn't
     /// counted among them.
-    async fn mark(&self, records: &LaunchRecords) -> EngineStartMark {
-        let mark = records.start_mark(self.collection()).await;
+    fn mark(&self) -> EngineStartMark {
+        let before_start = self.memory.sample_memory();
         self.memory.reads.fetch_sub(1, Ordering::SeqCst);
-        mark
+        EngineStartMark {
+            at: self.clock.wall_now(),
+            collection: self.collection(),
+            before_start: Some(before_start),
+            engine_cache: None,
+        }
     }
 
     fn advance(&self, by: Duration) {

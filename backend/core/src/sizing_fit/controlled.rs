@@ -12,7 +12,12 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
     RecordLine, SamplingCoverage, Startup, StartupOutcome, record_line::Line,
 };
 
+use crate::telemetry::{SamplingSlots, all_samples_on_time};
+
 use super::readings::{KeyOf, LaunchReading, ReadingKind, TotalMemoryUseReading, key_of};
+
+const PARTIAL_COVERAGE: &str =
+    "partial sampling coverage (the window did not complete or readings were missed or late)";
 
 pub(super) struct Sessions<'a>(BTreeMap<KeyOf, Session<'a>>);
 
@@ -125,6 +130,7 @@ impl<'a> Session<'a> {
             kind,
             on_launch_line: matches!(kind, ReadingKind::StartPeak | ReadingKind::Ready),
             scenario,
+            scenario_exclusion: None,
             reading: reading.map_err(|reason| format!("{}: {reason}", kind.name())),
         };
         match &line.line {
@@ -144,12 +150,21 @@ impl<'a> Session<'a> {
                 readings
             }
             Some(Line::Memory(memory)) => match &memory.scenario {
-                Some(scenario) => vec![make(
-                    self.launch,
-                    ReadingKind::Scenario,
-                    Some(scenario),
-                    self.scenario(line, memory, scenario, ambiguous_id),
-                )],
+                Some(scenario) => {
+                    let measured = self.scenario(line, memory, scenario, ambiguous_id);
+                    let mut reading = make(
+                        self.launch,
+                        ReadingKind::Scenario,
+                        Some(scenario),
+                        measured.map(|(reading, _)| reading),
+                    );
+                    if let Ok((_, coverage)) = measured {
+                        reading.scenario_exclusion = scenario_evidence(scenario, coverage)
+                            .err()
+                            .map(|reason| format!("scenario: {reason}"));
+                    }
+                    vec![reading]
+                }
                 None => vec![make(
                     self.launch,
                     ReadingKind::Unsupported,
@@ -164,11 +179,11 @@ impl<'a> Session<'a> {
     fn startup_peak(&self) -> Result<&'a MemoryReading, &'static str> {
         let (ready, _) = self.bounds?;
         let startup = self.startup()?;
-        let (reading, coverage) = sampled_peak(startup.start_peak.as_ref(), false)?;
+        let (reading, coverage) = sampled_peak(startup.start_peak.as_ref())?;
         if coverage.start_since_launch_ms != 0 || coverage.end_since_launch_ms != ready {
             return Err("startup coverage does not span launch to readiness");
         }
-        valid_memory(self.launch, reading)
+        valid_memory(self.launch, reading, Some(coverage))
     }
 
     fn ready(&self) -> Result<&'a MemoryReading, &'static str> {
@@ -178,7 +193,7 @@ impl<'a> Session<'a> {
             .ready
             .as_ref()
             .ok_or("launch has no reading at ready")?;
-        valid_memory(self.launch, reading)
+        valid_memory(self.launch, reading, None)
     }
 
     fn startup(&self) -> Result<&'a Startup, &'static str> {
@@ -194,7 +209,7 @@ impl<'a> Session<'a> {
         memory: &'a MemoryLine,
         scenario: &DevelopmentScenario,
         ambiguous_id: bool,
-    ) -> Result<&'a MemoryReading, &'static str> {
+    ) -> Result<(&'a MemoryReading, &'a SamplingCoverage), &'static str> {
         let (ready, end) = self.bounds?;
         if ambiguous_id {
             return Err("missing or conflicting scenario record identity");
@@ -214,42 +229,43 @@ impl<'a> Session<'a> {
         if self.overlaps.contains(line.record_id.as_str()) {
             return Err("scenario sampling windows overlap");
         }
-        match scenario.outcome() {
-            MeasurementOutcome::Finished => {}
-            MeasurementOutcome::Interrupted => return Err("scenario did not finish: interrupted"),
-            MeasurementOutcome::Failed => return Err("scenario did not finish: failed"),
-            MeasurementOutcome::Unknown => return Err("scenario end was not observed"),
-            MeasurementOutcome::Unspecified => return Err("scenario outcome is missing"),
-        }
-        valid_load(scenario)?;
-        let (reading, coverage) = sampled_peak(memory.peak.as_ref(), true)?;
+        let peak = memory.peak.as_ref();
+        let (reading, coverage) = sampled_peak(peak).map_err(|reason| {
+            if peak
+                .and_then(|peak| peak.coverage.as_ref())
+                .is_some_and(|coverage| !coverage.complete)
+            {
+                PARTIAL_COVERAGE
+            } else {
+                reason
+            }
+        })?;
         if coverage.start_since_launch_ms < ready || coverage.end_since_launch_ms > end {
             return Err("scenario sampling window is outside the launch's ready lifetime");
         }
-        valid_memory(self.launch, reading)
+        Ok((
+            valid_memory(self.launch, reading, Some(coverage))?,
+            coverage,
+        ))
     }
 }
 
-/// The measured whole unified pool, not just accelerator allocations in that pool.
+/// The whole unified pool from a validated reading, not just its accelerator allocations.
 pub(super) fn total_memory_use(
     launch: &LaunchLine,
     reading: &MemoryReading,
     allow_host_increase: bool,
 ) -> Option<TotalMemoryUseReading> {
     let method = launch.memory_method.as_ref()?;
-    let gpu_bytes = gpu_bytes(reading)?;
     match (method.gpu_scope(), method.host()) {
         (AttributedScope::ProcessTree, HostMemoryMethod::NotApplicable) => {
             Some(TotalMemoryUseReading {
                 name: "process-tree-footprint",
-                bytes: gpu_bytes,
+                bytes: gpu_bytes(reading)?,
             })
         }
         (AttributedScope::Accelerator, HostMemoryMethod::CgroupChargedLessPageCache) => {
-            let host_bytes = reading.host_bytes?;
-            let total = reading.total_bytes.filter(|bytes| {
-                (gpu_bytes.max(host_bytes)..=gpu_bytes.saturating_add(host_bytes)).contains(bytes)
-            })?;
+            let total = reading.total_bytes?;
             let (name, bytes) = match reading.host_used_increase_bytes {
                 Some(increase) if allow_host_increase && increase > total => {
                     ("host-used-increase", increase)
@@ -331,6 +347,24 @@ fn overlapping_windows<'a>(scenarios: &[(&'a RecordLine, &'a MemoryLine)]) -> BT
     overlaps
 }
 
+fn scenario_evidence(
+    scenario: &DevelopmentScenario,
+    coverage: &SamplingCoverage,
+) -> Result<(), &'static str> {
+    match scenario.outcome() {
+        MeasurementOutcome::Finished => {}
+        MeasurementOutcome::Interrupted => return Err("scenario did not finish: interrupted"),
+        MeasurementOutcome::Failed => return Err("scenario did not finish: failed"),
+        MeasurementOutcome::Unknown => return Err("scenario end was not observed"),
+        MeasurementOutcome::Unspecified => return Err("scenario outcome is missing"),
+    }
+    valid_load(scenario)?;
+    if !coverage.complete {
+        return Err(PARTIAL_COVERAGE);
+    }
+    Ok(())
+}
+
 fn valid_load(scenario: &DevelopmentScenario) -> Result<(), &'static str> {
     let requested = scenario
         .requested
@@ -363,21 +397,45 @@ fn valid_load(scenario: &DevelopmentScenario) -> Result<(), &'static str> {
     if load.most_at_once < requested.parallel_requests {
         return Err("achieved load did not reach the requested concurrency");
     }
+    // Independent maxima do not say how deep the requests were while they ran together.
+    if requested.parallel_requests > 1 || load.most_at_once > 1 {
+        return Err("separate context and concurrency maxima do not verify joint load");
+    }
     Ok(())
 }
 
 fn sampled_peak(
     peak: Option<&MemoryPeak>,
-    require_complete: bool,
 ) -> Result<(&MemoryReading, &SamplingCoverage), &'static str> {
     let peak = peak.ok_or("missing sampling coverage and peak")?;
     let coverage = peak.coverage.as_ref().ok_or("missing sampling coverage")?;
-    if (require_complete && !coverage.complete)
-        || (coverage.complete && (coverage.missing_samples > 0 || coverage.late_samples > 0))
-    {
-        return Err(
-            "partial sampling coverage (the window did not complete or readings were missed or late)",
-        );
+    let start = coverage.start_since_launch_ms;
+    let end = coverage.end_since_launch_ms;
+    let interval = u64::from(peak.interval_ms);
+    let invalid_bounds = "invalid sampling coverage bounds, reading count or interval";
+    let slots = SamplingSlots::new(interval).ok_or(invalid_bounds)?;
+    let scheduled = slots.scheduled(start..end);
+    if peak.reading_count == 0 {
+        // A window may contain only partial readings. They do not cover any scheduled slot.
+        if start >= end
+            || scheduled.is_empty()
+            || coverage.complete
+            || coverage.first_sample_since_launch_ms.is_some()
+            || coverage.last_sample_since_launch_ms.is_some()
+            || coverage.longest_gap_ms.is_some()
+            || coverage.late_samples != 0
+            || scheduled.end - scheduled.start != u64::from(coverage.missing_samples)
+        {
+            return Err(invalid_bounds);
+        }
+        let reading = peak
+            .highest
+            .as_ref()
+            .ok_or("sampling window has no peak memory reading")?;
+        if reading.total_bytes.is_some() || peak.highest_total_offset_ms != 0 {
+            return Err("window with no whole readings cannot have a total memory peak");
+        }
+        return Ok((reading, coverage));
     }
     let (Some(first), Some(last), Some(gap)) = (
         coverage.first_sample_since_launch_ms,
@@ -386,31 +444,35 @@ fn sampled_peak(
     ) else {
         return Err("missing sampling coverage timestamps or gap");
     };
-    let start = coverage.start_since_launch_ms;
-    let end = coverage.end_since_launch_ms;
-    if !(start <= first && first <= last && last < end)
-        || peak.reading_count == 0
-        || peak.interval_ms == 0
-    {
-        return Err("invalid sampling coverage bounds, reading count or interval");
+    if !(start..end).contains(&first) || !(first..end).contains(&last) {
+        return Err(invalid_bounds);
     }
-    let interval = u64::from(peak.interval_ms);
-    let first_slot = start.div_ceil(interval);
-    let end_slot = end.div_ceil(interval);
-    if u64::from(peak.reading_count) + u64::from(coverage.missing_samples) != end_slot - first_slot
+    if coverage.complete
+        && !all_samples_on_time(
+            peak.reading_count,
+            coverage.missing_samples,
+            coverage.late_samples,
+        )
+    {
+        return Err(PARTIAL_COVERAGE);
+    }
+    if u64::from(peak.reading_count) + u64::from(coverage.missing_samples)
+        != scheduled.end - scheduled.start
     {
         return Err(
             "sampling coverage: reading count does not cover the scheduled window with its missing slots",
         );
     }
-    if coverage.late_samples > peak.reading_count || first / interval < first_slot {
+    let first_slot = slots.containing(first);
+    let last_slot = slots.containing(last);
+    if coverage.late_samples > peak.reading_count || first_slot < scheduled.start {
         return Err("invalid sampling coverage: sample timing or late count is inconsistent");
     }
-    if coverage.complete && (first / interval != first_slot || last / interval != end_slot - 1) {
+    if coverage.complete && (first_slot != scheduled.start || last_slot != scheduled.end - 1) {
         return Err("invalid sampling coverage: first or last slot is missing");
     }
     let between_samples = u64::from(peak.reading_count - 1);
-    if between_samples > last / interval - first / interval {
+    if between_samples > last_slot - first_slot {
         return Err("reading count does not fit between the first and last sample slots");
     }
     let minimum_gap = if between_samples == 0 {
@@ -446,6 +508,7 @@ fn sampled_peak(
 fn valid_memory<'a>(
     launch: &LaunchLine,
     reading: &'a MemoryReading,
+    coverage: Option<&SamplingCoverage>,
 ) -> Result<&'a MemoryReading, &'static str> {
     let machine = launch
         .machine
@@ -455,7 +518,13 @@ fn valid_memory<'a>(
         .memory_method
         .as_ref()
         .ok_or("controlled launch has no memory attribution scope")?;
-    if reading.gpus.len() != machine.gpus.len() || gpu_bytes(reading).is_none() {
+    let gpu_bytes = gpu_bytes(reading).filter(|_| reading.gpus.len() == machine.gpus.len());
+    let host_only = coverage
+        .is_some_and(|coverage| coverage.first_sample_since_launch_ms.is_none())
+        && reading.gpus.is_empty()
+        && reading.host_bytes.is_some()
+        && method.host() == HostMemoryMethod::CgroupChargedLessPageCache;
+    if machine.gpus.is_empty() || (gpu_bytes.is_none() && !host_only) {
         return Err("window has no valid per-GPU memory for the launch's devices");
     }
     if machine
@@ -474,12 +543,44 @@ fn valid_memory<'a>(
         if method.gpu_scope() == AttributedScope::ProcessTree && machine.gpus.len() != 1 {
             return Err("process-tree footprint cannot be split across several unified GPUs");
         }
-        total_memory_use(launch, reading, false)
-            .ok_or("unified memory requires valid total memory or a process-tree footprint")?;
+        let valid = match (method.gpu_scope(), method.host()) {
+            (AttributedScope::ProcessTree, HostMemoryMethod::NotApplicable) => gpu_bytes.is_some(),
+            (AttributedScope::Accelerator, HostMemoryMethod::CgroupChargedLessPageCache) => {
+                valid_cgroup_total(reading, gpu_bytes, coverage)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err("unified memory requires valid total memory or a process-tree footprint");
+        }
     } else {
         return Err("controlled memory on mixed or unknown device architectures is unsupported");
     }
     Ok(reading)
+}
+
+fn valid_cgroup_total(
+    reading: &MemoryReading,
+    gpu_bytes: Option<u64>,
+    coverage: Option<&SamplingCoverage>,
+) -> bool {
+    let Some(total) = reading.total_bytes else {
+        return coverage.is_some_and(|coverage| coverage.first_sample_since_launch_ms.is_none());
+    };
+    let Some((gpu, host)) = gpu_bytes.zip(reading.host_bytes) else {
+        return false;
+    };
+    // A peak combines independent maxima. A partial reading can raise one of those maxima
+    // above every whole reading; even with complete coverage, GPU maxima may not coincide.
+    let minimum = match coverage {
+        None => gpu.max(host),
+        Some(coverage) if coverage.complete => reading
+            .gpus
+            .iter()
+            .fold(host, |largest, gpu| largest.max(gpu.bytes)),
+        Some(_) => 0,
+    };
+    (minimum..=gpu.saturating_add(host)).contains(&total)
 }
 
 fn gpu_bytes(reading: &MemoryReading) -> Option<u64> {

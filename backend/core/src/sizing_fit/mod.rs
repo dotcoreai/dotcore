@@ -5,11 +5,10 @@
 //! engine start, which says what ran. Only readings of the requested model configuration, hardware
 //! class and artifact binding count, on the engine release the configuration runs or one its engine
 //! line says holds memory the same way for it; a reading of another release is named with the
-//! reason. A launch that names no hardware class never counts, since its sizing is unknown. Each
-//! deployment generation contributes one fit point: its first engine start's reading at ready, or a
-//! legacy development measurement, or the first usable scenario of a controlled launch. Controlled
-//! startup and readiness describe separate phases, not load. Later valid scenarios and engine
-//! starts carry residuals without giving a generation more weight in the fit.
+//! reason. A launch that names no hardware class never counts, since its sizing is unknown.
+//! A fit uses one verified scenario per independent controlled launch, or readings at ready if
+//! there are no matching controlled launches. The fit points must share recorded build, catalog,
+//! hardware and cache conditions. Other readings may expose an overrun without establishing fit.
 //! An absent reading is named with its reason, never counted as zero. A fit solves the estimate's
 //! measured equation, not its allowance, jointly over the fit points and per group of points sharing
 //! the option choices the equation branches on.
@@ -49,15 +48,20 @@ use dotcore_proto::dotcore::{
         ModelEngineConfiguration, ModelOptionParameterValue, ModelOptionValues, ParameterValue,
         ParameterValues, model_option_parameter_value, parameter_value,
     },
+    engine::v1::EngineKind,
     telemetry::record::v1::{self as record, RecordLine, VllmFigures},
 };
 use serde::Serialize;
 
-use self::readings::{LaunchReading, ReadingKind, launch_readings};
+use self::{
+    evidence::is_fit_point,
+    readings::{KeyOf, LaunchReading, LayerPlacement, ReadingKind, launch_readings},
+};
 use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
 mod check;
 mod controlled;
+mod evidence;
 mod groups;
 mod proposal;
 mod readings;
@@ -83,8 +87,8 @@ pub struct FitRequest {
     pub observed: ObservedQuantity,
     /// Measurement series to read; the binding's declared series by default.
     pub series: SeriesSelection,
-    /// Whether records launched with custom arguments are fitted; they are skipped by default
-    /// because a custom argument may change memory the equation does not model.
+    /// Whether to read diagnostics from launches with custom arguments. They are skipped by
+    /// default. Only verified, matching custom arguments can contribute to a fit.
     pub include_custom_argument_records: bool,
 
     /// Whether records of simulated launches are read; they are skipped otherwise, since a
@@ -291,8 +295,8 @@ pub struct FitReport {
     /// the configuration's defaults.
     pub defaulted_options: Vec<DefaultedOptions>,
 
-    /// Matching records launched with custom arguments that the fit left out; empty when the
-    /// request includes them.
+    /// Records skipped because reading launches with custom arguments was not requested.
+    /// Fit exclusions after opt-in are reported with the other skipped records.
     pub custom_argument_records: Vec<CustomArgumentRecord>,
 
     /// Evaluated records of full GPU starts whose total context stopped at the model's maximum,
@@ -367,11 +371,59 @@ pub struct SkippedRecord {
     pub reason: String,
 }
 
-/// A matching record launched with custom arguments, with the arguments as recorded.
+/// A matching record launched with custom arguments. Only verified settings are shown.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CustomArgumentRecord {
     pub record_id: String,
     pub custom_argument_tokens: Vec<String>,
+}
+
+/// Projects custom arguments to safe local evidence, not a copy of the launch command.
+/// Unrecognized lists keep only a marker so they cannot look like launches without overrides.
+pub(crate) fn safe_custom_argument_tokens(kind: EngineKind, tokens: &[String]) -> Vec<String> {
+    match RecordedCustomArguments::classify(kind, tokens) {
+        RecordedCustomArguments::None => Vec::new(),
+        RecordedCustomArguments::LogVerbosity(level) => {
+            vec![LLAMA_CPP_LOG_VERBOSITY.to_owned(), level.to_string()]
+        }
+        RecordedCustomArguments::Unverifiable => vec!["<omitted>".to_owned()],
+    }
+}
+
+const LLAMA_CPP_LOG_VERBOSITY: &str = "--log-verbosity";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecordedCustomArguments {
+    None,
+
+    LogVerbosity(u8),
+
+    Unverifiable,
+}
+
+impl RecordedCustomArguments {
+    fn classify(kind: EngineKind, tokens: &[String]) -> Self {
+        if tokens.is_empty() {
+            return Self::None;
+        }
+        if kind != EngineKind::LlamaCpp {
+            return Self::Unverifiable;
+        }
+
+        // The flag and a small numeric value describe logging only. An extra token, duplicate
+        // flag, or any other value makes the whole list unverifiable.
+        let value = match tokens {
+            [flag, value] if flag == LLAMA_CPP_LOG_VERBOSITY => Some(value.as_str()),
+            [token] => token
+                .strip_prefix(LLAMA_CPP_LOG_VERBOSITY)
+                .and_then(|value| value.strip_prefix('=')),
+            _ => None,
+        };
+        match value.map(str::as_bytes) {
+            Some([digit @ b'0'..=b'4']) => Self::LogVerbosity(*digit - b'0'),
+            _ => Self::Unverifiable,
+        }
+    }
 }
 
 /// A record evaluated at the configuration's defaults for the options it carries no value for,
@@ -532,20 +584,21 @@ pub fn fit(
     if evaluated.is_empty() {
         return Err(FitError::NoUsableRecords { skipped });
     }
-    let fit_records = fit_record_ids(evaluated.iter().map(|(reading, _)| *reading));
-    if fit_records.is_empty() && evaluated.iter().all(|(reading, _)| reading.controlled()) {
-        for (reading, _) in &evaluated {
-            if reading.kind == ReadingKind::Scenario {
+    let mut fit_records = evidence::fit_launches(&selection, &evaluated, &mut skipped);
+    if fit_records.is_empty() {
+        if skipped.is_empty() {
+            for (reading, _) in &evaluated {
                 skipped.push(SkippedRecord {
                     record_id: reading.record_id.to_owned(),
-                    reason: "scenario's full GPU launch stopped at the model's maximum context"
-                        .to_owned(),
+                    reason: format!(
+                        "{} is a diagnostic observation, not a fit point",
+                        reading.kind.name()
+                    ),
                 });
             }
         }
         return Err(FitError::NoUsableRecords { skipped });
     }
-
     // A default parameter no fit point exercises, such as the slope of an option choice no record
     // made, keeps its stored value instead of making the fit unsolvable.
     let mut unfitted_parameters = Vec::new();
@@ -562,6 +615,10 @@ pub fn fit(
                 .collect::<Vec<_>>();
             selection.target = fit_target(catalog, request, equation, &fitted)?;
             (evaluated, skipped) = evaluate_records(&selection, &request.observed);
+            fit_records = evidence::fit_launches(&selection, &evaluated, &mut skipped);
+            if fit_records.is_empty() {
+                return Err(FitError::NoUsableRecords { skipped });
+            }
             unfitted_parameters = without_data
                 .into_iter()
                 .map(|(_, name)| name.clone())
@@ -615,13 +672,18 @@ pub fn fit(
             .collect::<Vec<_>>(),
         default_choices.as_ref(),
     );
+    // Follow-up readings can widen this fit's margin only when tied to one of its launches.
+    let proposal_readings = evaluated
+        .iter()
+        .filter(|(reading, _)| fit_records.contains(&readings::key_of(reading.key)))
+        .collect::<Vec<_>>();
     let proposal = proposal::propose(&proposal::ProposalInputs {
         target: &selection.target,
         hardware_class_id: &request.hardware_class_id,
         binding_id: &request.binding_id,
         groups: &groups,
         default_parameters: &default_parameters(model, configuration, &evaluated),
-        evaluated: &evaluated,
+        evaluated: &proposal_readings,
     });
     Ok(FitReport {
         observed: request.observed.name(),
@@ -638,11 +700,9 @@ pub fn fit(
         // Legacy peaks lack engine facts and may not evaluate. Controlled readings still need to
         // pass eligibility checks before they can inform growth.
         warm_growth: warm_growth(
-            selection
-                .matching
-                .iter()
-                .copied()
-                .filter(|reading| !reading.controlled() || admit(reading, &selection).is_ok()),
+            selection.matching.iter().copied().filter(|reading| {
+                !reading.controlled() || fit_admission(reading, &selection).is_ok()
+            }),
             &fit_records,
         ),
         incomplete_start_peaks: selection
@@ -650,7 +710,7 @@ pub fn fit(
             .iter()
             .copied()
             .filter_map(|reading| {
-                admit(reading, &selection).ok()?;
+                fit_admission(reading, &selection).ok()?;
                 IncompleteStartPeak::from_reading(reading)
             })
             .collect(),
@@ -767,7 +827,10 @@ fn select<'a>(
         if !request.include_custom_argument_records && !inputs.custom_argument_tokens.is_empty() {
             custom_argument_records.push(CustomArgumentRecord {
                 record_id: reading.record_id.to_owned(),
-                custom_argument_tokens: inputs.custom_argument_tokens.clone(),
+                custom_argument_tokens: safe_custom_argument_tokens(
+                    EngineKind::try_from(target.engine_kind).unwrap_or_default(),
+                    &inputs.custom_argument_tokens,
+                ),
             });
             continue;
         }
@@ -851,7 +914,7 @@ fn evaluate_records<'a>(
     let mut evaluated = Vec::new();
     let mut skipped = selection.left_out.clone();
     for reading in selection.matching.iter().copied() {
-        let admitted = admit(reading, selection);
+        let admitted = fit_admission(reading, selection);
         if admitted.is_ok() && reading.incomplete_start_peak().is_some() {
             continue;
         }
@@ -875,7 +938,7 @@ fn evaluate_records<'a>(
 
 fn fit_points<'a>(
     evaluated: &'a [Evaluated<'_>],
-    fit_records: &'a BTreeSet<String>,
+    fit_records: &'a BTreeSet<KeyOf>,
 ) -> impl Iterator<Item = &'a EvaluatedPoint> {
     evaluated
         .iter()
@@ -1114,11 +1177,8 @@ fn predict(
         .map_err(|error| format!("{:#}", anyhow::Error::new(error)))
 }
 
-/// Admits a reading whose memory relates to the total context it holds: one its line could take,
-/// of an engine path that does not take more memory after it is ready, by context always and in
-/// full GPU when its engine reported the total it started with. A refusal is the reason the report
-/// names.
-fn admit(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), String> {
+/// Whether the reading can be compared with the launch's estimate at all.
+fn admit(reading: &LaunchReading<'_>) -> Result<(), String> {
     reading.reading.as_ref().map_err(Clone::clone)?;
     if reading.kind == ReadingKind::Scenario
         && (total_context(reading).is_none_or(|tokens| tokens == 0)
@@ -1130,30 +1190,43 @@ fn admit(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), S
             "controlled scenario has no known launch memory mode or total context".to_owned(),
         );
     }
-    if let Some((off_gpu, count)) = reading.layers_off_gpu() {
+    if let LayerPlacement::Partial { off_gpu, count } = reading.layer_placement() {
         return Err(format!(
             "llama.cpp start left {off_gpu} of {count} layers off the GPU, so its GPU memory is not what its context needs there"
         ));
     }
+    if reading.is_full_gpu() && reading.started_total_context().is_none() {
+        return Err("full GPU record has no total context its engine started with".to_owned());
+    }
+    Ok(())
+}
+
+fn fit_admission(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), String> {
+    admit(reading)?;
+    if let Some(reason) = growth_exclusion(reading, selection) {
+        return Err(reason.to_owned());
+    }
+    if let Some(reason) = &reading.scenario_exclusion {
+        return Err(reason.clone());
+    }
+    Ok(())
+}
+
+fn growth_exclusion(
+    reading: &LaunchReading<'_>,
+    selection: &Selection<'_>,
+) -> Option<&'static str> {
     if selection.grows_after_ready {
-        return Err(
-            "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs"
-                .to_owned(),
-        );
+        Some(
+            "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs",
+        )
+    } else if reading.is_full_gpu() && selection.full_gpu_grows_after_ready {
+        Some(
+            "full GPU record of an engine whose context pool grows into free memory after it is ready, so its memory at ready is not what its context needs",
+        )
+    } else {
+        None
     }
-    if !reading.is_full_gpu() {
-        return Ok(());
-    }
-    if selection.full_gpu_grows_after_ready {
-        return Err(
-            "full GPU record of an engine whose context pool grows into free memory after it is ready, so its memory at ready is not what its context needs"
-                .to_owned(),
-        );
-    }
-    reading
-        .started_total_context()
-        .map(|_| ())
-        .ok_or_else(|| "full GPU record has no total context its engine started with".to_owned())
 }
 
 /// A reading's engine parameter values and option values, as the catalog evaluates them, completed
@@ -1281,53 +1354,6 @@ fn fact_values(reading: &LaunchReading<'_>) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// Picks each deployment generation's fit reading: its first engine start's reading at ready, else
-/// its development measurement.
-fn fit_record_ids<'a>(readings: impl Iterator<Item = &'a LaunchReading<'a>>) -> BTreeSet<String> {
-    let mut chosen = BTreeMap::<(String, u64), (_, &LaunchReading<'_>)>::new();
-    for reading in readings {
-        let rank = fit_rank(reading);
-        if rank == 0 {
-            continue;
-        }
-        // Keep the first engine start and its earliest valid scenario, independent of file order.
-        let priority = (
-            rank,
-            std::cmp::Reverse(reading.key.engine_start),
-            std::cmp::Reverse(reading.scenario.map_or(0, |scenario| scenario.number)),
-        );
-        let candidate = (priority, reading);
-        chosen
-            .entry(reading.realization())
-            .and_modify(|current| {
-                if priority > current.0 {
-                    *current = candidate;
-                }
-            })
-            .or_insert(candidate);
-    }
-    chosen
-        .into_values()
-        .map(|(_, reading)| reading.record_id.to_owned())
-        .collect()
-}
-
-fn is_fit_point(reading: &LaunchReading<'_>, chosen: &BTreeSet<String>) -> bool {
-    fit_rank(reading) > 0 && chosen.contains(reading.record_id)
-}
-/// A launch's reading at ready wins over a development measurement; a memory line, or a start
-/// capped at the model's maximum context, never becomes a fit point.
-fn fit_rank(reading: &LaunchReading<'_>) -> u8 {
-    if reading.capped_at_maximum_context() {
-        return 0;
-    }
-    match (reading.on_launch_line, reading.kind) {
-        (true, ReadingKind::Startup) => 2,
-        (true, ReadingKind::Measurement) | (false, ReadingKind::Scenario) => 1,
-        _ => 0,
-    }
-}
-
 fn point_report(
     reading: &LaunchReading<'_>,
     choices: &BTreeMap<String, String>,
@@ -1432,7 +1458,7 @@ fn residual_summaries(points: &[FitPointReport]) -> BTreeMap<String, ResidualSum
 
 fn warm_growth<'a>(
     readings: impl Iterator<Item = &'a LaunchReading<'a>>,
-    fit_records: &BTreeSet<String>,
+    fit_records: &BTreeSet<KeyOf>,
 ) -> WarmGrowthReport {
     let mut realizations = BTreeMap::<(String, u64), (Option<u64>, u64)>::new();
     for reading in readings {
@@ -1481,3 +1507,6 @@ fn warm_growth<'a>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod custom_argument_tests;

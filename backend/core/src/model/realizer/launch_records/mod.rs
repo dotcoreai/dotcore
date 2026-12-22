@@ -23,9 +23,9 @@
 //! on disk before it is published, so it is never given out again. Nothing is published for a
 //! launch that ended or was replaced.
 //!
-//! Recording never touches the reconciliation path: hooks only signal the launch's task, and
-//! every reading and write happens there, so a slow runtime, hardware read or disk delays only
-//! the next reading.
+//! Launch hooks never wait for measurements or writes. A pre-start reading runs alongside the
+//! runtime's own startup work; readings or required storage facts not available at the cutoff
+//! stay unknown. The launch task handles the remaining reads and writes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,10 +67,10 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{
     HostMemory, ObservedWorkload, ProcessMemory, ProcessMemoryObservation, RuntimeLogHistory,
     RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId, WorkloadObservation,
-    WorkloadServiceAccess, WorkloadStorageAttachment, WorkloadStorageKey,
+    WorkloadServiceAccess, WorkloadStartObserver, WorkloadStorageAttachment, WorkloadStorageKey,
 };
 use dotcore_site::node::hardware_inventory::HardwareCollection;
-use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
+use tokio::sync::{Notify, OnceCell, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -102,8 +102,7 @@ mod memory_lines;
 /// longer reads as unavailable.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Bound on the read of the node's memory just before an engine starts, a real I/O call; past it
-/// the start goes on and the memory free before it stays unknown.
+/// A pre-start hardware read that began longer ago is too old to describe the start.
 const START_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound on reading the engine's own startup figures from its output before the launch line is
@@ -123,6 +122,14 @@ pub(super) type ChangeObserver = Arc<dyn Fn() + Send + Sync>;
 
 /// Engine startup figures read once when an engine becomes ready.
 pub(super) type EngineFiguresFuture = Pin<Box<dyn Future<Output = Option<EngineFigures>> + Send>>;
+
+/// An optional, attempt-scoped read to classify an engine's failed startup.
+pub(super) type StartupRefusalRead = Box<
+    dyn FnOnce(
+            std::ops::Range<SystemTime>,
+        ) -> futures_util::future::BoxFuture<'static, Option<StartupRefusal>>
+        + Send,
+>;
 
 /// What launch lines are recorded with on this node.
 pub(crate) struct LaunchRecording {
@@ -144,6 +151,7 @@ pub(crate) struct LaunchRecording {
 pub(super) struct LaunchRecords {
     context: Arc<RecordingContext>,
     launches: Mutex<BTreeMap<String, TrackedLaunch>>,
+    pre_start_reader: Arc<Semaphore>,
 
     /// Queue of the task closing the open launches on disk, started by the first closing.
     closings: Mutex<Option<mpsc::Sender<Closing>>>,
@@ -172,30 +180,47 @@ impl LaunchRecords {
                 closings_done: std::sync::atomic::AtomicUsize::new(0),
             }),
             launches: Mutex::new(BTreeMap::new()),
+            pre_start_reader: Arc::new(Semaphore::new(1)),
             closings: Mutex::new(None),
             cancellation: CancellationToken::new(),
         }
     }
 
-    /// Marks the moment just before an engine starts, with the node's latest hardware collection
-    /// and its memory read then. The read is bounded, so a slow one only leaves the memory free
-    /// before the start unknown.
-    pub(super) async fn start_mark(&self, collection: HardwareCollection) -> EngineStartMark {
-        let memory = Arc::clone(&self.context.recording.memory);
-        // The collection can predate a change such as the previous engine's exit, so the memory
-        // free before the start is read now.
-        let before_start = real_time::bound(
-            START_READ_TIMEOUT,
-            tokio::task::spawn_blocking(move || memory.sample_memory()),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok);
-        EngineStartMark {
-            at: self.context.recording.clock.wall_now(),
+    /// Starts a best-effort memory read for this attempt, after any previous engine was released.
+    /// A busy or slow reader cannot hold the runtime start or supply evidence after it.
+    pub(super) fn observe_start(
+        &self,
+        collection: HardwareCollection,
+        storage: &[WorkloadStorageAttachment],
+    ) -> EngineStartObservation {
+        let clock = &self.context.recording.clock;
+        let deadline = clock.now() + START_READ_TIMEOUT;
+        let memory = Arc::clone(&self.pre_start_reader)
+            .try_acquire_owned()
+            .ok()
+            .map(|permit| {
+                let (sample, result) = oneshot::channel();
+                let memory = Arc::clone(&self.context.recording.memory);
+                let clock = Arc::clone(clock);
+                tokio::task::spawn_blocking(move || {
+                    // Keep the permit until the physical read returns, even if the launch moved on.
+                    let _permit = permit;
+                    if !sample.is_closed() && clock.now() <= deadline {
+                        let _ = sample.send(memory.sample_memory());
+                    }
+                });
+                result
+            });
+        EngineStartObservation {
+            clock: Arc::clone(clock),
             collection,
-            before_start,
-            engine_cache: None,
+            memory,
+            deadline,
+            caches: crate::workload_storage::engine_cache_keys(storage)
+                .into_iter()
+                .map(|key| (key, None))
+                .collect(),
+            mark: None,
         }
     }
 
@@ -269,11 +294,21 @@ impl LaunchRecords {
     /// Ends the deployment's launch, which then writes how its startup ended, or its stop line
     /// once ready. An end with no tracked launch may close the deployment's open launch on disk.
     pub(super) fn ended(&self, deployment_id: &str, end: LaunchEnd) {
+        self.ended_with_refusal(deployment_id, end, None);
+    }
+
+    /// Ends this launch and lets its task obtain a refusal for that start's own output window.
+    pub(super) fn ended_with_refusal(
+        &self,
+        deployment_id: &str,
+        end: LaunchEnd,
+        refusal: Option<StartupRefusalRead>,
+    ) {
         let at = self.context.recording.clock.wall_now();
         let tracked = self.lock().remove(deployment_id);
         match tracked {
             Some(tracked) => {
-                tracked.end(end, at);
+                tracked.end(end, at, refusal);
                 self.context.notify_changed();
             }
             None => self.close(Closing::Ended {
@@ -405,7 +440,7 @@ impl LaunchRecords {
             } else {
                 LaunchEnd::Stopped
             };
-            replaced.end(end, self.context.recording.clock.wall_now());
+            replaced.end(end, self.context.recording.clock.wall_now(), None);
             self.context.notify_changed();
         }
         let (keyed, next) = oneshot::channel();
@@ -511,6 +546,58 @@ impl Drop for LaunchRecords {
     }
 }
 
+/// In-flight evidence for a single runtime start. The runtime seals it before the engine can run.
+pub(super) struct EngineStartObservation {
+    clock: Arc<dyn Clock>,
+    collection: HardwareCollection,
+    memory: Option<oneshot::Receiver<MemorySample>>,
+    deadline: tokio::time::Instant,
+    caches: BTreeMap<WorkloadStorageKey, Option<bool>>,
+    mark: Option<EngineStartMark>,
+}
+
+impl EngineStartObservation {
+    /// Takes the mark if the runtime reached the start boundary.
+    pub(super) fn into_mark(self) -> Option<EngineStartMark> {
+        self.mark
+    }
+}
+
+impl WorkloadStartObserver for EngineStartObservation {
+    fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool) {
+        if self.mark.is_none()
+            && let Some(first) = self.caches.get_mut(&key)
+        {
+            first.get_or_insert(existed);
+        }
+    }
+
+    fn before_start(&mut self) {
+        if self.mark.is_some() {
+            return;
+        }
+        let before_start = self
+            .memory
+            .take()
+            .and_then(|mut memory| memory.try_recv().ok())
+            .filter(|_| self.clock.now() <= self.deadline);
+        let engine_cache = if self.caches.values().any(|state| *state == Some(false)) {
+            Some(EngineCacheState::Cold)
+        } else if !self.caches.is_empty() && self.caches.values().all(|state| *state == Some(true))
+        {
+            Some(EngineCacheState::Existing)
+        } else {
+            None
+        };
+        self.mark = Some(EngineStartMark {
+            at: self.clock.wall_now(),
+            collection: std::mem::take(&mut self.collection),
+            before_start,
+            engine_cache,
+        });
+    }
+}
+
 /// The moment just before an engine started, with the node's latest hardware collection then, its
 /// memory read then and whether the engine's cache existed.
 pub(super) struct EngineStartMark {
@@ -521,17 +608,6 @@ pub(super) struct EngineStartMark {
     before_start: Option<MemorySample>,
 
     engine_cache: Option<EngineCacheState>,
-}
-
-impl EngineStartMark {
-    /// Adds whether the engine's cache existed just before it started, for an engine that keeps
-    /// one.
-    pub(super) fn with_engine_cache(self, engine_cache: Option<EngineCacheState>) -> Self {
-        Self {
-            engine_cache,
-            ..self
-        }
-    }
 }
 
 /// How a launch's engine ended.
@@ -573,10 +649,10 @@ struct TrackedLaunch {
 }
 
 impl TrackedLaunch {
-    fn end(&self, end: LaunchEnd, at: SystemTime) {
+    fn end(&self, end: LaunchEnd, at: SystemTime, refusal: Option<StartupRefusalRead>) {
         let mut signals = self.shared.signals();
         if signals.end.is_none() {
-            signals.end = Some(EndSignal { end, at });
+            signals.end = Some(EndSignal { end, at, refusal });
         }
         drop(signals);
         self.shared.changed.notify_one();
@@ -618,10 +694,10 @@ struct Signals {
 }
 
 /// How and when the launch's engine ended.
-#[derive(Clone)]
 struct EndSignal {
     end: LaunchEnd,
     at: SystemTime,
+    refusal: Option<StartupRefusalRead>,
 }
 
 struct ReadySignal {
@@ -983,7 +1059,7 @@ async fn record_launch_until_ended(
             let ready = (!launch.startup_ended() && pending.is_none())
                 .then(|| signals.ready.as_mut().map(ReadySignal::take))
                 .flatten();
-            (signals.end.clone(), ready)
+            (signals.end.take(), ready)
         };
         if let Some((ready_at, started_context, figures)) = ready {
             launch.ready_at = launch
@@ -1047,7 +1123,7 @@ async fn record_launch_until_ended(
                 &shared,
                 &mut launch,
                 pending,
-                &end,
+                end,
                 &cancellation,
             )
             .await;
@@ -1148,10 +1224,14 @@ async fn finish(
     shared: &LaunchShared,
     launch: &mut RecordedLaunch,
     mut pending: Option<PendingReady>,
-    ended: &EndSignal,
+    ended: EndSignal,
     cancellation: &CancellationToken,
 ) {
-    let end = &ended.end;
+    let EndSignal {
+        mut end,
+        at,
+        refusal,
+    } = ended;
     if pending.is_some() {
         let figures = tokio::select! {
             () = cancellation.cancelled() => return,
@@ -1160,30 +1240,45 @@ async fn finish(
         let ready = pending.take().expect("pending ready line");
         write_ready(context, plan, shared, launch, ready, figures).await;
     } else if !launch.startup_ended() {
-        let ended_at = context.recording.clock.wall_now();
+        if let (
+            LaunchEnd::Exited {
+                out_of_memory_killed: false,
+                refusal: state @ None,
+                ..
+            },
+            Some(read),
+            Some(started_at),
+        ) = (&mut end, refusal, launch.started_at)
+            && started_at < at
+        {
+            *state = tokio::select! {
+                () = cancellation.cancelled() => return,
+                refusal = read(started_at..at) => refusal,
+            };
+        }
         let line = launch_line(
             plan,
             launch,
             shared,
             ended_startup(
                 launch,
-                end,
-                ended_at,
+                &end,
+                at,
                 context.recording.timing.startup_reading_interval,
             ),
         );
-        context.write(line, ended_at).await;
+        context.write(line, at).await;
     }
     if let (Some(hours), Some(ready_at)) = (&mut launch.hours, launch.ready_at) {
-        let since_ready = ended.at.duration_since(ready_at).unwrap_or_default();
-        let (closed, stop) = hours.stop(stop_of(end, since_ready), ended.at);
+        let since_ready = at.duration_since(ready_at).unwrap_or_default();
+        let (closed, stop) = hours.stop(stop_of(&end, since_ready), at);
         if let Some(closed) = closed {
             context
-                .write_memory(launch.record.key.clone(), closed, ended.at)
+                .write_memory(launch.record.key.clone(), closed, at)
                 .await;
         }
         context
-            .write_memory(launch.record.key.clone(), stop, ended.at)
+            .write_memory(launch.record.key.clone(), stop, at)
             .await;
     }
     debug!(
@@ -1523,7 +1618,7 @@ fn launch_facts(
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
     let gpu_scope = attributed_memory_scope(target);
     let mut inputs = launch.launch_inputs();
-    // Only an engine whose launch keeps a cache waits for the state its start saw.
+    // Only a launch with an engine cache uses the runtime's observation.
     if let Some(engine_cache) = engine_cache
         && inputs.engine_cache() == EngineCacheState::Unspecified
     {

@@ -413,7 +413,13 @@ mod tests {
 
     #[test]
     fn an_apple_footprint_is_the_whole_total_and_host_memory_does_not_apply() {
-        let sample = sample(Vec::new(), None, true);
+        let sample = MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                ObservationUnavailable::default(),
+            ),
+        };
         let gpus = [gpu(true)];
         let host = HostMemory::NotMeasured;
         let reading = memory_reading(&ReadingPass {
@@ -427,13 +433,13 @@ mod tests {
             MemoryReading {
                 gpus: vec![GpuReading {
                     bytes: 12 * GIB,
-                    others_bytes: Some(0),
+                    others_bytes: None,
                     device_used_bytes: None,
                 }],
                 host_bytes: None,
                 total_bytes: Some(12 * GIB),
-                host_used_increase_bytes: Some(34 * GIB),
-                others_host_bytes: Some(28 * GIB),
+                host_used_increase_bytes: None,
+                others_host_bytes: None,
             }
         );
         assert_eq!(
@@ -469,6 +475,33 @@ mod tests {
         assert_eq!(
             host_memory_method(HostScope::Separate, &HostMemory::NotMeasured),
             Some(HostMemoryMethod::Unavailable)
+        );
+    }
+
+    #[test]
+    fn an_unread_unified_host_charge_keeps_gpu_bytes_but_has_no_total() {
+        let sample = sample(vec![row(41, 700, &[], Some(30 * GIB))], None, true);
+        let gpus = [gpu(true)];
+        let host = HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning);
+
+        assert_eq!(
+            memory_reading(&ReadingPass {
+                host_used_before_start: None,
+                ..pass(
+                    AttributionSource::ProcessObservations,
+                    &gpus,
+                    &sample,
+                    &host
+                )
+            }),
+            MemoryReading {
+                gpus: vec![GpuReading {
+                    bytes: 30 * GIB,
+                    others_bytes: Some(0),
+                    device_used_bytes: None,
+                }],
+                ..MemoryReading::default()
+            }
         );
     }
 

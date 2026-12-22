@@ -26,11 +26,14 @@ mod reader;
 mod records;
 mod requests;
 mod retention;
+mod sampling;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError};
+pub(crate) use records::RecordCopy;
 pub use records::{RecordLines, RecordedLine, record_day};
 pub(crate) use requests::{RequestLaunch, RequestRecords};
 pub use retention::{PruneReport, RecordPruner, RetentionPolicy};
+pub(crate) use sampling::{SamplingSlots, all_samples_on_time};
 
 /// Environment variable selecting the telemetry directory; composition roots read it, this module never does.
 pub const TELEMETRY_DIR: &str = "DOTCORE_TELEMETRY_DIR";

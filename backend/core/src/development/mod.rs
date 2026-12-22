@@ -163,8 +163,15 @@ impl DirectWorkloadFacade {
                 crate::model::engine::declaration_validator(),
             ),
         }
-        .map_err(DirectWorkloadLaunchError::catalog)?
-        .with_revision(config.build_revision.clone());
+        .map_err(DirectWorkloadLaunchError::catalog)?;
+        // The bundled revision describes only the unlayered catalog this package supplied.
+        let catalog = if config.development_catalog_root.is_none()
+            && config.bundled_catalog_root.as_ref() == Some(&config.master_catalog_root)
+        {
+            catalog.with_revision(config.build_revision.clone())
+        } else {
+            catalog
+        };
         let model_artifacts = dotcore_domain::CacheLayout(&config.cache_root).model_artifacts();
         // Only a Docker runtime prepares images, so a native facade needs no Docker daemon.
         let oci_preparer = match &config.runtime {
@@ -1797,8 +1804,9 @@ pub struct DirectWorkloadFacadeConfig {
     /// Flake `self` Nix engine artifacts are evaluated and built from, when any.
     pub development_source: Option<String>,
 
-    /// Dotcore source revision of a packaged build, which also built its master catalog; `None`
-    /// on a development build.
+    /// Catalog path supplied by the package alongside its build revision.
+    pub bundled_catalog_root: Option<PathBuf>,
+    /// Dotcore source revision of the build running the workload.
     pub build_revision: Option<String>,
     pub cache_root: PathBuf,
     pub runtime_scope: String,

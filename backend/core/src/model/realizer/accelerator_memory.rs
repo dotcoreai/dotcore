@@ -127,14 +127,14 @@ impl AcceleratorAttribution {
         }
     }
 
-    /// Marks the moment just before the realizer starts an engine, when launches are recorded,
-    /// once the node's memory then is read.
-    pub(super) fn engine_start_mark(
+    /// Starts collecting best-effort evidence for the realizer's next engine start.
+    pub(super) fn observe_engine_start(
         &self,
-    ) -> Option<impl Future<Output = EngineStartMark> + Send + '_> {
+        storage: &[dotcore_runtime::WorkloadStorageAttachment],
+    ) -> Option<super::launch_records::EngineStartObservation> {
         self.launches
             .as_ref()
-            .map(|launches| launches.start_mark(self.view.collection()))
+            .map(|launches| launches.observe_start(self.view.collection(), storage))
     }
 
     /// Begins recording the launch of an engine the realizer just started, as `observation`
@@ -207,6 +207,18 @@ impl AcceleratorAttribution {
     pub(super) fn engine_ended(&self, deployment_id: &str, end: LaunchEnd) {
         if let Some(launches) = &self.launches {
             launches.ended(deployment_id, end);
+        }
+    }
+
+    /// Ends an exited launch, letting its recorder read the failed attempt's own refusal.
+    pub(super) fn engine_ended_with_refusal(
+        &self,
+        deployment_id: &str,
+        end: LaunchEnd,
+        refusal: Option<super::launch_records::StartupRefusalRead>,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.ended_with_refusal(deployment_id, end, refusal);
         }
     }
 

@@ -8,7 +8,7 @@ use dotcore_runtime::{
     RuntimeBackendId, RuntimeFuture, RuntimeLogHistory, RuntimeLogStream,
     RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadId,
     WorkloadLaunch, WorkloadMaterializationRequirements, WorkloadObservation,
-    WorkloadStartupObserver, WorkloadStartupRequest, WorkloadStorageKey,
+    WorkloadStartObserver, WorkloadStartupObserver, WorkloadStartupRequest, WorkloadStorageKey,
 };
 use dotcore_site::view::fencing::{
     AcceptedNodeViewAuthority, ActionPermitError, LifecycleOperationAttempt,
@@ -229,12 +229,13 @@ impl RuntimeTargetMap {
 
     /// Creates a workload under an admitted lifecycle operation; a failure's log event never
     /// shows the `protected` values its runtime error may quote.
-    pub(crate) async fn create_workload_admitted(
-        &self,
+    pub(crate) async fn create_workload_admitted<'a>(
+        &'a self,
         token: &LifecycleOperationToken,
         execution_target_id: &str,
-        workload: &WorkloadLaunch,
+        workload: &'a WorkloadLaunch,
         protected: &ProtectedLogValues,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
     ) -> Result<WorkloadObservation, RuntimeTargetError> {
         let adapter = self.adapter(execution_target_id)?;
         workload
@@ -259,7 +260,7 @@ impl RuntimeTargetMap {
                         error_kind = field::Empty,
                     ),
                     "create_workload",
-                    adapter.create_workload(workload),
+                    adapter.create_workload_observed(workload, observer),
                     protected,
                 )
             },
@@ -269,12 +270,13 @@ impl RuntimeTargetMap {
 
     /// Starts a workload under an admitted lifecycle operation; a failure's log event never
     /// shows the `protected` values its runtime error may quote.
-    pub(crate) async fn start_workload_admitted(
-        &self,
+    pub(crate) async fn start_workload_admitted<'a>(
+        &'a self,
         token: &LifecycleOperationToken,
         execution_target_id: &str,
-        workload_id: &WorkloadId,
+        workload_id: &'a WorkloadId,
         protected: &ProtectedLogValues,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
     ) -> Result<WorkloadObservation, RuntimeTargetError> {
         let adapter = self.adapter(execution_target_id)?;
         dispatch_admitted(
@@ -292,7 +294,7 @@ impl RuntimeTargetMap {
                         error_kind = field::Empty,
                     ),
                     "start_workload",
-                    adapter.start_workload(workload_id),
+                    adapter.start_workload_observed(workload_id, observer),
                     protected,
                 )
             },
@@ -319,32 +321,6 @@ impl RuntimeTargetMap {
             span,
             "inspect_workload",
             adapter.inspect_workload(workload_id),
-        )
-        .await
-    }
-
-    /// Reports whether storage exists under one owner key on the target `execution_target_id`
-    /// selects.
-    pub(crate) async fn storage_exists(
-        &self,
-        execution_target_id: &str,
-        storage: &WorkloadStorageKey,
-    ) -> Result<bool, RuntimeTargetError> {
-        let adapter = self.adapter(execution_target_id)?;
-        let span = debug_span!(
-            "runtime_storage_exists",
-            operation = "runtime_storage_exists",
-            execution_target_id = %execution_target_id,
-            namespace = %storage.namespace,
-            key = %storage.key,
-            outcome = field::Empty,
-            error_kind = field::Empty,
-        );
-        dispatch_adapter_action(
-            execution_target_id,
-            span,
-            "storage_exists",
-            adapter.storage_exists(storage),
         )
         .await
     }

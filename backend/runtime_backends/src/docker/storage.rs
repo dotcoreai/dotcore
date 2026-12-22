@@ -16,7 +16,8 @@ use std::path::{Component, Path, PathBuf};
 
 use dotcore_domain::real_time;
 use dotcore_runtime::{
-    RuntimeBackendError, WorkloadStorageAttachment, WorkloadStorageKey, WorkloadStorageKind,
+    RuntimeBackendError, WorkloadStartObserver, WorkloadStorageAttachment, WorkloadStorageKey,
+    WorkloadStorageKind,
 };
 use tracing::debug;
 
@@ -123,11 +124,32 @@ pub(super) fn materialize_storage(
     config: &DockerRuntimeConfig,
     folders: impl IntoIterator<Item = StorageFolder>,
 ) -> Result<(), RuntimeBackendError> {
+    materialize_storage_observed(config, folders, &mut None)
+}
+
+/// Creates storage and reports what its required path validation read before creating it.
+pub(super) fn materialize_storage_observed(
+    config: &DockerRuntimeConfig,
+    folders: impl IntoIterator<Item = StorageFolder>,
+    observer: &mut Option<&mut dyn WorkloadStartObserver>,
+) -> Result<(), RuntimeBackendError> {
     for folder in folders {
         let mut path = storage_root(config, folder.kind)?;
-        for part in [&folder.namespace, &folder.key, &folder.name] {
-            path.push(part);
-            reject_unsafe_component(&path)?;
+        path.push(&folder.namespace);
+        reject_unsafe_component(&path)?;
+        path.push(&folder.key);
+        let key_existed = reject_unsafe_component(&path)?;
+        path.push(&folder.name);
+        reject_unsafe_component(&path)?;
+        if let Some(observer) = observer.as_deref_mut() {
+            observer.storage_checked(
+                WorkloadStorageKey {
+                    kind: folder.kind,
+                    namespace: folder.namespace.clone(),
+                    key: folder.key.clone(),
+                },
+                key_existed,
+            );
         }
         std::fs::create_dir_all(&path).map_err(|source| {
             runtime_error_with_source("Docker runtime could not create storage directory", source)
@@ -228,13 +250,13 @@ fn safe_part(part: &str) -> bool {
     validate_name(part, "storage attachment").is_ok() && !matches!(part, "." | "..")
 }
 
-fn reject_unsafe_component(path: &Path) -> Result<(), RuntimeBackendError> {
+fn reject_unsafe_component(path: &Path) -> Result<bool, RuntimeBackendError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(
             runtime_error("Docker runtime rejected unsafe storage path component"),
         ),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(runtime_error_with_source(
             "Docker runtime could not inspect storage path component",
             source,
@@ -249,6 +271,45 @@ mod tests {
     use super::*;
     use crate::docker::{DockerAcceleratorTransport, configuration::DockerLogSourcePermits};
 
+    #[test]
+    fn storage_validation_reports_key_existence_before_materialization() {
+        let root = root("observed-storage");
+        let config = config(root);
+        let folder = folder(
+            WorkloadStorageKind::Cache,
+            "engine-artifact",
+            "artifact",
+            "first",
+        );
+        let another = StorageFolder {
+            name: "second".to_owned(),
+            ..folder.clone()
+        };
+        let mut observer = StorageChecks::default();
+
+        materialize_storage_observed(&config, [folder, another], &mut Some(&mut observer))
+            .expect("prepare storage");
+
+        let key = WorkloadStorageKey {
+            kind: WorkloadStorageKind::Cache,
+            namespace: "engine-artifact".to_owned(),
+            key: "artifact".to_owned(),
+        };
+        assert_eq!(observer.0, [(key.clone(), false), (key, true)]);
+    }
+
+    #[derive(Default)]
+    struct StorageChecks(Vec<(WorkloadStorageKey, bool)>);
+
+    impl dotcore_runtime::WorkloadStartObserver for StorageChecks {
+        fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool) {
+            self.0.push((key, existed));
+        }
+
+        fn before_start(&mut self) {
+            unreachable!("materialization does not start the workload");
+        }
+    }
     #[test]
     fn places_each_kind_at_its_exact_layout_and_shares_identical_folders() {
         let root = root("layout");

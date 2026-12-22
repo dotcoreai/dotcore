@@ -763,6 +763,11 @@ async fn load_at_largest_fit(
             .collect::<Vec<_>>(),
     );
 
+    // Qualification needs a baseline even if the deployment records no pre-start reading.
+    let pre_deploy = matches!(idle.memory, GpuMemory::Unified { .. })
+        .then(GpuObservation::collect)
+        .transpose()
+        .context("read unified host availability before deployment")?;
     let created_at = dotcore_domain::real_time::wall_now();
     let started = Instant::now();
     let created = service
@@ -817,12 +822,15 @@ async fn load_at_largest_fit(
         ..
     } = &after.memory
     {
-        let free_at_start = launch
-            .inputs
-            .as_ref()
-            .and_then(|inputs| inputs.free_before_start.as_ref())
-            .and_then(|free| free.host_bytes)
-            .context("unified launch has no host availability baseline")?;
+        let GpuMemory::Unified {
+            host_available_bytes: free_at_start,
+            ..
+        } = pre_deploy
+            .context("unified launch has no pre-deployment observation")?
+            .memory
+        else {
+            anyhow::bail!("pre-deployment observation did not report unified host availability");
+        };
         let drop = free_at_start
             .checked_sub(*host_available_bytes)
             .filter(|drop| *drop > 0)

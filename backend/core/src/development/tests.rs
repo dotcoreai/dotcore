@@ -459,11 +459,249 @@ mod controlled_measurement {
     };
 
     #[tokio::test]
+    async fn controlled_launches_record_only_verified_catalog_revisions() {
+        let root = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
+            .expect("test root");
+        let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/development-catalog")
+            .canonicalize()
+            .expect("fixture catalog");
+        let overlay = root.path().join("overlay");
+        dotcore_catalog::test_support::create_empty_catalog_source(&overlay);
+        let launcher = std::env::current_exe().expect("executable for native runtime construction");
+        let directory = root.path().join("telemetry");
+        let source = dotcore_domain::nix::LocalDotcoreSource::parse(
+            "path:/nix/store/0123456789abcdfghijklmnpqrsvwxyz-source?rev=0123456789abcdef0123456789abcdef01234567",
+        )
+        .expect("packaged source fixture");
+        let revision = source.revision().to_owned();
+        let build = Some(revision.clone());
+        let other_revision = "76543210fedcba9876543210fedcba9876543210";
+        let bundle = Some(catalog.clone());
+        let mut expected = Vec::new();
+        let (port, server) = engine_server(true, 90_112).await;
+        for (bundled_catalog_root, development_catalog_root, build_revision, catalog_revision) in [
+            (bundle.clone(), None, build.clone(), revision.as_str()),
+            (bundle.clone(), None, build.clone(), revision.as_str()),
+            (
+                Some(root.path().join("other-catalog")),
+                None,
+                build.clone(),
+                "",
+            ),
+            (bundle.clone(), Some(overlay), build.clone(), ""),
+            (None, None, build, ""),
+            (bundle.clone(), None, None, ""),
+            (
+                bundle,
+                None,
+                Some(other_revision.to_owned()),
+                other_revision,
+            ),
+        ] {
+            let runtime = Arc::new(RecordingDevelopmentRuntime {
+                measurement_bytes: Some((3 * GIB, 0)),
+                startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
+                ..RecordingDevelopmentRuntime::listening_on(port)
+            });
+            let (fixture, mut request, fixture_root, _) =
+                direct_fixture(runtime.clone(), "controlled-provenance", true);
+            let mut facade = DirectWorkloadFacade::connect(DirectWorkloadFacadeConfig {
+                master_catalog_root: catalog.clone(),
+                development_catalog_root,
+                development_source: None,
+                bundled_catalog_root,
+                build_revision: build_revision.clone(),
+                cache_root: root.path().join("cache"),
+                runtime_scope: "controlled-provenance".to_owned(),
+                runtime: DevelopmentRuntimeChoice::Native {
+                    launcher: Some(launcher.clone()),
+                },
+            })
+            .await
+            .expect("connect using the production revision inputs");
+            facade.catalog = facade
+                .catalog
+                .with_test_model_artifact_digests_omitted(FIXTURE_MODEL_ID);
+            facade.artifacts = fixture.artifacts;
+            facade.runtime = runtime.clone();
+            facade.hardware = controlled_hardware();
+            facade.test_target_capabilities = fixture.test_target_capabilities;
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            facade.sample_clock = Arc::new(clock.clone());
+            request.handle_path = root.path().join(format!("{}.json", expected.len()));
+            request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+            request.configuration.custom_argument_tokens.clear();
+            request.configuration.option_overrides.clear();
+
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            let driver = async {
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Begin {
+                        number: 1,
+                        requested: DevelopmentLoad {
+                            context_tokens: 100,
+                            parallel_requests: 1,
+                        },
+                    }))
+                    .await
+                    .expect("begin");
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Began(1)
+                ));
+                real_time::bound(Duration::from_secs(4), async {
+                    for _ in 0..3 {
+                        clock.advance_to_next_wake().await;
+                    }
+                    clock.next_wake().await;
+                })
+                .await
+                .expect("three scenario readings");
+                clock.advance(Duration::from_micros(100));
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number: 1,
+                        observed: RequestLoad {
+                            started: 1,
+                            succeeded: 1,
+                            most_at_once: 1,
+                            largest_context_tokens: 100,
+                            prompt_tokens: 90,
+                            completion_tokens: 10,
+                            ..RequestLoad::default()
+                        },
+                        outcome: MeasurementOutcome::Finished,
+                    }))
+                    .await
+                    .expect("end");
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ended(1)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            };
+            let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+            assert_eq!(
+                (result.outcome, result.cleanup_confirmed, result.scenarios),
+                (MeasurementOutcome::Finished, true, 1),
+            );
+            assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+            expected.push((
+                result.launch_record_id.expect("written launch ID"),
+                Build {
+                    development_build: build_revision.is_none(),
+                    node_revision: build_revision.unwrap_or_default(),
+                    catalog_revision: catalog_revision.to_owned(),
+                },
+            ));
+            std::fs::remove_dir_all(fixture_root).expect("fixture cleanup");
+        }
+        server.abort();
+
+        let lines = read_measurement(directory);
+        assert_eq!(lines.len(), 2 * expected.len());
+        let mut generations = BTreeSet::new();
+        let mut fit_ids = BTreeSet::new();
+        let mut scenario_ids = BTreeSet::new();
+        let mut expected_skips = BTreeSet::new();
+        let (pairs, _) = lines.as_chunks::<2>();
+        for ([scenario, launch_line], (record_id, build)) in pairs.iter().zip(expected) {
+            assert_eq!(launch_line.record_id, record_id);
+            assert_eq!(scenario.key, launch_line.key);
+            assert!(
+                matches!(&scenario.line, Some(Line::Memory(memory)) if memory.scenario.is_some())
+            );
+            scenario_ids.insert(scenario.record_id.as_str());
+            let key = launch_line.key.as_ref().expect("launch key");
+            assert_eq!(key.engine_start, 1);
+            assert!(generations.insert(key.lifecycle_generation));
+            let Some(Line::Launch(launch)) = &launch_line.line else {
+                panic!("expected a controlled launch");
+            };
+            assert_eq!(launch.build.as_ref(), Some(&build));
+            if build.node_revision.is_empty() {
+                expected_skips
+                    .insert((scenario.record_id.as_str(), "record has no build revision"));
+            } else if build.catalog_revision.is_empty() {
+                expected_skips.insert((
+                    scenario.record_id.as_str(),
+                    "record has no catalog revision",
+                ));
+            } else if build.node_revision == revision {
+                fit_ids.insert(scenario.record_id.as_str());
+            }
+        }
+
+        let catalog = development_catalog();
+        let selection = fit_request();
+        let (comparable, conflicting) = lines.split_last_chunk::<2>().expect("conflicting launch");
+        let fit = sizing_fit::fit(&catalog, &selection, comparable)
+            .expect("fit independent launches with known provenance");
+        assert_eq!(fit.point_count, 2);
+        assert_eq!(fit.joint.parameters["base"], 12 * GIB);
+        assert_eq!(
+            fit.joint
+                .points
+                .iter()
+                .filter(|point| point.fitted)
+                .map(|point| {
+                    assert_eq!(point.residual, 0);
+                    point.record_id.as_str()
+                })
+                .collect::<BTreeSet<_>>(),
+            fit_ids,
+        );
+        assert_eq!(
+            fit.skipped
+                .iter()
+                .filter(|record| scenario_ids.contains(record.record_id.as_str()))
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            expected_skips,
+        );
+
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&catalog, &selection, &lines)
+        else {
+            panic!("a conflicting build must prevent fitting the candidate launches");
+        };
+        expected_skips.extend(
+            fit_ids
+                .into_iter()
+                .chain([conflicting[0].record_id.as_str()])
+                .map(|record_id| (record_id, "recorded build revisions differ")),
+        );
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|record| scenario_ids.contains(record.record_id.as_str()))
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            expected_skips,
+        );
+    }
+
+    #[tokio::test]
     async fn controlled_scenarios_round_trip_into_fit_and_check() {
         let readiness = Arc::new(Notify::new());
         let (port, mut server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
         let runtime = Arc::new(RecordingDevelopmentRuntime {
             measurement_bytes: Some((3 * GIB, 0)),
+            first_measurement_host_bytes: Some(20 * GIB),
+            startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::with_create_gate()
         });
@@ -473,6 +711,13 @@ mod controlled_measurement {
         facade.namespace =
             DevelopmentRuntimeNamespace::derive("controlled-scenarios").expect("scope");
         let hardware = controlled_hardware();
+        let attributed = {
+            let mut samples = hardware.samples.lock().expect("hardware samples");
+            let attributed = samples[0].clone();
+            samples[0].accelerator_processes =
+                AcceleratorProcessObservation::Unavailable(Default::default());
+            attributed
+        };
         facade.hardware = hardware.clone();
         let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
         facade.sample_clock = Arc::new(clock.clone());
@@ -510,6 +755,9 @@ mod controlled_measurement {
                     }
                 }
                 clock.next_wake().await;
+                hardware.samples.lock().expect("hardware samples")[0] = attributed;
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
                 clock.advance(Duration::from_millis(1));
                 readiness.notify_one();
             })
@@ -541,7 +789,7 @@ mod controlled_measurement {
                 let start = (clock.now() - origin).as_micros().div_ceil(1000) as u64;
                 let requested = DevelopmentLoad {
                     context_tokens: u64::from(number) * 100,
-                    parallel_requests: number,
+                    parallel_requests: 1,
                 };
                 commands
                     .send(Some(MeasurementControl::Begin { number, requested }))
@@ -567,7 +815,7 @@ mod controlled_measurement {
                 let observed = RequestLoad {
                     started: number,
                     succeeded: number,
-                    most_at_once: number,
+                    most_at_once: 1,
                     largest_context_tokens: u64::from(number) * 120,
                     prompt_tokens: u64::from(number).pow(2) * 112,
                     completion_tokens: u64::from(number).pow(2) * 8,
@@ -670,8 +918,13 @@ mod controlled_measurement {
             ),
             (0, startup.duration_ms)
         );
+        let startup_peak = startup.start_peak.as_ref().unwrap();
+        let highest = startup_peak.highest.as_ref().unwrap();
+        assert_eq!(highest.host_bytes, Some(20 * GIB));
+        assert_eq!(highest.gpus[0].bytes, 12 * GIB);
+        assert_eq!(highest.total_bytes, Some(15 * GIB));
         assert!(!startup_coverage.complete);
-        assert!(startup_coverage.missing_samples >= 2);
+        assert!(startup_coverage.missing_samples >= 3);
         assert!(startup_coverage.first_sample_since_launch_ms.unwrap() >= 50);
         assert!(startup_coverage.longest_gap_ms >= startup_coverage.first_sample_since_launch_ms);
         let run = facts
@@ -710,46 +963,43 @@ mod controlled_measurement {
         }
 
         let selection = fit_request();
-        let fit =
-            sizing_fit::fit(&facade.catalog, &selection, &lines).expect("fit recorded scenarios");
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&facade.catalog, &selection, &lines)
+        else {
+            panic!("two windows must not choose a fit point");
+        };
+        assert_eq!(
+            skipped
+                .iter()
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            [first, second]
+                .map(|line| (
+                    line.record_id.as_str(),
+                    "multiple scenario windows for this launch; no single fit reading is identified"
+                ))
+                .into_iter()
+                .collect(),
+        );
         let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
             .expect("check recorded scenarios");
         assert!(checked.start_peaks.is_empty());
-        for diagnostics in [&fit.incomplete_start_peaks, &checked.incomplete_start_peaks] {
-            let [diagnostic] = diagnostics.as_slice() else {
-                panic!("expected one incomplete start: {diagnostics:?}");
-            };
-            assert_eq!(diagnostic.record_id, launch.record_id);
-            assert_eq!(Some(&diagnostic.sampled_peak), startup.start_peak.as_ref());
-            assert_eq!(
-                diagnostic
-                    .sampled_peak
-                    .highest
-                    .as_ref()
-                    .unwrap()
-                    .total_bytes,
-                Some(15 * GIB)
+        let [diagnostic] = checked.incomplete_start_peaks.as_slice() else {
+            panic!(
+                "expected one incomplete start: {:?}",
+                checked.incomplete_start_peaks
             );
-        }
-        assert_eq!(fit.point_count, 1);
-        assert_eq!(fit.joint.parameters["base"], 12 * GIB);
-        assert_eq!(fit.proposal.margin, Some(GIB));
-        assert_eq!(fit.warm_growth.maximum_growth_bytes, GIB);
+        };
+        assert_eq!(diagnostic.record_id, launch.record_id);
+        assert_eq!(Some(&diagnostic.sampled_peak), startup.start_peak.as_ref());
         assert_eq!(
-            fit.joint
-                .points
-                .iter()
-                .filter_map(|point| Some((
-                    point.scenario.as_ref()?.number,
-                    point.observed,
-                    point.total_context,
-                    point.fitted
-                )))
-                .collect::<Vec<_>>(),
-            [
-                (1, 12 * GIB, Some(90_112), true),
-                (2, 13 * GIB, Some(90_112), false)
-            ]
+            diagnostic
+                .sampled_peak
+                .highest
+                .as_ref()
+                .unwrap()
+                .total_bytes,
+            Some(15 * GIB),
         );
         assert_eq!(
             checked
@@ -789,6 +1039,167 @@ mod controlled_measurement {
                 "scenario has no matching controlled launch"
             );
         }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn controlled_unified_startup_keeps_independent_host_and_total_bounds() {
+        assert_controlled_unified_startup_bounds(true).await;
+    }
+
+    #[tokio::test]
+    async fn controlled_unified_host_only_startup_keeps_its_observed_bound() {
+        assert_controlled_unified_startup_bounds(false).await;
+    }
+
+    async fn assert_controlled_unified_startup_bounds(has_synchronized_sample: bool) {
+        let case = if has_synchronized_sample {
+            "unified-startup-partial"
+        } else {
+            "unified-startup-host-only"
+        };
+        let readiness = Arc::new(Notify::new());
+        let (port, server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((3 * GIB, 0)),
+            first_measurement_host_bytes: Some(20 * GIB),
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::default()
+        });
+        let (mut facade, mut request, root, _) = direct_fixture(runtime.clone(), case, true);
+        facade.namespace = DevelopmentRuntimeNamespace::derive(case).expect("scope");
+        request.configuration.custom_argument_tokens.clear();
+        let mut snapshot = machine_snapshot();
+        let Some(accelerator_observation::Result::Facts(gpus)) =
+            &mut snapshot.accelerators[0].result
+        else {
+            panic!("expected GPU facts");
+        };
+        gpus.facts[0].memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+        gpus.facts[0].total_memory_bytes = None;
+        let mut host_only = memory_sample(32 * GIB, None, &[]);
+        host_only.accelerator_processes =
+            AcceleratorProcessObservation::Unavailable(Default::default());
+        let hardware = Arc::new(FixedHardware {
+            snapshot,
+            samples: Mutex::new([host_only].into()),
+        });
+        facade.hardware = hardware.clone();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        facade.sample_clock = Arc::new(clock.clone());
+        let directory = root.join("telemetry");
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(directory.clone());
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = runtime.wait_for_measurement_reads(1) => break,
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+                clock.next_wake().await;
+                if has_synchronized_sample {
+                    hardware.samples.lock().unwrap()[0] =
+                        memory_sample(32 * GIB, None, &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)]);
+                    clock.advance_to_next_wake().await;
+                    clock.next_wake().await;
+                }
+                clock.advance(Duration::from_millis(1));
+                readiness.notify_one();
+                loop {
+                    tokio::select! {
+                        biased;
+                        event = event(&mut events) => {
+                            assert!(matches!(event, MeasurementEvent::Ready(_)));
+                            break;
+                        }
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            })
+            .await
+            .expect("sample startup and finish the measurement");
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Finished, "finished", true)
+        );
+
+        let lines = read_measurement(directory);
+        let [launch] = lines.as_slice() else {
+            panic!("expected only a launch record");
+        };
+        let Some(Line::Launch(record)) = &launch.line else {
+            panic!("expected a controlled launch");
+        };
+        let startup = record.startup.as_ref().expect("startup");
+        let peak = startup.start_peak.as_ref().expect("peak");
+        let highest = peak.highest.as_ref().unwrap();
+        assert_eq!(highest.host_bytes, Some(20 * GIB));
+        assert_eq!(
+            highest.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>(),
+            has_synchronized_sample
+                .then_some(12 * GIB)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            highest.total_bytes,
+            has_synchronized_sample.then_some(15 * GIB)
+        );
+        let coverage = peak.coverage.as_ref().unwrap();
+        assert!(!coverage.complete);
+        assert!(coverage.missing_samples > 0);
+        assert_eq!(
+            coverage.first_sample_since_launch_ms.is_some(),
+            has_synchronized_sample
+        );
+        assert_eq!(peak.reading_count > 0, has_synchronized_sample);
+
+        let selection = fit_request();
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("check partial startup observations");
+        assert_eq!(
+            checked.incomplete_start_peaks.len(),
+            1,
+            "{case}: {:?}",
+            checked.skipped
+        );
+        let diagnostic = &checked.incomplete_start_peaks[0];
+        assert_eq!(diagnostic.record_id, launch.record_id);
+        assert_eq!(&diagnostic.sampled_peak, peak);
+        assert_eq!(diagnostic.above_unified_estimate_by_bytes, Some(4 * GIB));
+        assert!(checked.start_peaks.is_empty());
+        let expected_ready = has_synchronized_sample.then_some(("ready", 15 * GIB, GIB as i64));
+        assert_eq!(
+            checked
+                .points
+                .iter()
+                .map(|point| (point.kind, point.observed, point.headroom))
+                .collect::<Vec<_>>(),
+            expected_ready.into_iter().collect::<Vec<_>>()
+        );
+        assert!(checked.under_predictions.is_empty());
+        assert_eq!(
+            checked.failure().as_deref(),
+            Some("1 incomplete unified startup peak(s) already read above the estimate")
+        );
+        assert!(matches!(
+            sizing_fit::fit(&facade.catalog, &selection, &lines),
+            Err(FitError::NoUsableRecords { .. })
+        ));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -3469,6 +3880,8 @@ struct RecordingDevelopmentRuntime {
     measurement_reads: AtomicUsize,
     measurement_changed: Notify,
     measurement_bytes: Option<(u64, u64)>,
+    first_measurement_host_bytes: Option<u64>,
+    startup_log: Option<&'static str>,
     cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
     removed_storage: Mutex<Vec<WorkloadStorageKey>>,
     /// Whether creating also starts the workload and reports its command, as a native runtime
@@ -3547,7 +3960,12 @@ impl RecordingDevelopmentRuntime {
         if !*self.running.lock().expect("running") {
             return None;
         }
-        self.measurement_reads.fetch_add(1, Ordering::SeqCst);
+        let read = self.measurement_reads.fetch_add(1, Ordering::SeqCst);
+        let host = if read == 0 {
+            self.first_measurement_host_bytes.unwrap_or(host)
+        } else {
+            host
+        };
         self.measurement_changed.notify_one();
         Some(dotcore_runtime::ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
@@ -3594,6 +4012,33 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
                 .ok_or_else(RuntimeBackendError::workload_not_created),
         ))
     }
+
+    fn read_workload_logs<'a>(
+        &'a self,
+        _: &'a WorkloadId,
+        _: &'a RuntimeWorkloadLogQuery,
+    ) -> dotcore_runtime::RuntimeLogFuture<'a, RuntimeLogHistory> {
+        let Some(log) = self.startup_log else {
+            return Box::pin(ready(
+                Err(RuntimeBackendError::log_capability_unavailable()),
+            ));
+        };
+        Box::pin(ready(Ok(RuntimeLogHistory {
+            entries: vec![dotcore_runtime::RuntimeLogEntry {
+                source: RuntimeLogSource {
+                    name: "workload".to_owned(),
+                    label: "workload".to_owned(),
+                },
+                timestamp: SystemTime::UNIX_EPOCH,
+                stream: dotcore_runtime::RuntimeLogStreamKind::Stderr,
+                content: log.as_bytes().to_vec(),
+                truncated: false,
+            }],
+            has_older_output: false,
+            candidate_budget_truncated: false,
+        })))
+    }
+
     fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
         use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
 
@@ -3722,6 +4167,14 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
 }
 
 impl DevelopmentRuntime for RecordingDevelopmentRuntime {
+    fn measurement_processes(
+        &self,
+        _runtime_id: &str,
+        root: HostProcessIdentity,
+        rows: &mut AcceleratorProcessObservation,
+    ) -> Option<BTreeSet<HostProcessIdentity>> {
+        matches!(rows, AcceleratorProcessObservation::Observed(_)).then(|| BTreeSet::from([root]))
+    }
     fn starts_on_create(&self) -> bool {
         self.starts_on_create
     }
@@ -3925,6 +4378,7 @@ fn machine_snapshot() -> HardwareSnapshot {
                         total_memory_bytes: Some(32_000 * MIB),
                         used_memory_bytes: Some(2_000 * MIB),
                         device_id: "GPU-a".to_owned(),
+                        model: "Fixture GPU".to_owned(),
                         vendor_index: Some(0),
                         ..AcceleratorFacts::default()
                     }],

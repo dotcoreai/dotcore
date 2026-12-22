@@ -36,8 +36,8 @@ pub(crate) struct TelemetryCommand {
 enum TelemetryAction {
     /// Fit a model binding's sizing constants from recorded launch and memory lines
     ///
-    /// A controlled development launch contributes at most one finished scenario to the fitted
-    /// equation. Startup, readiness and additional scenarios are reported separately.
+    /// Fit controlled scenarios separately from readings at ready. A controlled launch needs one
+    /// fully sampled scenario with verified load. Use check to see overruns in other observations.
     Fit(FitArgs),
 
     /// Check a model binding's sizing constants against recorded launch and memory lines

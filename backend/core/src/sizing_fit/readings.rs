@@ -7,10 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    AttributedScope, DevelopmentObservation, DevelopmentScenario, LaunchInputs, LaunchKey,
-    LaunchLine, LaunchSource, MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading,
+    AttributedScope, DevelopmentObservation, DevelopmentScenario, HostMemoryMethod, LaunchInputs,
+    LaunchKey, LaunchLine, LaunchSource, MemoryArchitecture, MemoryMode, MemoryPeak, MemoryReading,
     RecordLine, StartupOutcome, VllmFigures, record_line::Line, startup::EngineFigures,
 };
+
+use crate::telemetry::RecordCopy;
 
 use super::{SkippedRecord, controlled};
 
@@ -18,24 +20,9 @@ use super::{SkippedRecord, controlled};
 pub(super) fn launch_readings(
     lines: &[RecordLine],
 ) -> (Vec<LaunchReading<'_>>, Vec<SkippedRecord>) {
-    let mut identities = BTreeMap::<&str, Vec<&RecordLine>>::new();
-    let mut unique = Vec::new();
-    for line in lines {
-        let copies = identities.entry(&line.record_id).or_default();
-        if !copies.contains(&line) {
-            copies.push(line);
-            unique.push(line);
-        }
-    }
-
-    let conflicting_ids = identities
-        .iter()
-        .filter_map(|(id, copies)| {
-            (copies.len() > 1 && copies.iter().any(|line| controlled_payload(line))).then_some(*id)
-        })
-        .collect();
+    let (unique, conflicting_ids) = unique_records(lines);
     let controlled = controlled::Sessions::of(&unique, &conflicting_ids);
-    let launches = launch_lines(lines);
+    let launches = launch_lines(unique.iter().copied());
     let mut readings = Vec::new();
     let mut unpaired = Vec::new();
     for line in unique {
@@ -124,6 +111,7 @@ fn legacy_reading<'a>(
         kind,
         on_launch_line,
         scenario: None,
+        scenario_exclusion: None,
         reading: match shared {
             Some(reason) => Err(reason),
             None => reading,
@@ -131,21 +119,11 @@ fn legacy_reading<'a>(
     })
 }
 
-fn controlled_payload(line: &RecordLine) -> bool {
-    match &line.line {
-        Some(Line::Launch(launch)) => launch
-            .development
-            .as_ref()
-            .is_some_and(|run| run.controlled.is_some()),
-        Some(Line::Memory(memory)) => memory.scenario.is_some(),
-        Some(Line::Requests(_)) | None => false,
-    }
-}
-
-/// Counts the memory lines whose launch line isn't among the lines, which no selection can match.
+/// Counts distinct memory lines whose launch is absent, so no selection can match them.
 pub fn memory_lines_without_launch(lines: &[RecordLine]) -> usize {
-    let launches = launch_lines(lines);
-    lines
+    let (unique, _) = unique_records(lines);
+    let launches = launch_lines(unique.iter().copied());
+    unique
         .iter()
         .filter(|line| matches!(line.line, Some(Line::Memory(_))))
         .filter(|line| {
@@ -167,6 +145,7 @@ pub(super) struct LaunchReading<'a> {
     /// Whether the reading is the launch line's own, which a fit may take as its point.
     pub(super) on_launch_line: bool,
     pub(super) scenario: Option<&'a DevelopmentScenario>,
+    pub(super) scenario_exclusion: Option<String>,
 
     /// The reading, or why its line holds none a fit can use.
     pub(super) reading: Result<&'a MemoryReading, String>,
@@ -250,6 +229,7 @@ impl<'a> LaunchReading<'a> {
             kind: ReadingKind::StartPeak,
             on_launch_line: true,
             scenario: None,
+            scenario_exclusion: None,
             reading: Ok(highest),
         })
     }
@@ -262,16 +242,27 @@ impl<'a> LaunchReading<'a> {
             .is_some_and(|eligibility| eligibility.simulated)
     }
 
-    /// Layers a llama.cpp start left off the GPU, out of those it can offload; none when it kept
-    /// every one or didn't report them.
-    pub(super) fn layers_off_gpu(&self) -> Option<(u32, u32)> {
-        let Some(EngineFigures::LlamaCpp(figures)) =
-            self.launch.startup.as_ref()?.engine_figures.as_ref()
-        else {
-            return None;
-        };
-        let (on_gpu, count) = (figures.layers_on_gpu?, figures.layer_count?);
-        (on_gpu < count).then_some((count - on_gpu, count))
+    pub(super) fn layer_placement(&self) -> LayerPlacement {
+        let figures = self
+            .launch
+            .startup
+            .as_ref()
+            .and_then(|startup| startup.engine_figures.as_ref());
+        match figures {
+            Some(EngineFigures::LlamaCpp(figures)) => {
+                match (figures.layers_on_gpu, figures.layer_count) {
+                    (Some(on_gpu), Some(count)) if on_gpu < count => LayerPlacement::Partial {
+                        off_gpu: count - on_gpu,
+                        count,
+                    },
+                    (Some(on_gpu), Some(count)) if count > 0 && on_gpu == count => {
+                        LayerPlacement::Full
+                    }
+                    _ => LayerPlacement::Unknown,
+                }
+            }
+            _ => LayerPlacement::Unknown,
+        }
     }
 
     /// Whether a full GPU start's total context stopped at the model's maximum context rather
@@ -290,7 +281,7 @@ impl<'a> LaunchReading<'a> {
         self.reading.as_ref().ok()?.host_bytes
     }
 
-    /// The deployment generation the reading belongs to, which contributes one fit point.
+    /// The deployment generation the reading belongs to, shared by all its engine starts.
     pub(super) fn realization(&self) -> (String, u64) {
         (
             self.key.deployment_id.clone(),
@@ -343,10 +334,14 @@ impl<'a> LaunchReading<'a> {
             .total_context_tokens
     }
 
-    /// The vLLM figures the engine reported while starting. Only the launch line's own reading
-    /// carries them: they describe the start, not a later hour.
+    /// Startup figures belong to the launch itself and can also describe an admitted scenario
+    /// joined to that exact launch. Hourly and legacy follow-up peaks do not carry startup facts.
     pub(super) fn vllm_figures(&self) -> Option<&'a VllmFigures> {
-        if !self.on_launch_line {
+        if !self.on_launch_line
+            && (self.kind != ReadingKind::Scenario
+                || self.reading.is_err()
+                || self.scenario_exclusion.is_some())
+        {
             return None;
         }
         match self.launch.startup.as_ref()?.engine_figures.as_ref()? {
@@ -373,7 +368,8 @@ impl<'a> LaunchReading<'a> {
         let reading = self.reading.as_ref().ok()?;
         if self.controlled() {
             // A host-wide delta cannot establish a startup lower bound for the owned workload.
-            let allow_host_increase = self.incomplete_start_peak().is_none();
+            let allow_host_increase =
+                self.incomplete_start_peak().is_none() && self.scenario_exclusion.is_none();
             return controlled::total_memory_use(self.launch, reading, allow_host_increase);
         }
         let whole_tree = self
@@ -402,6 +398,37 @@ impl<'a> LaunchReading<'a> {
         .max_by_key(|(_, bytes)| *bytes)
         .map(|(name, bytes)| TotalMemoryUseReading { name, bytes })
     }
+
+    /// The largest workload-owned bound measured in a unified memory window. Independent maxima
+    /// cannot be added, and a node-wide increase does not identify this workload's bytes.
+    pub(super) fn unified_memory_lower_bound(&self) -> Option<(&'static str, u64)> {
+        let reading = self.reading.as_ref().ok()?;
+        let method = self.launch.memory_method.as_ref()?;
+        let separate_host = method.gpu_scope() == AttributedScope::Accelerator
+            && method.host() == HostMemoryMethod::CgroupChargedLessPageCache;
+        let largest_gpu = reading.gpus.iter().map(|gpu| gpu.bytes).max();
+        [
+            largest_gpu.map(|bytes| ("maximum-per-gpu-bytes", bytes)),
+            reading
+                .host_bytes
+                .filter(|_| separate_host)
+                .map(|bytes| (HOST_BYTES_READING, bytes)),
+            controlled::total_memory_use(self.launch, reading, false)
+                .map(|total| (total.name, total.bytes)),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(_, bytes)| *bytes)
+    }
+}
+
+/// What the engine reported about layer placement, independent of what was requested.
+pub(super) enum LayerPlacement {
+    Full,
+
+    Partial { off_gpu: u32, count: u32 },
+
+    Unknown,
 }
 
 /// One reading's total memory use and the value it came from.
@@ -410,6 +437,9 @@ pub(super) struct TotalMemoryUseReading {
     pub(super) name: &'static str,
     pub(super) bytes: u64,
 }
+
+/// Name of an independently attributed host memory reading.
+pub(super) const HOST_BYTES_READING: &str = "host-bytes";
 
 /// Launch key as an ordered map key.
 pub(super) type KeyOf = (String, u64, u64);
@@ -422,8 +452,37 @@ pub(super) fn key_of(key: &LaunchKey) -> KeyOf {
     )
 }
 
+/// Keeps one copy of each payload. Competing copies stay visible to launch-key joins so an
+/// ambiguous controlled identity cannot become evidence under any of the keys it names.
+fn unique_records(lines: &[RecordLine]) -> (Vec<&RecordLine>, BTreeSet<&str>) {
+    let mut identities = BTreeMap::<&str, Vec<&RecordLine>>::new();
+    let mut unique = Vec::new();
+    let mut conflicting_ids = BTreeSet::new();
+    for line in lines {
+        let id = line.record_id.as_str();
+        let copies = identities.entry(id).or_default();
+        if let Some(first) = copies.first() {
+            match RecordCopy::of(first, line) {
+                RecordCopy::Exact => continue,
+                RecordCopy::ControlledConflict => {
+                    conflicting_ids.insert(id);
+                }
+                RecordCopy::UncontrolledConflict => {}
+            }
+            if copies[1..].contains(&line) {
+                continue;
+            }
+        }
+        copies.push(line);
+        unique.push(line);
+    }
+    (unique, conflicting_ids)
+}
+
 /// The launch lines of each launch key with their record identities, each identity once.
-fn launch_lines(lines: &[RecordLine]) -> BTreeMap<KeyOf, Vec<(&str, &LaunchLine)>> {
+fn launch_lines<'a>(
+    lines: impl Iterator<Item = &'a RecordLine>,
+) -> BTreeMap<KeyOf, Vec<(&'a str, &'a LaunchLine)>> {
     let mut launches = BTreeMap::<KeyOf, Vec<(&str, &LaunchLine)>>::new();
     for line in lines {
         let (Some(key), Some(Line::Launch(launch))) = (line.key.as_ref(), &line.line) else {

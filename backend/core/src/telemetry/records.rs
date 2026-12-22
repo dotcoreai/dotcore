@@ -138,8 +138,7 @@ impl RecordLines {
                     Some(position) => {
                         let first = &mut lines[*position];
                         if repeated == RepeatedRecord::RejectControlledConflicts
-                            && (controlled_payload(&first.line) || controlled_payload(&line))
-                            && first.line != line
+                            && RecordCopy::of(&first.line, &line) == RecordCopy::ControlledConflict
                         {
                             conflict = Some(io::Error::new(
                                 io::ErrorKind::InvalidData,
@@ -205,6 +204,29 @@ enum RepeatedRecord {
     KeepFirst,
 
     RejectControlledConflicts,
+}
+
+/// How a record compares with the first copy of its identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordCopy {
+    Exact,
+
+    UncontrolledConflict,
+
+    ControlledConflict,
+}
+
+impl RecordCopy {
+    /// Classifies a repeat without deciding how a reader handles conflicts.
+    pub(crate) fn of(first: &RecordLine, repeated: &RecordLine) -> Self {
+        if first == repeated {
+            Self::Exact
+        } else if controlled_payload(first) || controlled_payload(repeated) {
+            Self::ControlledConflict
+        } else {
+            Self::UncontrolledConflict
+        }
+    }
 }
 
 fn controlled_payload(line: &RecordLine) -> bool {
