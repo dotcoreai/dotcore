@@ -1,12 +1,8 @@
 //! Materializes the resolved vLLM engine selection from a configured model option set.
 //!
-//! Given a vLLM engine configuration, its artifact binding, and the resolved option values, it produces the
-//! engine state to retain—fixed settings and option realizations—plus the selected auxiliary artifacts and
-//! the input capabilities. Image input is dropped from the modalities when vision is disabled, and an
-//! MTP or DSpark option must carry a resolved speculative-token count, where 0 is off; a separate
-//! MTP draft checkpoint is selected only while the count is above 0. A DSpark option selects no
-//! artifact: vLLM loads the drafter from the model's weights, so the bound snapshot must hold it. A
-//! KV cache precision option must carry a resolved precision.
+//! It keeps the settings that govern a model launch and selects the artifacts that launch needs.
+//! Vision and speculative decoding are independent: turning off vision removes image input,
+//! and turning off speculative decoding leaves its separate checkpoint unselected.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,6 +102,17 @@ pub(crate) fn realize_model(
                 boolean_value(values, SPECULATIVE_ENABLED_PARAMETER_ID)
                     .ok_or_else(|| anyhow::anyhow!("DSpark option has no resolved switch"))?;
             }
+            Some(Realization::Dflash(dflash)) => {
+                let enabled = boolean_value(values, SPECULATIVE_ENABLED_PARAMETER_ID)
+                    .ok_or_else(|| anyhow::anyhow!("DFlash option has no resolved switch"))?;
+                if enabled {
+                    add_auxiliary(
+                        &dflash.auxiliary_artifact_id,
+                        &mut selected_auxiliary,
+                        &mut auxiliary_artifact_ids,
+                    );
+                }
+            }
             Some(Realization::KvCachePrecision(_)) => {
                 string_value(values, KV_CACHE_PRECISION_PARAMETER_ID).ok_or_else(|| {
                     anyhow::anyhow!("KV cache precision option has no resolved precision")
@@ -129,8 +136,8 @@ pub(crate) fn realize_model(
     })
 }
 
-/// Sets of auxiliary artifacts the configuration's options can add: none, plus the MTP draft
-/// checkpoint when one is declared.
+/// Sets of auxiliary artifacts the configuration's options can add: none, plus the separate
+/// draft checkpoint when one is declared.
 pub(crate) fn selectable_auxiliary_artifact_sets(
     configuration: &ModelEngineConfiguration,
 ) -> Vec<BTreeSet<String>> {
@@ -138,6 +145,7 @@ pub(crate) fn selectable_auxiliary_artifact_sets(
         payload.option_realizations.iter().find_map(|realization| {
             match realization.realization.as_ref()? {
                 Realization::Mtp(mtp) => speculative_draft::vllm(mtp.draft.as_ref())?.artifact_id(),
+                Realization::Dflash(dflash) => Some(dflash.auxiliary_artifact_id.as_str()),
                 Realization::Vision(_)
                 | Realization::Dspark(_)
                 | Realization::KvCachePrecision(_) => None,
@@ -183,10 +191,10 @@ mod tests {
         engine::{
             v1::{EngineModelConfiguration, engine_model_configuration::Configuration},
             vllm::v1::{
-                VllmEmbeddedMtpHead, VllmFixedModelSettings, VllmModelConfiguration,
-                VllmMtpDraftSource, VllmMtpOptionRealization, VllmOptionRealization,
-                VllmVisionOptionRealization, vllm_mtp_draft_source::Source as DraftSource,
-                vllm_option_realization::Realization,
+                VllmDflashOptionRealization, VllmEmbeddedMtpHead, VllmFixedModelSettings,
+                VllmModelConfiguration, VllmMtpDraftSource, VllmMtpOptionRealization,
+                VllmOptionRealization, VllmVisionOptionRealization,
+                vllm_mtp_draft_source::Source as DraftSource, vllm_option_realization::Realization,
             },
         },
     };
@@ -295,6 +303,58 @@ mod tests {
         assert_eq!(
             realize(false, true, Some("draft-x")).auxiliary_artifact_ids,
             ["template-x", "draft-x"]
+        );
+    }
+
+    #[test]
+    fn dflash_switch_selects_only_its_draft_and_enumerates_both_sets() {
+        let configuration = ModelEngineConfiguration {
+            engine_configuration: Some(EngineModelConfiguration {
+                configuration: Some(Configuration::Vllm(VllmModelConfiguration {
+                    fixed_settings: Some(VllmFixedModelSettings {
+                        chat_template_auxiliary_artifact_id: "template-x".to_owned(),
+                        ..Default::default()
+                    }),
+                    option_realizations: vec![VllmOptionRealization {
+                        option_id: "renamed-dflash".to_owned(),
+                        realization: Some(Realization::Dflash(VllmDflashOptionRealization {
+                            auxiliary_artifact_id: "draft-x".to_owned(),
+                            speculative_token_count: 15,
+                        })),
+                    }],
+                })),
+                ..Default::default()
+            }),
+            input_capabilities: Some(ModelInputCapabilities::default()),
+            ..Default::default()
+        };
+        let binding = ModelArtifactBinding {
+            auxiliary_artifact_ids: vec!["unrelated".to_owned(), "template-x".to_owned()],
+            ..Default::default()
+        };
+        let model = Model::default();
+        let realize = |enabled| {
+            realize_model(
+                &model,
+                &configuration,
+                &binding,
+                &[ModelOptionValues {
+                    option_id: "renamed-dflash".to_owned(),
+                    values: vec![ModelOptionParameterValue {
+                        parameter_id: SPECULATIVE_ENABLED_PARAMETER_ID.to_owned(),
+                        value: Some(Value::Boolean(enabled)),
+                    }],
+                }],
+            )
+            .expect("DFlash realization")
+            .auxiliary_artifact_ids
+        };
+
+        assert_eq!(realize(false), ["unrelated", "template-x"]);
+        assert_eq!(realize(true), ["unrelated", "template-x", "draft-x"]);
+        assert_eq!(
+            selectable_auxiliary_artifact_sets(&configuration),
+            [BTreeSet::new(), BTreeSet::from(["draft-x".to_owned()])]
         );
     }
 

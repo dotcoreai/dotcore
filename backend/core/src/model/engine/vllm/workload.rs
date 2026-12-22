@@ -450,10 +450,13 @@ mod tests {
                 literal_argument("fixture-model"),
                 literal_argument("--chat-template"),
                 binding_argument("chat-template"),
+                literal_argument("--speculative-config.model"),
+                binding_argument("speculative-draft"),
             ],
             artifact_bindings: vec![
                 artifact_binding("model-snapshot", "model-artifact"),
                 artifact_binding("chat-template", "template-artifact"),
+                artifact_binding("speculative-draft", "draft-artifact"),
             ],
         };
         let artifacts = PreparedModelArtifacts {
@@ -465,6 +468,10 @@ mod tests {
                 (
                     "model-snapshot".to_owned(),
                     PathBuf::from("/cache/model-snapshot"),
+                ),
+                (
+                    "speculative-draft".to_owned(),
+                    PathBuf::from("/cache/draft-snapshot"),
                 ),
             ]),
         };
@@ -481,6 +488,8 @@ mod tests {
                 "fixture-model",
                 "--chat-template",
                 "/opt/dotcore/models/chat-template.jinja",
+                "--speculative-config.model",
+                "/opt/dotcore/models/speculative-draft",
             ]
         );
         assert_eq!(
@@ -496,6 +505,12 @@ mod tests {
                     name: "model-snapshot".to_owned(),
                     source: PathBuf::from("/cache/model-snapshot"),
                     destination: "/opt/dotcore/models/snapshot".to_owned(),
+                    read_only: true,
+                },
+                WorkloadArtifactBinding {
+                    name: "speculative-draft".to_owned(),
+                    source: PathBuf::from("/cache/draft-snapshot"),
+                    destination: "/opt/dotcore/models/speculative-draft".to_owned(),
                     read_only: true,
                 },
             ]

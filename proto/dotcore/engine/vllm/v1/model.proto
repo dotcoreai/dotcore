@@ -103,6 +103,9 @@ message VllmOptionRealization {
 
     // vLLM realization of a KV cache precision option.
     VllmKvCachePrecisionOptionRealization kv_cache_precision = 5;
+
+    // vLLM realization of a DFlash speculative-decoding option.
+    VllmDflashOptionRealization dflash = 6;
   }
 }
 
@@ -143,6 +146,15 @@ message VllmDsparkOptionRealization {
 
   // Required path of the drafter weights inside the model snapshot.
   string drafter_path = 2;
+}
+
+// Realizes one DFlash speculative-decoding option for vLLM when its switch is on.
+message VllmDflashOptionRealization {
+  // Required model-local snapshot auxiliary artifact holding the draft checkpoint.
+  string auxiliary_artifact_id = 1;
+
+  // Required speculative tokens per step, at least 1.
+  uint32 speculative_token_count = 2;
 }
 
 // Realizes one KV cache precision option for vLLM by passing its precision as the KV-cache element
