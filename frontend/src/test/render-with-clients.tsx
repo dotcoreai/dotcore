@@ -27,6 +27,7 @@ export function clientsWrapper(clients: Partial<ConsoleClients> = {}) {
 /** The given clients, with a fake that throws when called for every client not given. */
 export function testClients(clients: Partial<ConsoleClients> = {}): ConsoleClients {
   return {
+    apiKeyClient: clients.apiKeyClient ?? unfakedClient("apiKeyClient"),
     applicationClient: clients.applicationClient ?? unfakedClient("applicationClient"),
     chatClient: clients.chatClient ?? unfakedClient("chatClient"),
     decisionClient: clients.decisionClient ?? unfakedClient("decisionClient"),

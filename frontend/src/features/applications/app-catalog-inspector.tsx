@@ -33,6 +33,7 @@ export interface CatalogApplicationInspectorProps {
   executionTargets?: readonly ConfiguredExecutionTarget[];
   /** Returns to the deployment inspector beneath, when the application was opened from one. */
   onBack?: () => void;
+  deployPendingLabel?: string;
   onDeploy: () => void;
   onOpenChange: (open: boolean) => void;
   onOpenDeployment?: (applicationDeploymentId: string) => void;
@@ -51,6 +52,7 @@ export function CatalogApplicationInspector({
   error,
   executionTargets,
   onBack,
+  deployPendingLabel = "Deploying…",
   onDeploy,
   onOpenChange,
   onOpenDeployment,
@@ -116,7 +118,7 @@ export function CatalogApplicationInspector({
             label: "Deploy",
             onSelect: onDeploy,
             pending,
-            pendingLabel: "Deploying…",
+            pendingLabel: deployPendingLabel,
           }}
         />
       }

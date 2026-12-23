@@ -54,6 +54,7 @@ describe("separate catalog and model read contracts", () => {
       "FollowDeploymentLogs",
       "UpdateApplicationDeploymentMetadata",
       "ListApplicationTargets",
+      "GetApplicationDeploymentDefaults",
     ]);
     expect(
       fieldNumbers(
@@ -75,6 +76,14 @@ describe("separate catalog and model read contracts", () => {
         message(file_dotcore_application_v1_service, "UpdateApplicationDeploymentMetadataResponse"),
       ),
     ).toEqual([["deployment", 1]]);
+    expect(
+      fieldNumbers(
+        message(file_dotcore_application_v1_service, "GetApplicationDeploymentDefaultsResponse"),
+      ),
+    ).toEqual([
+      ["login_default", 1],
+      ["warning", 2],
+    ]);
     expect(file_dotcore_application_v1_service.messages.map(({ name }) => name)).not.toContain(
       "RenameApplicationDeploymentRequest",
     );
@@ -439,6 +448,7 @@ describe("desired site and current-state contracts", () => {
       "scheduling_rule_identity_allocator",
       "model_shares",
       "route_identity_allocator",
+      "api_keys",
     ]);
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",

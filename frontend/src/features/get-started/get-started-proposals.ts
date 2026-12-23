@@ -92,6 +92,8 @@ export interface ModelProposal {
 /** A catalog app with the target it would deploy to. */
 export interface AppProposal {
   application: Application;
+  /** The controller's warning when the app offers no login of its own. */
+  loginWarning?: string;
   /** The first target; absent when no target can run the app. */
   target?: ApplicationTargetOption;
   /** The app's running or starting deployment on its first target. */
@@ -106,8 +108,8 @@ export interface AppProposal {
 export interface UseCaseReads {
   /** Recommendation rows per use case. */
   rows: ReadonlyMap<UseCase, readonly RecommendedModelProfile[]>;
-  /** Targets per catalog application id, best first. */
-  targets: ReadonlyMap<string, readonly ApplicationTargetOption[]>;
+  /** Deployment context per catalog application ID. */
+  apps: ReadonlyMap<string, AppRead>;
 }
 
 /**
@@ -115,6 +117,11 @@ export interface UseCaseReads {
  * machine can start what the use case needs or everything proposed already runs.
  */
 export type ProposalAction = "deploy" | "unavailable";
+
+interface AppRead {
+  loginWarning?: string;
+  targets: readonly ApplicationTargetOption[];
+}
 
 /** Whether a use case is served by a model; image generation is served by its app alone. */
 export function usesModel(useCase: UseCase): boolean {
@@ -167,11 +174,7 @@ export function buildProposals(
     });
     const application = applicationForUseCase(applications, useCase);
     const app = application
-      ? appProposal(
-          application,
-          reads.targets.get(application.applicationId),
-          applicationDeployments,
-        )
+      ? appProposal(application, reads.apps.get(application.applicationId), applicationDeployments)
       : undefined;
 
     const failed = failedDeployments(useCase, reads.rows.get(useCase) ?? [], app, modelDeployments);
@@ -220,10 +223,10 @@ function modelProposal(
 
 function appProposal(
   application: Application,
-  targets: readonly ApplicationTargetOption[] | undefined,
+  read: AppRead | undefined,
   deployments: readonly ApplicationDeployment[],
 ): AppProposal {
-  const target = targets?.[0];
+  const target = read?.targets[0];
   const deploymentId = target?.applicationDeploymentId;
 
   return {
@@ -231,6 +234,7 @@ function appProposal(
     deployment: deploymentId
       ? deployments.find((candidate) => candidate.applicationDeploymentId === deploymentId)
       : undefined,
+    loginWarning: deploymentId ? undefined : read?.loginWarning,
     runsOnCpu: Boolean(
       target && application.preferredAccelerators.length > 0 && !target.matchesPreference,
     ),

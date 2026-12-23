@@ -3,24 +3,27 @@ import { describe, expect, it } from "vitest";
 import { buildModelConnectionExamples } from "./model-connection";
 
 describe("buildModelConnectionExamples", () => {
-  it("builds complete unauthenticated client examples for an inference route", () => {
-    const examples = buildModelConnectionExamples("http://100.64.0.9:6407", "route/model-alpha");
+  it("keeps coding-agent commands local and uses the public origin only for curl", () => {
+    const examples = buildModelConnectionExamples(
+      "https://inference.example.test:6407",
+      "route/model-alpha",
+    );
 
     expect(examples).toEqual({
-      opencodeCommand:
-        "dotc code opencode --model route/model-alpha --inference-addr http://100.64.0.9:6407",
-      piCommand: "dotc code pi --model route/model-alpha --inference-addr http://100.64.0.9:6407",
-      codexCommand:
-        "dotc code codex --model route/model-alpha --inference-addr http://100.64.0.9:6407",
-      curl: `curl --fail-with-body --silent --show-error \\
+      opencodeCommand: "dotc code opencode --model route/model-alpha",
+      piCommand: "dotc code pi --model route/model-alpha",
+      codexCommand: "dotc code codex --model route/model-alpha",
+      curl: `curl --disable --fail-with-body --silent --show-error \\
   --request POST \\
-  --url 'http://100.64.0.9:6407/v1/chat/completions' \\
+  --url 'https://inference.example.test:6407/v1/chat/completions' \\
   --header 'Content-Type: application/json' \\
+  --variable '%DOTCORE_API_KEY' \\
+  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\
   --data-raw '{"model":"route/model-alpha","messages":[{"role":"user","content":"Hello from Dotcore."}]}'`,
     });
 
     const generated = Object.values(examples).join("\n");
-    expect(generated).not.toContain("Authorization");
+    expect(generated.match(/Authorization:/g)).toEqual(["Authorization:"]);
     expect(generated).not.toContain("OPENAI_API_KEY");
     expect(generated).not.toContain("127.0.0.1:50051");
     expect(generated).not.toContain("model_deployment_id");
@@ -32,32 +35,20 @@ describe("buildModelConnectionExamples", () => {
     const examples = buildModelConnectionExamples(origin, routeName);
 
     expect(examples.opencodeCommand).toBe(
-      `dotc code opencode --model 'route/quote'"'"'";\n$(touch pwned)' --inference-addr 'https://gateway.example.test:7443/route/'"'"'$(touch pwned)'`,
+      `dotc code opencode --model 'route/quote'"'"'";\n$(touch pwned)'`,
     );
-    expect(examples.piCommand).toBe(
-      `dotc code pi --model 'route/quote'"'"'";\n$(touch pwned)' --inference-addr 'https://gateway.example.test:7443/route/'"'"'$(touch pwned)'`,
-    );
+    expect(examples.piCommand).toBe(`dotc code pi --model 'route/quote'"'"'";\n$(touch pwned)'`);
     expect(examples.codexCommand).toBe(
-      `dotc code codex --model 'route/quote'"'"'";\n$(touch pwned)' --inference-addr 'https://gateway.example.test:7443/route/'"'"'$(touch pwned)'`,
+      `dotc code codex --model 'route/quote'"'"'";\n$(touch pwned)'`,
     );
     expect(examples.curl).toContain(
       "--url 'https://gateway.example.test:7443/route/'\"'\"'$(touch pwned)/v1/chat/completions'",
     );
-    expect(examples.curl).not.toContain("Authorization");
+    expect(examples.curl).toContain("--expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}'");
   });
 
-  it("does not add a second v1 segment when the origin has a trailing slash", () => {
+  it("normalizes the trailing slash on the curl inference URL", () => {
     const examples = buildModelConnectionExamples("http://127.0.0.1:50052/", "chat-model");
-
-    expect(examples.opencodeCommand).toBe(
-      "dotc code opencode --model chat-model --inference-addr http://127.0.0.1:50052",
-    );
-    expect(examples.piCommand).toBe(
-      "dotc code pi --model chat-model --inference-addr http://127.0.0.1:50052",
-    );
-    expect(examples.codexCommand).toBe(
-      "dotc code codex --model chat-model --inference-addr http://127.0.0.1:50052",
-    );
-    expect(examples.curl).toContain("/v1/chat/completions'");
+    expect(examples.curl).toContain("--url 'http://127.0.0.1:50052/v1/chat/completions'");
   });
 });

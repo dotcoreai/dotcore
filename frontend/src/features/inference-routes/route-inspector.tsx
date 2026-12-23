@@ -340,16 +340,33 @@ export function RouteConnectionView({ name }: { name: string }) {
           <Detail label="Inference API origin" value={origin} />
         </DetailList>
       </section>
-      <ConnectionExample label="OpenCode" value={examples.opencodeCommand} />
-      <ConnectionExample label="Pi" value={examples.piCommand} />
-      <ConnectionExample label="Codex" value={examples.codexCommand} />
-      <ConnectionExample label="curl example" value={examples.curl} />
+      {[
+        ["OpenCode", examples.opencodeCommand],
+        ["Pi", examples.piCommand],
+        ["Codex", examples.codexCommand],
+      ].map(([label, command]) => (
+        <ConnectionExample key={label} label={label} value={command}>
+          Run this on the site manager.
+        </ConnectionExample>
+      ))}
+      <ConnectionExample label="curl example" value={examples.curl}>
+        Set <code>DOTCORE_API_KEY</code> in your environment and use curl 8.3 or later. If
+        authentication is disabled, omit <code>--variable</code> and <code>--expand-header</code>.
+      </ConnectionExample>
     </div>
   );
 }
 
 /** One copyable client example as a section, its copy control in the section's action slot. */
-function ConnectionExample({ label, value }: { label: string; value: string }) {
+function ConnectionExample({
+  label,
+  value,
+  children,
+}: {
+  label: string;
+  value: string;
+  children?: React.ReactNode;
+}) {
   const headingId = `route-connect-${headingSlug(label)}-heading`;
 
   return (
@@ -359,6 +376,7 @@ function ConnectionExample({ label, value }: { label: string; value: string }) {
         headingId={headingId}
         title={label}
       />
+      {children ? <p className="mt-3 text-sm text-muted-foreground">{children}</p> : null}
       <pre
         aria-label={label}
         className="mt-3 overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/40 p-3 text-xs leading-5"

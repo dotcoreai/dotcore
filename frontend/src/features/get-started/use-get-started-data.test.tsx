@@ -10,6 +10,7 @@ import {
 } from "@/gen/dotcore/application/v1/deployment_pb";
 import {
   ApplicationTargetOptionSchema,
+  GetApplicationDeploymentDefaultsResponseSchema,
   ListApplicationDeploymentsResponseSchema,
   type ListApplicationTargetsRequest,
   ListApplicationTargetsResponseSchema,
@@ -343,6 +344,9 @@ async function mount({
   } as unknown as ModelClient;
   const applicationClient = {
     application: {
+      getApplicationDeploymentDefaults: vi.fn(() =>
+        Promise.resolve(create(GetApplicationDeploymentDefaultsResponseSchema)),
+      ),
       listApplicationTargets: vi.fn((request: ListApplicationTargetsRequest) => {
         targetReads.push(request);
         return Promise.resolve(

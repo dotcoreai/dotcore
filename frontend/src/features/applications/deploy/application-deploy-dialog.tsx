@@ -25,7 +25,10 @@ import {
   useConfiguredExecutionTargets,
 } from "@/features/deployments/use-configured-execution-targets";
 import { useDeployWizard } from "@/features/deployments/use-deploy-wizard";
-import type { ApplicationStorageChoice } from "@/gen/dotcore/application/v1/service_pb";
+import type {
+  ApplicationStorageChoice,
+  GetApplicationDeploymentDefaultsResponse,
+} from "@/gen/dotcore/application/v1/service_pb";
 import type { Application } from "@/gen/dotcore/catalog/v1/application_pb";
 import type { ParameterValue } from "@/gen/dotcore/catalog/v1/parameter_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
@@ -82,7 +85,7 @@ export interface DeploymentCreationOptions {
   applicationDeploymentName?: string;
   inferenceRouteId?: string;
   expectedInferenceRouteGeneration: bigint;
-  /** Parameter values the operator changed from their catalog defaults. */
+  /** Parameter values the operator changed from their defaults. */
   parameterValues?: readonly ParameterValue[];
   /** Storage placements the operator moved off their catalog default. */
   storageChoices?: readonly ApplicationStorageChoice[];
@@ -90,6 +93,7 @@ export interface DeploymentCreationOptions {
 
 export interface ApplicationDeployDialogProps {
   application: Application;
+  deploymentDefaults?: GetApplicationDeploymentDefaultsResponse;
   error?: string;
   onOpenChange: (open: boolean) => void;
   onSubmit: (
@@ -118,6 +122,7 @@ export interface ApplicationDeployDialogProps {
  */
 export function ApplicationDeployDialog({
   application,
+  deploymentDefaults,
   error,
   onOpenChange,
   onSubmit,
@@ -163,8 +168,9 @@ export function ApplicationDeployDialog({
   );
   const dirtyFields = useDirtyFields<DeployField>(open);
   const parameterFields = useMemo(
-    () => applicationParameterFields(application.graph?.parameters),
-    [application],
+    () =>
+      applicationParameterFields(application.graph?.parameters, deploymentDefaults?.loginDefault),
+    [application.graph?.parameters, deploymentDefaults?.loginDefault],
   );
   const parameterGroups = useMemo(
     () => applicationParameterGroups(application.graph?.parameterGroups),
@@ -186,8 +192,12 @@ export function ApplicationDeployDialog({
   const parameterRefs = useRef(new Map<string, HTMLElement | null>());
   const parameterView = (parameterId: string) =>
     parameterFields.find((field) => field.view.id === parameterId)?.view;
-  // The chosen machine's target key, empty while none is chosen.
-  const [machineKey, setMachineKey] = useState("");
+  const defaultTarget = defaultExecutionTarget(orderedExecutionTargets);
+  const defaultMachineKey = defaultTarget ? executionTargetKey(defaultTarget) : "";
+  // The chosen machine's target key, empty until a current default or operator choice exists.
+  const [machineKey, setMachineKey] = useState(() =>
+    effectiveExecutionTargetsCurrent ? defaultMachineKey : "",
+  );
   // Whether Deploy is checking the machine against fresh site state.
   const [checkingMachine, setCheckingMachine] = useState(false);
   // Why the last Deploy stopped before reaching the opener, when no field explains it.
@@ -195,7 +205,7 @@ export function ApplicationDeployDialog({
   const [deploymentName, setDeploymentName] = useState(application.displayName);
   const [selectedRouteId, setSelectedRouteId] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
-  const targetDefaultAppliedRef = useRef(false);
+  const targetDefaultAppliedRef = useRef(Boolean(machineKey));
   // The machine Deploy found unavailable while the dialog picked it, until the site's default
   // lands in its place and the Machine field's error no longer applies.
   const [replacedMachineKey, setReplacedMachineKey] = useState<string>();
@@ -209,8 +219,6 @@ export function ApplicationDeployDialog({
   const selectedExecutionTarget = orderedExecutionTargets.find(
     (target) => executionTargetKey(target) === machineKey,
   );
-  const defaultTarget = defaultExecutionTarget(orderedExecutionTargets);
-  const defaultMachineKey = defaultTarget ? executionTargetKey(defaultTarget) : "";
   const chatRoutes = routes.filter((view) => servesChat(view.requestKinds));
   const selectedRoute = routes.find((view) => view.route?.inferenceRouteId === selectedRouteId);
   // What the Machine field says when the site's machines leave nothing to choose.
@@ -466,6 +474,7 @@ export function ApplicationDeployDialog({
       ) : null}
       {step === "Deploy" ? (
         <ApplicationDeploySummaryStep
+          loginWarning={deploymentDefaults?.warning}
           changedParameters={changedParameterValues(
             parameterFields,
             parameterGroups,

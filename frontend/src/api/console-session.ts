@@ -1,6 +1,7 @@
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 
 import { createConsoleTransport, type SessionCredential } from "@/api/console-transport";
+import { consoleInferenceOrigin } from "@/api/inference-origin";
 import { SessionService } from "@/gen/dotcore/access/v1/sessions_pb";
 import { getBrowserStorage, type StorageLike } from "@/lib/browser-storage";
 
@@ -15,6 +16,7 @@ export type ConsoleSession = ReturnType<typeof createConsoleSession>;
  * sessions before opening protected views and cancels work belonging to a session when it ends.
  */
 export function createConsoleSession(managementOrigin: string, storage = getBrowserStorage()) {
+  const inferenceOrigin = consoleInferenceOrigin();
   const storageKey = `dotcore:console-session:${new URL(managementOrigin).origin}`;
   let credential = makeCredential(readToken(storage, storageKey));
   let signingOut: typeof credential;
@@ -83,6 +85,7 @@ export function createConsoleSession(managementOrigin: string, storage = getBrow
 
   return {
     transport,
+    inferenceOrigin,
     getState: () => state,
     subscribe(this: void, listener: () => void) {
       listeners.add(listener);
@@ -141,17 +144,36 @@ export function createConsoleSession(managementOrigin: string, storage = getBrow
     },
     fetchInference(this: void, input: string, init?: RequestInit) {
       const active = state.kind === "signed-in" ? credential : undefined;
-      if (!active) return globalThis.fetch(input, init);
+      const target = active && inferenceTarget(input, inferenceOrigin);
+      const headers = new Headers(init?.headers);
+      if (active && target) headers.set("Authorization", `Bearer ${active.token}`);
+      else headers.delete("Authorization");
 
-      // Inference is anonymous. A refusal from an upstream is not a console session failure.
-      return globalThis.fetch(input, {
+      const sessionSignal = active?.controller.signal;
+      // Fetch the URL we checked and never carry the session through a redirect.
+      return globalThis.fetch(target ?? input, {
         ...init,
-        signal: init?.signal
-          ? AbortSignal.any([init.signal, active.controller.signal])
-          : active.controller.signal,
+        headers,
+        credentials: "omit",
+        redirect: target ? "error" : init?.redirect,
+        signal:
+          sessionSignal && init?.signal
+            ? AbortSignal.any([init.signal, sessionSignal])
+            : (sessionSignal ?? init?.signal),
       });
     },
   };
+}
+
+function inferenceTarget(input: string, origin: string): string | undefined {
+  try {
+    const url = new URL(input);
+    if ((url.protocol === "https:" || url.protocol === "http:") && url.origin === origin) {
+      return url.href;
+    }
+  } catch {
+    // Relative and invalid inputs are left to fetch without a session.
+  }
 }
 
 function makeCredential(token: string | undefined): SessionCredential | undefined {

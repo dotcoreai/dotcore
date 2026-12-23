@@ -35,6 +35,7 @@ type GeneratedApplicationDeploymentServiceClient = Pick<
   Client<typeof ApplicationDeploymentService>,
   | "listApplicationDeployments"
   | "listApplicationTargets"
+  | "getApplicationDeploymentDefaults"
   | "getApplicationDeployment"
   | "createApplicationDeployment"
   | "removeApplicationDeployment"
@@ -67,6 +68,7 @@ export function createApplicationClient(
     application: {
       listApplicationDeployments: application.listApplicationDeployments,
       listApplicationTargets: application.listApplicationTargets,
+      getApplicationDeploymentDefaults: application.getApplicationDeploymentDefaults,
       getApplicationDeployment: application.getApplicationDeployment,
       createApplicationDeployment: async (request) =>
         validateCreateApplicationResponse(

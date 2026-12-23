@@ -81,6 +81,7 @@ describe("ProfileMenu", () => {
     expect(items.map((item) => item.textContent)).toEqual([
       "Get started",
       "Preferences",
+      "API keys",
       "Site logs",
       "Dark mode",
     ]);
@@ -109,7 +110,7 @@ describe("ProfileMenu", () => {
         await waitFor(() =>
           expect(screen.getByRole("menuitem", { name: "Get started" })).toHaveFocus(),
         );
-        await user.keyboard("{ArrowDown}{ArrowDown}");
+        await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
         await waitFor(() =>
           expect(screen.getByRole("menuitem", { name: "Site logs" })).toHaveFocus(),
         );

@@ -13,6 +13,7 @@ import {
 } from "@/gen/dotcore/application/v1/deployment_pb";
 import {
   CreateApplicationDeploymentResponseSchema,
+  GetApplicationDeploymentDefaultsResponseSchema,
   GetApplicationDeploymentResponseSchema,
   ListApplicationDeploymentsResponseSchema,
   RemoveApplicationDeploymentResponseSchema,
@@ -230,6 +231,9 @@ export function clientFor(
     },
     application: {
       listApplicationTargets: vi.fn(),
+      getApplicationDeploymentDefaults: vi.fn(() =>
+        Promise.resolve(create(GetApplicationDeploymentDefaultsResponseSchema)),
+      ),
       listApplicationDeployments: vi.fn(() =>
         Promise.resolve(create(ListApplicationDeploymentsResponseSchema, { deployments })),
       ),
