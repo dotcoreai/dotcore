@@ -37,6 +37,11 @@ const PUBLIC_METHODS: [&str; 2] = [
     "/dotcore.access.v1.SessionService/GetSignInStatus",
     "/dotcore.access.v1.SessionService/SignIn",
 ];
+const API_KEY_METHODS: [&str; 3] = [
+    "/dotcore.access.v1.ApiKeyService/CreateApiKey",
+    "/dotcore.access.v1.ApiKeyService/ListApiKeys",
+    "/dotcore.access.v1.ApiKeyService/RevokeApiKey",
+];
 const CONSOLE_ORIGIN: &str = "http://127.0.0.1:5173";
 
 #[tokio::test]
@@ -54,6 +59,12 @@ async fn every_method_but_sign_in_status_and_sign_in_refuses_a_loopback_caller_w
             .all(|public| methods.contains(&public.to_string()))
     );
 
+    assert!(
+        API_KEY_METHODS
+            .iter()
+            .all(|method| methods.iter().any(|path| path == method)),
+        "the descriptor set includes the key management API"
+    );
     let mut admitted = Vec::new();
     for method in methods
         .iter()
@@ -76,6 +87,170 @@ async fn every_method_but_sign_in_status_and_sign_in_refuses_a_loopback_caller_w
             (PUBLIC_METHODS[1].to_owned(), Code::Unauthenticated),
         ]
     );
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn protected_api_keys_are_owned_persistent_and_inference_only() {
+    use dotcore_domain::clock::Clock;
+    use dotcore_proto::{
+        dotcore::access::v1::{
+            CreateApiKeyRequest, ListApiKeysRequest, RevokeApiKeyRequest,
+            api_key_service_client::ApiKeyServiceClient,
+        },
+        timestamp::timestamp_from,
+    };
+
+    let backend = Running::start().await;
+    let mut keys = ApiKeyServiceClient::new(backend.channel().await);
+    let session = backend.sign_in().await;
+    let local = backend.local_credential();
+    let expiry = timestamp_from(backend.clock.wall_now() + Duration::from_secs(300));
+
+    let created = keys
+        .create_api_key(authorized_request(
+            CreateApiKeyRequest {
+                name: "first script".to_owned(),
+                expires_at: Some(expiry),
+            },
+            &session,
+        ))
+        .await
+        .expect("session can create a key")
+        .into_inner();
+    let first = created.key.expect("first key metadata");
+    let secret = created.secret;
+    assert!(secret.starts_with("dotcore_"));
+    assert_eq!(first.name, "first script");
+    assert!(first.owner_user_id.is_some());
+    assert_eq!(first.expires_at, Some(expiry));
+    assert_eq!(first.last_used_at, None);
+
+    let second = keys
+        .create_api_key(authorized_request(
+            CreateApiKeyRequest {
+                name: "second script".to_owned(),
+                expires_at: None,
+            },
+            &local,
+        ))
+        .await
+        .expect("local credential can create a key")
+        .into_inner()
+        .key
+        .expect("second key metadata");
+    assert_ne!(first.api_key_id, second.api_key_id);
+    assert_eq!(second.name, "second script");
+    assert_eq!(first.owner_user_id, second.owner_user_id);
+    assert_eq!(second.expires_at, None);
+
+    for method in API_KEY_METHODS {
+        assert_eq!(
+            backend.call_management(method, Some(&secret)).await.code(),
+            Code::Unauthenticated
+        );
+    }
+
+    let root = backend.stop().await;
+    let backend = Running::start_at(root).await;
+    let mut keys = ApiKeyServiceClient::new(backend.channel().await);
+    let local = backend.local_credential();
+    let listed = keys
+        .list_api_keys(authorized_request(ListApiKeysRequest {}, &local))
+        .await
+        .expect("local credential can list persisted keys")
+        .into_inner();
+    assert_eq!(listed.keys, [first.clone(), second.clone()]);
+
+    let request = RevokeApiKeyRequest {
+        api_key_id: first.api_key_id.clone(),
+    };
+    let revoked = keys
+        .revoke_api_key(authorized_request(request.clone(), &session))
+        .await
+        .expect("session can revoke a key across a restart")
+        .into_inner()
+        .key
+        .expect("revoked key metadata");
+    assert!(revoked.revoked_at.is_some());
+    assert_eq!(revoked.api_key_id, first.api_key_id);
+    assert_eq!(
+        keys.revoke_api_key(authorized_request(request, &local))
+            .await
+            .expect("revocation is idempotent")
+            .into_inner()
+            .key,
+        Some(revoked.clone())
+    );
+    let listed = keys
+        .list_api_keys(authorized_request(ListApiKeysRequest {}, &session))
+        .await
+        .expect("session can list keys")
+        .into_inner();
+    assert_eq!(listed.keys, [revoked, second]);
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn an_open_site_accepts_anonymous_key_management_but_never_a_presented_api_key() {
+    use dotcore::StoppedSiteAccess;
+    use dotcore_domain::deployment::secret::SecretValue;
+    use dotcore_proto::dotcore::access::v1::{
+        CreateApiKeyRequest, ListApiKeysRequest, RevokeApiKeyRequest,
+        api_key_service_client::ApiKeyServiceClient,
+    };
+
+    let root = support::temporary_fast_fixture();
+    support::management::opt_out_site(&root);
+    let backend = Running::start_at(root).await;
+    let mut keys = ApiKeyServiceClient::new(backend.channel().await);
+    let created = keys
+        .create_api_key(CreateApiKeyRequest {
+            name: "script on an open site".to_owned(),
+            expires_at: None,
+        })
+        .await
+        .expect("open site accepts an anonymous caller")
+        .into_inner();
+    let key = created.key.expect("site-owned key");
+    assert_eq!(key.owner_user_id, None);
+    let listed = keys
+        .list_api_keys(ListApiKeysRequest {})
+        .await
+        .expect("anonymous list")
+        .into_inner();
+    assert_eq!(listed.keys, std::slice::from_ref(&key));
+    for method in API_KEY_METHODS {
+        assert_eq!(
+            backend
+                .call_management(method, Some(&created.secret))
+                .await
+                .code(),
+            Code::Unauthenticated
+        );
+    }
+    let root = backend.stop().await;
+
+    StoppedSiteAccess::open(&root)
+        .expect("stopped open site")
+        .set_administrator(USERNAME, &SecretValue::new(PASSWORD))
+        .expect("setup administrator");
+    let backend = Running::start_at(root).await;
+    let mut keys = ApiKeyServiceClient::new(backend.channel().await);
+    let revoked = keys
+        .revoke_api_key(authorized_request(
+            RevokeApiKeyRequest {
+                api_key_id: key.api_key_id.clone(),
+            },
+            &backend.sign_in().await,
+        ))
+        .await
+        .expect("the administrator can revoke keys created before the site was protected")
+        .into_inner()
+        .key
+        .expect("revoked key metadata");
+    assert!(revoked.revoked_at.is_some());
+    assert_eq!(revoked.api_key_id, key.api_key_id);
     backend.stop().await;
 }
 
@@ -439,9 +614,8 @@ impl Running {
             .expect("management connection")
     }
 
-    async fn sign_in_and_watch(&self) -> (String, tonic::Streaming<WatchResourcesResponse>) {
-        let channel = self.channel().await;
-        let token = SessionServiceClient::new(channel.clone())
+    async fn sign_in(&self) -> String {
+        SessionServiceClient::new(self.channel().await)
             .sign_in(SignInRequest {
                 username: USERNAME.to_owned(),
                 password: PASSWORD.to_owned(),
@@ -449,7 +623,12 @@ impl Running {
             .await
             .expect("sign in")
             .into_inner()
-            .session_token;
+            .session_token
+    }
+
+    async fn sign_in_and_watch(&self) -> (String, tonic::Streaming<WatchResourcesResponse>) {
+        let channel = self.channel().await;
+        let token = self.sign_in().await;
         let mut watch = ResourceWatchServiceClient::new(channel)
             .watch_resources(authorized_request(
                 WatchResourcesRequest {
@@ -482,11 +661,17 @@ impl Running {
 
     /// Calls `method` with an empty message and no credential, and returns its status.
     async fn call_without_credential(&self, method: &str) -> tonic::Status {
+        self.call_management(method, None).await
+    }
+
+    async fn call_management(&self, method: &str, credential: Option<&str>) -> tonic::Status {
         let mut grpc = tonic::client::Grpc::new(self.channel().await);
         grpc.ready().await.expect("management ready");
         let path = PathAndQuery::from_str(method).expect("method path");
+        let request =
+            credential.map_or_else(|| Request::new(()), |token| authorized_request((), token));
         match grpc
-            .unary(Request::new(()), path, ProstCodec::<(), ()>::default())
+            .unary(request, path, ProstCodec::<(), ()>::default())
             .await
         {
             Ok(_) => tonic::Status::ok(""),

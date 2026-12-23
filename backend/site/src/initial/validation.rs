@@ -155,6 +155,7 @@ fn contains_runtime_declarations(site: &dotcore_proto::dotcore::site::v1::Site) 
         || !site.inference_routes.is_empty()
         || !site.scheduling_rules.is_empty()
         || !site.model_shares.is_empty()
+        || !site.api_keys.is_empty()
 }
 
 #[cfg(test)]

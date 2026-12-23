@@ -116,6 +116,11 @@ impl SignInManager {
         self.shared.authentication_disabled
     }
 
+    /// The stable identity of the site's administrator, if it has one.
+    pub(in crate::access) fn administrator_id(&self) -> Option<&str> {
+        self.shared.users.first().map(|user| user.user_id.as_str())
+    }
+
     /// The caller a presented credential is: a live session, which this use keeps from idling
     /// out, or the local credential. None for anything else.
     pub(super) fn authenticate(&self, presented: &str) -> Option<Caller> {
@@ -317,6 +322,13 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    pub(in crate::access) fn user_id(&self) -> Option<&str> {
+        match &self.credential {
+            CallerCredential::Session { user_id, .. } => Some(user_id),
+            CallerCredential::LocalCredential | CallerCredential::AnonymousAdministrator => None,
+        }
+    }
+
     pub(super) fn credential(&self) -> &CallerCredential {
         &self.credential
     }

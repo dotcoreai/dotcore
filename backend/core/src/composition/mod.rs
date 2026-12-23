@@ -123,6 +123,7 @@ struct ManagerBackendServices {
     catalog_service: SelectedCatalogService,
     route_service: SelectedRouteService,
     scheduling_rule_service: SchedulingRuleService,
+    api_key_service: crate::access::ApiKeyService,
     model_share_service: crate::access::ModelShareService,
     session_service: crate::access::SessionService,
 
@@ -899,6 +900,11 @@ fn manager_services_for(
         catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
         route_service: routing.route_service,
         scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+        api_key_service: crate::access::ApiKeyService::new(
+            inputs.site_repository.clone(),
+            Arc::clone(&foundation.clock),
+            sign_in.clone(),
+        ),
         model_share_service: crate::access::ModelShareService::new(access),
         session_service: crate::access::SessionService::new(sign_in.clone()),
         sign_in,
