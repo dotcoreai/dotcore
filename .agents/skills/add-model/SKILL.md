@@ -13,6 +13,8 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
 
 Use `hardware-runs` for all launches, including updates.
 
+If a smoke test needs launch details absent from the records, report [telemetry failures](../../../AGENTS.md#telemetry-failures) even for a model you leave not sized.
+
 ## Operator controls
 
 Before validating a new configuration or a behavior-changing update:

@@ -9,6 +9,8 @@ Each engine's `engines/<engine>/AGENTS.md` owns its pin folders, release id conv
 
 Use `hardware-runs` for all hardware work. A candidate proves it runs. A separate promotion proves it can replace the default. Neither is a sizing campaign.
 
+Report [telemetry failures](../../../AGENTS.md#telemetry-failures) separately from the engine verdict, including when you needed logs to explain a failed start.
+
 ## New engine
 
 Follow [engine integration rules](../../../engines/AGENTS.md) for the adapter, lifecycle, parity and catalog, and [image rules](../../../apps/AGENTS.md) for packaging. Test launch plans, bounds, unsupported combinations and failure handling without hardware first. Validate packages, then use a small representative model on each supported platform. Cover declared request kinds, context behavior, readiness and shutdown. Reuse suite evidence for capabilities it exercises. Add a launch only for a distinct unproven path.
