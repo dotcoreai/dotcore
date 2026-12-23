@@ -87,17 +87,65 @@ configurations:
       - bindingId: "nvfp4"
         modelArtifactId: "nvfp4"
     # Only Blackwell: the checkpoint mixes NVFP4 and MXFP8 weights, which Meta targets at Blackwell GPUs.
-    # Each minimum is a weight floor, not an estimate: the 17.4 GB of weights rounded up to 18 GB, the
-    # one pool on GB10. Sizing replaces them.
+    # The cache holds global attention for the full context and a bounded window for each live request.
+    sizing:
+      classParameters: ["hostBaseBytes"]
+      parameters:
+        # The accelerator costs cover matched fixed-context starts on both Blackwell classes.
+        modelLoadingBaseBytes: 18200000000
+        draftBytes: 3500000000
+        visionBytes: 2500000000
+        # Matched 4,096- and 8,192-token batches, separate from the cache's in-flight blocks.
+        batchBytesPerToken: 400000
+        # Leave room for startup and warm allocation peaks beyond the matched measurements.
+        marginBytes: 1500000000
+        # Thirteen global layers, each with two 128-value heads for both keys and values.
+        kvTokenBytes: 6656
+        # Three 2,048-token sliding windows per request, rounded up to whole blocks.
+        kvRequestBytes: 45000000
+        # Drafting uses 256-token global blocks and up to 102 extra blocks for the drafter's window.
+        kvDraftRequestBytes: 230000000
+        # The three target windows can each hold two batches in flight for a request.
+        kvBatchTokenBytes: 39936
+      derivedParameters:
+        kv-cache-memory-bytes: >-
+          if(${options.kv-cache.precision} == "bfloat16", 2, 1)
+          * (${kvTokenBytes} * ${total-context}
+             + ${parallel-requests} * (if(${options.dflash.enabled}, ${kvDraftRequestBytes}, ${kvRequestBytes})
+               + ${kvBatchTokenBytes} * ${maximum-batched-tokens}))
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${modelLoadingBaseBytes}
+            + if(${options.dflash.enabled}, 1, 0) * ${draftBytes}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+            + ${batchBytesPerToken} * ${maximum-batched-tokens}
+            + ${kv-cache-memory-bytes}
+          allowance: ${marginBytes}
+        hostMemory:
+          unit: bytes
+          equation: ${hostBaseBytes} + ${kv-offloading-size-gib} * GiB
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        evidence: { level: FITTED, engineReleaseId: "vllm-muse-glimmer-1-5", date: "2026-12-22" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
+          minimumMemoryBytesPerDevice: "27300000000"
           minimumSystemMemoryBytes: "18000000000"
+        parameters:
+          hostBaseBytes: 0
+        bindingSizing:
+          - bindingId: "nvfp4"
       - hardwareClassId: "nvidia-gb10"
+        evidence: { level: FITTED, engineReleaseId: "vllm-muse-glimmer-1-5", date: "2026-12-22" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
-          minimumSystemMemoryBytes: "18000000000"
+          minimumMemoryBytesPerDevice: "32800000000"
+          minimumSystemMemoryBytes: "32800000000"
+        parameters:
+          # Host processes draw from the same memory pool as accelerator allocations.
+          hostBaseBytes: 5500000000
+        bindingSizing:
+          - bindingId: "nvfp4"
     engineConfiguration:
       engineKind: "ENGINE_KIND_VLLM"
       vllm:
