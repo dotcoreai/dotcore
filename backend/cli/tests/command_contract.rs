@@ -1376,6 +1376,33 @@ fn site_reset_of_a_docker_bound_site_fails_closed_when_docker_is_unreachable() {
 }
 
 #[test]
+fn site_reset_accepts_explicit_workloads_without_forcing_noninteractive_mode() {
+    let fixture = TemporarySite::empty();
+    let site = fixture.root.join("simulated-site");
+    let initial = simulated_init(&site).output().expect("initialize site");
+    assert_eq!(initial.status.code(), Some(0), "{}", text(&initial.stderr));
+
+    let mut command = dotc();
+    command
+        .args(["site", "reset", "--no-auth", "--site-dir"])
+        .arg(&site)
+        .args([
+            "--inference",
+            "simulated:rtx-4090",
+            "--applications",
+            "simulated",
+        ])
+        .args(["--host", "127.0.0.1"])
+        .clear_test_environment()
+        .forward_test_docker_host(ABSENT_DOCKER_HOST);
+    let run = run_in_pty(command, Session::new([])).expect("pseudo-terminal available");
+
+    assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    let node = std::fs::read_to_string(site.join("node.yaml")).expect("reset node");
+    assert!(node.lines().any(|line| line.trim() == "- rtx-4090"));
+}
+
+#[test]
 fn site_reset_of_a_simulated_site_skips_unreachable_docker_with_a_notice() {
     let fixture = TemporarySite::empty();
     let site_dir = fixture.root.join("simulated-site");
@@ -2202,6 +2229,26 @@ fn site_init_interactive_and_noninteractive_conflict_at_parse_time() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(text(&output.stderr).contains("cannot be used with"));
+}
+
+#[test]
+fn guided_site_init_rejects_disabling_authentication_before_writing() {
+    let fixture = TemporarySite::empty();
+    let site = fixture.root.join("guided-site");
+    let mut command = dotc();
+    command
+        .args(["site", "init", "--interactive", "--no-auth", "--site-dir"])
+        .arg(&site)
+        .clear_test_environment();
+
+    let run = run_in_pty(command, Session::new([])).expect("pseudo-terminal available");
+
+    assert_eq!(run.code(), Some(2), "{}", run.stderr());
+    assert!(
+        run.stderr()
+            .contains("guided setup requires an administrator")
+    );
+    assert!(!site.exists());
 }
 
 #[test]
