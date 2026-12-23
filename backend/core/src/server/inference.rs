@@ -52,6 +52,7 @@ pub(crate) enum HoldBoundsError {
 pub(super) fn prepare<F>(
     listener: tokio::net::TcpListener,
     router: InferenceRouter,
+    policy: crate::router::http::PublicInferencePolicy,
     shutdown: F,
 ) -> Pin<Box<dyn Future<Output = ServerResult<()>> + Send>>
 where
@@ -63,6 +64,7 @@ where
         transport = "openai_http",
         outcome = field::Empty
     );
+    let policy = Arc::new(policy);
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     Box::pin(async move {
         tokio::pin!(shutdown);
@@ -86,6 +88,7 @@ where
                     }
                     let parent = span.clone();
                     let router = router.clone();
+                    let policy = Arc::clone(&policy);
                     let deadline = tokio::time::Instant::now() + CONNECTION_BOUND;
                     connections.spawn(async move {
                         let _permit = permit;
@@ -98,7 +101,7 @@ where
                                     writer,
                                     router,
                                     REQUEST_TIMEOUT,
-                                    &crate::router::http::PublicListenerPolicy,
+                                    policy.as_ref(),
                                 )
                                 .await
                             },

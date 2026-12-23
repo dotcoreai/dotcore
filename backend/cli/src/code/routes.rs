@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use dotcore_domain::deployment::secret::SecretValue;
 use reqwest::{Client, redirect::Policy, retry};
 use serde::Deserialize;
 
@@ -15,7 +16,10 @@ use super::{CodeError, address::InferenceAddress};
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Reads the listed routes, in the inference API's order.
-pub(super) async fn list_routes(address: &InferenceAddress) -> Result<Vec<ListedRoute>, CodeError> {
+pub(super) async fn list_routes(
+    address: &InferenceAddress,
+    credential: Option<&SecretValue>,
+) -> Result<Vec<ListedRoute>, CodeError> {
     let unreachable = |source| CodeError::InferenceUnreachable {
         address: address.clone(),
         source,
@@ -29,11 +33,12 @@ pub(super) async fn list_routes(address: &InferenceAddress) -> Result<Vec<Listed
         .timeout(LIST_TIMEOUT)
         .build()
         .map_err(unreachable)?;
-    let response = client
-        .get(address.models_url())
-        .send()
-        .await
-        .map_err(unreachable)?;
+    let request = client.get(address.models_url());
+    let request = match credential {
+        Some(credential) => request.bearer_auth(credential.expose()),
+        None => request,
+    };
+    let response = request.send().await.map_err(unreachable)?;
 
     let status = response.status();
     if !status.is_success() {

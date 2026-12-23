@@ -315,6 +315,20 @@ impl Backend {
         let credential_addresses = transports
             .local_management_addresses()
             .map_err(crate::server::ServerError::from)?;
+        let inference_addresses = transports
+            .local_inference_addresses()
+            .map_err(crate::server::ServerError::from)?;
+        let coding_agents = crate::access::CodingAgentCredentials::open(
+            configuration.site_paths.root.clone(),
+            custody.clone(),
+        )
+        .await
+        .map_err(|error| {
+            super::CompositionError::composition_with_source(
+                "coding-agent credential storage",
+                error,
+            )
+        })?;
         let management_hosts = addresses
             .management
             .into_iter()
@@ -326,6 +340,73 @@ impl Backend {
                 std::iter::once(address.to_string()).chain(configured)
             })
             .chain(credential_addresses.iter().map(ToString::to_string));
+        let inference_policy = {
+            let direct_authorities = inference_addresses
+                .iter()
+                .map(ToString::to_string)
+                .chain(
+                    server
+                        .inference_bind_address
+                        .host()
+                        .map(|host| format!("{host}:{inference_port}")),
+                )
+                .chain(
+                    site.nodes
+                        .iter()
+                        .filter(|node| node.site_manager.is_some())
+                        .map(|node| format!("{}:{inference_port}", node.host)),
+                )
+                .map(|host| host.parse::<http::uri::Authority>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|source| {
+                    super::CompositionError::composition_with_source(
+                        "validate inference listener authorities",
+                        source,
+                    )
+                })?;
+            let origins = server
+                .allowed_origins
+                .iter()
+                .map(|origin| {
+                    origin
+                        .to_str()
+                        .ok()
+                        .and_then(|origin| origin.parse::<http::Uri>().ok())
+                        .ok_or_else(|| {
+                            super::CompositionError::composition(
+                                "invalid configured inference ingress origin",
+                            )
+                        })
+                })
+                .collect::<CompositionResult<Vec<_>>>()?;
+            let site = &capabilities.manager.site_repository;
+            let user_keys = crate::access::UserApiKeyAdmission::new(
+                site.clone(),
+                Arc::clone(&clock),
+                timing.api_key,
+                custody.clone(),
+            )?;
+            let app_keys = crate::access::ApplicationKeyAdmission::new(site)?;
+            let sign_in = capabilities.manager.sign_in.clone();
+            let coding_agents = coding_agents.clone();
+            crate::router::http::PublicInferencePolicy::new(
+                sign_in.authentication_disabled(),
+                direct_authorities,
+                origins,
+                move |presented| -> Option<futures_util::future::BoxFuture<'static, ()>> {
+                    if let Some(ended) = sign_in.admit_inference_session(presented) {
+                        return Some(Box::pin(ended));
+                    }
+                    if let Some(ended) = user_keys.admit(presented) {
+                        return Some(Box::pin(ended));
+                    }
+                    app_keys
+                        .admit(presented)
+                        .or_else(|| coding_agents.admit(presented))
+                        .map(|ended| Box::pin(ended.cancelled_owned()) as _)
+                },
+            )
+        };
         let session_writes = SessionWriteLifetime {
             sign_in: capabilities.manager.sign_in.clone(),
             custody,
@@ -336,7 +417,8 @@ impl Backend {
             &server.allowed_origins,
         );
         let local_credential =
-            publish_local_credential(&session_writes, credential_addresses).await?;
+            publish_local_credential(&session_writes, credential_addresses, inference_addresses)
+                .await?;
         // Joins record into the manager's site and trust each joined node in the listener's live
         // pins; the listener admits joining machines while any join holds its gate open.
         let join_gate = JoinGate::default();
@@ -393,8 +475,9 @@ impl Backend {
         let public = crate::server::PublicServices {
             allowed_origins: server.allowed_origins,
             admission,
-            routes,
+            routes: routes.add_service(coding_agents.into_server()),
             router,
+            inference_policy,
         };
         let server = crate::server::Server::prepare(
             transports,
@@ -1013,11 +1096,12 @@ fn manager_private_bind_failure(
 async fn publish_local_credential(
     writes: &SessionWriteLifetime,
     addresses: Vec<std::net::SocketAddr>,
+    inference_addresses: Vec<std::net::SocketAddr>,
 ) -> CompositionResult<PublishedLocalCredential> {
     let sign_in = writes.sign_in.clone();
     let custody = Arc::clone(&writes.custody);
     tokio::task::spawn_blocking(move || {
-        let file = sign_in.publish_local_credential(addresses)?;
+        let file = sign_in.publish_local_credential(addresses, inference_addresses)?;
         Ok::<_, crate::access::AccessStoreError>(PublishedLocalCredential {
             _file: file,
             _custody: custody,

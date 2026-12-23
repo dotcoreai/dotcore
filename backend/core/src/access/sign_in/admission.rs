@@ -20,6 +20,9 @@ const PUBLIC_METHODS: [&str; 2] = [
     "/dotcore.access.v1.SessionService/SignIn",
 ];
 
+const ISSUE_CODING_AGENT_CREDENTIAL: &str =
+    "/dotcore.access.v1.CodingAgentCredentialService/IssueCodingAgentCredential";
+
 /// Decides who each management call comes from, or refuses it.
 #[derive(Clone)]
 pub(crate) struct ManagementAdmission {
@@ -51,10 +54,11 @@ impl ManagementAdmission {
         if PUBLIC_METHODS.contains(&uri.path()) {
             return Ok(Admitted::Public);
         }
+        let local_only = uri.path() == ISSUE_CODING_AGENT_CREDENTIAL;
         let values = headers.get_all(AUTHORIZATION);
         let mut authorization = values.iter();
         let Some(value) = authorization.next() else {
-            return if self.sign_in.authentication_disabled() {
+            return if !local_only && self.sign_in.authentication_disabled() {
                 Ok(Admitted::Caller(self.sign_in.anonymous_administrator()))
             } else {
                 Err(not_signed_in())
@@ -63,13 +67,18 @@ impl ManagementAdmission {
         if authorization.next().is_some() {
             return Err(not_signed_in());
         }
-        value
+        let caller = value
             .to_str()
             .ok()
             .and_then(bearer_token)
             .and_then(|token| self.sign_in.authenticate(token))
-            .map(Admitted::Caller)
-            .ok_or_else(not_signed_in)
+            .ok_or_else(not_signed_in)?;
+        if local_only && !caller.is_local() {
+            return Err(Status::permission_denied(
+                "A local management credential is required",
+            ));
+        }
+        Ok(Admitted::Caller(caller))
     }
 }
 
@@ -387,7 +396,7 @@ mod tests {
             let sign_in = SignInManager::open(&site_root, Arc::new(clock), Timing::test().sign_in)
                 .expect("sign-in");
             let local = sign_in
-                .publish_local_credential(vec![management()])
+                .publish_local_credential(vec![management()], vec![])
                 .expect("local credential");
             Self {
                 _folder: folder,

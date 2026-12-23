@@ -87,6 +87,7 @@ use prost::Message as _;
 use tokio::sync::{oneshot, watch};
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint, Identity};
 
+pub mod inference;
 pub mod management;
 pub mod node_control;
 pub mod node_liveness;
@@ -1239,8 +1240,9 @@ pub async fn chat_status(
         .addresses()
         .inference
         .expect("inference listener");
-    reqwest::Client::new()
-        .post(format!("http://{address}/v1/chat/completions"))
+    inference::client(address)
+        .await
+        .request(reqwest::Method::POST, "/v1/chat/completions")
         .json(&serde_json::json!({
             "model": route,
             "messages": [{"role": "user", "content": "hello"}],
@@ -1270,18 +1272,11 @@ pub async fn wait_for_served_models(address: SocketAddr, expected: &serde_json::
 
 /// Reads the router's model list.
 pub async fn served_models(address: SocketAddr) -> serde_json::Value {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncReadExt as _;
 
-    let mut stream = tokio::net::TcpStream::connect(address)
+    let mut stream = inference::client(address)
         .await
-        .expect("Inference router connection");
-    stream
-        .write_all(
-            format!(
-                "GET /v1/models HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-            )
-            .as_bytes(),
-        )
+        .send("GET", "/v1/models", b"")
         .await
         .expect("Inference router request");
     let mut response = Vec::new();
@@ -3141,6 +3136,7 @@ impl AsRef<Path> for TemporaryFixture {
 
 impl Drop for TemporaryFixture {
     fn drop(&mut self) {
+        management::forget_site(&self.path);
         let _ = fs::remove_dir_all(&self.owned);
         let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
         let _ = fs::remove_file(lock_path);

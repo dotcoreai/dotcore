@@ -8,11 +8,15 @@
 //! their hashes, separately from shares.
 
 mod api_key;
+mod application_key;
 mod share;
 mod sign_in;
 mod token;
 
-pub(crate) use api_key::ApiKeyService;
+pub(crate) use token::{application_key_deployment_id, generate_application_key};
+
+pub(crate) use api_key::{ApiKeyService, UserApiKeyAdmission};
+pub(crate) use application_key::ApplicationKeyAdmission;
 
 #[cfg(test)]
 pub(crate) use share::FixedShareAddress;
@@ -25,6 +29,6 @@ pub(crate) use share::{
 };
 pub use sign_in::{AccessStoreError, LocalCredential, PasswordError, StoppedSiteAccess};
 pub(crate) use sign_in::{
-    Admitted, LocalCredentialFile, ManagementAdmission, SessionService, SignInManager,
-    normalize_http_origin,
+    Admitted, CodingAgentCredentials, LocalCredentialFile, ManagementAdmission, SessionService,
+    SignInManager, normalize_http_origin,
 };

@@ -407,6 +407,11 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
                 "ListApplicationTargetsRequest",
                 "ListApplicationTargetsResponse",
             ),
+            (
+                "GetApplicationDeploymentDefaults",
+                "GetApplicationDeploymentDefaultsRequest",
+                "GetApplicationDeploymentDefaultsResponse",
+            ),
         ],
     );
     // The application contracts share types through owner-neutral packages, never the model
@@ -442,6 +447,7 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "scheduling_rule_identity_allocator",
             "model_shares",
             "route_identity_allocator",
+            "api_keys",
         ]
     );
     let deployment = descriptor_file(&descriptor, "dotcore/application/v1/deployment.proto");
@@ -452,7 +458,10 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "services",
             "primary_endpoint",
             "parameters",
-            "parameter_groups"
+            "parameter_groups",
+            "login_switch_parameter_id",
+            "login_always_on",
+            "no_login",
         ]
     );
     assert_eq!(
@@ -472,6 +481,7 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "binding_name",
             "environment_variable",
             "parameter_id",
+            "inference_api_key",
             "form",
         ]
     );

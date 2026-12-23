@@ -38,7 +38,7 @@ pub(super) async fn write_openai_stream<W: AsyncWrite + Unpin>(
     let mut committed = false;
     let mut encoder = crate::router::openai::StreamEncoder::new(admitted_route_name, include_usage);
     loop {
-        let event = tokio::select! { biased; reason = cancellation.cancelled() => return Ok(StreamWriteOutcome::Cancelled(reason)), event = events.recv() => event };
+        let event = tokio::select! { biased; reason = cancellation.cancelled() => return end_stream(writer, reason, committed).await, event = events.recv() => event };
         let Some(event) = event else {
             return if committed {
                 write_stream_bytes(writer, b"data: [DONE]\n\n", &mut cancellation).await
@@ -49,7 +49,7 @@ pub(super) async fn write_openai_stream<W: AsyncWrite + Unpin>(
         let event = match event {
             Ok(event) => event,
             Err(crate::inference::InferenceError::Cancelled(reason)) => {
-                return Ok(StreamWriteOutcome::Cancelled(reason));
+                return end_stream(writer, reason, committed).await;
             }
             Err(error) => {
                 return write_stream_failure(
@@ -91,7 +91,7 @@ pub(super) async fn write_responses_stream<W: AsyncWrite + Unpin>(
     let mut encoder =
         crate::router::openai::responses::StreamEncoder::new(admitted_route_name, namespaces);
     loop {
-        let event = tokio::select! { biased; reason = cancellation.cancelled() => return Ok(StreamWriteOutcome::Cancelled(reason)), event = events.recv() => event };
+        let event = tokio::select! { biased; reason = cancellation.cancelled() => return end_stream(writer, reason, committed).await, event = events.recv() => event };
         let Some(event) = event else {
             return Ok(StreamWriteOutcome::Complete);
         };
@@ -111,7 +111,7 @@ pub(super) async fn write_responses_stream<W: AsyncWrite + Unpin>(
                 .await;
             }
             Err(crate::inference::InferenceError::Cancelled(reason)) => {
-                return Ok(StreamWriteOutcome::Cancelled(reason));
+                return end_stream(writer, reason, committed).await;
             }
             Err(error) => {
                 return write_stream_failure(
@@ -140,6 +140,18 @@ pub(super) async fn write_responses_stream<W: AsyncWrite + Unpin>(
     }
 }
 
+async fn end_stream<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    reason: crate::router::cancellation::RequestCancellationReason,
+    committed: bool,
+) -> Result<StreamWriteOutcome, OpenAiWriteError> {
+    if !committed
+        && reason == crate::router::cancellation::RequestCancellationReason::CredentialEnded
+    {
+        write_cancelled_before_headers(writer, reason).await?;
+    }
+    Ok(StreamWriteOutcome::Cancelled(reason))
+}
 type EventReceiver =
     tokio::sync::mpsc::Receiver<Result<ChatStreamEvent, crate::inference::InferenceError>>;
 

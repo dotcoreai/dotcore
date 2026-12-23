@@ -1057,11 +1057,13 @@ async fn image_content_routes_only_to_a_ready_image_capable_snapshot() {
 #[tokio::test]
 async fn oversized_declared_request_body_returns_a_public_413() {
     let router = fixture_router().await;
-    let mut stream = tokio::net::TcpStream::connect(router.address)
+    let head = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 33554433\r\nConnection: close\r\n\r\n",
+        router.address,
+    );
+    let mut stream = support::inference::client(router.address)
         .await
-        .expect("router connection");
-    stream
-        .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 33554433\r\nConnection: close\r\n\r\n")
+        .send_raw(head.as_bytes(), b"")
         .await
         .expect("oversized request headers");
     let mut response = Vec::new();
@@ -2598,15 +2600,15 @@ impl FixtureRouter {
         path: &str,
         body: &[u8],
     ) -> io::Result<tokio::net::TcpStream> {
-        let mut stream = tokio::net::TcpStream::connect(self.address).await?;
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
             self.address,
             body.len()
         );
-        stream.write_all(request.as_bytes()).await?;
-        stream.write_all(body).await?;
-        Ok(stream)
+        support::inference::client(self.address)
+            .await
+            .send_raw(request.as_bytes(), body)
+            .await
     }
 
     async fn stop(self) {
@@ -2979,19 +2981,11 @@ impl EngineRouter {
 
     /// Opens an inference connection and sends the whole request without reading the answer.
     async fn send_request(&self, method: &str, path: &str, body: &[u8]) -> tokio::net::TcpStream {
-        let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
+        support::inference::client(self.backend.inference_address())
             .await
-            .expect("inference connection");
-        let head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream
-            .write_all(head.as_bytes())
+            .send(method, path, body)
             .await
-            .expect("request head");
-        stream.write_all(body).await.expect("request body");
-        stream
+            .expect("inference request")
     }
 
     async fn read_response(mut stream: tokio::net::TcpStream) -> HttpResponse {

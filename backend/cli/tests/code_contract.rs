@@ -3,14 +3,30 @@
 
 use std::{
     fs,
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dotcore::testing::{ReservedPort, reserve_port};
+use dotcore_domain::real_time;
+use dotcore_host_process::{boot_id, start_token};
+use dotcore_proto::dotcore::access::v1::{
+    IssueCodingAgentCredentialRequest, IssueCodingAgentCredentialResponse,
+    coding_agent_credential_service_server::{
+        CodingAgentCredentialService, CodingAgentCredentialServiceServer,
+    },
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
+use tonic::{
+    Request, Response, Status,
+    transport::{Server, server::TcpIncoming},
+};
 
 mod support;
 
@@ -34,6 +50,17 @@ fi
 for argument in "$@"; do printf '%s\n' "$argument"; done > "$FAKE_AGENT_RECORD.args"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$FAKE_AGENT_RECORD.config"
 printf '%s' "$DOTCORE_PI_PROVIDER" > "$FAKE_AGENT_RECORD.provider"
+printf '%s' "$$" > "$FAKE_AGENT_RECORD.pid"
+/usr/bin/env | while IFS= read -r variable; do
+    case "$variable" in
+        DOTCORE_AGENT_KEY_*=synthetic-agent-key-for-test)
+            printf '%s' "${variable%%=*}" > "$FAKE_AGENT_RECORD.key-env"
+            ;;
+        *=local.synthetic-for-test)
+            printf '%s' 'unexpected' > "$FAKE_AGENT_RECORD.management-key"
+            ;;
+    esac
+done
 exit "$FAKE_AGENT_EXIT"
 "#;
 
@@ -47,6 +74,173 @@ const PI_EXTENSION: &str = include_str!("../src/code/dotcore-provider.ts");
 const KEY_DOWN: &[u8] = b"\x1b[B";
 
 const KEY_ENTER: &[u8] = b"\r";
+
+const LOCAL_AUTH: &str = "local.synthetic-for-test";
+const INFERENCE_AUTH: &str = "synthetic-agent-key-for-test";
+
+#[tokio::test]
+async fn local_launch_pins_discovery_and_provider_and_only_the_execed_agent_gets_the_key() {
+    for agent in ["opencode", "pi", "codex"] {
+        let inference = listed_routes();
+        let (manager, issuer, stop) = start_issuer().await;
+        let sandbox = Sandbox::with_agent(agent);
+        sandbox.bundle_codex_catalog(BUNDLED_CODEX_CATALOG);
+        let site = sandbox.recorded_site(manager, inference.address());
+        let mut command = sandbox.bare_command(&[agent, "--model", "code"]);
+        command
+            .env("DOTCORE_SITE_DIR", site)
+            .env("DOTCORE_MANAGEMENT_ADDR", inference.address().to_string());
+        if agent == "pi" {
+            command.env(
+                "DOTCORE_INFERENCE_ADDR",
+                format!("localhost:{}", inference.address().port()),
+            );
+        }
+        let output = run_local(command).await;
+        assert_eq!(
+            output.status.code(),
+            Some(AGENT_EXIT_CODE),
+            "{agent}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            inference.authorizations(),
+            [Some(format!("Bearer {INFERENCE_AUTH}"))]
+        );
+        assert_eq!(inference.requests(), ["GET /v1/models HTTP/1.1"]);
+
+        let key_env = fs::read_to_string(sandbox.record().with_extension("key-env"))
+            .expect("only the launch environment carries the synthetic credential");
+        assert!(key_env.starts_with("DOTCORE_AGENT_KEY_"));
+        assert!(!sandbox.record().with_extension("management-key").exists());
+        let pid = fs::read_to_string(sandbox.record().with_extension("pid"))
+            .expect("fake agent PID")
+            .parse::<u32>()
+            .expect("numeric PID");
+        {
+            let issued = issuer.0.lock().expect("issued requests");
+            assert_eq!(issued.len(), 1);
+            assert_eq!(
+                issued[0].process_id, pid,
+                "the process was execed, not spawned"
+            );
+            assert_eq!(issued[0].boot_id, boot_id().expect("boot id"));
+        }
+        let args = sandbox.agent_args();
+        for value in [&output.stdout[..], &output.stderr[..], args.as_bytes()] {
+            assert!(!text(value).contains(INFERENCE_AUTH));
+            assert!(!text(value).contains(LOCAL_AUTH));
+        }
+        match agent {
+            "opencode" => {
+                let config = sandbox.agent_config();
+                let selected = config["model"].as_str().expect("selected model");
+                let (id, route) = selected.split_once('/').expect("provider-qualified model");
+                assert_eq!(route, "code");
+                let provider = &config["provider"][id];
+                assert_eq!(provider["options"]["baseURL"], inference.base_url());
+                assert_eq!(provider["env"], json!([key_env]));
+                assert!(!config.to_string().contains(INFERENCE_AUTH));
+            }
+            "pi" => {
+                let provider = sandbox.agent_provider();
+                assert_eq!(provider["baseUrl"], inference.base_url());
+                assert_eq!(provider["keyEnv"], key_env);
+                assert!(args.contains(&format!(
+                    "{}/code",
+                    provider["id"].as_str().expect("provider name")
+                )));
+                let extension =
+                    fs::read_to_string(sandbox.pi_extension()).expect("cached Pi extension");
+                assert!(extension.contains("apiKey: keyEnv ? `$${keyEnv}`"));
+                assert!(!extension.contains(INFERENCE_AUTH));
+            }
+            "codex" => {
+                assert!(args.contains(&format!("base_url = {:?}", inference.base_url())));
+                assert!(args.contains(&format!("env_key = {key_env:?}")));
+                assert!(
+                    !fs::read_to_string(sandbox.codex_catalog())
+                        .expect("cached Codex catalog")
+                        .contains(INFERENCE_AUTH)
+                );
+            }
+            _ => unreachable!(),
+        }
+        stop.send(()).expect("stop fake issuer");
+    }
+}
+
+#[tokio::test]
+async fn an_unrecorded_origin_never_triggers_issuance_or_receives_a_local_key() {
+    let direct = listed_routes();
+    let unchecked = listed_routes();
+    let (manager, issuer, stop) = start_issuer().await;
+    let sandbox = Sandbox::with_agent("opencode");
+    let site = sandbox.recorded_site(manager, direct.address());
+    let mut command = sandbox.command(&unchecked, &["opencode", "--model", "code"]);
+    command.env("DOTCORE_SITE_DIR", site);
+
+    let output = run_local(command).await;
+    assert_eq!(output.status.code(), Some(AGENT_EXIT_CODE));
+    assert!(direct.requests().is_empty());
+    assert_eq!(unchecked.authorizations(), [None]);
+    assert_eq!(
+        sandbox.agent_config()["provider"]["dotcore"]["options"]["baseURL"],
+        unchecked.base_url()
+    );
+    assert!(!sandbox.record().with_extension("key-env").exists());
+    assert!(issuer.0.lock().expect("issued requests").is_empty());
+    stop.send(()).expect("stop fake issuer");
+}
+
+#[tokio::test]
+async fn credentialed_discovery_does_not_follow_redirects() {
+    let unchecked = listed_routes();
+    let direct = FakeInference::redirecting(&unchecked.origin());
+    let (manager, issuer, stop) = start_issuer().await;
+    let sandbox = Sandbox::with_agent("opencode");
+    let site = sandbox.recorded_site(manager, direct.address());
+    let mut command = sandbox.bare_command(&["opencode", "--model", "code"]);
+    command.env("DOTCORE_SITE_DIR", site);
+
+    let output = run_local(command).await;
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("status 302"));
+    assert_eq!(
+        direct.authorizations(),
+        [Some(format!("Bearer {INFERENCE_AUTH}"))]
+    );
+    assert!(unchecked.requests().is_empty());
+    assert!(!sandbox.agent_ran());
+    assert_eq!(issuer.0.lock().expect("issued requests").len(), 1);
+    stop.send(()).expect("stop fake issuer");
+}
+
+#[tokio::test]
+async fn a_codex_provider_override_is_refused_before_discovery_or_issuance() {
+    let inference = listed_routes();
+    let (manager, issuer, stop) = start_issuer().await;
+    let sandbox = Sandbox::with_agent("codex");
+    let site = sandbox.recorded_site(manager, inference.address());
+    let mut command = sandbox.bare_command(&[
+        "codex",
+        "--model",
+        "code",
+        "--",
+        "exec",
+        "--config=model_providers.dotcore.base_url='http://127.0.0.1:1/v1'",
+        "hello",
+    ]);
+    command.env("DOTCORE_SITE_DIR", site);
+
+    let output = run_local(command).await;
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("cannot override the provider"));
+    assert!(inference.requests().is_empty());
+    assert!(!sandbox.agent_ran());
+    assert!(issuer.0.lock().expect("issued requests").is_empty());
+    stop.send(()).expect("stop fake issuer");
+}
 
 #[test]
 fn opencode_gets_every_enabled_route_and_the_selected_model_inline() {
@@ -503,6 +697,26 @@ impl Sandbox {
             .expect("make agent runnable");
     }
 
+    fn recorded_site(&self, manager: SocketAddr, inference: SocketAddr) -> PathBuf {
+        let root = self.root.path().join("site");
+        let access = root.join("access");
+        fs::create_dir_all(&access).expect("fake access directory");
+        fs::set_permissions(&access, fs::Permissions::from_mode(0o700))
+            .expect("private access directory");
+        let file = access.join("local-credential.json");
+        fs::write(
+            &file,
+            json!({
+                "credential": LOCAL_AUTH,
+                "addresses": [manager.to_string()],
+                "inference_addresses": [inference.to_string()],
+            })
+            .to_string(),
+        )
+        .expect("write fake local credential");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("private file");
+        root
+    }
     fn without_agent() -> Self {
         let root = support::canonical_tempdir().expect("sandbox");
         for folder in ["bin", "home", "config", "cache", "record"] {
@@ -609,6 +823,66 @@ impl Sandbox {
     fn record(&self) -> PathBuf {
         self.root.path().join("record").join("agent")
     }
+}
+
+/// An issuance-only manager that verifies the launch facts without using a real site.
+#[derive(Clone, Default)]
+struct FakeIssuer(Arc<Mutex<Vec<IssueCodingAgentCredentialRequest>>>);
+
+#[tonic::async_trait]
+impl CodingAgentCredentialService for FakeIssuer {
+    async fn issue_coding_agent_credential(
+        &self,
+        request: Request<IssueCodingAgentCredentialRequest>,
+    ) -> Result<Response<IssueCodingAgentCredentialResponse>, Status> {
+        if request
+            .metadata()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            != Some("Bearer local.synthetic-for-test")
+        {
+            return Err(Status::unauthenticated("local test credential required"));
+        }
+        let process = request.into_inner();
+        assert_eq!(
+            start_token(process.process_id).expect("read fixture start token"),
+            Some(process.start_token)
+        );
+        self.0.lock().expect("issued requests").push(process);
+        Ok(Response::new(IssueCodingAgentCredentialResponse {
+            credential: INFERENCE_AUTH.into(),
+        }))
+    }
+}
+
+async fn start_issuer() -> (SocketAddr, FakeIssuer, oneshot::Sender<()>) {
+    let incoming = TcpIncoming::bind(([127, 0, 0, 1], 0).into()).expect("bind fake issuer");
+    let address = incoming.local_addr().expect("issuer address");
+    let fake = FakeIssuer::default();
+    let service = CodingAgentCredentialServiceServer::new(fake.clone());
+    let (stop, stopped) = oneshot::channel();
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(service)
+            .serve_with_incoming_shutdown(incoming, async {
+                let _ = stopped.await;
+            })
+            .await
+            .expect("fake issuer serves");
+    });
+    (address, fake, stop)
+}
+
+async fn run_local(command: Command) -> Output {
+    real_time::bound(
+        Duration::from_secs(20),
+        tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("coding-agent test deadline")
+    .expect("run local coding agent")
 }
 
 /// Every file and folder under `root`, recursively.

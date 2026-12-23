@@ -3582,6 +3582,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3625,6 +3626,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3658,6 +3660,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3717,6 +3720,7 @@ graph:
       artifact:
 {artifact}      command: ["sh", "-ec"]
       arguments: ["trap 'exit 0' TERM; printf 'beta stdout\\n'; printf 'beta stderr\\n' >&2; sleep 120 & wait $!"]
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "alpha"
     portName: "http"
@@ -3764,6 +3768,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "published"
     portName: "http"
@@ -3798,6 +3803,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "gpu"
     portName: "http"
@@ -3866,6 +3872,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"

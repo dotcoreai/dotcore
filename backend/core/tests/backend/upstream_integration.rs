@@ -1262,6 +1262,8 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
     );
 
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests
             .iter()
@@ -1644,8 +1646,13 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
     assert_eq!(failed_update.code(), tonic::Code::FailedPrecondition);
     upstream.set_outage(false);
 
+    let before_restart = support::inference::client(backend.inference_address()).await;
     let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
     assert!(persisted.contains("fixture-secret-do-not-log"));
+    assert!(
+        !persisted.contains(before_restart.key()),
+        "site storage contains the fixture key"
+    );
     assert_owner_only(&fixture.join("site.yaml"));
     let probe_count_before_restart = upstream
         .requests()
@@ -1681,6 +1688,11 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
         },
     )
     .await;
+    let after_restart = support::inference::client(restarted.inference_address()).await;
+    assert!(
+        before_restart.key() == after_restart.key(),
+        "a fixture reuses its inference key across a restart",
+    );
     let mut restarted_model = restarted.model_client();
     // The retained record reads Ready until the fresh preflight fails, so Unavailable proves
     // the probe ran and was classified before the served model list is checked.
@@ -1813,6 +1825,8 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         )
     };
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests.iter().map(share_headers).collect::<Vec<_>>(),
         requests
@@ -3931,6 +3945,19 @@ fn streamed_answer(body: &[u8]) -> (Vec<String>, String) {
     (models, text)
 }
 
+fn assert_caller_key_absent(requests: &[CapturedRequest], key: &str) {
+    assert!(
+        requests.iter().all(|request| {
+            request.headers.values().all(|value| !value.contains(key))
+                && !request
+                    .body
+                    .windows(key.len())
+                    .any(|part| part == key.as_bytes())
+        }),
+        "the provider or share endpoint received the public inference key",
+    );
+}
+
 /// Sends one request to the share port of the sharing site at `address` with `token`, through a
 /// tunnel of the test's own.
 async fn share_request(
@@ -4425,19 +4452,11 @@ async fn send_request_at(
     path: &str,
     body: &[u8],
 ) -> TcpStream {
-    let mut stream = TcpStream::connect(address)
+    support::inference::client(address)
         .await
-        .expect("inference connection");
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
+        .send(method, path, body)
         .await
-        .expect("inference request");
-    stream.write_all(body).await.expect("inference body");
-    stream
+        .expect("inference request")
 }
 
 async fn read_response(mut stream: TcpStream, timeout: Duration) -> HttpResponse {

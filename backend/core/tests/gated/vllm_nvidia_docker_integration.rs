@@ -1597,17 +1597,16 @@ async fn wait_for_route(
     address: std::net::SocketAddr,
     route_name: &str,
 ) -> anyhow::Result<()> {
+    let client = support::inference::client(address).await;
     tokio::time::timeout(DEPLOYMENT_TIMEOUT, async {
         loop {
             anyhow::ensure!(
                 !backend.is_finished(),
                 "routed backend stopped before exposing vLLM"
             );
-            if let Ok(response) = raw_request(
-                address,
-                b"GET /v1/models HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
-            )
-            .await
+            if let Ok(response) = client
+                .exchange("GET", "/v1/models", b"", HTTP_TIMEOUT)
+                .await
                 && response
                     .windows(route_name.len())
                     .any(|part| part == route_name.as_bytes())
@@ -1657,13 +1656,11 @@ async fn post_raw(
     value: Value,
 ) -> anyhow::Result<Vec<u8>> {
     let body = serde_json::to_vec(&value)?;
-    let headers = format!(
-        "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let mut request = headers.into_bytes();
-    request.extend(body);
-    raw_request(address, &request).await
+    support::inference::client(address)
+        .await
+        .exchange("POST", path, &body, HTTP_TIMEOUT)
+        .await
+        .context("send request to the fixture listener")
 }
 
 async fn raw_request(address: std::net::SocketAddr, request: &[u8]) -> anyhow::Result<Vec<u8>> {

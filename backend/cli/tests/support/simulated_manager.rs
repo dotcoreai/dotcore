@@ -377,6 +377,7 @@ graph:
       ports: [{ portName: "http", portNumber: 8080 }]
       storageBindings: [{ bindingName: "data", displayName: "Data", description: "Application files.", mountPath: "/data", kind: "STORAGE_KIND_DATA", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }]
       readiness: { httpGet: { portName: "http", path: "/health" } }
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -442,6 +443,7 @@ graph:
           parameterId: "admin-password"
           form: "APPLICATION_SECRET_FORM_PLAIN"
       readiness: { httpGet: { portName: "http", path: "/health" } }
+  loginSwitchParameterId: "require-login"
   primaryEndpoint:
     serviceName: "web"
     portName: "http"

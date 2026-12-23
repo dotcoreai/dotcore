@@ -23,7 +23,7 @@ use dotcore_proto::dotcore::{
         Application, ApplicationDependencyCondition, ApplicationGraph,
         ApplicationInferenceRouteProjection, ApplicationSecretForm, ParameterValue,
         StoragePlacement, application_configuration_binding, application_deployment_input,
-        application_service_readiness,
+        application_secret_binding, application_service_readiness,
     },
 };
 use dotcore_runtime::{
@@ -34,6 +34,7 @@ use dotcore_runtime::{
 };
 use tracing::debug;
 
+use crate::access::generate_application_key;
 use crate::application::{
     binding::{configuration_binding_enabled, enabled_parameters, secret_binding_enabled},
     secret_form::bcrypt_hash,
@@ -749,20 +750,39 @@ fn configuration_attachment_value(
     }
 }
 
-/// Resolves the retained secret attachments of a new deployment: each secret binding of an
-/// enabled parameter receives its resolved value in the binding's form, and a binding of a
-/// disabled parameter gets none. A bcrypt form hashes, so callers run it off the async
-/// executor, and only once per deployment.
+/// Resolves enabled secret bindings once at creation, using the resolved parameter value or
+/// the same generated inference key for every binding that requests it. A bcrypt form hashes,
+/// so callers run this off the async executor.
 pub(in crate::application) fn secret_attachments(
     graph: &ApplicationGraph,
     parameter_values: &[ParameterValue],
+    deployment_id: &str,
 ) -> Result<Vec<ApplicationSecretAttachment>, ApplicationLifecycleError> {
     let enabled = resolved_enabled_parameters(graph, parameter_values)?;
     let mut attachments = Vec::new();
+    let mut inference_key = None;
     for service in &graph.services {
         for binding in &service.secret_bindings {
             if secret_binding_enabled(binding, &enabled) {
-                attachments.push(secret_attachment(service, binding, parameter_values)?);
+                if matches!(
+                    binding.source,
+                    Some(application_secret_binding::Source::InferenceApiKey(_))
+                ) && inference_key.is_none()
+                {
+                    inference_key =
+                        Some(generate_application_key(deployment_id).map_err(|error| {
+                            configuration_with_source(
+                                "Application inference key cannot be generated",
+                                error,
+                            )
+                        })?);
+                }
+                attachments.push(secret_attachment(
+                    service,
+                    binding,
+                    parameter_values,
+                    inference_key.as_ref(),
+                )?);
             }
         }
     }
@@ -774,17 +794,29 @@ fn secret_attachment(
     service: &dotcore_proto::dotcore::catalog::v1::ApplicationService,
     binding: &dotcore_proto::dotcore::catalog::v1::ApplicationSecretBinding,
     parameter_values: &[ParameterValue],
+    inference_key: Option<&SecretValue>,
 ) -> Result<ApplicationSecretAttachment, ApplicationLifecycleError> {
-    let value = canonical_value_text(parameter_values, &binding.parameter_id)
-        .ok_or_else(|| configuration("Application secret parameter value is missing"))?;
-    let value = match ApplicationSecretForm::try_from(binding.form) {
-        Ok(ApplicationSecretForm::Plain) => value,
-        Ok(ApplicationSecretForm::Bcrypt) => bcrypt_hash(&value).map_err(|error| {
-            configuration_with_source("Application secret form cannot be computed", error)
-        })?,
-        Ok(ApplicationSecretForm::Unspecified) | Err(_) => {
-            return Err(configuration("Application secret binding form is invalid"));
+    use application_secret_binding::Source;
+
+    let value = match (&binding.source, binding.form()) {
+        (Some(Source::ParameterId(id)), form) => {
+            let value = canonical_value_text(parameter_values, id)
+                .ok_or_else(|| configuration("Application secret parameter value is missing"))?;
+            match form {
+                ApplicationSecretForm::Plain => value,
+                ApplicationSecretForm::Bcrypt => bcrypt_hash(&value).map_err(|error| {
+                    configuration_with_source("Application secret form cannot be computed", error)
+                })?,
+                ApplicationSecretForm::Unspecified => {
+                    return Err(configuration("Application secret binding form is invalid"));
+                }
+            }
         }
+        (Some(Source::InferenceApiKey(_)), ApplicationSecretForm::Plain) => inference_key
+            .ok_or_else(|| configuration("Application inference key is missing"))?
+            .expose()
+            .to_owned(),
+        _ => return Err(configuration("Application secret binding is invalid")),
     };
     if !valid_configuration_value(&value) {
         return Err(configuration(

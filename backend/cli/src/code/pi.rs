@@ -26,7 +26,13 @@ pub(super) fn launch(setup: &LaunchSetup<'_>) -> anyhow::Result<AgentLaunch> {
         OsString::from("-e"),
         extension.clone().into_os_string(),
         OsString::from("--model"),
-        OsString::from(format!("dotcore/{}", setup.selected)),
+        OsString::from(format!(
+            "{}/{}",
+            setup
+                .auth
+                .map_or("dotcore", |auth| auth.provider_id.as_str()),
+            setup.selected
+        )),
     ];
     args.extend_from_slice(setup.passthrough);
 
@@ -43,10 +49,15 @@ pub(super) fn launch(setup: &LaunchSetup<'_>) -> anyhow::Result<AgentLaunch> {
 /// Returns the provider definition the extension expands: the base URL and the route names as
 /// model ids.
 fn provider(setup: &LaunchSetup<'_>) -> Value {
-    json!({
+    let mut definition = json!({
         "baseUrl": setup.base_url,
         "models": setup.routes,
-    })
+    });
+    if let Some(auth) = setup.auth {
+        definition["id"] = json!(auth.provider_id);
+        definition["keyEnv"] = json!(auth.key_env);
+    }
+    definition
 }
 
 #[cfg(test)]
@@ -60,6 +71,7 @@ mod tests {
         let passthrough = [OsString::from("-p"), OsString::from("hello")];
         let setup = LaunchSetup {
             base_url: "http://127.0.0.1:50052/v1".to_owned(),
+            auth: None,
             routes: vec!["chat", "code"],
             selected: "code",
             selected_context: None,

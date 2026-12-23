@@ -11,11 +11,13 @@ use std::collections::BTreeSet;
 use dotcore_catalog::parameter_groups::{enabled_parameters, enabler};
 use dotcore_catalog::typed_parameters::{check_value, default_value};
 use dotcore_proto::dotcore::catalog::v1::{
-    ApplicationGraph, ParameterValue, parameter_definition::ParameterType, parameter_value::Value,
+    ApplicationGraph, ParameterValue, application_graph::Login,
+    parameter_definition::ParameterType, parameter_value::Value,
 };
 
 use crate::SecretGenerator;
 use crate::application::errors::{ApplicationLifecycleError, ParameterRejection, configuration};
+use crate::application::{ApplicationLoginDefault, lifecycle::ApplicationDeploymentLogin};
 
 /// Resolves the parameter values of a new deployment from the operator's `supplied` overrides,
 /// the graph's declared defaults, and a generated value for each secret left out. Only enabled
@@ -23,8 +25,18 @@ use crate::application::errors::{ApplicationLifecycleError, ParameterRejection, 
 pub(super) fn resolve_parameter_values(
     graph: &ApplicationGraph,
     supplied: &[ParameterValue],
+    login_default: ApplicationLoginDefault,
     secrets: &dyn SecretGenerator,
 ) -> Result<Vec<ParameterValue>, ApplicationLifecycleError> {
+    let login = deployment_login(graph, login_default);
+    let default_for = |definition: &dotcore_proto::dotcore::catalog::v1::ParameterDefinition| {
+        if let ApplicationDeploymentLogin::Switch(value) = &login
+            && value.parameter_id == definition.parameter_id
+        {
+            return value.value.clone();
+        }
+        default_value(definition)
+    };
     let mut supplied_ids = BTreeSet::new();
     for value in supplied {
         let reject = |reason| ApplicationLifecycleError::InvalidParameter {
@@ -54,7 +66,7 @@ pub(super) fn resolve_parameter_values(
         .iter()
         .filter_map(|definition| {
             let value = supplied_value(supplied, &definition.parameter_id)
-                .or_else(|| default_value(definition))?;
+                .or_else(|| default_for(definition))?;
             Some(ParameterValue {
                 parameter_id: definition.parameter_id.clone(),
                 value: Some(value),
@@ -93,7 +105,7 @@ pub(super) fn resolve_parameter_values(
                         })?;
                 Value::String(value)
             }
-            (None, _) => default_value(definition)
+            (None, _) => default_for(definition)
                 .ok_or_else(|| configuration("Application parameter default is missing"))?,
         };
         resolved.push(ParameterValue {
@@ -102,6 +114,26 @@ pub(super) fn resolve_parameter_values(
         });
     }
     Ok(resolved)
+}
+
+/// Resolves the app's login without generating secrets or applying operator overrides.
+pub(super) fn deployment_login(
+    graph: &ApplicationGraph,
+    default: ApplicationLoginDefault,
+) -> ApplicationDeploymentLogin {
+    match &graph.login {
+        Some(Login::LoginSwitchParameterId(parameter_id)) => {
+            ApplicationDeploymentLogin::Switch(ParameterValue {
+                parameter_id: parameter_id.clone(),
+                value: Some(Value::Boolean(matches!(
+                    default,
+                    ApplicationLoginDefault::On
+                ))),
+            })
+        }
+        Some(Login::LoginAlwaysOn(_)) => ApplicationDeploymentLogin::AlwaysOn,
+        Some(Login::NoLogin(_)) | None => ApplicationDeploymentLogin::None,
+    }
 }
 
 /// Returns the operator's value for `parameter_id`, if supplied.

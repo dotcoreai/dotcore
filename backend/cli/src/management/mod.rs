@@ -25,10 +25,11 @@ use dotcore::{
     AccessStoreError, LocalCredential,
     composition::{DEFAULT_MANAGEMENT_ADDR, MANAGEMENT_ADDR_ENV},
 };
-use dotcore_domain::real_time;
+use dotcore_domain::{deployment::secret::SecretValue, real_time};
 use dotcore_proto::dotcore::{
     access::v1::{
-        api_key_service_client::ApiKeyServiceClient,
+        IssueCodingAgentCredentialRequest, api_key_service_client::ApiKeyServiceClient,
+        coding_agent_credential_service_client::CodingAgentCredentialServiceClient,
         model_share_service_client::ModelShareServiceClient,
     },
     application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient,
@@ -145,7 +146,7 @@ impl FromStr for ManagerAddress {
 impl ManagerAddress {
     /// Finds a recorded numeric destination for this address. For a name, only an exact match
     /// among the resolved sockets can carry the credential.
-    async fn recorded_socket(&self, recorded: &[SocketAddr]) -> Option<SocketAddr> {
+    pub(crate) async fn recorded_socket(&self, recorded: &[SocketAddr]) -> Option<SocketAddr> {
         let authority = self.uri.authority()?;
         let host = authority
             .host()
@@ -205,24 +206,21 @@ impl LocalAuthorization {
         address: &ManagerAddress,
         site_dir: &Path,
     ) -> Result<Self, ManagementError> {
-        let root = site_dir.to_owned();
-        let credential = tokio::task::spawn_blocking(move || LocalCredential::read(&root))
-            .await
-            .map_err(|source| ManagementError::LocalCredentialReadTask {
-                site_dir: site_dir.to_owned(),
-                source,
-            })?
-            .map_err(|source| ManagementError::LocalCredentialUnreadable {
-                site_dir: site_dir.to_owned(),
-                source,
-            })?;
-        let Some(credential) = credential else {
+        let Some(credential) = read_local_credential(site_dir).await? else {
             return Ok(Self::default());
         };
         let Some(socket) = address.recorded_socket(credential.addresses()).await else {
             return Ok(Self::default());
         };
 
+        Self::at_socket(socket, &credential, site_dir)
+    }
+
+    fn at_socket(
+        socket: SocketAddr,
+        credential: &LocalCredential,
+        site_dir: &Path,
+    ) -> Result<Self, ManagementError> {
         let mut header = format!("Bearer {}", credential.credential().expose())
             .parse::<MetadataValue<Ascii>>()
             .map_err(|_| ManagementError::LocalCredentialInvalid {
@@ -255,6 +253,29 @@ impl Interceptor for LocalAuthorization {
     }
 }
 
+/// Reads trusted local destinations without contacting a service.
+pub(crate) async fn read_local_credential(
+    site_dir: &Path,
+) -> Result<Option<LocalCredential>, ManagementError> {
+    let root = site_dir.to_owned();
+    real_time::bound(
+        CONNECT_TIMEOUT,
+        tokio::task::spawn_blocking(move || LocalCredential::read(&root)),
+    )
+    .await
+    .map_err(|_| ManagementError::LocalCredentialReadTimedOut {
+        site_dir: site_dir.to_owned(),
+    })?
+    .map_err(|source| ManagementError::LocalCredentialReadTask {
+        site_dir: site_dir.to_owned(),
+        source,
+    })?
+    .map_err(|source| ManagementError::LocalCredentialUnreadable {
+        site_dir: site_dir.to_owned(),
+        source,
+    })
+}
+
 /// An open connection to the site manager's management API.
 #[derive(Clone, Debug)]
 pub(crate) struct Manager {
@@ -278,6 +299,52 @@ impl Manager {
             Some(site_dir) => LocalAuthorization::for_address(address, site_dir).await?,
             None => LocalAuthorization::default(),
         };
+        Self::connect_authorized(address, authorization).await
+    }
+
+    /// Obtains an inference-only credential without honoring remote manager overrides.
+    pub(crate) async fn issue_coding_agent_credential(
+        site_dir: &Path,
+        local: &LocalCredential,
+        process: IssueCodingAgentCredentialRequest,
+    ) -> anyhow::Result<SecretValue> {
+        let socket = local
+            .addresses()
+            .iter()
+            .copied()
+            .find(|socket| {
+                *socket == SocketAddr::new(socket.ip(), socket.port()) && socket.port() != 0
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the site did not record a local management address; restart the site"
+                )
+            })?;
+        let address: ManagerAddress = socket.to_string().parse()?;
+        let authorization = LocalAuthorization::at_socket(socket, local, site_dir)?;
+        let manager = Self::connect_authorized(&address, authorization).await?;
+        let mut client = CodingAgentCredentialServiceClient::new(manager.channel);
+        let response = real_time::bound(
+            Duration::from_secs(10),
+            client.issue_coding_agent_credential(process),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("timed out obtaining an inference credential for the coding agent")
+        })?
+        .map_err(|status| {
+            anyhow::anyhow!(
+                "cannot obtain an inference credential for the coding agent: {}",
+                status.message()
+            )
+        })?;
+        Ok(SecretValue::new(response.into_inner().credential))
+    }
+
+    async fn connect_authorized(
+        address: &ManagerAddress,
+        authorization: LocalAuthorization,
+    ) -> Result<Self, ManagementError> {
         let channel = authorization
             .endpoint(address)
             .connect_timeout(CONNECT_TIMEOUT)
@@ -538,6 +605,9 @@ pub(crate) enum AddressError {
 /// A failure talking to the site manager.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ManagementError {
+    #[error("timed out reading the local credential of the site at {}", site_dir.display())]
+    LocalCredentialReadTimedOut { site_dir: PathBuf },
+
     /// The manager did not accept a connection.
     #[error("cannot reach the manager at {address}")]
     Unreachable {

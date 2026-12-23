@@ -178,6 +178,7 @@ impl QualificationSite {
             }
             Err(error) => errors.push(format!("connect Docker for cleanup: {error}")),
         }
+        crate::support::management::forget_site(&self.root);
         if let Err(error) = fs::remove_dir_all(&self.root)
             && error.kind() != io::ErrorKind::NotFound
         {

@@ -604,7 +604,8 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             (verdict, manager_message(message), next)
         }
-        ManagementError::LocalCredentialReadTask { .. } => (
+        ManagementError::LocalCredentialReadTask { .. }
+        | ManagementError::LocalCredentialReadTimedOut { .. } => (
             "Couldn't finish reading the site's local credential".to_owned(),
             Vec::new(),
             vec![NextStep::new("Try the command again")],

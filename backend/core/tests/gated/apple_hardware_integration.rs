@@ -56,10 +56,7 @@ use dotcore_site::{
 };
 use serde_json::Value;
 use support::{ExternalBackendProcess, ProcessTestControls};
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpStream,
-};
+use tokio::io::AsyncReadExt as _;
 use tonic::transport::Channel;
 
 use crate::{decision_requests, nvidia_qualification, support};
@@ -378,7 +375,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         COMPLETION_TIMEOUT,
         route_request(
             address,
-            &decision_requests::research_example_http(decision_requests::MODEL_ID),
+            &decision_requests::research_example_http(address, decision_requests::MODEL_ID),
         ),
     )
     .await
@@ -392,7 +389,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         COMPLETION_TIMEOUT,
         route_request(
             address,
-            &decision_requests::oversized_http(decision_requests::MODEL_ID),
+            &decision_requests::oversized_http(address, decision_requests::MODEL_ID),
         ),
     )
     .await
@@ -507,6 +504,7 @@ impl AppleSite {
         ))
         .create(&root, &inputs)
         .expect("write the Apple site");
+        support::management::administer_site(&root);
         support::configure_observation_interval(&root, 1);
         Self {
             root,
@@ -518,6 +516,12 @@ impl AppleSite {
 
     fn native_state_root(&self) -> PathBuf {
         self.root.join("runtime").join("native")
+    }
+}
+
+impl Drop for AppleSite {
+    fn drop(&mut self) {
+        support::management::forget_site(&self.root);
     }
 }
 
@@ -949,7 +953,7 @@ async fn assert_route_chat(inference_address: SocketAddr) {
     }))
     .expect("chat payload");
     let mut request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {inference_address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -997,7 +1001,7 @@ async fn assert_route_stream_chat(inference_address: SocketAddr, route_name: &st
     }))
     .expect("stream payload");
     let mut request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {inference_address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -1069,8 +1073,11 @@ async fn assert_route_stream_chat(inference_address: SocketAddr, route_name: &st
 
 /// Sends one raw HTTP request to the router and reads the whole response.
 async fn route_request(address: SocketAddr, request: &[u8]) -> Vec<u8> {
-    let mut stream = TcpStream::connect(address).await.expect("route connection");
-    stream.write_all(request).await.expect("route request");
+    let mut stream = support::inference::client(address)
+        .await
+        .send_raw(request, b"")
+        .await
+        .expect("route request");
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)

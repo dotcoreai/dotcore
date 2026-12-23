@@ -7,6 +7,7 @@
 //! repeated failures slow down their own source only.
 
 mod admission;
+mod coding_agent;
 mod local_credential;
 mod manager;
 mod password;
@@ -16,6 +17,7 @@ mod store;
 mod throttle;
 
 pub(crate) use admission::{Admitted, ManagementAdmission, normalize_http_origin};
+pub(crate) use coding_agent::CodingAgentCredentials;
 pub use local_credential::LocalCredential;
 pub(super) use manager::Caller;
 pub(crate) use manager::{LocalCredentialFile, SignInManager};

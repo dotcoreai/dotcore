@@ -33,7 +33,7 @@ use dotcore_proto::dotcore::{
 };
 use prost::Message as _;
 use support::{ProcessTestControls, TwoProcessObservationHarness, WorkerModelTarget};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 use tonic::transport::Channel;
 
 use crate::support;
@@ -854,21 +854,11 @@ async fn chat(address: std::net::SocketAddr, route: &str) -> (u16, serde_json::V
     let body = format!(
         r#"{{"model":"{route}","stream":false,"messages":[{{"role":"user","content":"hello"}}]}}"#
     );
-    let mut stream = tokio::net::TcpStream::connect(address)
+    let mut stream = support::inference::client(address)
         .await
-        .expect("inference connection");
-    let head = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
+        .send("POST", "/v1/chat/completions", body.as_bytes())
         .await
-        .expect("chat request head");
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .expect("chat request body");
+        .expect("chat request");
     let mut response = Vec::new();
     tokio::time::timeout(MILESTONE_DEADLINE, stream.read_to_end(&mut response))
         .await

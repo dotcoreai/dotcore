@@ -703,9 +703,10 @@ mod tests {
                 InferenceError::UnsupportedRequestKind => "unsupported_request_kind",
                 InferenceError::Provider(_) => "provider",
                 InferenceError::UnsupportedCapability => "unsupported_capability",
-                InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
-                    "client_disconnected"
-                }
+                InferenceError::Cancelled(
+                    RequestCancellationReason::ClientDisconnected
+                    | RequestCancellationReason::CredentialEnded,
+                ) => "client_disconnected",
                 InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
                     "request_timed_out"
                 }

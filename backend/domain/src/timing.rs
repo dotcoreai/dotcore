@@ -29,6 +29,7 @@ pub struct Timing {
     pub scheduling: SchedulingTiming,
     pub sharing: SharingTiming,
     pub sign_in: SignInTiming,
+    pub api_key: ApiKeyTiming,
 }
 
 impl Timing {
@@ -175,6 +176,9 @@ impl Timing {
                 password_checks: 2,
                 waiting_password_checks: 8,
             },
+            api_key: ApiKeyTiming {
+                expiry_wall_recheck: Duration::from_secs(1),
+            },
         }
     }
 
@@ -318,6 +322,9 @@ impl Timing {
         {
             return Err(TimingError::SignInFailures);
         }
+        if self.api_key.expiry_wall_recheck.is_zero() {
+            return Err(TimingError::ApiKeyWallRecheck);
+        }
         Ok(())
     }
 
@@ -453,6 +460,7 @@ impl Timing {
             // Tests that cross a session's lifetime or a source's pause advance a controlled
             // clock instead.
             sign_in: production.sign_in,
+            api_key: production.api_key,
         }
     }
 
@@ -564,6 +572,9 @@ pub enum TimingError {
          its failures remembered at least that long, and at least one password check must run"
     )]
     SignInFailures,
+
+    #[error("the wall-clock recheck interval for inference API key expiry must be nonzero")]
+    ApiKeyWallRecheck,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -943,6 +954,13 @@ pub struct SignInTiming {
 
     /// Most sign-ins that wait for a password check at once; more are refused as busy.
     pub waiting_password_checks: usize,
+}
+
+/// Expiry timing for user inference keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyTiming {
+    /// Longest interval between wall-clock checks while an expiring key is in use.
+    pub expiry_wall_recheck: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1366,6 +1384,10 @@ mod tests {
         assert_eq!(
             checked(|timing| timing.sign_in.password_checks = 0),
             failures
+        );
+        assert_eq!(
+            checked(|timing| timing.api_key.expiry_wall_recheck = Duration::ZERO),
+            Err(TimingError::ApiKeyWallRecheck)
         );
         assert_eq!(Timing::production().check(), Ok(()));
 

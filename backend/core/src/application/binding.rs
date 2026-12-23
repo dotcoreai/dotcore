@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use dotcore_catalog::parameter_groups::retained_enabled_parameters;
 use dotcore_proto::dotcore::catalog::v1::{
     ApplicationConfigurationBinding, ApplicationGraph, ApplicationSecretBinding, ParameterValue,
-    application_configuration_binding,
+    application_configuration_binding, application_secret_binding,
 };
 
 /// Returns the ids of a deployment's enabled parameters, given its resolved parameter values.
@@ -36,12 +36,19 @@ pub(super) fn configuration_binding_enabled(
     }
 }
 
-/// Returns whether a secret binding reaches its service: only while its parameter is enabled.
+/// Returns whether a secret binding reaches its service: always for an inference key, and
+/// only while its parameter is enabled for a parameter binding.
 pub(super) fn secret_binding_enabled(
     binding: &ApplicationSecretBinding,
     enabled_parameters: &BTreeSet<&str>,
 ) -> bool {
-    enabled_parameters.contains(binding.parameter_id.as_str())
+    match binding.source.as_ref() {
+        Some(application_secret_binding::Source::ParameterId(id)) => {
+            enabled_parameters.contains(id.as_str())
+        }
+        Some(application_secret_binding::Source::InferenceApiKey(_)) => true,
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +63,11 @@ mod tests {
     #[test]
     fn bindings_follow_their_parameter_and_others_always_reach_the_service() {
         let graph = ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             parameters: vec![
                 login_member("login", boolean()),
                 login_member("password", secret()),
@@ -85,7 +97,9 @@ mod tests {
             ..Default::default()
         };
         let secret_binding = ApplicationSecretBinding {
-            parameter_id: "password".to_owned(),
+            source: Some(application_secret_binding::Source::ParameterId(
+                "password".to_owned(),
+            )),
             ..Default::default()
         };
 

@@ -1737,7 +1737,7 @@ async fn qualify_decisions(
     let started = Instant::now();
     let research = router_request(
         router.inference_address,
-        &decision_requests::research_example_http(model_id),
+        &decision_requests::research_example_http(router.inference_address, model_id),
     )
     .await;
     decision_requests::assert_research_example_response(model_id, &research);
@@ -1747,7 +1747,7 @@ async fn qualify_decisions(
     );
     let oversized = router_request(
         router.inference_address,
-        &decision_requests::oversized_http(model_id),
+        &decision_requests::oversized_http(router.inference_address, model_id),
     )
     .await;
     decision_requests::assert_context_length_exceeded_response(&oversized);
@@ -1980,7 +1980,8 @@ async fn qualify_pack_engine(
         "temperature": 0,
         "max_completion_tokens": 4096,
     }))?;
-    let response = router_request(router.inference_address, &http_post(&body)).await;
+    let address = router.inference_address;
+    let response = router_request(address, &http_post(address, &body)).await;
     if case.vision {
         // Runs before the router stops; it panics on any answer that ignores the image.
         assert_router_image_inputs(router.inference_address, model_id).await;
@@ -2158,7 +2159,8 @@ async fn assert_router_chat(
         "temperature": 0,
     }))
     .expect("router text payload");
-    let text_response = router_request(inference_address, &http_post(&text)).await;
+    let text_response =
+        router_request(inference_address, &http_post(inference_address, &text)).await;
     assert!(
         text_response.starts_with(b"HTTP/1.1 200"),
         "router text response"
@@ -2183,7 +2185,8 @@ async fn assert_router_chat(
         "temperature": 0,
     }))
     .expect("router tool payload");
-    let tool_response = router_request(inference_address, &http_post(&tool)).await;
+    let tool_response =
+        router_request(inference_address, &http_post(inference_address, &tool)).await;
     if !tool_response.starts_with(b"HTTP/1.1 200") {
         eprintln!(
             "[nvidia-docker] Model={model_id} operation=router tool phase=after state=failed {}",
@@ -2288,7 +2291,10 @@ async fn start_router(
             }
             let response = router_request(
                 inference_address,
-                b"GET /v1/models HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+                format!(
+                    "GET /v1/models HTTP/1.1\r\nHost: {inference_address}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
             )
             .await;
             if response
@@ -2339,13 +2345,13 @@ fn sse_json_frames(response: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-fn http_post(body: &[u8]) -> Vec<u8> {
-    http_post_to("/v1/chat/completions", body)
+fn http_post(address: std::net::SocketAddr, body: &[u8]) -> Vec<u8> {
+    http_post_to(address, "/v1/chat/completions", body)
 }
 
-fn http_post_to(path: &str, body: &[u8]) -> Vec<u8> {
+fn http_post_to(address: std::net::SocketAddr, path: &str, body: &[u8]) -> Vec<u8> {
     let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -2356,7 +2362,7 @@ fn http_post_to(path: &str, body: &[u8]) -> Vec<u8> {
 async fn assert_router_image_inputs(address: std::net::SocketAddr, model_id: &str) {
     for (media_type, image, color) in [("JPEG", RED_JPEG, "red"), ("PNG", BLUE_PNG, "blue")] {
         let chat = serde_json::to_vec(&serde_json::json!({"model":model_id,"messages":[{"role":"user","content":[{"type":"text","text":IMAGE_PROMPT},{"type":"image_url","image_url":{"url":image,"detail":"auto"}}]}],"max_completion_tokens":IMAGE_MAX_COMPLETION_TOKENS,"temperature":0})).expect("router Chat image payload");
-        let chat_response = router_request(address, &http_post(&chat)).await;
+        let chat_response = router_request(address, &http_post(address, &chat)).await;
         assert!(
             chat_response.starts_with(b"HTTP/1.1 200"),
             "router Chat image response: {}",
@@ -2374,7 +2380,7 @@ async fn assert_router_image_inputs(address: std::net::SocketAddr, model_id: &st
         );
         let responses = serde_json::to_vec(&serde_json::json!({"model":model_id,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":IMAGE_PROMPT},{"type":"input_image","image_url":image,"detail":"auto"}]}],"max_output_tokens":IMAGE_MAX_COMPLETION_TOKENS,"temperature":0})).expect("router Responses image payload");
         let responses_response =
-            router_request(address, &http_post_to("/v1/responses", &responses)).await;
+            router_request(address, &http_post_to(address, "/v1/responses", &responses)).await;
         assert!(
             responses_response.starts_with(b"HTTP/1.1 200"),
             "router Responses image response: {}",
@@ -2407,7 +2413,12 @@ async fn assert_router_many_images(address: std::net::SocketAddr, model_id: &str
         chat.len()
     );
     let started = Instant::now();
-    let response = bounded_request(address, &http_post(&chat), MANY_IMAGE_RESPONSE_TIMEOUT).await;
+    let response = tokio::time::timeout(
+        MANY_IMAGE_RESPONSE_TIMEOUT,
+        router_request(address, &http_post(address, &chat)),
+    )
+    .await
+    .expect("router many-image response timeout");
     assert!(
         response.starts_with(b"HTTP/1.1 200"),
         "router many-image response: {}",
@@ -2804,11 +2815,9 @@ async fn bounded_request(
 }
 
 async fn router_request(address: std::net::SocketAddr, request: &[u8]) -> Vec<u8> {
-    let mut stream = TcpStream::connect(address)
+    let mut stream = crate::support::inference::client(address)
         .await
-        .expect("Docker router connection");
-    stream
-        .write_all(request)
+        .send_raw(request, b"")
         .await
         .expect("Docker router request");
     let mut response = Vec::new();

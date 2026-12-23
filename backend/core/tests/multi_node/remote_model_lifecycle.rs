@@ -54,7 +54,7 @@ use dotcore_proto::dotcore::{
 use dotcore_proto::google::protobuf::Duration as ProtoDuration;
 use prost::Message;
 use support::{ProcessCommand, ProcessTestControls};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 use crate::support;
 
@@ -2191,22 +2191,11 @@ async fn send_request(
     path: &str,
     body: &[u8],
 ) -> tokio::net::TcpStream {
-    let mut stream = tokio::net::TcpStream::connect(address)
+    support::inference::client(address)
         .await
-        .expect("inference connection");
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
+        .send(method, path, body)
         .await
-        .expect("inference request head");
-    stream
-        .write_all(body)
-        .await
-        .expect("inference request body");
-    stream
+        .expect("inference request")
 }
 
 async fn outlive_worker_capability_max_age() {

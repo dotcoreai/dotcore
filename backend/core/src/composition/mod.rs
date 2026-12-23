@@ -60,7 +60,7 @@ use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 use crate::{
     application::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
-        service::ApplicationService,
+        ApplicationLoginDefault, service::ApplicationService,
     },
     model::{
         owner::{DeploymentProjection, InferenceController, ModelOwnerDependencies},
@@ -348,13 +348,17 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
+        let app_login_default = ApplicationLoginDefault::for_site(
+            process.dotcore_sources.development.is_some(),
+            sign_in.authentication_disabled(),
+        );
         let owners = owners_for(
             &foundation,
             &routing,
             serving_targets_publisher,
             &worker_channels,
-            manager_host,
-            inference_port,
+            ApplicationConfigurationSources::new(manager_host, inference_port),
+            app_login_default,
             &timing,
         )?;
         let node_views = node_views_for(&foundation, &owners, &routing);
@@ -604,8 +608,8 @@ fn owners_for(
     routing: &ManagerRoutingComposition,
     serving_targets: ServingTargetsPublisher,
     worker_channels: &WorkerChannels,
-    manager_host: dotcore_domain::SiteNodeHost,
-    inference_port: u16,
+    configuration_sources: ApplicationConfigurationSources,
+    app_login_default: ApplicationLoginDefault,
     timing: &Timing,
 ) -> CompositionResult<ManagerOwners> {
     let inputs = &foundation.inputs;
@@ -621,10 +625,8 @@ fn owners_for(
     let (application_controller, application_service) = application_owner_for(
         inputs,
         ApplicationControllerConfiguration {
-            configuration_sources: ApplicationConfigurationSources::new(
-                manager_host,
-                inference_port,
-            ),
+            login_default: app_login_default,
+            configuration_sources,
             inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
             target_capabilities: Arc::clone(&target_capabilities),
             secret_generator: Arc::new(crate::RandomSecretGenerator),

@@ -1062,7 +1062,8 @@ mod tests {
         let invoke = tokio::spawn(invoke(port, request(false), cancellation));
         connected.wait().await;
         match reason {
-            InferenceCancellationReason::ClientDisconnected => {
+            InferenceCancellationReason::ClientDisconnected
+            | InferenceCancellationReason::CredentialEnded => {
                 client.send_replace(Some(reason));
             }
             InferenceCancellationReason::RequestTimedOut => {

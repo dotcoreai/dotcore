@@ -19,6 +19,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{Span, debug, error};
 
 use super::{
+    errors::OpenAiBodyReadError,
     policy::{RequestAccess, RequestHeadPolicy},
     request::{OpenAiRequestHead, path_component},
 };
@@ -186,6 +187,11 @@ pub(crate) struct ShareConnectionPolicy {
 impl RequestHeadPolicy for ShareConnectionPolicy {
     fn header_deadline(&self) -> Option<Duration> {
         Some(self.policy.timing.header_deadline)
+    }
+
+    fn check_body_framing(&self, head: &OpenAiRequestHead) -> Result<(), OpenAiBodyReadError> {
+        // Reject invalid framing before negotiating the share version or checking the token.
+        head.validate_body_framing()
     }
 
     fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
@@ -437,7 +443,7 @@ fn version_refusal(named: Option<&str>) -> Option<OpenAiResponse> {
 }
 
 /// The token of a `Bearer` authorization value.
-fn bearer_token(authorization: &str) -> Option<&str> {
+pub(super) fn bearer_token(authorization: &str) -> Option<&str> {
     let (scheme, token) = authorization.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }

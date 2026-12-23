@@ -6,6 +6,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod inference_access;
 mod management_access;
 mod openai_compatibility;
 mod private_transport;

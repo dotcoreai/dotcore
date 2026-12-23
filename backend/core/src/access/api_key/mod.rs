@@ -5,10 +5,12 @@
 
 use dotcore_proto::dotcore::access::v1::ApiKey;
 
+mod admission;
 mod manager;
 mod repository;
 mod service;
 
+pub(crate) use admission::UserApiKeyAdmission;
 pub(crate) use service::ApiKeyService;
 
 /// A management caller's key ownership. The administrator can also manage keys made before

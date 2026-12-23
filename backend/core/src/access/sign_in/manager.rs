@@ -165,6 +165,16 @@ impl SignInManager {
         Some(caller)
     }
 
+    /// Admits a live console session to inference, with the same lifetime as its management calls.
+    /// The local management credential does not grant inference access.
+    pub(crate) fn admit_inference_session(
+        &self,
+        presented: &str,
+    ) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+        let caller = self.authenticate(presented)?;
+        caller.user_id()?;
+        Some(caller.ended())
+    }
     /// Checks `username` and `password` from `source` and starts a session. A wrong username
     /// and a wrong password get the same refusal after the same work; a source that fails too
     /// often is paused, other sources are not.
@@ -267,10 +277,13 @@ impl SignInManager {
     pub(crate) fn publish_local_credential(
         &self,
         addresses: Vec<SocketAddr>,
+        inference_addresses: Vec<SocketAddr>,
     ) -> Result<LocalCredentialFile, AccessStoreError> {
-        self.shared
-            .store
-            .write_local_credential(self.shared.local.expose(), addresses)?;
+        self.shared.store.write_local_credential(
+            self.shared.local.expose(),
+            addresses,
+            inference_addresses,
+        )?;
         Ok(LocalCredentialFile {
             store: self.shared.store.clone(),
             ended: self.shared.local_ended.clone(),
@@ -322,6 +335,11 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    /// Whether this call carries the credential published for the local site owner.
+    pub(in crate::access) fn is_local(&self) -> bool {
+        matches!(self.credential, CallerCredential::LocalCredential) && !self.ended.is_cancelled()
+    }
+
     pub(in crate::access) fn user_id(&self) -> Option<&str> {
         match &self.credential {
             CallerCredential::Session { user_id, .. } => Some(user_id),
@@ -335,7 +353,7 @@ impl Caller {
 
     /// Completes when the caller signs out, its session expires, or its local credential is
     /// removed. Management streams use it to stop sending data.
-    pub(crate) fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub(crate) fn ended(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let ended = self.ended.clone();
         let session = match (&self.credential, &self.session_state) {
             (CallerCredential::Session { session_id, .. }, Some(shared)) => {
@@ -854,7 +872,7 @@ mod tests {
             .await
             .expect("signed in");
         let _local = sign_in
-            .publish_local_credential(vec!["127.0.0.1:50051".parse().expect("address")])
+            .publish_local_credential(vec!["127.0.0.1:50051".parse().expect("address")], vec![])
             .expect("local credential");
 
         let folder = fixture.access_root();
@@ -1136,7 +1154,7 @@ mod tests {
         let address: SocketAddr = "192.0.2.10:50051".parse().expect("address");
 
         let file = sign_in
-            .publish_local_credential(vec![address])
+            .publish_local_credential(vec![address], vec![])
             .expect("local credential");
         let stored: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.access_root().join("local-credential.json")).expect("file"),

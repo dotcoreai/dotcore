@@ -6880,7 +6880,7 @@ fn assert_lifecycle(signal: libc::c_int, terminal: bool) {
     let mut output = wait_for_startup(&mut server.child, &lines, &stderr);
     let addresses = startup_addresses(&output);
     assert_management_responds(addresses.management, fixture.site_path());
-    assert_inference_responds(addresses.inference);
+    assert_inference_responds(&addresses, fixture.site_path());
     send_signal(&server.child, signal);
     let status = wait_for_exit(&mut server.child);
     reader.join().expect("stdout reader");
@@ -8248,11 +8248,50 @@ fn assert_management_responds(address: std::net::SocketAddr, site_dir: &Path) {
     );
 }
 
-fn assert_inference_responds(address: std::net::SocketAddr) {
+fn assert_inference_responds(addresses: &StartupAddresses, site_dir: &Path) {
+    use dotcore_proto::dotcore::access::v1::{
+        CreateApiKeyRequest, api_key_service_client::ApiKeyServiceClient,
+    };
+
+    let local = dotcore::LocalCredential::read(site_dir)
+        .expect("readable local credential")
+        .expect("the running site's local credential");
+    assert!(local.addresses().contains(&addresses.management));
+    assert!(local.inference_addresses().contains(&addresses.inference));
+    let key = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("management runtime")
+        .block_on(async {
+            let mut manager =
+                ApiKeyServiceClient::connect(format!("http://{}", addresses.management))
+                    .await
+                    .expect("management connection");
+            let mut request = tonic::Request::new(CreateApiKeyRequest {
+                name: "startup test".to_owned(),
+                expires_at: None,
+            });
+            request.metadata_mut().insert(
+                "authorization",
+                format!("Bearer {}", local.credential().expose())
+                    .parse()
+                    .expect("authorization header"),
+            );
+            manager
+                .create_api_key(request)
+                .await
+                .expect("management creates an inference key")
+                .into_inner()
+                .secret
+        });
+    let inference = addresses.inference;
     let response = request(
         "inference",
-        address,
-        b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        inference,
+        format!(
+            "GET /v1/models HTTP/1.1\r\nHost: {inference}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
     );
     assert!(
         response.starts_with(b"HTTP/1.1 200"),
