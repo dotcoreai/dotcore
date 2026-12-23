@@ -1237,16 +1237,48 @@ fn resolved_urls_name_the_hosts_each_hosting_node_and_the_manager_reach() {
 }
 
 #[tokio::test]
-async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
+async fn worker_deployment_retains_its_manager_inference_connection_until_removal() {
+    use dotcore_proto::dotcore::catalog::v1::{
+        ApplicationSecretBinding, ApplicationSecretForm, application_secret_binding::Source,
+    };
+    use dotcore_site::{
+        membership::{MachineRemoval, MachineRemovalOutcome, NodeConnectivity},
+        private_transport::PeerPins,
+    };
+
+    struct OfflineWorker;
+    impl NodeConnectivity for OfflineWorker {
+        fn is_connected(&self, _: &str) -> bool {
+            false
+        }
+    }
     let directory = crate::test_support::canonical_tempdir().expect("Site directory");
     let (desired, current) = open_node_site_with(directory.path(), |site| {
         site.nodes[1].manager_host = "100.64.0.76".to_owned();
     });
+    let mut application = base_url_application();
+    application.graph.as_mut().expect("graph").services[0]
+        .secret_bindings
+        .push(ApplicationSecretBinding {
+            binding_name: "inference-key".to_owned(),
+            environment_variable: "OPENAI_API_KEY".to_owned(),
+            source: Some(Source::InferenceApiKey(
+                dotcore_proto::google::protobuf::Empty {},
+            )),
+            form: ApplicationSecretForm::Plain as i32,
+        });
     let controller = ApplicationController::new(
-        test_catalog(),
+        Arc::new(
+            CatalogBuilder::new()
+                .oci_artifact_policy(OciArtifactPolicy::Development)
+                .application("fixture", application)
+                .build()
+                .expect("Catalog"),
+        ),
         desired.clone(),
         current,
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: node_target_capabilities(),
             configuration_sources: ApplicationConfigurationSources::new(
                 dotcore_domain::SiteNodeHost::LOOPBACK,
@@ -1260,18 +1292,17 @@ async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
     )
     .expect("manager apps controller");
 
+    let request = || parameter_request(Vec::new());
     let created = controller
-        .create_deployment(CreateApplicationDeploymentRequest {
-            application_id: "open-webui".to_owned(),
-            placement: Some(exact_placement()),
-            inference_route_id: None,
-            expected_inference_route_generation: 0,
-            application_deployment_name: None,
-            parameter_values: Vec::new(),
-            storage_choices: Vec::new(),
-        })
+        .create_deployment(request())
         .await
         .expect("node-hosted deployment");
+    let forgotten = controller
+        .create_deployment(request())
+        .await
+        .expect("another node-hosted deployment");
+
+    assert_eq!(created.selected_inference_route, None);
 
     let declared = desired
         .application_snapshot()
@@ -1289,6 +1320,74 @@ async fn created_deployment_retains_the_base_url_of_its_hosting_node() {
             .map(|attachment| (attachment.binding_name.as_str(), attachment.value.as_str()))
             .collect::<Vec<_>>(),
         vec![("base-url", "http://100.64.0.76:6421/v1")]
+    );
+
+    let launch = workload_group_launch(
+        &declared,
+        Ipv4Addr::LOCALHOST,
+        test_inference_route_resolver().as_ref(),
+    )
+    .expect("worker launch");
+    let unit = &launch.units[&WorkloadUnitName("web".to_owned())];
+    let key = &declared.secret_attachments[0].value;
+    let environment = exposed_environment(unit);
+    assert!(environment["OPENAI_API_KEY"] == *key);
+    assert_eq!(
+        environment["OPENAI_API_BASE_URL"],
+        "http://100.64.0.76:6421/v1"
+    );
+    assert!(!format!("{unit:?}").contains(key));
+
+    // Watch accepted intent, not reconciliation or worker status.
+    let states = Arc::new(Mutex::new(Vec::new()));
+    desired.register_change_observer({
+        let states = Arc::clone(&states);
+        let ids = [
+            created.application_deployment_id.clone(),
+            forgotten.application_deployment_id,
+        ];
+        Arc::new(move |site| {
+            states
+                .lock()
+                .expect("observed intent")
+                .push(ids.each_ref().map(|id| {
+                    site.application_deployments
+                        .iter()
+                        .find(|deployment| &deployment.application_deployment_id == id)
+                        .map(|deployment| deployment.desired_state())
+                }));
+        })
+    });
+    controller
+        .remove_deployment(created.application_deployment_id)
+        .await
+        .expect("begin teardown with no worker connected");
+    assert_eq!(
+        *states.lock().expect("observed intent"),
+        [[
+            Some(ApplicationDeploymentDesiredState::Teardown),
+            Some(ApplicationDeploymentDesiredState::Present)
+        ]]
+    );
+
+    let removal = MachineRemoval::new(
+        desired.clone(),
+        directory.path(),
+        PeerPins::default(),
+        Arc::new(OfflineWorker),
+    );
+    let outcome = removal
+        .remove("node-one", true, false)
+        .expect("forget disconnected worker");
+    assert!(matches!(outcome, MachineRemovalOutcome::Removed(_)));
+    assert_eq!(
+        states.lock().expect("observed intent").last(),
+        Some(&[None, None])
+    );
+    assert!(
+        desired
+            .with_application_deployments(|deployments| deployments.is_empty())
+            .expect("site")
     );
 }
 
@@ -1321,6 +1420,7 @@ async fn created_deployments_hold_distinct_published_ports_through_teardown_and_
         desired.clone(),
         current,
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: node_target_capabilities(),
             configuration_sources: ApplicationConfigurationSources::new(
                 dotcore_domain::SiteNodeHost::LOOPBACK,
@@ -1425,6 +1525,7 @@ async fn created_deployment_snapshot_retains_the_application_notes() {
         desired.clone(),
         current,
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: node_target_capabilities(),
             configuration_sources: ApplicationConfigurationSources::new(
                 dotcore_domain::SiteNodeHost::LOOPBACK,
@@ -1493,6 +1594,7 @@ async fn deployment_creation_persists_the_route_link_without_a_route_name_attach
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1571,6 +1673,7 @@ async fn route_input_uses_its_literal_without_a_route_link() {
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver_with(Err(
@@ -1644,6 +1747,7 @@ async fn invalid_route_binding_identity_or_generation_rejects_without_mutation()
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1722,6 +1826,7 @@ async fn route_binding_without_projection_rejects_before_resolution_or_mutation(
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: Arc::new(CountingCreateInferenceRouteResolver {
@@ -1797,6 +1902,7 @@ async fn route_binding_failures_reject_before_site_store_or_runtime_mutation() {
             current.clone(),
             runtimes.build(),
             ApplicationControllerConfiguration {
+                login_default: Default::default(),
                 target_capabilities: test_target_capability_source(),
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver_with(Err(resolution)),
@@ -1866,6 +1972,7 @@ async fn unavailable_configuration_source_rejects_before_desired_or_runtime_muta
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1950,6 +2057,7 @@ async fn controller_rejects_retained_declarations_without_an_eligible_target() {
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2000,6 +2108,7 @@ async fn create_rejects_site_node_identity_outside_the_identifier_rule() {
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2798,6 +2907,7 @@ fn controller_restart_rejects_a_retained_deployment_whose_target_is_undeclared()
         desired,
         InMemoryCurrentState::new("site-one").expect("current repository"),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2912,6 +3022,75 @@ fn snapshot_selection_leaves_a_docker_delivered_nix_service_to_the_hosting_node(
     );
 }
 
+#[tokio::test]
+async fn the_login_default_matches_the_owner_read_and_only_open_development_defaults_off() {
+    for (development, auth_disabled, enabled) in [
+        (false, false, true),
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let directory = test_directory();
+        let (controller, desired) = test_controller_for_site(
+            &directory,
+            application_with_login_switch(),
+            test_secret_generator(),
+            crate::application::ApplicationLoginDefault::for_site(development, auth_disabled),
+        );
+        let owner = Arc::new(controller.owner.clone());
+        let service = crate::application::service::ApplicationService::new(
+            owner.clone(),
+            owner.clone(),
+            owner,
+            crate::management_logs::ManagementLogAdmission::new(),
+        );
+        let defaults = service
+            .get_application_deployment_defaults(Request::new(
+                dotcore_proto::dotcore::application::v1::GetApplicationDeploymentDefaultsRequest {
+                    application_id: "open-webui".to_owned(),
+                },
+            ))
+            .await
+            .expect("deployment defaults")
+            .into_inner();
+        assert_eq!(
+            defaults.login_default,
+            Some(boolean_parameter("login", enabled))
+        );
+        assert_eq!(defaults.warning, None);
+        assert_eq!(
+            desired.snapshot().expect("site before create").deployments,
+            []
+        );
+
+        for (supplied, expected) in [
+            (vec![], enabled),
+            (vec![boolean_parameter("login", !enabled)], !enabled),
+        ] {
+            let deployment = controller
+                .create_deployment(parameter_request(supplied))
+                .await
+                .expect("deployment with resolved login");
+            let values = deployment.snapshot.expect("snapshot").parameter_values;
+            assert_eq!(values.first(), Some(&boolean_parameter("login", expected)));
+            let ids = values
+                .iter()
+                .map(|value| value.parameter_id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids,
+                if expected {
+                    &["login", "username", "password"][..]
+                } else {
+                    &["login"][..]
+                }
+            );
+        }
+        drop(service);
+        drop(controller);
+        fs::remove_dir_all(directory).expect("test directory cleanup");
+    }
+}
 #[tokio::test]
 async fn deployment_creation_resolves_parameter_overrides_over_defaults() {
     let directory = test_directory();
@@ -3177,6 +3356,91 @@ async fn invalid_storage_choices_reject_creation_without_mutation() {
 }
 
 #[tokio::test]
+async fn inference_keys_are_distinct_and_only_retained_as_secret_attachments() {
+    use dotcore_proto::{
+        dotcore::catalog::v1::{
+            ApplicationSecretBinding, ApplicationSecretForm, application_secret_binding::Source,
+        },
+        google::protobuf::Empty,
+    };
+
+    let directory = test_directory();
+    let mut application = application_with_secret_parameters();
+    let service = &mut application.graph.as_mut().expect("graph").services[0];
+    for (name, variable) in [
+        ("inference-key", "INFERENCE_KEY"),
+        ("other-key", "OTHER_KEY"),
+    ] {
+        service.secret_bindings.push(ApplicationSecretBinding {
+            binding_name: name.to_owned(),
+            environment_variable: variable.to_owned(),
+            source: Some(Source::InferenceApiKey(Empty {})),
+            form: ApplicationSecretForm::Plain as i32,
+        });
+    }
+    let (controller, desired) =
+        test_controller_for(&directory, application, test_secret_generator());
+    let mut previous_key = None;
+
+    for _ in 0..2 {
+        let created = controller
+            .create_deployment(parameter_request(vec![string_parameter(
+                "password",
+                "fixture-password",
+            )]))
+            .await
+            .expect("deployment with a generated inference key and no route");
+        assert_eq!(created.selected_inference_route, None);
+        let declarations = desired.snapshot().expect("declarations");
+        let declaration = declarations
+            .deployments
+            .iter()
+            .find(|declaration| {
+                declaration.application_deployment_id == created.application_deployment_id
+            })
+            .expect("created declaration");
+
+        let key = &declaration.secret_attachments[2].value;
+        assert!(key.starts_with(&format!(
+            "dotcore_app-{}_",
+            created.application_deployment_id
+        )));
+        assert!(key != &declaration.secret_attachments[0].value);
+        assert!(key == &declaration.secret_attachments[3].value);
+        assert!(previous_key.as_ref() != Some(key));
+        assert!(
+            !dotcore_proto::yaml::to_string(&created)
+                .expect("management view")
+                .contains(key)
+        );
+        assert!(
+            declaration
+                .configuration_attachments
+                .iter()
+                .all(|attachment| !attachment.value.contains(key))
+        );
+
+        if let Some(previous) = &previous_key {
+            let mut mismatched = declaration.clone();
+            mismatched.secret_attachments[3].value.clone_from(previous);
+            assert!(matches!(
+                crate::application::repository::validate_declaration(&mismatched),
+                Err(ApplicationRepositoryError::InvalidState)
+            ));
+
+            mismatched.secret_attachments[2].value.clone_from(previous);
+            assert!(matches!(
+                crate::application::repository::validate_declaration(&mismatched),
+                Err(ApplicationRepositoryError::InvalidState)
+            ));
+        }
+
+        previous_key = Some(key.clone());
+    }
+    std::fs::remove_dir_all(directory).expect("cleanup");
+}
+
+#[tokio::test]
 async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones() {
     let directory = test_directory();
     let (controller, desired) =
@@ -3417,7 +3681,7 @@ async fn a_switched_group_keeps_values_and_reaches_the_service_only_while_its_sw
 
     // Off: only the switch keeps a value and reaches the service; no secret is generated.
     let off = controller
-        .create_deployment(parameter_request(Vec::new()))
+        .create_deployment(parameter_request(vec![boolean_parameter("login", false)]))
         .await
         .expect("deployment with login off");
     let off = declaration(&off.application_deployment_id);
@@ -3448,9 +3712,10 @@ async fn a_switched_group_keeps_values_and_reaches_the_service_only_while_its_sw
         .deployments
         .len();
     let error = controller
-        .create_deployment(parameter_request(vec![string_parameter(
-            "username", "operator",
-        )]))
+        .create_deployment(parameter_request(vec![
+            boolean_parameter("login", false),
+            string_parameter("username", "operator"),
+        ]))
         .await
         .expect_err("a disabled parameter takes no value");
     assert!(matches!(
@@ -3638,6 +3903,18 @@ fn test_controller_for(
     TestController<TestApplicationDeclarationRepository, InMemoryCurrentState>,
     TestApplicationDeclarationRepository,
 ) {
+    test_controller_for_site(directory, application, secret_generator, Default::default())
+}
+
+fn test_controller_for_site(
+    directory: &Path,
+    application: dotcore_proto::dotcore::catalog::v1::Application,
+    secret_generator: Arc<dyn crate::SecretGenerator>,
+    login_default: crate::application::ApplicationLoginDefault,
+) -> (
+    TestController<TestApplicationDeclarationRepository, InMemoryCurrentState>,
+    TestApplicationDeclarationRepository,
+) {
     let desired = TestApplicationDeclarationRepository::open(directory, "site-one")
         .expect("declaration repository");
     let current =
@@ -3662,6 +3939,7 @@ fn test_controller_for(
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default,
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),

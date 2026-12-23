@@ -524,6 +524,11 @@ fn open_webui() -> Application {
         description: "A chat interface for the site's models.".into(),
         version: "1.2".into(),
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "web".into(),
                 configuration_bindings: vec![ApplicationConfigurationBinding {
@@ -603,6 +608,11 @@ fn notebook() -> Application {
         display_name: "Notebook".into(),
         version: "3".into(),
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "lab".into(),
                 ..ApplicationService::default()

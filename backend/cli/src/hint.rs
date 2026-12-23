@@ -137,6 +137,7 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
             }
             ManagementError::NotAccepted { .. }
             | ManagementError::LocalCredentialReadTask { .. }
+            | ManagementError::LocalCredentialReadTimedOut { .. }
             | ManagementError::LocalCredentialUnreadable { .. }
             | ManagementError::LocalCredentialInvalid { .. } => None,
         };

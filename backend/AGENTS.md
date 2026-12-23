@@ -14,7 +14,7 @@ backend/
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
-│   ├── src/access/         identity and access: model shares (`share/`), sign-in: administrator, sessions, local credential, access store (`sign_in/`), bearer tokens
+│   ├── src/access/         identity, sign-in, inference keys, model shares, bearer tokens
 │   ├── src/upstream_endpoint.rs    upstream addresses and the capability to reach a sharing site's tunnel
 │   ├── src/site_sharing/   tunnels between sites: the sharing site's server, the receiving site's clients, their stored identities
 │   ├── src/router/         inference request handling

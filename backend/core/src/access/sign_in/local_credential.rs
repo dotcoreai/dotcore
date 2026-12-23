@@ -15,6 +15,7 @@ use super::store::{AccessStore, AccessStoreError};
 pub struct LocalCredential {
     credential: SecretValue,
     addresses: Vec<SocketAddr>,
+    inference_addresses: Vec<SocketAddr>,
 }
 
 impl LocalCredential {
@@ -25,6 +26,7 @@ impl LocalCredential {
             AccessStore::read_local_credential(site_root)?.map(|stored| Self {
                 credential: SecretValue::new(stored.credential),
                 addresses: stored.addresses,
+                inference_addresses: stored.inference_addresses,
             }),
         )
     }
@@ -37,5 +39,10 @@ impl LocalCredential {
     /// The management addresses the credential may be sent to, and no others.
     pub fn addresses(&self) -> &[SocketAddr] {
         &self.addresses
+    }
+
+    /// The site's bound direct inference addresses a local process may use.
+    pub fn inference_addresses(&self) -> &[SocketAddr] {
+        &self.inference_addresses
     }
 }

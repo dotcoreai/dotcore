@@ -8,11 +8,12 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use dotcore::{LocalCredential, StoppedSiteAccess};
 use dotcore_domain::deployment::secret::SecretValue;
+use tokio::sync::OnceCell;
 use tonic::{
     Request, Status,
     service::{Interceptor, interceptor::InterceptedService},
@@ -27,7 +28,13 @@ pub const ADMINISTRATOR_PASSWORD: &str = "correct horse battery staple";
 pub type ManagementChannel = InterceptedService<Channel, LocalCredentialHeader>;
 
 /// Sites whose running managers this test may call.
-static SITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static SITES: Mutex<Vec<FixtureSite>> = Mutex::new(Vec::new());
+
+#[derive(Clone)]
+struct FixtureSite {
+    root: PathBuf,
+    inference_key: Arc<OnceCell<SecretValue>>,
+}
 
 /// Connects to the management API at `address`, sending the local credential of the site that
 /// listens there with every call.
@@ -59,17 +66,20 @@ pub(crate) fn authorized_request<T>(message: T, token: &str) -> Request<T> {
 
 /// The local credential the running site at `address` published, if a recorded site did.
 pub fn local_credential(address: SocketAddr) -> Option<String> {
-    let sites = SITES
-        .lock()
-        .unwrap_or_else(|value| value.into_inner())
-        .clone();
-    sites.iter().find_map(|root| {
-        LocalCredential::read(root)
-            .ok()
-            .flatten()
-            .filter(|credential| credential.addresses().contains(&address))
-            .map(|credential| credential.credential().expose().to_owned())
-    })
+    fixture_at(|credential| credential.addresses().contains(&address))
+        .map(|(_, credential)| credential.credential().expose().to_owned())
+}
+
+/// Finds the key cache and management destination of the fixture's published inference listener.
+pub(super) fn inference_fixture(address: SocketAddr) -> (SocketAddr, Arc<OnceCell<SecretValue>>) {
+    let (site, local) =
+        fixture_at(|credential| credential.inference_addresses().contains(&address))
+            .unwrap_or_else(|| panic!("no fixture site published inference at {address}"));
+    let manager = *local
+        .addresses()
+        .first()
+        .expect("fixture management listener");
+    (manager, site.inference_key)
 }
 
 /// The authorization header line a raw HTTP/1.1 call to the management API at `address` sends.
@@ -81,13 +91,18 @@ pub fn authorization_line(address: SocketAddr) -> String {
 /// Adds the local credential of the site at `address` to a raw HTTP/1.1 management `request`,
 /// right after its request line.
 pub fn authorized_http_request(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    with_http_authorization(request, &authorization_line(address))
+}
+
+/// Inserts a complete authorization header line before the other raw HTTP/1.1 headers.
+pub(super) fn with_http_authorization(request: &[u8], line: &str) -> Vec<u8> {
     let line_end = request
         .windows(2)
         .position(|window| window == b"\r\n")
         .expect("HTTP request line")
         + 2;
     let mut authorized = request[..line_end].to_vec();
-    authorized.extend(authorization_line(address).into_bytes());
+    authorized.extend_from_slice(line.as_bytes());
     authorized.extend(&request[line_end..]);
     authorized
 }
@@ -114,9 +129,33 @@ pub fn opt_out_site(root: &Path) {
 /// Records `root`, so clients find its local credential once it runs.
 pub fn record_site(root: &Path) {
     let mut sites = SITES.lock().unwrap_or_else(|value| value.into_inner());
-    if !sites.iter().any(|site| site == root) {
-        sites.push(root.to_path_buf());
+    if !sites.iter().any(|site| site.root == root) {
+        sites.push(FixtureSite {
+            root: root.to_path_buf(),
+            inference_key: Arc::default(),
+        });
     }
+}
+
+/// Drops a finished fixture's cached inference key and address lookup.
+pub(crate) fn forget_site(root: &Path) {
+    SITES
+        .lock()
+        .unwrap_or_else(|value| value.into_inner())
+        .retain(|site| site.root != root);
+}
+
+fn fixture_at(
+    matches: impl Fn(&LocalCredential) -> bool,
+) -> Option<(FixtureSite, LocalCredential)> {
+    let sites = SITES
+        .lock()
+        .unwrap_or_else(|value| value.into_inner())
+        .clone();
+    sites.into_iter().find_map(|site| {
+        let credential = LocalCredential::read(&site.root).ok().flatten()?;
+        matches(&credential).then_some((site, credential))
+    })
 }
 
 /// Adds the local credential of the site it reaches to every call.

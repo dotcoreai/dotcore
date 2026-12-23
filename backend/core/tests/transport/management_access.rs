@@ -144,11 +144,15 @@ async fn protected_api_keys_are_owned_persistent_and_inference_only() {
     assert_eq!(first.owner_user_id, second.owner_user_id);
     assert_eq!(second.expires_at, None);
 
-    for method in API_KEY_METHODS {
-        assert_eq!(
-            backend.call_management(method, Some(&secret)).await.code(),
-            Code::Unauthenticated
-        );
+    for method in descriptor_methods()
+        .iter()
+        .map(String::as_str)
+        .filter(|method| !PUBLIC_METHODS.contains(method))
+        .chain(["/no.such.Service/Method"])
+    {
+        let status = backend.call_management(method, Some(&secret)).await;
+        assert_eq!(status.code(), Code::Unauthenticated, "{method}");
+        assert_eq!(status.message(), "Sign in to manage this site", "{method}");
     }
 
     let root = backend.stop().await;
@@ -254,6 +258,91 @@ async fn an_open_site_accepts_anonymous_key_management_but_never_a_presented_api
     backend.stop().await;
 }
 
+#[tokio::test]
+async fn only_the_local_owner_can_issue_a_coding_agent_key_on_either_site_mode() {
+    use dotcore_host_process::{boot_id, start_token};
+    use dotcore_proto::dotcore::access::v1::{
+        IssueCodingAgentCredentialRequest, ListApiKeysRequest,
+        api_key_service_client::ApiKeyServiceClient,
+        coding_agent_credential_service_client::CodingAgentCredentialServiceClient,
+    };
+
+    let method = "/dotcore.access.v1.CodingAgentCredentialService/IssueCodingAgentCredential";
+    assert!(
+        descriptor_methods()
+            .iter()
+            .any(|registered| registered == method)
+    );
+    let process_id = std::process::id();
+    let process = IssueCodingAgentCredentialRequest {
+        process_id,
+        start_token: start_token(process_id)
+            .expect("start token")
+            .expect("process running"),
+        boot_id: boot_id().expect("boot id"),
+    };
+    for open in [false, true] {
+        let root = support::temporary_fast_fixture();
+        if open {
+            support::management::opt_out_site(&root);
+        }
+        let backend = Running::start_at(root).await;
+        let channel = backend.channel().await;
+        let mut issuer = CodingAgentCredentialServiceClient::new(channel.clone());
+        let refused = issuer
+            .issue_coding_agent_credential(process.clone())
+            .await
+            .expect_err("anonymous issuance is forbidden");
+        assert_eq!(refused.code(), Code::Unauthenticated);
+        if open {
+            assert_eq!(
+                backend
+                    .call_without_credential(API_KEY_METHODS[1])
+                    .await
+                    .code(),
+                Code::Ok
+            );
+        } else {
+            let session = backend.sign_in().await;
+            let refused = issuer
+                .issue_coding_agent_credential(authorized_request(process.clone(), &session))
+                .await
+                .expect_err("a normal administrator session cannot issue agent keys");
+            assert_eq!(refused.code(), Code::PermissionDenied);
+        }
+
+        let local = backend.local_credential();
+        let issued = issuer
+            .issue_coding_agent_credential(authorized_request(process.clone(), &local))
+            .await
+            .expect("local owner can issue a key")
+            .into_inner();
+        let next = issuer
+            .issue_coding_agent_credential(authorized_request(process.clone(), &local))
+            .await
+            .expect("next launch has its own key")
+            .into_inner();
+        assert!(issued.credential.starts_with("dotcore_agent-"));
+        assert_ne!(issued.credential, next.credential);
+        assert_eq!(
+            backend
+                .call_management(API_KEY_METHODS[1], Some(&issued.credential))
+                .await
+                .code(),
+            Code::Unauthenticated
+        );
+        assert!(
+            ApiKeyServiceClient::new(channel)
+                .list_api_keys(authorized_request(ListApiKeysRequest {}, &local))
+                .await
+                .expect("user key list")
+                .into_inner()
+                .keys
+                .is_empty()
+        );
+        backend.stop().await;
+    }
+}
 #[tokio::test]
 async fn a_protected_site_refuses_startup_if_its_account_is_missing_or_damaged() {
     for (account, message) in [
@@ -595,6 +684,13 @@ impl Running {
         .await
         .expect("prepared backend");
         let address = backend.addresses().management.expect("management listener");
+        let local = dotcore::LocalCredential::read(&site_root)
+            .expect("read local credential")
+            .expect("published local credential");
+        assert_eq!(
+            local.inference_addresses(),
+            &[backend.addresses().inference.expect("direct listener")]
+        );
         let server = tokio::spawn(backend.serve());
         Self {
             root,

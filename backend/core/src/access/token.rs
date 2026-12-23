@@ -1,9 +1,8 @@
-//! Bearer tokens: the opaque random credentials the identity and access manager hands out, such
-//! as a model share's token or a console session.
+//! Opaque bearer tokens for site access and inference.
 //!
-//! A token names what it belongs to and carries a 256-bit random secret. The site keeps only a
-//! token's SHA-256, so a stored record can verify a presented token but never reproduce it, and
-//! the check takes the same time whatever the presented value.
+//! Every token names what it belongs to and carries a 256-bit random secret. A verifier can
+//! check a presented token without reproducing it. An application keeps its token with its
+//! deployment because the hosting node needs the original value.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dotcore_domain::deployment::secret::SecretValue;
@@ -30,22 +29,52 @@ impl BearerToken {
     /// Draws an inference-only key, with a recognizable prefix and a checksum for leak scanners.
     /// The separate stable identifier locates the verifier and is not secret.
     pub(super) fn generate_api_key() -> Result<(String, Self), getrandom::Error> {
+        Self::generate_inference_key("key")
+    }
+
+    /// Draws a process-bound inference key, in a namespace separate from user keys.
+    pub(super) fn generate_agent_key() -> Result<(String, Self), getrandom::Error> {
+        Self::generate_inference_key("agent")
+    }
+
+    fn generate_inference_key(kind: &str) -> Result<(String, Self), getrandom::Error> {
         let mut id = [0_u8; 16];
         getrandom::fill(&mut id)?;
-        let id = format!("key-{}", hex::encode(id));
-        let body = format!("dotcore_{id}_{}", URL_SAFE_NO_PAD.encode(random_secret()?));
-        let checksum = hex::encode(&Sha256::digest(&body)[..4]);
-        Ok((id, Self(SecretValue::new(body + &checksum))))
+        let id = format!("{kind}-{}", hex::encode(id));
+        let secret = inference_key(&id)?;
+        Ok((id, Self(secret)))
     }
 
     /// The lowercase hexadecimal SHA-256 a record stores to verify this token.
     pub(super) fn sha256_hex(&self) -> String {
-        hex::encode(Sha256::digest(self.0.expose()))
+        sha256_hex(self.0.expose())
     }
 
     pub(super) fn into_secret(self) -> SecretValue {
         self.0
     }
+}
+
+/// Draws a new inference-only key whose identifier locates its application declaration.
+/// The caller keeps it in that declaration, not in the access store.
+pub(crate) fn generate_application_key(
+    deployment_id: &str,
+) -> Result<SecretValue, getrandom::Error> {
+    inference_key(&format!("app-{deployment_id}"))
+}
+
+/// Extracts the declaration identity from a well-formed application key, without authenticating it.
+pub(crate) fn application_key_deployment_id(presented: &str) -> Option<&str> {
+    let (id, payload) = presented.strip_prefix("dotcore_app-")?.split_once('_')?;
+    let (secret, checksum) = payload.split_at_checked(43)?;
+    if !dotcore_domain::valid_id(id)
+        || checksum.len() != 8
+        || URL_SAFE_NO_PAD.decode(secret).ok()?.len() != SECRET_BYTES
+    {
+        return None;
+    }
+    let body = &presented[..presented.len() - checksum.len()];
+    (inference_key_checksum(body) == checksum).then_some(id)
 }
 
 /// What a presented token names, read from its text without verifying it.
@@ -60,6 +89,21 @@ pub(super) fn matches(presented: &str, stored_sha256_hex: &str) -> bool {
         return false;
     };
     Sha256::digest(presented).as_slice().ct_eq(&stored).into()
+}
+
+/// The lowercase hexadecimal verifier for a bearer token.
+pub(super) fn sha256_hex(presented: &str) -> String {
+    hex::encode(Sha256::digest(presented))
+}
+
+fn inference_key(id: &str) -> Result<SecretValue, getrandom::Error> {
+    let body = format!("dotcore_{id}_{}", URL_SAFE_NO_PAD.encode(random_secret()?));
+    let checksum = inference_key_checksum(&body);
+    Ok(SecretValue::new(body + &checksum))
+}
+
+fn inference_key_checksum(body: &str) -> String {
+    hex::encode(&Sha256::digest(body)[..4])
 }
 
 fn random_secret() -> Result<[u8; SECRET_BYTES], getrandom::Error> {

@@ -76,10 +76,24 @@ pub(super) fn cancellation_answer(
         crate::router::cancellation::RequestCancellationReason::ClientDisconnected => {
             crate::router::openai::cancelled()
         }
+        crate::router::cancellation::RequestCancellationReason::CredentialEnded => {
+            authentication_required()
+        }
         crate::router::cancellation::RequestCancellationReason::RequestTimedOut => {
             crate::router::openai::timeout()
         }
     }
+}
+
+/// The uniform answer for an absent, invalid or ended inference credential.
+pub(super) fn authentication_required() -> crate::router::openai::OpenAiResponse {
+    crate::router::openai::error_response(
+        401,
+        "authentication_error",
+        "A valid inference credential is required.",
+        None,
+        Some("invalid_api_key"),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +130,8 @@ pub(super) fn openai_response_bytes(
     let status = match response.status {
         200 => "200 OK".to_owned(),
         400 => "400 Bad Request".to_owned(),
+        401 => "401 Unauthorized".to_owned(),
+        403 => "403 Forbidden".to_owned(),
         413 => "413 Payload Too Large".to_owned(),
         404 => "404 Not Found".to_owned(),
         499 => "499 Client Closed Request".to_owned(),

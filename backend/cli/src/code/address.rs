@@ -6,11 +6,16 @@
 //! server's own listener variable may hold, becomes loopback so the address can be called. Without
 //! a given address, this machine with the default inference port is assumed.
 
-use std::{fmt, net::IpAddr, str::FromStr};
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+    str::FromStr,
+};
 
 use dotcore::composition::DEFAULT_INFERENCE_PORT;
 use tonic::{codegen::http::uri::InvalidUri, transport::Uri};
 
+use crate::management::ManagerAddress;
 /// A validated inference API address, shown as its origin: scheme, host and port.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct InferenceAddress {
@@ -20,6 +25,26 @@ pub(crate) struct InferenceAddress {
 }
 
 impl InferenceAddress {
+    /// Pins this origin to one exact numeric destination recorded by the running site.
+    pub(super) async fn recorded_socket(&self, recorded: &[SocketAddr]) -> Option<SocketAddr> {
+        if self.secure {
+            return None;
+        }
+        self.to_string()
+            .parse::<ManagerAddress>()
+            .ok()?
+            .recorded_socket(recorded)
+            .await
+    }
+
+    /// Uses a recorded direct listener without a DNS lookup.
+    pub(super) fn from_socket(socket: SocketAddr) -> Self {
+        socket
+            .to_string()
+            .parse()
+            .expect("recorded numeric inference address")
+    }
+
     /// The address on this machine at the default inference port.
     pub(super) fn local() -> Self {
         Self {

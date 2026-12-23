@@ -26,6 +26,26 @@ mod status_text;
 mod test_support;
 pub(crate) mod workloads;
 
+/// Whether a configurable app login starts on or off at this site.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ApplicationLoginDefault {
+    #[default]
+    On,
+
+    OpenDevelopment,
+}
+
+impl ApplicationLoginDefault {
+    /// Allows an open default only in development with site authentication disabled.
+    pub(crate) fn for_site(development: bool, authentication_disabled: bool) -> Self {
+        if development && authentication_disabled {
+            Self::OpenDevelopment
+        } else {
+            Self::On
+        }
+    }
+}
+
 pub use configuration_sources::ApplicationConfigurationSources;
 pub use errors::{
     ApplicationLifecycleError, ParameterRejection, RetainedTargetMismatch, StorageChoiceRejection,

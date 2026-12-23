@@ -59,6 +59,14 @@ impl BoundTransports {
         };
         local_client_addresses(&listeners.management).map_err(ListenerError::ManagementAddress)
     }
+
+    /// Lists the destinations a client on this machine can use to reach direct inference.
+    pub(crate) fn local_inference_addresses(&self) -> Result<Vec<SocketAddr>, ListenerError> {
+        let Some(listeners) = &self.public else {
+            return Ok(Vec::new());
+        };
+        local_client_addresses(&listeners.inference).map_err(ListenerError::InferenceAddress)
+    }
 }
 
 /// Binds the manager's management and inference listeners.

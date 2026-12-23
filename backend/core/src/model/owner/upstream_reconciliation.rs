@@ -441,6 +441,13 @@ impl UpstreamReconciler {
                     let revoked = stored_revocation(&stored, deployment);
                     self.health_entry(deployment, now, revoked)
                 });
+            // A display name changes neither the probe target nor its health history.
+            if entry.declaration.model_deployment_name != deployment.model_deployment_name {
+                entry
+                    .declaration
+                    .model_deployment_name
+                    .clone_from(&deployment.model_deployment_name);
+            }
             if entry.declaration != *deployment {
                 entry.cancellation.cancel();
                 // A revocation belongs to the endpoint and credential, so a change elsewhere,

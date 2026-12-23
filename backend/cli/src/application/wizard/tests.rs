@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Mutex};
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeployment, ApplicationStorageChoice, ApplicationTargetOption,
-        CreateApplicationDeploymentRequest,
+        CreateApplicationDeploymentRequest, GetApplicationDeploymentDefaultsResponse,
     },
     catalog::v1::{
         Application, ApplicationConfigurationBinding, ApplicationDeploymentInput, ApplicationGraph,
@@ -295,6 +295,31 @@ fn a_machine_gone_before_deploying_reopens_the_machine_step() {
 }
 
 #[test]
+fn the_review_warns_before_an_app_without_login_is_submitted() {
+    let mut site = FakeSite::new(vec![open_webui()], one_target());
+    site.warning = Some("This app has no login of its own.".to_owned());
+    let mut terminal =
+        ScriptedTerminal::interactive([form(&[]), form(&[]), ScriptedAnswer::Cancelled]);
+    let error = block_on(run(
+        &site,
+        &mut terminal,
+        WizardDefaults {
+            application: Some("open-webui".to_owned()),
+            ..WizardDefaults::default()
+        },
+    ))
+    .expect_err("cancelled on deploy review");
+    assert!(matches!(
+        error.downcast_ref::<PromptError>(),
+        Some(PromptError::Cancelled)
+    ));
+    assert_eq!(site.creates(), []);
+    assert!(deploy_notes(&terminal).contains(&Message::Warning(
+        "This app has no login of its own.".to_owned()
+    )));
+}
+
+#[test]
 fn cancelling_sends_nothing() {
     let site = FakeSite::new(vec![open_webui()], two_targets());
     let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Cancelled]);
@@ -509,6 +534,7 @@ struct FakeSite {
     applications: Vec<Application>,
     offered: Vec<ApplicationTargetOption>,
     routes: Vec<InferenceRouteView>,
+    warning: Option<String>,
 
     /// Offers answered instead of `offered`, one per read after the first.
     offered_later: Mutex<VecDeque<Vec<ApplicationTargetOption>>>,
@@ -527,6 +553,7 @@ impl FakeSite {
                 route("route-qwen", "qwen", 3, InferenceRequestKind::Chat),
                 route("route-judge", "judge", 1, InferenceRequestKind::Decision),
             ],
+            warning: None,
             offered_later: Mutex::default(),
             reads: Mutex::default(),
             create_failures: Mutex::default(),
@@ -560,6 +587,17 @@ impl AppSite for FakeSite {
         })
     }
 
+    fn deployment_defaults(
+        &self,
+        _application_id: String,
+    ) -> BoxFuture<'_, Result<GetApplicationDeploymentDefaultsResponse, Status>> {
+        Box::pin(async move {
+            Ok(GetApplicationDeploymentDefaultsResponse {
+                warning: self.warning.clone(),
+                ..Default::default()
+            })
+        })
+    }
     fn configured_targets(&self) -> BoxFuture<'_, Result<Vec<ConfiguredExecutionTarget>, Status>> {
         Box::pin(async move {
             Ok(["gpu1", "gpu2"]
@@ -663,6 +701,11 @@ fn open_webui() -> Application {
         application_id: "open-webui".into(),
         display_name: "Open WebUI".into(),
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "web".into(),
                 configuration_bindings: vec![ApplicationConfigurationBinding {
@@ -746,6 +789,11 @@ fn gated() -> Application {
         application_id: "gated".into(),
         display_name: "Gated".into(),
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "app".into(),
                 ..ApplicationService::default()
@@ -793,6 +841,11 @@ fn notebook() -> Application {
         application_id: "notebook".into(),
         display_name: "Notebook".into(),
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "lab".into(),
                 ..ApplicationService::default()

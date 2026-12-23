@@ -153,6 +153,30 @@ mod tests {
         validate_application_with_policy(application, OciArtifactPolicy::DigestRequired)
     }
 
+    #[test]
+    fn application_requires_a_login_declaration_and_rejects_an_unknown_switch() {
+        use dotcore_proto::dotcore::catalog::v1::application_graph::Login;
+
+        let mut application = application();
+        application.graph.as_mut().expect("graph").login = None;
+        assert_eq!(
+            validate_application(&application)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["application graph must declare its login capability"]
+        );
+
+        application.graph.as_mut().expect("graph").login =
+            Some(Login::LoginSwitchParameterId("missing".to_owned()));
+        assert_eq!(
+            validate_application(&application)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["application login switch \"missing\" must name an unconditional boolean parameter"]
+        );
+    }
     fn application() -> Application {
         Application {
             application_id: "open-webui".to_owned(),
@@ -164,6 +188,11 @@ mod tests {
             preferred_accelerators: Vec::new(),
             license: None,
             graph: Some(ApplicationGraph {
+                login: Some(
+                    dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                        dotcore_proto::google::protobuf::Empty {},
+                    ),
+                ),
                 services: vec![
                     ApplicationService {
                         service_name: "database".to_owned(),
@@ -617,7 +646,7 @@ mod tests {
         web.secret_bindings.push(ApplicationSecretBinding {
             binding_name: "secret".to_owned(),
             environment_variable: "DATABASE_URL".to_owned(),
-            parameter_id: "password".to_owned(),
+            source: Some(dotcore_proto::dotcore::catalog::v1::application_secret_binding::Source::ParameterId("password".to_owned())),
             form: ApplicationSecretForm::Plain as i32,
         });
 
@@ -1059,6 +1088,38 @@ mod tests {
     }
 
     #[test]
+    fn inference_key_secret_binding_requires_a_plain_form_and_an_explicit_source() {
+        use dotcore_proto::{
+            dotcore::catalog::v1::application_secret_binding::Source, google::protobuf::Empty,
+        };
+
+        let mut application = parameterized_application(Vec::new(), &[]);
+        application.graph.as_mut().expect("graph").services[1]
+            .secret_bindings
+            .push(ApplicationSecretBinding {
+                binding_name: "inference-key".to_owned(),
+                environment_variable: "INFERENCE_KEY".to_owned(),
+                source: Some(Source::InferenceApiKey(Empty {})),
+                form: ApplicationSecretForm::Plain as i32,
+            });
+        assert!(validate_application(&application).is_empty());
+
+        let binding =
+            &mut application.graph.as_mut().expect("graph").services[1].secret_bindings[0];
+        binding.form = ApplicationSecretForm::Bcrypt as i32;
+        assert_eq!(
+            validate_application(&application)[0].to_string(),
+            "application inference key binding \"inference-key\" requires plain form"
+        );
+
+        application.graph.as_mut().expect("graph").services[1].secret_bindings[0].source = None;
+        assert_eq!(
+            validate_application(&application)[0].to_string(),
+            "application secret binding \"inference-key\" requires exactly one source"
+        );
+    }
+
+    #[test]
     fn application_yaml_declares_secret_parameters_without_a_default() {
         let graph = dotcore_proto::yaml::from_str::<ApplicationGraph>(
             r#"parameters:
@@ -1088,7 +1149,7 @@ services:
             [ApplicationSecretBinding {
                 binding_name: "password".to_owned(),
                 environment_variable: "PASSWORD".to_owned(),
-                parameter_id: "password".to_owned(),
+                source: Some(dotcore_proto::dotcore::catalog::v1::application_secret_binding::Source::ParameterId("password".to_owned())),
                 form: ApplicationSecretForm::Plain as i32,
             }]
         );
@@ -1302,7 +1363,7 @@ services:
             .push(ApplicationSecretBinding {
                 binding_name: binding_name.to_owned(),
                 environment_variable: binding_name.to_uppercase().replace('-', "_"),
-                parameter_id: parameter_id.to_owned(),
+                source: Some(dotcore_proto::dotcore::catalog::v1::application_secret_binding::Source::ParameterId(parameter_id.to_owned())),
                 form: form as i32,
             });
     }

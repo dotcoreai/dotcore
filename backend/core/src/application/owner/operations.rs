@@ -517,7 +517,7 @@ fn validate_application_route_binding(
     Ok(())
 }
 
-fn resolve_application(
+pub(super) fn resolve_application(
     owner: &ApplicationOwner,
     application_id: &str,
 ) -> Result<dotcore_proto::dotcore::catalog::v1::Application, ApplicationLifecycleError> {
@@ -543,8 +543,9 @@ async fn secret_attachments(
         .clone()
         .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
     let values = snapshot.parameter_values.clone();
+    let deployment_id = declaration.application_deployment_id.clone();
     tokio::task::spawn_blocking(move || {
-        crate::application::realizer::launch::secret_attachments(&graph, &values)
+        crate::application::realizer::launch::secret_attachments(&graph, &values, &deployment_id)
     })
     .await
     .map_err(|error| configuration_with_source("Application secret resolution stopped", error))?
@@ -571,6 +572,7 @@ fn declaration(
             .as_ref()
             .ok_or(ApplicationLifecycleError::FailedPrecondition)?,
         &request.parameter_values,
+        owner.login_default,
         owner.secret_generator.as_ref(),
     )?;
     // The link is checked for identity and generation only; route availability never gates creation.

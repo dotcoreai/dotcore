@@ -1621,6 +1621,14 @@ impl ApplicationDeploymentService for FakeApplications {
         )))
     }
 
+    async fn get_application_deployment_defaults(
+        &self,
+        _request: Request<application::GetApplicationDeploymentDefaultsRequest>,
+    ) -> Result<Response<application::GetApplicationDeploymentDefaultsResponse>, Status> {
+        Ok(Response::new(
+            application::GetApplicationDeploymentDefaultsResponse::default(),
+        ))
+    }
     async fn list_application_targets(
         &self,
         request: Request<application::ListApplicationTargetsRequest>,

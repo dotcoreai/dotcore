@@ -4,6 +4,8 @@
 //! same research-example request and an oversized one through the router's `/v1/systemone` route,
 //! and check the response structure and error shapes. Model probabilities are never asserted.
 
+use std::net::SocketAddr;
+
 use dotcore_proto::dotcore::{
     catalog::v1::parameter_value, model::v1::LocalModelDeploymentConfiguration,
 };
@@ -44,7 +46,7 @@ pub fn decision_model_configuration() -> LocalModelDeploymentConfiguration {
 }
 
 /// The research example as a raw HTTP request: a choice, a score, and a predicate question.
-pub fn research_example_http(route: &str) -> Vec<u8> {
+pub fn research_example_http(address: SocketAddr, route: &str) -> Vec<u8> {
     // Written as text because `Value` objects sort their keys, and the question order is the
     // behavior under test.
     let body = format!(
@@ -53,12 +55,13 @@ pub fn research_example_http(route: &str) -> Vec<u8> {
             "urgency":{{"type":"score","instructions":"How urgent is the request?","criteria":["not urgent","somewhat urgent","urgent"]}},
             "refund":{{"type":"noul","instructions":"Does the customer ask for a refund?"}}}}}}"#
     );
-    http_post(body.into_bytes())
+    http_post(address, body.into_bytes())
 }
 
 /// A decision request whose state alone exceeds the total context, as a raw HTTP request.
-pub fn oversized_http(route: &str) -> Vec<u8> {
+pub fn oversized_http(address: SocketAddr, route: &str) -> Vec<u8> {
     http_post(
+        address,
         serde_json::to_vec(&json!({
             "model": route,
             "state": "refund ".repeat(OVERSIZED_STATE_BYTES / "refund ".len()),
@@ -149,9 +152,9 @@ fn assert_probabilities(probabilities: &Value, names: &[&str]) {
     );
 }
 
-fn http_post(body: Vec<u8>) -> Vec<u8> {
+fn http_post(address: SocketAddr, body: Vec<u8>) -> Vec<u8> {
     let mut request = format!(
-        "POST /v1/systemone HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/systemone HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();

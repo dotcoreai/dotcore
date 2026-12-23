@@ -5,6 +5,7 @@
 //! Reads reject unsafe or damaged entries rather than treating them as missing.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     net::SocketAddr,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -21,6 +22,7 @@ pub(super) const ACCESS_DIRECTORY: &str = "access";
 const USERS_FILE: &str = "users.json";
 const SESSIONS_FILE: &str = "sessions.json";
 const LOCAL_CREDENTIAL_FILE: &str = "local-credential.json";
+const CODING_AGENT_CREDENTIALS_FILE: &str = "coding-agent-credentials.json";
 
 /// The access store of one site.
 #[derive(Clone, Debug)]
@@ -86,17 +88,36 @@ impl AccessStore {
         self.write(SESSIONS_FILE, &StoredSessions { sessions })
     }
 
+    /// Reads the separate inference verifiers for local coding agents.
+    pub(super) fn coding_agent_credentials(
+        &self,
+    ) -> Result<BTreeMap<String, StoredCodingAgentCredential>, AccessStoreError> {
+        Ok(self
+            .read(CODING_AGENT_CREDENTIALS_FILE)?
+            .unwrap_or_default())
+    }
+
+    /// Replaces the snapshot of process-bound inference verifiers.
+    pub(super) fn write_coding_agent_credentials(
+        &self,
+        records: &BTreeMap<String, StoredCodingAgentCredential>,
+    ) -> Result<(), AccessStoreError> {
+        self.write(CODING_AGENT_CREDENTIALS_FILE, records)
+    }
+
     /// Records `credential` as this run's local credential, valid at `addresses`.
     pub(super) fn write_local_credential(
         &self,
         credential: &str,
         addresses: Vec<SocketAddr>,
+        inference_addresses: Vec<SocketAddr>,
     ) -> Result<(), AccessStoreError> {
         self.write(
             LOCAL_CREDENTIAL_FILE,
             &StoredLocalCredential {
                 credential: credential.to_owned(),
                 addresses,
+                inference_addresses,
             },
         )
     }
@@ -172,6 +193,16 @@ pub(super) struct StoredSession {
     pub(super) token_sha256: String,
     pub(super) signed_in_at: SystemTime,
     pub(super) last_used_at: SystemTime,
+}
+
+/// A coding agent's verifier and the local process lifetime it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredCodingAgentCredential {
+    pub(super) token_sha256: String,
+    pub(super) process_id: u32,
+    pub(super) start_token: u64,
+    pub(super) boot_id: String,
 }
 
 /// A failure to read, write or change the access store.
@@ -271,6 +302,8 @@ struct StoredSessions {
 pub(super) struct StoredLocalCredential {
     pub(super) credential: String,
     pub(super) addresses: Vec<SocketAddr>,
+    #[serde(default)]
+    pub(super) inference_addresses: Vec<SocketAddr>,
 }
 
 fn validate_directory(path: &Path) -> Result<bool, AccessStoreError> {
@@ -318,7 +351,7 @@ mod tests {
 
         let address = "127.0.0.1:50051".parse().expect("management address");
         store
-            .write_local_credential("test credential", vec![address])
+            .write_local_credential("test credential", vec![address], vec![])
             .expect("publish a credential");
         let credential = AccessStore::read_local_credential(site.path())
             .expect("read the private directory")
@@ -332,7 +365,7 @@ mod tests {
         let site = tempfile::tempdir().expect("site folder");
         let store = AccessStore::open(site.path()).expect("create a private access directory");
         store
-            .write_local_credential("test credential", vec![])
+            .write_local_credential("test credential", vec![], vec![])
             .expect("publish a credential");
         fs::set_permissions(&store.root, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -344,7 +377,7 @@ mod tests {
         let target = tempfile::tempdir().expect("target site folder");
         let store = AccessStore::open(target.path()).expect("create a private access directory");
         store
-            .write_local_credential("test credential", vec![])
+            .write_local_credential("test credential", vec![], vec![])
             .expect("publish a credential");
         let site = tempfile::tempdir().expect("site folder");
         symlink(&store.root, site.path().join(ACCESS_DIRECTORY))

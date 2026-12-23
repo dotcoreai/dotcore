@@ -7,12 +7,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export default function (pi: ExtensionAPI) {
   const raw = process.env.DOTCORE_PI_PROVIDER;
   if (!raw) return;
-  const { baseUrl, models } = JSON.parse(raw);
-  pi.registerProvider("dotcore", {
+  const { baseUrl, models, id = "dotcore", keyEnv } = JSON.parse(raw);
+  pi.registerProvider(id, {
     name: "Dotcore",
     baseUrl,
-    // Pi requires a key; the inference API has no authentication and ignores it.
-    apiKey: "none",
+    // The key is resolved only when Pi calls this provider.
+    apiKey: keyEnv ? `$${keyEnv}` : "none",
     api: "openai-completions",
     models: models.map((id: string) => ({
       id,

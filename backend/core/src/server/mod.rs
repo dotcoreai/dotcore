@@ -58,6 +58,7 @@ impl Server {
                 inference::prepare(
                     listeners.inference,
                     public.router,
+                    public.inference_policy,
                     lifecycle::wait(receiver.clone()),
                 ),
             ),
@@ -130,12 +131,13 @@ impl Server {
 }
 
 /// What the site manager's public listeners serve: the management routes behind their admission,
-/// with the browser origins allowed to call them, and the inference router.
+/// with the browser origins allowed to call them, and the inference router and its admission policy.
 pub(crate) struct PublicServices {
     pub(crate) allowed_origins: Vec<HeaderValue>,
     pub(crate) admission: ManagementAdmission,
     pub(crate) routes: tonic::service::Routes,
     pub(crate) router: InferenceRouter,
+    pub(crate) inference_policy: crate::router::http::PublicInferencePolicy,
 }
 
 /// A transport that serves nothing and ends with the server shutdown.

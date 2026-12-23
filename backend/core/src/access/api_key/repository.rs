@@ -3,7 +3,7 @@
 //! A transaction can change only this set of keys. Ownership and name checks run inside that
 //! transaction, and management reads project metadata without ever returning a verifier.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use dotcore_domain::{clock::Clock, deployment::secret::SecretValue};
 use dotcore_proto::{
@@ -19,6 +19,8 @@ use dotcore_site::{
 use super::OwnerScope;
 use crate::access::token::BearerToken;
 
+/// Storage contract for coarse last use: only the UTC hour is retained.
+pub(super) const LAST_USE_GRANULARITY: Duration = Duration::from_secs(3_600);
 /// Access to the user API key section of the shared site store.
 #[derive(Clone)]
 pub(super) struct ApiKeyRepository {
@@ -106,6 +108,28 @@ impl ApiKeyRepository {
                 key.revoked_at
                     .get_or_insert_with(|| timestamp_from(self.clock.wall_now()));
                 Ok((key.clone(), changed))
+            })
+            .map_err(scoped_error)
+    }
+
+    /// Stores newer coarse use markers for keys that have not been revoked.
+    pub(super) fn record_uses(
+        &self,
+        pending: &BTreeMap<String, Timestamp>,
+    ) -> Result<(), ApiKeyError> {
+        self.site
+            .mutate_api_keys(|records| {
+                for key in records.iter_mut().filter_map(|record| record.key.as_mut()) {
+                    if key.revoked_at.is_none()
+                        && let Some(used) = pending.get(&key.api_key_id)
+                        && key
+                            .last_used_at
+                            .is_none_or(|last| last.seconds < used.seconds)
+                    {
+                        key.last_used_at = Some(*used);
+                    }
+                }
+                Ok(())
             })
             .map_err(scoped_error)
     }

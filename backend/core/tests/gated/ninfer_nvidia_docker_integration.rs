@@ -583,17 +583,16 @@ async fn wait_for_route(
     backend: &support::RunningBackend,
     address: std::net::SocketAddr,
 ) -> anyhow::Result<()> {
+    let client = support::inference::client(address).await;
     tokio::time::timeout(DEPLOYMENT_TIMEOUT, async {
         loop {
             anyhow::ensure!(
                 !backend.is_finished(),
                 "routed backend stopped before exposing ninfer"
             );
-            if let Ok(response) = raw_request(
-                address,
-                b"GET /v1/models HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
-            )
-            .await
+            if let Ok(response) = client
+                .exchange("GET", "/v1/models", b"", HTTP_TIMEOUT)
+                .await
                 && response
                     .windows(ROUTE_NAME.len())
                     .any(|part| part == ROUTE_NAME.as_bytes())
@@ -728,13 +727,11 @@ async fn post(address: std::net::SocketAddr, stream: bool) -> anyhow::Result<Vec
         "max_completion_tokens": 4096,
         "stream": stream
     }))?;
-    let mut request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    request.extend(body);
-    raw_request(address, &request).await
+    support::inference::client(address)
+        .await
+        .exchange("POST", "/v1/chat/completions", &body, HTTP_TIMEOUT)
+        .await
+        .context("send chat to the fixture listener")
 }
 
 async fn raw_request(address: std::net::SocketAddr, request: &[u8]) -> anyhow::Result<Vec<u8>> {

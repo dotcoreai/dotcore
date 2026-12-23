@@ -7,8 +7,13 @@
 //! be linked.
 
 use anyhow::bail;
+use dotcore_catalog::typed_parameters::default_value;
 use dotcore_proto::dotcore::{
-    catalog::v1::{Application, InferenceRequestKind, application_deployment_input},
+    application::v1::GetApplicationDeploymentDefaultsResponse,
+    catalog::v1::{
+        Application, InferenceRequestKind, ParameterDefinition, application_deployment_input,
+        parameter_value::Value,
+    },
     deployment::v1::ExactPlacement,
     inference::v1::InferenceRouteView,
     site::v1::ExecutionTargetWorkloadKind,
@@ -42,6 +47,9 @@ pub(super) struct Selection {
     /// The catalog application.
     pub(super) application: Application,
 
+    /// Defaults and warnings resolved by the apps controller for this deployment.
+    pub(super) defaults: GetApplicationDeploymentDefaultsResponse,
+
     /// The target the deployment is placed on.
     pub(super) target: AppTarget,
 
@@ -58,6 +66,17 @@ pub(super) struct Selection {
     pub(super) routes: Vec<LinkedRoute>,
 }
 
+impl Selection {
+    /// The effective default, using the site's app-login default over the catalog value.
+    pub(super) fn parameter_default(&self, definition: &ParameterDefinition) -> Option<Value> {
+        self.defaults
+            .login_default
+            .as_ref()
+            .filter(|login| login.parameter_id == definition.parameter_id)
+            .and_then(|login| login.value.clone())
+            .or_else(|| default_value(definition))
+    }
+}
 /// One target that can take an application now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AppTarget {
@@ -182,8 +201,17 @@ pub(super) async fn select(site: &dyn AppSite, choices: &Choices<'_>) -> anyhow:
         .map(|reference| resolve(ReferenceKind::Route, reference, &routes).cloned())
         .transpose()?;
 
+    let defaults = site
+        .deployment_defaults(application.application_id.clone())
+        .await
+        .map_err(call_failed(
+            DeploymentGroup::Application,
+            "read application deployment defaults",
+        ))?;
+
     Ok(Selection {
         application,
+        defaults,
         target,
         targets,
         unavailable,

@@ -14,6 +14,7 @@ use dotcore_proto::dotcore::{
     application::v1::{
         CreateApplicationDeploymentRequest, CreateApplicationDeploymentResponse,
         FollowDeploymentLogsRequest as FollowApplicationLogsRequest,
+        GetApplicationDeploymentDefaultsRequest, GetApplicationDeploymentDefaultsResponse,
         GetApplicationDeploymentRequest, GetApplicationDeploymentResponse,
         ListApplicationDeploymentsRequest, ListApplicationDeploymentsResponse,
         ListApplicationTargetsRequest, ListApplicationTargetsResponse, PauseDeploymentRequest,
@@ -317,6 +318,14 @@ impl ApplicationDeploymentServiceContract for IsolatedApplicationService {
         self.service.list_application_deployments(request).await
     }
 
+    async fn get_application_deployment_defaults(
+        &self,
+        request: Request<GetApplicationDeploymentDefaultsRequest>,
+    ) -> Result<Response<GetApplicationDeploymentDefaultsResponse>, Status> {
+        self.service
+            .get_application_deployment_defaults(request)
+            .await
+    }
     async fn list_application_targets(
         &self,
         request: Request<ListApplicationTargetsRequest>,

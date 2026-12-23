@@ -122,16 +122,14 @@ async fn only_manager_exposes_management_and_inference_apis() {
             .any(|model| model.model_id == "fixture-model")
     );
 
-    let http = reqwest::Client::new();
-    let manager_inference = http
-        .get(format!(
-            "http://{}/v1/models",
-            harness
-                .manager()
-                .addresses()
-                .inference
-                .expect("inference listener")
-        ))
+    let inference_address = harness
+        .manager()
+        .addresses()
+        .inference
+        .expect("inference listener");
+    let manager_inference = support::inference::client(inference_address)
+        .await
+        .request(reqwest::Method::GET, "/v1/models")
         .send()
         .await
         .expect("manager inference API connection");
@@ -425,11 +423,13 @@ async fn async_openai_client_runs_simulated_model_and_streamed_tool_chat() {
     let inference_address = backend.addresses().inference.expect("inference listener");
     let mut server = tokio::spawn(backend.serve());
 
+    let fixture_client = support::inference::client(inference_address).await;
     let client = Client::with_config(
         OpenAIConfig::new()
-            .with_api_key("test")
+            .with_api_key(fixture_client.key())
             .with_api_base(format!("http://{inference_address}/v1")),
-    );
+    )
+    .with_http_client(support::inference::http_client());
     let models = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if server.is_finished() {
