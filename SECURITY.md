@@ -19,9 +19,9 @@ Include what you found, how to reproduce it, and the Dotcore revision you tested
 
 These are planned work, not vulnerabilities to report:
 
-- **Management sign-in only.** Guided setup creates an administrator for the console and site management. The inference endpoint has no authentication: anyone who can reach it can use the site's models. A site explicitly created or reset with `--no-auth` also allows anyone who can reach management to change it; the choice persists across restarts.
+- **Authentication can be turned off.** If you create or reset a site with `--no-auth`, anyone who can reach it can manage the site and use its models. This choice persists across restarts.
 - **Connections may be unencrypted.** HTTP does not protect passwords, sessions or other traffic from someone on the network. Use a trusted network or provide HTTPS through a trusted proxy.
 - **Open ports.** Console, management and inference addresses may be reachable by others on the network. Sharing a model with a friend opens no inbound port: a site that shares a model or uses a friend's model keeps an outgoing encrypted connection, direct or through public relays. A share reaches only its one model, and you can revoke it at any time.
-- **No isolation between users or apps.** Every user and app on a site can reach every model and app on it.
+- **No per-model permissions or Dotcore sign-in for apps.** An inference key can call every route on the site, but cannot manage the site. App pages use the app's own login, if it has one.
 
 Run Dotcore only on a network you trust. [Install and set up](docs/install.md#security) explains which address to choose.

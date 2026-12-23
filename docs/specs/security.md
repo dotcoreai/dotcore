@@ -111,7 +111,7 @@ flowchart LR
 flowchart TB
   SETUP["Site creation or reset"] -->|"explicit no-auth choice"| OPEN["Authentication disabled"]
   SETUP -->|"administrator"| PROTECTED["Authentication enabled"]
-  OPEN --> CALL{"Management or inference call"}
+  OPEN --> CALL{"Ordinary management or inference call"}
   CALL -->|"no credential"| ALLOW["Allowed"]
   CALL -->|"invalid credential or foreign host or origin"| REFUSE["Refused"]
   PROTECTED --> START{"Administrator usable?"}
@@ -123,9 +123,11 @@ flowchart TB
 - Authentication is disabled only by an explicit choice at site creation or reset. The choice is
   durable and applies in release and development builds. A missing or broken account never makes
   that choice ([access](access.md#setting-up-the-administrator)).
-- Management and inference calls without credentials are allowed when authentication is disabled.
-  A supplied invalid credential is still refused. Private node interfaces and model shares retain
-  their own trust rules; app login policy is separate ([apps](apps.md#apps-controller)).
+- Ordinary management and inference calls may omit credentials when authentication is disabled.
+  A supplied invalid credential is still refused. Issuing a local coding agent's credential still
+  requires the [local management credential](access.md#managing-from-the-site-managers-machine).
+  Private node interfaces and model shares keep their own trust rules. App login policy is separate
+  ([apps](apps.md#apps-controller)).
 - When authentication is disabled, management and inference accept calls only for the site's own
   hosts and origins, so a web page in another origin can't reach them.
 - The console always shows when authentication is disabled, and the server warns when it starts.
