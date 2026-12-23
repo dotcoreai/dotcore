@@ -9,6 +9,8 @@ Size the catalog model requested by the user, then write the resulting sizing eq
 
 Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine promotion samples constants (see `bump-engines`) and reports what reads low.
 
+Flag [telemetry failures](../../../AGENTS.md#telemetry-failures) whenever a sizing decision depends on a launch fact the records can't establish, even if the fit passes.
+
 ## Identify the work
 
 1. Run `dotc dev sizing list` for the worklist; it omits deprecated models, which are never sized (`catalog/AGENTS.md`). Use `--all` to include already fitted rows when investigating a discrepancy. Narrow by `--engine-line` or `--hardware-class`. Check the actual class in the result: related classes can match. A fitted row disappears from the normal list even if a later release reads low.
@@ -48,7 +50,7 @@ Derive weights, runtime overhead and KV bytes per token. Document the assumption
 1. Follow `hardware-runs` **One launch** for each missing point. Use the profile ID for launch and `--model-artifact-binding-id <binding>` to select weights. Use a fresh scope for each cold start. For vLLM write a rough estimate before launching by context. `fit` and `check` leave out a llama.cpp start that left layers off the GPU, and say so.
 2. For Gemma above, use `--model-id gemma-4-12b-it-qat --profile-id gpu --model-artifact-binding-id primary --set parallel-requests=4 --set context-per-request=32768`. To isolate MTP, compare `--set option.mtp.token-count=0` with `--set option.mtp.token-count=3`, keeping vision fixed (for example `--set option.vision.enabled=false`). MTP adds a draft artifact, so keep `--series all` on the telemetry commands to see both sides. Inspect the resolved total instead of assuming every engine multiplies those values. Don't combine context settings with `--full-gpu`.
 3. [Start the recorder](../hardware-runs/SKILL.md#nvidia-recording) before probing Ready on NVIDIA. Include startup, one warm request and short representative traffic. For terms that grow with use compare two depths before considering a long prompt. A context reserved at start needs no full prefill. Under Docker the record's host memory counts what the model keeps in host memory (a lookup table, a prompt cache), and on dedicated memory `check` lists it against the `hostMemory` estimate where one is declared; otherwise compare the host's available memory at Ready with the record's free memory before the launch. Finish recording before inspection, tear down and [collect the records](../hardware-runs/SKILL.md#collect) before fitting.
-4. Confirm cold compilation or tuning from logs. Exclude opportunistic first-start memory on dedicated hardware only after confirming a cold start at the largest fit at normal speed. On unified memory reserve it because it competes with the OS. Keep the highest supported value per class term across comparable hosts.
+4. Check the records for cold compilation or tuning. If only logs can confirm it, use them and report the gap. Exclude opportunistic first-start memory on dedicated hardware only after confirming a cold start at the largest fit at normal speed. On unified memory reserve it because it competes with the OS. Keep the highest supported value per class term across comparable hosts.
 
 ### 4. Fit and interpret
 

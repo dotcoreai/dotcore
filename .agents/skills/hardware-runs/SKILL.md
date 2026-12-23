@@ -93,4 +93,5 @@ Use the same runtime, scope and handle throughout. The examples use NVIDIA on Li
 
 * On failure stop and inspect the transfer. Don't feed a partial copy to the reader. Pass `--telemetry-dir "$records"` (the parent of `workload-resources`) to `check` or `fit`. Match points to planned rows by record ID. Save notes alongside the records.
 * A host failure isn't a candidate failure: address the cause before rescheduling only missing evidence. A genuine failure is a result, not a retry.
+* In the handoff, flag [telemetry failures](../../../AGENTS.md#telemetry-failures) so the caller knows which conclusions depended on evidence outside the copied records.
 * Report the verdict, missing evidence, which checks changed the decision and actual versus estimated wall time. Keep per-host busy time and row timings (startup, load, recording and idle) with batch notes for future estimates. Fix small avoidable delays or record follow-up work.
