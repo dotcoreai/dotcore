@@ -287,7 +287,7 @@ describe("Model client endpoint resolution", () => {
       upstreamDesiredConfiguration: { upstreamModelId: "private-model", apiKey: "" },
     };
 
-    await expect(client.model.updateModelDeployment?.(request as never)).resolves.toBe(response);
+    await expect(client.model.updateModelDeployment?.(request)).resolves.toBe(response);
     expect(modelService.updateModelDeployment).toHaveBeenCalledExactlyOnceWith(request);
   });
 

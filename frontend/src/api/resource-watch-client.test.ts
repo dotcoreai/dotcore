@@ -29,7 +29,7 @@ describe("Resource watch client", () => {
     const request = { subscriptions: [{ key: "machines" }] };
     watchService.watchResources.mockReturnValue("stream");
 
-    expect(client.watchResources(request as never)).toBe("stream");
+    expect(client.watchResources(request)).toBe("stream");
 
     expect(createGrpcWebTransport).toHaveBeenCalledWith({
       baseUrl: "http://100.64.0.7:6207",
