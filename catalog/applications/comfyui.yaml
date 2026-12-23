@@ -16,6 +16,7 @@ license:
 useCases: ["USE_CASE_IMAGE_GENERATION"]
 preferredAccelerators: ["nvidia"]
 graph:
+  noLogin: {}
   parameters:
     - parameterId: "vram-mode"
       displayName: "VRAM mode"
