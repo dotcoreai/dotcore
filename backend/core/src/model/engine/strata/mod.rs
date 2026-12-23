@@ -184,10 +184,10 @@ impl EngineDefinition for Strata {
     fn started_context<'a>(
         &'a self,
         endpoint: LoopbackEndpoint,
-        _snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
+        snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
         _output: &'a dyn StartupOutput,
     ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
-        Box::pin(readiness::started_context(endpoint))
+        Box::pin(readiness::started_context(endpoint, &snapshot.model_id))
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {

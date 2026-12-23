@@ -1,14 +1,8 @@
-//! Bounded readiness probing and started context reading for a Strata service on its loopback
-//! endpoint.
+//! Bounded readiness and started context for a Strata service on its loopback endpoint.
 //!
-//! Strata is ready when `/health` answers 200, reports its model loaded, and names the exact
-//! served model id. While the model loads, the server refuses connections, which counts as still
-//! loading, and a failed start exits the process and surfaces as a workload exit instead. After a
-//! load, its health reports the model unloaded for an engine that ended, one unloaded on purpose
-//! and one a request is starting again, with nothing to tell them apart, and the next request
-//! starts the engine again. So that answer is not reported stopped either; it counts as still
-//! loading. An engine that fits less context in memory than asked starts anyway and reports the
-//! context per request it fit in the same answer, which Strata needs read before it serves.
+//! Dotcore starts Strata eagerly, so it accepts connections only after the model has loaded.
+//! A successful health answer naming the model but reporting it unloaded means the engine child
+//! stopped while the service stayed up. Started context is read only from a loaded model.
 
 use std::time::Duration;
 
@@ -49,10 +43,9 @@ impl EngineReadinessProbe for StrataReadinessProbe {
         &'a self,
         cancellation: InferenceCancellation,
     ) -> InferenceFuture<'a, Result<EngineReadiness, EngineProbeError>> {
-        probe::probe_readiness(
+        probe::probe_engine_readiness(
             cancellation,
-            &self.served_model_id,
-            is_ready(&self.endpoint, &self.served_model_id),
+            readiness(&self.endpoint, &self.served_model_id),
         )
     }
 }
@@ -60,6 +53,7 @@ impl EngineReadinessProbe for StrataReadinessProbe {
 /// Reads the context per request a ready Strata reports it fit, from its `/health` answer.
 pub(super) async fn started_context(
     endpoint: LoopbackEndpoint,
+    served_model_id: &str,
 ) -> Result<ReportedContext, StartedContextReadError> {
     let body = match health(&endpoint).await {
         Ok(Some((reqwest::StatusCode::OK, body))) => body,
@@ -80,6 +74,11 @@ pub(super) async fn started_context(
             anyhow::Error::new(error).context("Strata /health returned no context per request"),
         )
     })?;
+    if !health.status.loaded || health.status.model != served_model_id {
+        return Err(StartedContextReadError::Required(anyhow::anyhow!(
+            "Strata /health did not report {served_model_id:?} loaded"
+        )));
+    }
     Ok(ReportedContext {
         total_context_tokens: None,
         context_tokens_per_request: Some(health.max_context),
@@ -96,28 +95,38 @@ struct Health {
 /// The context per request Strata's `/health` answer reports.
 #[derive(Deserialize)]
 struct HealthContext {
+    #[serde(flatten)]
+    status: Health,
     max_context: u64,
 }
 
 /// Evaluates Strata's health from an assigned runtime endpoint.
-async fn is_ready(
+async fn readiness(
     endpoint: &LoopbackEndpoint,
     served_model_id: &str,
-) -> Result<bool, EngineProbeError> {
-    // A refused, reset or stalled exchange is a server still loading or restarting; a start that
-    // fails ends the workload, which the controller observes on its own.
+) -> Result<EngineReadiness, EngineProbeError> {
+    // The eager server binds after the engine is ready. Before that, the connection is refused;
+    // a failed start exits the workload, which the controller observes separately.
     let Some((status, body)) = health(endpoint).await.map_err(probe::unexpected)? else {
-        return Ok(false);
+        return Ok(EngineReadiness::Loading);
     };
     if status != reqwest::StatusCode::OK {
-        return Ok(false);
+        return Ok(EngineReadiness::Loading);
     }
     let health = serde_json::from_slice::<Health>(&body).map_err(|error| {
         probe::unexpected(
             anyhow::Error::new(error).context("Strata /health returned an unexpected body"),
         )
     })?;
-    Ok(health.loaded && health.model == served_model_id)
+    Ok(if health.model != served_model_id {
+        EngineReadiness::Loading
+    } else if health.loaded {
+        EngineReadiness::Ready {
+            served_model_id: health.model,
+        }
+    } else {
+        EngineReadiness::Stopped
+    })
 }
 
 /// Fetches Strata's `/health` answer; none when the exchange is refused, reset or stalls.
@@ -155,43 +164,54 @@ mod tests {
     use super::*;
     use crate::model::engine::test_support::loopback_endpoint;
 
+    const MODEL: &str = "qwen3-6-35b-a3b";
     const LOADED: &str = r#"{"status": "ok", "max_context": 32768, "model": "qwen3-6-35b-a3b", "images": false, "api_key": false, "image_generation": false, "loaded": true, "service": "strata"}"#;
+    const UNLOADED: &str = r#"{"status": "ok", "max_context": 32768, "model": "qwen3-6-35b-a3b", "images": false, "api_key": false, "image_generation": false, "loaded": false, "service": "strata"}"#;
 
     #[tokio::test]
     async fn ready_requires_a_loaded_model_under_the_exact_served_model_id() {
         let port = serve(200, LOADED).await;
-        assert!(
-            is_ready(&loopback_endpoint(port), "qwen3-6-35b-a3b")
-                .await
-                .expect("probe")
+        assert_eq!(
+            probe_model(port, MODEL).await.expect("probe"),
+            EngineReadiness::Ready {
+                served_model_id: MODEL.to_owned(),
+            }
         );
 
         let port = serve(200, LOADED).await;
-        assert!(
-            !is_ready(&loopback_endpoint(port), "qwen3-6-35b")
-                .await
-                .expect("probe")
+        assert_eq!(
+            probe_model(port, "qwen3-6-35b").await.expect("probe"),
+            EngineReadiness::Loading
         );
     }
 
     #[tokio::test]
-    async fn unloaded_model_and_failing_health_are_not_ready() {
-        let port = serve(
-            200,
-            &LOADED.replace(r#""loaded": true"#, r#""loaded": false"#),
-        )
-        .await;
-        assert!(
-            !is_ready(&loopback_endpoint(port), "qwen3-6-35b-a3b")
-                .await
-                .expect("probe")
+    async fn a_matching_eager_server_without_a_live_model_has_stopped() {
+        let port = serve(200, UNLOADED).await;
+        assert_eq!(
+            probe_model(port, MODEL).await.expect("probe"),
+            EngineReadiness::Stopped
         );
 
-        let port = serve(503, "{}").await;
-        assert!(
-            !is_ready(&loopback_endpoint(port), "qwen3-6-35b-a3b")
-                .await
-                .expect("probe")
+        let port = serve(200, UNLOADED).await;
+        assert_eq!(
+            probe_model(port, "qwen3-6-35b").await.expect("probe"),
+            EngineReadiness::Loading
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_health_while_starting_is_loading() {
+        let reserved = dotcore_domain::test_support::ports::reserve_port();
+        assert_eq!(
+            probe_model(reserved.port(), MODEL).await.expect("probe"),
+            EngineReadiness::Loading
+        );
+
+        let port = serve(503, UNLOADED).await;
+        assert_eq!(
+            probe_model(port, MODEL).await.expect("probe"),
+            EngineReadiness::Loading
         );
     }
 
@@ -200,7 +220,7 @@ mod tests {
         let port = serve(200, LOADED).await;
 
         assert_eq!(
-            started_context(loopback_endpoint(port))
+            started_context(loopback_endpoint(port), MODEL)
                 .await
                 .expect("started context"),
             ReportedContext {
@@ -212,8 +232,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_started_context_is_required_and_read_again() {
-        let port = serve(200, r#"{"status": "ok", "loaded": true}"#).await;
-        let error = started_context(loopback_endpoint(port))
+        let port = serve(200, &LOADED.replace(r#""max_context": 32768, "#, "")).await;
+        let error = started_context(loopback_endpoint(port), MODEL)
             .await
             .expect_err("a health answer without a context per request");
         assert!(matches!(error, StartedContextReadError::Required(_)));
@@ -221,11 +241,11 @@ mod tests {
             diagnostic_chain(&error),
             "engine started context is unavailable and the engine needs it to serve: Strata \
              /health returned no context per request: missing field `max_context` at line 1 \
-             column 32"
+             column 143"
         );
 
         let reserved = dotcore_domain::test_support::ports::reserve_port();
-        let error = started_context(loopback_endpoint(reserved.port()))
+        let error = started_context(loopback_endpoint(reserved.port()), MODEL)
             .await
             .expect_err("a refused health read");
         assert_eq!(
@@ -236,28 +256,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_connection_while_loading_is_not_ready() {
-        let reserved = dotcore_domain::test_support::ports::reserve_port();
+    async fn an_unloaded_child_cannot_supply_started_context() {
+        let port = serve(200, UNLOADED).await;
+        let error = started_context(loopback_endpoint(port), MODEL)
+            .await
+            .expect_err("the dead child left a stale context in health");
+        assert!(matches!(error, StartedContextReadError::Required(_)));
+    }
 
-        assert!(
-            !is_ready(&loopback_endpoint(reserved.port()), "qwen3-6-35b-a3b")
-                .await
-                .expect("probe")
-        );
+    #[tokio::test]
+    async fn a_loaded_model_under_a_different_id_cannot_supply_started_context() {
+        let port = serve(200, LOADED).await;
+        let error = started_context(loopback_endpoint(port), "another-model")
+            .await
+            .expect_err("health reports a context for a different model");
+        assert!(matches!(error, StartedContextReadError::Required(_)));
     }
 
     #[tokio::test]
     async fn unexpected_health_body_is_retried() {
         let port = serve(200, r#"{"status": "ok"}"#).await;
 
-        let error = is_ready(&loopback_endpoint(port), "qwen3-6-35b-a3b")
-            .await
-            .expect_err("unexpected body");
+        let error = probe_model(port, MODEL).await.expect_err("unexpected body");
 
         assert_eq!(
             error.to_string(),
             "engine readiness probe failed: Strata /health returned an unexpected body"
         );
+    }
+
+    async fn probe_model(port: u16, model: &str) -> Result<EngineReadiness, EngineProbeError> {
+        let (_, cancellation) = crate::inference::inference_cancellation();
+        StrataReadinessProbe::new(loopback_endpoint(port), model.to_owned())
+            .probe(cancellation)
+            .await
     }
 
     /// Serves one response to the first connection.
