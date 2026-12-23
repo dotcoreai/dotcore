@@ -9,9 +9,16 @@ description: Add or update a catalog model or quantization, verify its sources a
 
 A model is one YAML file in `catalog/models/`: artifacts (pinned weights), configurations (how an engine runs them, with sizing and hardware support) and profiles (named launch presets). Adding a model is a catalog-only change. The neighbouring model files are the reference: their header comments carry provenance and qualification notes, and their naming shows the conventions. Platform coverage follows the root "Platform scope" rule unless the user names a narrower target; record that scope in the change description.
 
-Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, only memory minimums from the weights (step 3), and it deploys in full GPU, where the engine sizes itself and the context is its answer. The default path ends at a full GPU smoke test on every engine the model declares. Sizing is a separate, later task owned by the `model-sizing` skill, and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
+Sizing is optional. A configuration may merge not sized: its `hardwareSupport` entries name the hardware classes and carry no sizing, only memory minimums from the weights (step 3), and it deploys in full GPU, where the engine sizes itself and the context is its answer. The default path ends at a full GPU smoke test on every engine the model declares. Sizing is a separate, later task owned by the [`model-sizing` skill](../model-sizing/SKILL.md), and a not-sized model is never recommended. Catalog loading and validation live in `backend/catalog/`; `backend/AGENTS.md` says what catalog tests may assert.
 
 Use `hardware-runs` for all launches, including updates.
+
+## Operator controls
+
+Before validating a new configuration or a behavior-changing update:
+
+* Compare available options, defaults and effective engine parameter visibility with capable catalog peers on the same engine. Look beyond the closest weight format. Check the release schema, configuration exclusions and profile visibility overrides to see what operators can set.
+* Verify which controls and values the model, target hardware, resolved engine release and adapter support. Expose applicable controls; record the peers and evidence for any differences in the change description, including why a control stays hidden or is left out.
 
 ## Updates
 
