@@ -1227,9 +1227,7 @@ describe("ModelDeployDialog Advanced step", () => {
       await user.click(screen.getByRole("button", { name: "Next" }));
 
       await waitFor(() => expect(onPreview).toHaveBeenCalledOnce());
-      expect(estimatedOverrides(onPreview as unknown as ReturnType<typeof vi.fn>, 0)).toEqual([
-        ["kv-cache", "precision", "q8_0"],
-      ]);
+      expect(estimatedOverrides(onPreview, 0)).toEqual([["kv-cache", "precision", "q8_0"]]);
     });
   });
 
