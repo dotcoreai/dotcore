@@ -39,11 +39,11 @@ Already have a site running on another machine? Don't install this one on its ow
 
 ## Security
 
-Sign-in protects site management, but anyone who can reach the inference endpoint can use your models. Plain HTTP does not encrypt your password or other traffic; use a trusted network or provide HTTPS through a trusted proxy. [SECURITY.md](../SECURITY.md) has the limitations.
+Sign in to manage your site. The console also uses your session to call models; other tools can use an [API key](usage.md#use-it-from-your-tools). Plain HTTP does not encrypt your password, key or other traffic. Use a trusted network or provide HTTPS through a trusted proxy. See [Security](../SECURITY.md).
 
 To reset the administrator password, stop the site and run `dotc site administrator` on the machine that hosts it. This also ends existing sessions. Run the same command to create an administrator and enable sign-in on a site created without it, then start the site again.
 
-For scripted site creation or reset, `dotc site init` and `dotc site reset` offer `--no-auth` with explicit workload choices. This saves the choice across restarts and lets anyone who can reach the site manage it. It is not part of guided setup. See the commands' `--help` for options.
+For scripted site creation or reset, `dotc site init` and `dotc site reset` offer `--no-auth` with explicit workload choices. This saves the choice across restarts and lets anyone who can reach the site manage it and use its models. It is not part of guided setup. See the commands' `--help` for options.
 
 ## Update
 

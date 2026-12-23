@@ -77,8 +77,9 @@ sequenceDiagram
 - With authentication enabled, reading the sign-in status and signing in are the management API's
   only public calls. Every other call needs a credential that manages the site: a session of a user
   who manages it, or the [local credential](#managing-from-the-site-managers-machine). An API key
-  never manages the site. When authentication is disabled, management calls may omit a credential
-  ([security](security.md#running-without-authentication)).
+  never manages the site. When authentication is disabled, ordinary management calls may omit a
+  credential ([security](security.md#running-without-authentication)). Issuing a local coding agent's
+  credential always requires the local management credential.
 - The sign-in status says whether you are signed in and whether authentication is disabled. It never
   reveals a username or reports development mode or a missing administrator.
 - A wrong username and a wrong password get the same answer, with the same work behind it.
@@ -448,7 +449,7 @@ route.
 | Local credential | `dotc` run by the site folder's owner, on the site manager node's machine | Manages the site | One run of the site manager process |
 | API key | A user's scripts and SDKs | Inference only | Until revoked, or its optional expiry |
 | App key | One application deployment that uses the site's models | Inference only | While its deployment exists and isn't being torn down |
-| Coding agent credential | Coding agents `dotc` starts on the site manager node's machine | Inference only | Kept across server restarts, so a running agent isn't cut off |
+| Coding agent credential | One coding agent `dotc` starts on the site manager node's machine | Inference only | Until the original agent process exits, even if its children keep running. Survives server restarts while that process is alive |
 | Share token | A receiving site | One shared route ([model share](#model-share)) | Until the share is revoked |
 
 - Every credential is an opaque random token, never a signed one, so revoking applies at once and

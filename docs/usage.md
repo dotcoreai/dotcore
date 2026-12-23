@@ -14,9 +14,11 @@ Or run `dotc model deploy` from a terminal.
 
 ## Use it from your tools
 
-Any tool that speaks the OpenAI API can use your models. It asks for a model by its [route](models.md#routes): the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
+Any tool that speaks the OpenAI API can use your models. Under **Routes**, pick a [route](models.md#routes) and open **Connect** for its model name and example request.
 
-For coding, `dotc code` starts a coding agent already set up with your models. Install the agent first.
+On a site with authentication enabled, open your profile menu and choose **API keys**. Copy the key when you create it; it won't be shown again. Use it as the tool's OpenAI API key, or revoke it from the same page when you're done. From the command line on the site manager, see `dotc api-key --help`.
+
+For coding, install your agent and run `dotc code` on the site manager. It sets up the agent to use the site's models without asking you for a key.
 
 | Agent                                     | Support         |
 | ----------------------------------------- | --------------- |
