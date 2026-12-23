@@ -17,7 +17,7 @@ def run(arguments, replies):
 
     output = bytearray()
     start = 0
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + 30
     try:
         while True:
             remaining = deadline - time.monotonic()
