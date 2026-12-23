@@ -22,6 +22,12 @@ options:
     visibility: "PARAMETER_VISIBILITY_ADVANCED"
     description: "Drafts tokens with a separate model for the main model to check, which can speed up generation. The drafter uses more memory, leaving less room for context."
     summary: "Speed up generation with a separate drafter, using more memory."
+  - optionId: "kv-cache"
+    displayName: "KV cache precision"
+    kvCachePrecision: {}
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    description: "Precision of the stored request tokens. A lower precision shrinks the memory each token takes, so more context fits, at a small cost in answer quality."
+    summary: "Lower precision fits more context, at a small quality cost."
 artifacts:
   - artifactId: "nvfp4"
     weightQuantization: "NVFP4"
@@ -98,7 +104,6 @@ configurations:
         fixedSettings:
           reasoningParser: "muse_glimmer"
           toolCallParser: "muse_glimmer"
-          kvCacheDataType: "VLLM_KV_CACHE_DATA_TYPE_FP8"
           kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
           maximumBatchedTokensParameterId: "maximum-batched-tokens"
           maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
@@ -121,6 +126,8 @@ configurations:
             dflash:
               auxiliaryArtifactId: "dflash-draft"
               speculativeTokenCount: 15
+          - optionId: "kv-cache"
+            kvCachePrecision: {}
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
@@ -168,6 +175,17 @@ configurations:
           values:
             - parameterId: "enabled"
               boolean: true
+      - optionId: "kv-cache"
+        parameters:
+          - parameterId: "precision"
+            displayName: "Precision"
+            # vLLM accepts FP8 KV storage on CUDA and BF16 when it matches the model dtype.
+            stringEnum: { values: ["bfloat16", "fp8"] }
+        defaultValues:
+          optionId: "kv-cache"
+          values:
+            - parameterId: "precision"
+              string: "fp8"
 profiles:
   - profileId: "nvfp4"
     displayName: "Meta NVFP4"
@@ -183,6 +201,8 @@ profiles:
           unsignedInteger: "32"
         - parameterId: "kv-offloading-size-gib"
           unsignedInteger: "0"
+    engineParameterVisibilityOverrides:
+      - { parameterId: "maximum-batched-tokens", visibility: "PARAMETER_VISIBILITY_ADVANCED" }
 license:
   id: Apache-2.0
   termsUrl: https://www.apache.org/licenses/LICENSE-2.0
