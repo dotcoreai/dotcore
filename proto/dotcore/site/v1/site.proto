@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package dotcore.site.v1;
 
+import "dotcore/access/v1/api_keys.proto";
 import "dotcore/access/v1/model_shares.proto";
 import "dotcore/application/v1/deployment.proto";
 import "dotcore/catalog/v1/oci.proto";
@@ -52,6 +53,9 @@ message Site {
   // Route-manager-owned allocation state for never-reused inference route IDs; never part of node
   // desired views.
   RouteIdentityAllocator route_identity_allocator = 13;
+
+  // User API keys owned by the identity and access manager; never part of node desired views.
+  repeated dotcore.access.v1.StoredApiKey api_keys = 14;
 }
 
 // Operator choices about the console that apply to the whole site, not to one browser or user.
