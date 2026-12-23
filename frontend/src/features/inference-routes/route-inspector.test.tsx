@@ -248,14 +248,16 @@ describe("RouteInspector", () => {
       await user.click(screen.getByRole("button", { name: `Copy ${label}` }));
       expect(writeClipboard).toHaveBeenLastCalledWith(command);
     }
-    expect(examples.opencodeCommand).toBe(
-      `dotc code opencode --model route/model-alpha --inference-addr ${origin}`,
-    );
-    expect(examples.piCommand).toBe(
-      `dotc code pi --model route/model-alpha --inference-addr ${origin}`,
-    );
-    expect(examples.codexCommand).toBe(
-      `dotc code codex --model route/model-alpha --inference-addr ${origin}`,
+    expect(examples.opencodeCommand).toBe("dotc code opencode --model route/model-alpha");
+    expect(examples.piCommand).toBe("dotc code pi --model route/model-alpha");
+    expect(examples.codexCommand).toBe("dotc code codex --model route/model-alpha");
+    for (const agent of ["OpenCode", "Pi", "Codex"]) {
+      expect(screen.getByRole("region", { name: agent })).toHaveTextContent(
+        "Run this on the site manager.",
+      );
+    }
+    expect(screen.getByRole("region", { name: "curl example" })).not.toHaveTextContent(
+      "Run this on the site manager.",
     );
   });
 

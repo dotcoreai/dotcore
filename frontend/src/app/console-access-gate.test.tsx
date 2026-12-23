@@ -455,44 +455,147 @@ describe("the console access gate", () => {
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
   });
 
-  it("keeps console chat and decision requests anonymous, even when upstream refuses them", async () => {
+  it.each([false, true])(
+    "sends chat and decisions to the configured inference origin (authentication disabled: %s)",
+    async (disabled) => {
+      fakeSite({ disabled });
+      if (disabled) {
+        window.localStorage.setItem(`dotcore:console-session:${management}`, originalToken);
+      }
+      const { session, user } = openConsole();
+      if (disabled) await screen.findByText(destination);
+      else await signIn(user);
+
+      const clients = createConsoleClients(session);
+      const fetch = vi.fn<(input: string, init: RequestInit) => Promise<Response>>(() =>
+        Promise.resolve(
+          Response.json({ error: { message: "Model refused the request" } }, { status: 401 }),
+        ),
+      );
+      vi.stubGlobal("fetch", fetch);
+
+      await expect(
+        clients.chatClient.streamChat({ model: "fixture", messages: [] }).next(),
+      ).resolves.toEqual({
+        done: false,
+        value: { type: "error", message: "Model refused the request" },
+      });
+      await expect(
+        clients.decisionClient.ask({ model: "fixture", body: "{}" }),
+      ).resolves.toMatchObject({
+        kind: "failed",
+        error: { status: 401, message: "Model refused the request" },
+      });
+      const policy = {
+        authorization: disabled ? null : `Bearer ${originalToken}`,
+        credentials: "omit",
+        redirect: disabled ? undefined : "error",
+      };
+      expect(
+        fetch.mock.calls.map(([url, init]) => ({
+          url,
+          authorization: new Headers(init.headers).get("Authorization"),
+          accept: new Headers(init.headers).get("Accept"),
+          credentials: init.credentials,
+          redirect: init.redirect,
+        })),
+      ).toEqual([
+        { url: `${inference}/v1/chat/completions`, accept: "text/event-stream", ...policy },
+        { url: `${inference}/v1/systemone`, accept: "application/json", ...policy },
+      ]);
+      expect(screen.getByText(destination)).toBeVisible();
+    },
+  );
+
+  it("does not attach the session to other origins or non-HTTP URLs", async () => {
     fakeSite();
     const { session, user } = openConsole();
     await signIn(user);
-    window.__DOTCORE_CONFIG__ = { managementOrigin: management, inferenceOrigin: inference };
-    const backendFetch = globalThis.fetch;
-    const clients = createConsoleClients(session);
-    const calls: Array<{
-      input: string;
-      authorization: string | null;
-      signal?: AbortSignal | null;
-    }> = [];
-    vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
-      if (input.startsWith(management)) return backendFetch(input, init);
-      calls.push({
-        input,
-        authorization: new Headers(init.headers).get("Authorization"),
-        signal: init.signal,
-      });
-      return Promise.resolve(new Response(null, { status: 401 }));
-    });
 
-    await clients.chatClient.streamChat({ model: "fixture", messages: [] }).next();
-    await clients.decisionClient.ask({ model: "fixture", body: "{}" });
-    expect(calls.map(({ input, authorization }) => ({ input, authorization }))).toEqual([
-      { input: `${inference}/v1/chat/completions`, authorization: null },
-      { input: `${inference}/v1/systemone`, authorization: null },
-    ]);
+    const fetch = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(() =>
+      Promise.resolve(new Response(null, { status: 204 })),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const urls = [
+      `${management}/v1/chat/completions`,
+      "http://example.test.example:7001/v1/chat/completions",
+      "https://example.test:7001/v1/chat/completions",
+      `blob:${inference}/fixture`,
+      "/v1/chat/completions",
+    ];
+
+    for (const url of urls) await session.fetchInference(url);
+
+    expect(
+      fetch.mock.calls.map(([url, init]) => [url, new Headers(init?.headers).get("Authorization")]),
+    ).toEqual(urls.map((url) => [url, null]));
+  });
+
+  it("requires fetch to reject redirects even if its caller allows them", async () => {
+    fakeSite();
+    const { session, user } = openConsole();
+    await signIn(user);
+
+    const failure = new TypeError("Redirect not allowed");
+    const fetch = vi.fn().mockRejectedValue(failure);
+    vi.stubGlobal("fetch", fetch);
+    const url = `${inference}/v1/chat/completions`;
+
+    await expect(session.fetchInference(url, { redirect: "follow" })).rejects.toBe(failure);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      url,
+      expect.objectContaining({ redirect: "error" }),
+    );
     expect(screen.getByText(destination)).toBeVisible();
+  });
+
+  it("cancels only the dropped request on caller abort, then cancels both clients on sign-out", async () => {
+    fakeSite();
+    const { session, user } = openConsole();
+    await signIn(user);
+
+    const clients = createConsoleClients(session);
+    const backendFetch = globalThis.fetch;
+    const pending = vi.fn(
+      (_input: string, { signal }: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("The request was aborted", "AbortError")),
+            { once: true },
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) =>
+      input.startsWith(`${management}/`) ? backendFetch(input, init) : pending(input, init),
+    );
+
+    const caller = new AbortController();
+    const dropped = clients.decisionClient.ask({
+      model: "fixture",
+      body: "{}",
+      signal: caller.signal,
+    });
+    const chat = clients.chatClient.streamChat({ model: "fixture", messages: [] }).next();
+    const decision = clients.decisionClient.ask({ model: "fixture", body: "{}" });
+    await waitFor(() => expect(pending).toHaveBeenCalledTimes(3));
+    const aborted = () => pending.mock.calls.map(([, init]) => init.signal?.aborted);
+
+    caller.abort();
+    expect(aborted()).toEqual([true, false, false]);
+    await expect(dropped).resolves.toBeUndefined();
 
     await act(async () => {
       await session.signOut();
     });
-    expect(calls.map(({ signal }) => signal?.aborted)).toEqual([true, true]);
+    expect(aborted()).toEqual([true, true, true]);
+    await expect(chat).resolves.toEqual({ done: true, value: undefined });
+    await expect(decision).resolves.toBeUndefined();
   });
 });
 
 function openConsole(origin = management) {
+  window.__DOTCORE_CONFIG__ = { managementOrigin: origin, inferenceOrigin: inference };
   const session = createConsoleSession(origin);
   const Clients = clientsWrapper({});
   return {

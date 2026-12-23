@@ -1,14 +1,7 @@
-export interface ModelConnectionExamples {
-  opencodeCommand: string;
-  piCommand: string;
-  codexCommand: string;
-  curl: string;
-}
+export type CodingAgentCommands = ReturnType<typeof buildCodingAgentCommands>;
 
-export function buildModelConnectionExamples(
-  inferenceOrigin: string,
-  modelId: string,
-): ModelConnectionExamples {
+/** Builds the connection examples for a model route. Coding agents run locally; curl calls the configured inference endpoint. */
+export function buildModelConnectionExamples(inferenceOrigin: string, modelId: string) {
   const baseUrl = `${inferenceOrigin.replace(/\/+$/, "")}/v1`;
   const requestBody = JSON.stringify({
     model: modelId,
@@ -16,24 +9,31 @@ export function buildModelConnectionExamples(
   });
 
   return {
-    opencodeCommand: codeCommand("opencode", inferenceOrigin, modelId),
-    piCommand: codeCommand("pi", inferenceOrigin, modelId),
-    codexCommand: codeCommand("codex", inferenceOrigin, modelId),
+    ...buildCodingAgentCommands(modelId),
     curl: [
-      "curl --fail-with-body --silent --show-error \\",
+      "curl --disable --fail-with-body --silent --show-error \\",
       "  --request POST \\",
       "  --url " + shellString(`${baseUrl}/chat/completions`) + " \\",
       "  --header 'Content-Type: application/json' \\",
+      "  --variable '%DOTCORE_API_KEY' \\",
+      "  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\",
       `  --data-raw ${shellString(requestBody)}`,
     ].join("\n"),
   };
 }
 
-/** A `dotc code` command launching one coding agent on a route, against the console's inference origin. */
-function codeCommand(agent: string, inferenceOrigin: string, modelId: string): string {
-  const origin = inferenceOrigin.replace(/\/+$/, "");
+/** Builds the commands to launch coding agents on a model route from the site manager. */
+export function buildCodingAgentCommands(modelId: string) {
+  return {
+    opencodeCommand: codeCommand("opencode", modelId),
+    piCommand: codeCommand("pi", modelId),
+    codexCommand: codeCommand("codex", modelId),
+  };
+}
 
-  return `dotc code ${agent} --model ${shellWord(modelId)} --inference-addr ${shellWord(origin)}`;
+/** Launches a coding agent for a route from the site manager. */
+function codeCommand(agent: string, modelId: string): string {
+  return `dotc code ${agent} --model ${shellWord(modelId)}`;
 }
 
 /** A shell word, left bare when it only holds characters a shell never interprets. */

@@ -1,6 +1,6 @@
 import { LogOut, Moon, ScrollText } from "lucide-react";
 import { useContext, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useMatch, useNavigate } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
 import { ConsoleAccessContext } from "@/app/console-access-context";
@@ -12,7 +12,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { GetStartedSectionIcon, PreferencesSectionIcon } from "@/components/ui/section-icons";
+import {
+  ApiKeysSectionIcon,
+  GetStartedSectionIcon,
+  PreferencesSectionIcon,
+} from "@/components/ui/section-icons";
 import { DiagnosticLogViewer } from "@/features/diagnostic-logs/diagnostic-log-viewer";
 import { ColorScheme } from "@/gen/dotcore/console/v1/preferences_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
@@ -22,6 +26,7 @@ export function ProfileMenu() {
   const { diagnosticLogOperations: diagnostics } = useClients();
   const { colorScheme, setColorScheme } = useTheme();
   const navigate = useNavigate();
+  const onApiKeysPage = useMatch("/api-keys") !== null;
   const signOut = useContext(ConsoleAccessContext);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string>();
@@ -76,6 +81,13 @@ export function ProfileMenu() {
           <DropdownMenuItem onClick={() => void navigate("/preferences")}>
             <PreferencesSectionIcon aria-hidden="true" />
             Preferences
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            aria-current={onApiKeysPage ? "page" : undefined}
+            onClick={() => void navigate("/api-keys")}
+          >
+            <ApiKeysSectionIcon aria-hidden="true" />
+            API keys
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() => {

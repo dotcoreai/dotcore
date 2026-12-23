@@ -191,7 +191,7 @@ async function readAll(
   applicationIds: readonly string[],
   signal: AbortSignal,
 ): Promise<UseCaseReads> {
-  const [recommendations, targets] = await Promise.all([
+  const [recommendations, apps] = await Promise.all([
     modelClient.model.listModelRecommendations(
       create(ListModelRecommendationsRequestSchema, {
         canStartNow: true,
@@ -201,18 +201,27 @@ async function readAll(
     ),
     Promise.all(
       applicationIds.map(async (applicationId) => {
-        const response = await applicationClient.application.listApplicationTargets(
-          create(ListApplicationTargetsRequestSchema, { applicationId }),
-          { signal },
-        );
-        return [applicationId, response.targets] as const;
+        const [placement, defaults] = await Promise.all([
+          applicationClient.application.listApplicationTargets(
+            create(ListApplicationTargetsRequestSchema, { applicationId }),
+            { signal },
+          ),
+          applicationClient.application.getApplicationDeploymentDefaults(
+            { applicationId },
+            { signal },
+          ),
+        ]);
+        return [
+          applicationId,
+          { targets: placement.targets, loginWarning: defaults.warning },
+        ] as const;
       }),
     ),
   ]);
 
   return {
     rows: new Map(recommendations.useCases.map((entry) => [entry.useCase, entry.rows])),
-    targets: new Map(targets),
+    apps: new Map(apps),
   };
 }
 

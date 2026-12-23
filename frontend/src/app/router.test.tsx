@@ -145,6 +145,7 @@ const deterministicApplicationClient: ApplicationClient = {
   },
   application: {
     listApplicationTargets: () => Promise.reject(new Error("not faked")),
+    getApplicationDeploymentDefaults: () => Promise.reject(new Error("not faked")),
     listApplicationDeployments: () =>
       Promise.resolve(create(ListApplicationDeploymentsResponseSchema)),
     getApplicationDeployment: () => Promise.resolve(create(GetApplicationDeploymentResponseSchema)),

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 
+import { type ApiKeyClient, createApiKeyClient } from "@/api/api-key-client";
 import { type ApplicationClient, createApplicationClient } from "@/api/application-client";
 import { type ChatClient, createChatClient } from "@/api/chat-client";
 import type { ConsoleSession } from "@/api/console-session";
@@ -8,7 +9,6 @@ import {
   createDiagnosticLogOperations,
   type DiagnosticLogOperations,
 } from "@/api/diagnostic-log-client";
-import { consoleInferenceOrigin } from "@/api/inference-origin";
 import { createMetricsClient, type MetricsClient } from "@/api/metrics-client";
 import { createModelClient, type ModelClient } from "@/api/model-client";
 import { createModelShareClient, type ModelShareClient } from "@/api/model-share-client";
@@ -27,6 +27,7 @@ import { createSiteRescanClient, type SiteRescanClient } from "@/api/site-rescan
  * the clients context, so the app supplies the production clients once and tests supply fakes.
  */
 export interface ConsoleClients {
+  apiKeyClient: ApiKeyClient;
   applicationClient: ApplicationClient;
   chatClient: ChatClient;
   decisionClient: DecisionClient;
@@ -46,8 +47,9 @@ export const ClientsContext = createContext<ConsoleClients | undefined>(undefine
 
 /** Creates the production clients, each talking to the backend the console was served with. */
 export function createConsoleClients(session: ConsoleSession): ConsoleClients {
-  const inferenceOrigin = consoleInferenceOrigin();
+  const { inferenceOrigin } = session;
   return {
+    apiKeyClient: createApiKeyClient(session.transport),
     applicationClient: createApplicationClient(session.transport),
     chatClient: createChatClient(inferenceOrigin, session.fetchInference),
     decisionClient: createDecisionClient(inferenceOrigin, session.fetchInference),

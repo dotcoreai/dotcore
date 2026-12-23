@@ -1,7 +1,6 @@
 import { Code, ExternalLink } from "lucide-react";
 import { useState } from "react";
 
-import { consoleInferenceOrigin } from "@/api/inference-origin";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CodeCopyControl } from "@/components/ui/copy-control";
@@ -25,8 +24,8 @@ import { placementMachine, placementMachineName } from "@/domain/placement";
 import { deploymentChatTarget } from "@/features/chat/chattable-route";
 import { useChatAction } from "@/features/chat/use-chat-action";
 import {
-  buildModelConnectionExamples,
-  type ModelConnectionExamples,
+  buildCodingAgentCommands,
+  type CodingAgentCommands,
 } from "@/features/inference-routes/model-connection";
 import type { ApplicationDeployment } from "@/gen/dotcore/application/v1/deployment_pb";
 import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
@@ -61,9 +60,8 @@ export function ReadyStep({
       )
     : undefined;
   const route = chatTarget?.route;
-  const examples = route
-    ? buildModelConnectionExamples(consoleInferenceOrigin(), route)
-    : undefined;
+  const commands =
+    useCase === UseCase.CODING && route ? buildCodingAgentCommands(route) : undefined;
 
   return (
     <div className="grid gap-4">
@@ -78,7 +76,7 @@ export function ReadyStep({
         ) : null}
         {applicationDeployment ? <ReadyApp deployment={applicationDeployment} /> : null}
       </Card>
-      {useCase === UseCase.CODING && examples ? <CodingAgent examples={examples} /> : null}
+      {commands ? <CodingAgent commands={commands} /> : null}
     </div>
   );
 }
@@ -173,7 +171,7 @@ function ReadyApp({ deployment }: { deployment: ApplicationDeployment }) {
 }
 
 /** The command that starts a coding agent on the model's route, for the agent the operator picks. */
-function CodingAgent({ examples }: { examples: ModelConnectionExamples }) {
+function CodingAgent({ commands }: { commands: CodingAgentCommands }) {
   const [agent, setAgent] = useState<CodingAgentId>("opencode");
   const { command, label } =
     codingAgents.find((option) => option.value === agent) ?? codingAgents[0];
@@ -188,10 +186,11 @@ function CodingAgent({ examples }: { examples: ModelConnectionExamples }) {
             options={codingAgents}
             value={agent}
           />
-          <CodeCopyControl label={`${label} command`} value={command(examples)} />
+          <CodeCopyControl label={`${label} command`} value={command(commands)} />
         </div>
+        <p className="text-sm text-muted-foreground">Run this on the site manager.</p>
         <code className="overflow-x-auto rounded-md bg-muted px-3 py-2 text-xs whitespace-pre">
-          {command(examples)}
+          {command(commands)}
         </code>
       </Item>
     </Card>
@@ -200,13 +199,13 @@ function CodingAgent({ examples }: { examples: ModelConnectionExamples }) {
 
 type CodingAgentId = "codex" | "opencode" | "pi";
 
-/** The coding agents the ready step offers, each with its command among the connection examples. */
+/** The coding agents the ready step offers and the command each one copies. */
 const codingAgents: readonly {
-  command: (examples: ModelConnectionExamples) => string;
+  command: (commands: CodingAgentCommands) => string;
   label: string;
   value: CodingAgentId;
 }[] = [
-  { command: (examples) => examples.opencodeCommand, label: "OpenCode", value: "opencode" },
-  { command: (examples) => examples.piCommand, label: "Pi", value: "pi" },
-  { command: (examples) => examples.codexCommand, label: "Codex", value: "codex" },
+  { command: (commands) => commands.opencodeCommand, label: "OpenCode", value: "opencode" },
+  { command: (commands) => commands.piCommand, label: "Pi", value: "pi" },
+  { command: (commands) => commands.codexCommand, label: "Codex", value: "codex" },
 ];
