@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     sync::{
-        Arc, Mutex, Once,
+        Arc, LazyLock, Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -52,7 +52,7 @@ use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{Notify, oneshot},
+    sync::{Notify, broadcast, oneshot},
 };
 use tracing::{Event, Subscriber, field, span};
 use tracing_subscriber::{
@@ -115,6 +115,41 @@ where
 
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         event.record(&mut CredentialVisitor);
+        if event.metadata().fields().field("classification").is_some() {
+            let mut probe = ProbeEvent::default();
+            event.record(&mut probe);
+            if probe.success && probe.is_probe {
+                let _ = HEALTHY_PROBES.send(probe.deployment_id);
+            }
+        }
+    }
+}
+
+// An unchanged healthy deployment has no lifecycle transition. The probe event is emitted
+// after the backend records the result and schedules the next check.
+static HEALTHY_PROBES: LazyLock<broadcast::Sender<String>> =
+    LazyLock::new(|| broadcast::channel(16).0);
+
+#[derive(Default)]
+struct ProbeEvent {
+    is_probe: bool,
+    success: bool,
+    deployment_id: String,
+}
+
+impl field::Visit for ProbeEvent {
+    fn record_str(&mut self, field: &field::Field, value: &str) {
+        if field.name() == "event_kind" {
+            self.is_probe = value == "model_upstream_probe";
+        }
+    }
+
+    fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "deployment_id" => self.deployment_id = format!("{value:?}"),
+            "classification" => self.success = format!("{value:?}") == "Success",
+            _ => {}
+        }
     }
 }
 
@@ -282,27 +317,12 @@ impl ScriptedUpstream {
         self.state.cut_answers.store(cut, Ordering::SeqCst);
     }
 
-    /// How many health checks the upstream has answered.
+    /// Counts discovery requests, including preflight and health checks.
     fn probe_count(&self) -> usize {
         self.requests()
             .iter()
             .filter(|request| request.method == "GET")
             .count()
-    }
-
-    /// Waits until the upstream has answered `expected` health checks.
-    async fn wait_for_probe_count(&self, expected: usize) {
-        let result = tokio::time::timeout(READY_TIMEOUT, async {
-            while self.probe_count() < expected {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        assert!(
-            result.is_ok(),
-            "upstream answered {} health checks, never {expected}",
-            self.probe_count()
-        );
     }
 
     fn inference_attempt_count(&self) -> usize {
@@ -2430,8 +2450,14 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     owner.backend.stop().await;
     for _ in 0..2 {
         let probes = upstream.probe_count();
+        let mut healthy = HEALTHY_PROBES.subscribe();
         receiving.clock.advance(next_health_check);
-        upstream.wait_for_probe_count(probes + 1).await;
+        tokio::time::timeout(READY_TIMEOUT, async {
+            while healthy.recv().await.expect("health probe event") != plain.model_deployment_id {}
+        })
+        .await
+        .expect("plain model health check completed");
+        assert_eq!(upstream.probe_count(), probes + 1);
     }
     let after_grace = wait_for_lifecycle(
         &mut receiving_models,
@@ -3215,7 +3241,15 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
     install_credential_guard();
     let upstream = ScriptedUpstream::start().await;
     let fixture = upstream_fixture();
-    let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
+    let backend = support::RunningBackend::start_with_overrides(
+        support::configuration(&fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            clock: Some(Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH))),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
     let mut model = backend.model_client();
     let created = model
         .create_model_deployment(upstream_creation_request(
@@ -3228,6 +3262,7 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
         .deployment
         .expect("created upstream deployment");
     let ready = wait_for_lifecycle(&mut model, &created, ModelDeploymentStatus::Ready).await;
+    wait_for_model_ids(&backend, &[PUBLIC_MODEL]).await;
     let requests_before_metadata_update = upstream.requests();
 
     let renamed = model
@@ -3258,7 +3293,6 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
         renamed.upstream_desired_configuration,
         ready.upstream_desired_configuration
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         upstream.requests(),
         requests_before_metadata_update,
@@ -3277,6 +3311,13 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
     assert_eq!(json(&dispatched)["model"], "scripted-model");
 
     let requests_before_edit = upstream.requests();
+    assert_eq!(
+        requests_before_edit.len(),
+        requests_before_metadata_update.len() + 1
+    );
+    // Only the preflight can succeed. The edit must be accepted before its first health
+    // check fails, and frozen time keeps the retry outside the count.
+    upstream.fail_after_the_next_get();
     let mut replacement = endpoint_configuration_for_model(&upstream, "upstream-private-model-v2");
     replacement
         .endpoint
@@ -3297,16 +3338,14 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
         edited.upstream_desired_configuration,
         renamed.upstream_desired_configuration
     );
+    wait_for_lifecycle(&mut model, &edited, ModelDeploymentStatus::Unavailable).await;
     let requests_after_edit = upstream.requests();
-    assert_eq!(requests_after_edit.len(), requests_before_edit.len() + 1);
-    assert_eq!(
-        requests_after_edit.last().expect("edit preflight").method,
-        "GET"
-    );
-    assert_eq!(
-        requests_after_edit.last().expect("edit preflight").path,
-        "/v1/alternate/models"
-    );
+    let edit_requests = &requests_after_edit[requests_before_edit.len()..];
+    assert_eq!(edit_requests.len(), 2, "one preflight and one health check");
+    for request in edit_requests {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/v1/alternate/models");
+    }
 
     backend.stop().await;
     upstream.stop().await;
