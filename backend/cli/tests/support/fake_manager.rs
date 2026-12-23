@@ -22,9 +22,11 @@ use std::{
 
 use dotcore_proto::dotcore::{
     access::v1::{
-        CreateModelShareRequest, CreateModelShareResponse, ListModelSharesRequest,
-        ListModelSharesResponse, ModelShare, ModelShareUsage, ModelShareView,
-        RevokeModelShareRequest, RevokeModelShareResponse,
+        ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, CreateModelShareRequest,
+        CreateModelShareResponse, ListApiKeysRequest, ListApiKeysResponse, ListModelSharesRequest,
+        ListModelSharesResponse, ModelShare, ModelShareUsage, ModelShareView, RevokeApiKeyRequest,
+        RevokeApiKeyResponse, RevokeModelShareRequest, RevokeModelShareResponse,
+        api_key_service_server::{ApiKeyService, ApiKeyServiceServer},
         model_share_service_server::{ModelShareService, ModelShareServiceServer},
     },
     application::v1::{
@@ -97,6 +99,7 @@ use dotcore_proto::dotcore::{
         watch_resources_response,
     },
 };
+use dotcore_proto::google::protobuf::Timestamp;
 use tokio::sync::{mpsc as async_mpsc, oneshot};
 use tonic::{
     Request, Response, Status,
@@ -170,6 +173,9 @@ impl FakeManager {
                         state: Arc::clone(&served),
                     }))
                     .add_service(ModelShareServiceServer::new(FakeShares {
+                        state: Arc::clone(&served),
+                    }))
+                    .add_service(ApiKeyServiceServer::new(FakeKeys {
                         state: Arc::clone(&served),
                     }))
                     .add_service(SiteServiceServer::new(FakeSite {
@@ -298,6 +304,9 @@ pub struct FakeState {
     /// Model shares in list order, and the share changes received.
     pub shares: FakeModelShares,
 
+    /// API key inventory and the creation requests received.
+    pub api_keys: FakeApiKeys,
+
     /// Scripted answers that replace the normal behavior of one call.
     pub scripted: HashMap<Rpc, Scripted>,
 
@@ -422,6 +431,12 @@ pub enum Rpc {
 
     RevokeModelShare,
 
+    ListApiKeys,
+
+    CreateApiKey,
+
+    RevokeApiKey,
+
     ReadModelLogs,
 
     FollowModelLogs,
@@ -476,6 +491,16 @@ pub struct FakeSchedulingRules {
     /// Creations accepted so far, which numbers the ids of new rules.
     created_count: usize,
 }
+
+/// API key metadata and the requests that created it.
+#[derive(Debug, Default)]
+pub struct FakeApiKeys {
+    pub keys: Vec<ApiKey>,
+    pub created: Vec<CreateApiKeyRequest>,
+}
+
+/// Synthetic bearer value returned only by the create call.
+pub const FAKE_API_KEY_SECRET: &str = "synthetic-inference-bearer";
 
 /// The model shares the share service holds, and the share changes it received.
 #[derive(Debug, Default)]
@@ -1076,6 +1101,73 @@ impl FakeScheduling {
             )));
         }
         Ok(view)
+    }
+}
+
+/// The inference API key inventory served by the fake manager.
+struct FakeKeys {
+    state: Arc<Mutex<FakeState>>,
+}
+
+#[tonic::async_trait]
+impl ApiKeyService for FakeKeys {
+    async fn create_api_key(
+        &self,
+        request: Request<CreateApiKeyRequest>,
+    ) -> Result<Response<CreateApiKeyResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::CreateApiKey, None)?;
+        let key = ApiKey {
+            api_key_id: format!("key-{}", state.api_keys.keys.len() + 1),
+            name: request.name.clone(),
+            owner_user_id: Some("owner-1".to_owned()),
+            created_at: Some(Timestamp {
+                seconds: 1_767_323_045,
+                nanos: 0,
+            }),
+            expires_at: request.expires_at,
+            ..ApiKey::default()
+        };
+        state.api_keys.created.push(request);
+        state.api_keys.keys.push(key.clone());
+        Ok(Response::new(CreateApiKeyResponse {
+            key: Some(key),
+            secret: FAKE_API_KEY_SECRET.to_owned(),
+        }))
+    }
+
+    async fn list_api_keys(
+        &self,
+        _request: Request<ListApiKeysRequest>,
+    ) -> Result<Response<ListApiKeysResponse>, Status> {
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListApiKeys, None)?;
+        Ok(Response::new(ListApiKeysResponse {
+            keys: state.api_keys.keys.clone(),
+        }))
+    }
+
+    async fn revoke_api_key(
+        &self,
+        request: Request<RevokeApiKeyRequest>,
+    ) -> Result<Response<RevokeApiKeyResponse>, Status> {
+        let id = request.into_inner().api_key_id;
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::RevokeApiKey, Some(&id))?;
+        let key = state
+            .api_keys
+            .keys
+            .iter_mut()
+            .find(|key| key.api_key_id == id)
+            .ok_or_else(|| Status::not_found("API key not found"))?;
+        key.revoked_at.get_or_insert(Timestamp {
+            seconds: 1_767_323_075,
+            nanos: 0,
+        });
+        Ok(Response::new(RevokeApiKeyResponse {
+            key: Some(key.clone()),
+        }))
     }
 }
 

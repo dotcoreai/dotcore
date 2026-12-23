@@ -59,6 +59,7 @@ fn completing_command(words: &[OsString]) -> Command {
         ("model", MODEL_NAMES),
         ("application", APPLICATION_NAMES),
         ("scheduler", SCHEDULER_NAMES),
+        ("api-key", API_KEY_NAMES),
     ] {
         command = command.mut_subcommand(group, |group| with_names(group, names, &manager));
     }
@@ -83,6 +84,8 @@ const APPLICATION_NAMES: GroupNames = &[
 ];
 
 const SCHEDULER_NAMES: GroupNames = &[("DEPLOYMENT", deployments::<ModelDeployment>)];
+
+const API_KEY_NAMES: GroupNames = &[("API_KEY_ID", api_keys)];
 
 /// Adds name completion to the arguments of `command` and its subcommands whose value name the
 /// group lists.
@@ -140,6 +143,14 @@ fn catalog_models(target: &CompletionManager) -> Vec<CompletionCandidate> {
     target.read_names(|manager| async move {
         let response = manager.catalog().list_models(ListModelsRequest {}).await;
         response.ok().map(|response| response.into_inner().models)
+    })
+}
+
+/// The stable IDs of API keys, each with its display name.
+fn api_keys(target: &CompletionManager) -> Vec<CompletionCandidate> {
+    target.read_names(|manager| async move {
+        let response = crate::api_key::list_keys(&manager).await.ok()?;
+        Some(response.keys)
     })
 }
 

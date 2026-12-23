@@ -4,11 +4,15 @@
 //! Sign-in keeps the site's administrator, console sessions and the local credential in the
 //! access store, and decides who a management call comes from. Model shares are a site's
 //! revocable grants letting another Dotcore site call one of its inference routes, kept in the
-//! site store. Both hand out opaque bearer tokens and keep only their hashes.
+//! site store. The access manager also issues a user's inference-only API keys and retains only
+//! their hashes, separately from shares.
 
+mod api_key;
 mod share;
 mod sign_in;
 mod token;
+
+pub(crate) use api_key::ApiKeyService;
 
 #[cfg(test)]
 pub(crate) use share::FixedShareAddress;

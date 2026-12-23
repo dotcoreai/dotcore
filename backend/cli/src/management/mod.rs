@@ -27,7 +27,10 @@ use dotcore::{
 };
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
-    access::v1::model_share_service_client::ModelShareServiceClient,
+    access::v1::{
+        api_key_service_client::ApiKeyServiceClient,
+        model_share_service_client::ModelShareServiceClient,
+    },
     application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient,
     catalog::v1::catalog_service_client::CatalogServiceClient,
     inference::v1::route_service_client::RouteServiceClient,
@@ -335,6 +338,11 @@ impl Manager {
         ModelShareServiceClient::new(self.channel.clone())
     }
 
+    /// Returns a client that creates, lists and revokes inference API keys.
+    pub(crate) fn api_keys(&self) -> ApiKeyServiceClient<ManagerChannel> {
+        ApiKeyServiceClient::new(self.channel.clone())
+    }
+
     /// Reads the node display names from the site's execution targets. Names only decorate the
     /// output, so a failed read is logged and leaves every node shown by its id.
     pub(crate) async fn node_names(&self) -> NodeNames {
@@ -421,8 +429,7 @@ impl NodeNames {
 }
 
 /// Which command group a reference or request belongs to, which picks its wording and the
-/// command that lists its items: model or application deployments, scheduling rules or model
-/// shares.
+/// command that lists its items.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeploymentGroup {
     Model,
@@ -432,6 +439,8 @@ pub(crate) enum DeploymentGroup {
     Rule,
 
     Share,
+
+    ApiKey,
 }
 
 impl DeploymentGroup {
@@ -442,6 +451,7 @@ impl DeploymentGroup {
             Self::Application => "application deployment",
             Self::Rule => "scheduling rule",
             Self::Share => "model share",
+            Self::ApiKey => "API key",
         }
     }
 
@@ -452,6 +462,7 @@ impl DeploymentGroup {
             Self::Application => "an application deployment",
             Self::Rule => "a scheduling rule",
             Self::Share => "a model share",
+            Self::ApiKey => "an API key",
         }
     }
 
@@ -463,6 +474,7 @@ impl DeploymentGroup {
             Self::Application => "dotc application",
             Self::Rule => "dotc scheduler",
             Self::Share => "dotc model share",
+            Self::ApiKey => "dotc api-key",
         };
         format!("{group} {verb} {}", shell_word(argument))
     }
@@ -474,6 +486,7 @@ impl DeploymentGroup {
             Self::Application => "dotc application list",
             Self::Rule => "dotc scheduler list",
             Self::Share => "dotc model share list",
+            Self::ApiKey => "dotc api-key list",
         }
     }
 }

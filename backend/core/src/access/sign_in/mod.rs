@@ -17,6 +17,7 @@ mod throttle;
 
 pub(crate) use admission::{Admitted, ManagementAdmission, normalize_http_origin};
 pub use local_credential::LocalCredential;
+pub(super) use manager::Caller;
 pub(crate) use manager::{LocalCredentialFile, SignInManager};
 pub use password::PasswordError;
 pub(crate) use service::SessionService;

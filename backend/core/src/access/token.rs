@@ -20,12 +20,22 @@ pub(super) struct BearerToken(SecretValue);
 impl BearerToken {
     /// Draws a new token naming `token_id` from the operating system's CSPRNG.
     pub(super) fn generate(token_id: &str) -> Result<Self, getrandom::Error> {
-        let mut secret = [0_u8; SECRET_BYTES];
-        getrandom::fill(&mut secret)?;
+        let secret = random_secret()?;
         Ok(Self(SecretValue::new(format!(
             "{token_id}.{}",
             URL_SAFE_NO_PAD.encode(secret)
         ))))
+    }
+
+    /// Draws an inference-only key, with a recognizable prefix and a checksum for leak scanners.
+    /// The separate stable identifier locates the verifier and is not secret.
+    pub(super) fn generate_api_key() -> Result<(String, Self), getrandom::Error> {
+        let mut id = [0_u8; 16];
+        getrandom::fill(&mut id)?;
+        let id = format!("key-{}", hex::encode(id));
+        let body = format!("dotcore_{id}_{}", URL_SAFE_NO_PAD.encode(random_secret()?));
+        let checksum = hex::encode(&Sha256::digest(&body)[..4]);
+        Ok((id, Self(SecretValue::new(body + &checksum))))
     }
 
     /// The lowercase hexadecimal SHA-256 a record stores to verify this token.
@@ -52,6 +62,12 @@ pub(super) fn matches(presented: &str, stored_sha256_hex: &str) -> bool {
     Sha256::digest(presented).as_slice().ct_eq(&stored).into()
 }
 
+fn random_secret() -> Result<[u8; SECRET_BYTES], getrandom::Error> {
+    let mut secret = [0; SECRET_BYTES];
+    getrandom::fill(&mut secret)?;
+    Ok(secret)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +86,29 @@ mod tests {
         assert!(!matches(other.into_secret().expose(), &hash));
         assert!(!matches(&text.expose()[..text.expose().len() - 1], &hash));
         assert!(!matches(text.expose(), "not hex"));
+    }
+
+    #[test]
+    fn an_inference_key_carries_its_id_a_random_secret_and_a_checksum() {
+        let (id, key) = BearerToken::generate_api_key().expect("key");
+        let (different_id, different_key) = BearerToken::generate_api_key().expect("another key");
+        let verifier = key.sha256_hex();
+        let key = key.into_secret();
+        let body = key
+            .expose()
+            .strip_prefix("dotcore_")
+            .expect("scanner prefix");
+        let (embedded_id, payload) = body.split_once('_').expect("id separator");
+        let (secret, checksum) = payload.split_at(43);
+        let checksummed = &key.expose()[..key.expose().len() - checksum.len()];
+
+        assert_eq!(embedded_id, id);
+        assert_ne!(id, different_id);
+        assert_eq!(URL_SAFE_NO_PAD.decode(secret).expect("base64").len(), 32);
+        assert_eq!(checksum, hex::encode(&Sha256::digest(checksummed)[..4]));
+        assert!(matches(key.expose(), &verifier));
+        assert!(!matches(different_key.into_secret().expose(), &verifier));
+        assert_eq!(token_id(key.expose()), None, "not a share or session token");
     }
 
     #[test]

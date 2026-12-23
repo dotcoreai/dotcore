@@ -1008,7 +1008,8 @@ fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWr
         || !site.application_deployments.is_empty()
         || !site.inference_routes.is_empty()
         || !site.scheduling_rules.is_empty()
-        || !site.model_shares.is_empty())
+        || !site.model_shares.is_empty()
+        || !site.api_keys.is_empty())
 }
 
 fn lockable_site_root(site_root: &Path) -> Result<PathBuf, SiteInputLockError> {
