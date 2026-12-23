@@ -136,4 +136,7 @@ hosts by themselves, within the [workspace sandbox](#workspace-sandbox).
 
 ## Changing the development tooling
 
+- Keep `just dev::test` independent of the backend build. Use a fake `dotc` to check the arguments a
+  recipe passes. The dev shell's `dotc` runs `nix run .#dotc`, which can trigger a release build in
+  CI. Test real CLI behavior in `backend/cli/tests/`, where Cargo already builds the binary.
 - Run `just dev::test` after changing anything in `dev/`.

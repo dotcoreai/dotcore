@@ -63,7 +63,18 @@ done
     env: { ...environment, ...overrides },
   });
   const run = (...arguments_) => runWith({}, ...arguments_);
-  return { calls, catalog, environment, held, run, runWith, site };
+  const runInTerminal = (command, replies) => {
+    const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), "just", "dev::" + command], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: { ...environment, TERM: "dumb" },
+      input: JSON.stringify(replies),
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  return { calls, held, prefix, run, runInTerminal, runWith, site };
 }
 
 test("site initialization and reset behave alike for every backend build", async (t) => {
@@ -84,18 +95,17 @@ test("site initialization and reset behave alike for every backend build", async
 });
 
 test("site-reset delegates one exact workspace reset to dotc", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
+  const { calls, prefix, run } = await fixture(t);
 
   const reset = run("site-reset", "simulated", "docker");
 
   assert.equal(reset.status, 0, reset.stderr);
   assert.equal(reset.stdout, "Site reset\n");
-  assert.equal(await readFile(calls, "utf8"), `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>\n`);
+  assert.equal(await readFile(calls, "utf8"), `${prefix("reset")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>\n`);
 });
 
 test("site-init and site-reset declare Apple inference ephemeral and leave other choices untouched", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   for (const command of ["site-init", "site-reset"]) {
     const result = run(command, "apple", "docker");
@@ -113,8 +123,7 @@ test("site-init and site-reset declare Apple inference ephemeral and leave other
 });
 
 test("site-init and site-reset pass simulated hardware to dotc as inference choices", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   assert.equal(run("site-init", "simulated:rtx-5090,simulated:rtx-4090", "docker").status, 0);
   assert.equal(run("site-reset", "simulated:mac-64g", "none").status, 0);
@@ -127,8 +136,7 @@ test("site-init and site-reset pass simulated hardware to dotc as inference choi
 });
 
 test("site-init and site-reset expand comma-separated choices into repeated flags", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   for (const [command, inference, applications] of [
     ["site-init", "nvidia, apple", "docker,simulated,"],
@@ -145,42 +153,22 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
   ].join("\n"));
 });
 
-for (const [command, outcome] of [["site-init", "initialized"], ["site-reset", "reset"]]) {
-  test(`${command} with no arguments configures a simulated site with the real CLI`, async (t) => {
-    const { environment, site } = await isolatedSite(t);
-    const marker = path.join(site, "retained-marker");
-    if (command === "site-reset") {
-      const initial = spawnSync("just", ["dev::site-init", "simulated:rtx-5090", "simulated"], {
-        cwd: repositoryRoot,
-        encoding: "utf8",
-        env: environment,
-        timeout: 300_000,
-      });
-      assert.equal(initial.status, 0, initial.stdout + initial.stderr);
-      await writeFile(marker, "retained");
-    }
+test("terminal recipes pass explicit simulated choices without starting guided setup", async (t) => {
+  const { calls, prefix, runInTerminal } = await fixture(t);
 
-    const result = runInTerminal(environment, ["just", "dev::" + command], [
+  for (const command of ["site-init", "site-reset"]) {
+    const result = runInTerminal(command, [
       ["Inference (", "simulated:rtx-4090\n"],
       ["Applications (", "simulated\n"],
     ]);
-
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, new RegExp(`Site ${outcome}`));
-    assert.match(result.stdout, /\binference +simulated\r?\n/);
-    assert.match(result.stdout, /\bapplications +simulated\r?\n/);
-    assert.match(await readFile(path.join(site, "node.yaml"), "utf8"), /- rtx-4090\b/);
-    await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" });
-  });
-}
+  }
 
-test("guided product setup still rejects --no-auth in a terminal", async (t) => {
-  const { environment, site } = await isolatedSite(t);
-  const result = runInTerminal(environment, ["dotc", "site", "init", "--interactive", "--no-auth"], []);
-
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stdout, /guided setup requires an administrator/);
-  await assert.rejects(readFile(path.join(site, "site.yaml"), "utf8"), { code: "ENOENT" });
+  assert.equal(await readFile(calls, "utf8"), [
+    `${prefix("init")} <--inference> <simulated:rtx-4090> <--applications> <simulated> <--non-interactive> <--no-auth>`,
+    `${prefix("reset")} <--inference> <simulated:rtx-4090> <--applications> <simulated> <--no-auth>`,
+    "",
+  ].join("\n"));
 });
 
 test("no-argument recipes require a terminal before running dotc", async (t) => {
@@ -195,11 +183,10 @@ test("no-argument recipes require a terminal before running dotc", async (t) => 
 });
 
 test("terminal recipes pass the selected Apple lifetime and leave reset confirmation to dotc", async (t) => {
-  const { calls, catalog, environment, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, runInTerminal } = await fixture(t);
 
   for (const [command, lifetime] of [["site-init", ""], ["site-reset", "ephemeral"]]) {
-    const result = runInTerminal(environment, ["just", "dev::" + command], [
+    const result = runInTerminal(command, [
       ["Inference (", "apple\n"],
       ["Applications (", "none\n"],
       ["Native workloads (", `${lifetime}\n`],
@@ -215,8 +202,8 @@ test("terminal recipes pass the selected Apple lifetime and leave reset confirma
 });
 
 test("cancelling workload selection stops reset before any dotc call", async (t) => {
-  const { calls, environment } = await fixture(t);
-  const result = runInTerminal(environment, ["just", "dev::site-reset"], [
+  const { calls, runInTerminal } = await fixture(t);
+  const result = runInTerminal("site-reset", [
     ["Inference (", "simulated\n"],
     ["Applications (", "\u0004"],
   ]);
@@ -241,8 +228,8 @@ test("site-init and site-reset refuse exactly one of the choices before running 
 });
 
 test("site-reset forwards --yes and --skip-runtime-cleanup only for the value 1", async (t) => {
-  const { calls, catalog, runWith, site } = await fixture(t);
-  const command = `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>`;
+  const { calls, prefix, runWith } = await fixture(t);
+  const command = `${prefix("reset")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>`;
 
   for (const value of ["1", "0"]) {
     const reset = runWith({ DOTCORE_YES: value, DOTCORE_SKIP_RUNTIME_CLEANUP: value }, "site-reset", "simulated", "docker");
@@ -277,42 +264,6 @@ test("a held backend is not stopped and retry succeeds only after dev down", asy
   assert.equal(recorded.match(/^dotc /gm)?.length, 2);
   assert.equal(recorded.match(/^process-compose /gm)?.length, 1);
 });
-
-async function isolatedSite(t) {
-  const scratch = path.join(repositoryRoot, ".scratch");
-  await mkdir(scratch, { recursive: true });
-  const root = await mkdtemp(path.join(scratch, "site-recipes-"));
-  t.after(() => rm(root, { force: true, recursive: true }));
-  const site = path.join(root, "site");
-  const catalog = path.join(root, "catalog");
-  for (const directory of ["engines", "models"]) {
-    await mkdir(path.join(catalog, directory), { recursive: true });
-  }
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("DOTCORE_")));
-  return {
-    site,
-    environment: {
-      ...environment,
-      DOTCORE_SITE_DIR: site,
-      DOTCORE_CATALOG_DIR: catalog,
-      DOTCORE_CACHE_DIR: path.join(root, "cache"),
-      DOTCORE_MACHINE_HOST: "127.0.0.1",
-      DOCKER_HOST: `unix://${path.join(root, "no-docker.sock")}`,
-      PC_SOCKET_PATH: path.join(root, "stack.sock"),
-    },
-  };
-}
-
-function runInTerminal(environment, command, replies) {
-  const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), ...command], {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-    env: { ...environment, TERM: "dumb" },
-    input: JSON.stringify(replies),
-  });
-  if (result.error) throw result.error;
-  return result;
-}
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
