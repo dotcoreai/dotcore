@@ -25,14 +25,14 @@ Derive weights, runtime overhead and KV bytes per token. Document the assumption
 
 ### 1. Find usable records
 
-* Look in previous run directories and deployment telemetry (`DOTCORE_TELEMETRY_DIR`, otherwise the site's `telemetry/` which a reset removes). Keep new data in workspace scratch per `hardware-runs`.
+* Start with [site telemetry](../../../dev/AGENTS.md#telemetry) on the recording node. Use explicit inputs for measurements copied from elsewhere.
 * Select one configuration, class and binding. For example, for the GPU profile in [Gemma 4 12B](../../../catalog/models/gemma-4-12b-it-qat.yaml), use the following selector after either `dotc dev telemetry fit` or `dotc dev telemetry check`:
 
   ```text
-  --telemetry-dir <records> --model-id gemma-4-12b-it-qat --configuration-id llama-cpp --hardware-class-id nvidia-unified --binding-id primary --series all
+  --model-id gemma-4-12b-it-qat --configuration-id llama-cpp --hardware-class-id nvidia-unified --binding-id primary --series all
   ```
 
-* Repeat `--telemetry-dir` to merge hosts. The resolved release and its same-sizing equivalents count. Use `--engine-release-id <release>` to target another release on that line. Select additional artifact combinations with `--series <ids>` (comma-separated), `none` for no extras or `all` for all realizable series.
+* An explicit `--telemetry-dir` replaces the default directory. Repeat it for every directory to merge, including the local one if needed. The resolved release and its same-sizing equivalents count. Use `--engine-release-id <release>` to target another release on that line. Select additional artifact combinations with `--series <ids>` (comma-separated), `none` for no extras or `all` for all realizable series.
 * For an existing estimate, run `check` first. Match record IDs and settings in `payload.check.points`. Inspect `skipped`, `series`, `defaulted_options` and `custom_argument_records`. A record missing an option takes its default, so interpret old records before changing that default. Include custom arguments only when demonstrably representative. If existing evidence answers the question, stop.
 * Both commands exclude engine paths marked as growing after Ready and full GPU records without a started total. These aren't solved by repeating an identical launch. Report missing evidence and use the engine's own checks for behavior the fit cannot judge.
 * A full GPU record, from a smoke test or a live deployment, counts at the total its engine started with; `fit` lists the records it leaves out and why. Use it as one cheap measurement point and a cross-check only: it never sets an evidence level on its own, never stands in for by-context confirmation, and never feeds placement. Its engine kept its own headroom, not Dotcore's, and vLLM sized from the memory free at that instant, so two starts on one host can differ. Settings that take activation memory move the started total, such as vLLM's maximum batched tokens: note them with the record. A start capped at the model's maximum context says nothing about how far memory goes: `fit` never takes it as a fit point, and `fit` and `check` name it.

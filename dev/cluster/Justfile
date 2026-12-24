@@ -300,8 +300,9 @@ _worker-leave:
   if test -f "$DOTCORE_WORKER_DIR/worker.yaml" || test -e "$DOTCORE_WORKER_DIR.leave-pending"; then
     dotc node leave --site-dir "$DOTCORE_WORKER_DIR" ${yes_args[@]+"${yes_args[@]}"}
   elif test -e "$DOTCORE_WORKER_DIR"; then
-    dotc site delete --site-dir "$DOTCORE_WORKER_DIR" --skip-runtime-cleanup ${yes_args[@]+"${yes_args[@]}"}
+    dotc site delete --site-dir "$DOTCORE_WORKER_DIR" --preserve-uninitialized-telemetry --skip-runtime-cleanup ${yes_args[@]+"${yes_args[@]}"}
   fi
   # The worker's stale socket file goes with its folder.
   pc_remove_stale_socket "$PC_SOCKET_PATH-worker"
-  rm -f -- "$DOTCORE_WORKER_DIR.lock" "$DOTCORE_WORKER_DIR.join-token" "$DOTCORE_WORKER_DIR.leave-pending"
+  # Keep the sibling site lock stable; another process may already be using it.
+  rm -f -- "$DOTCORE_WORKER_DIR.join-token" "$DOTCORE_WORKER_DIR.leave-pending"

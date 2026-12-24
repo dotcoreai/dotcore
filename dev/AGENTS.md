@@ -25,7 +25,8 @@ removing it is not an irreversible action and needs no approval.
   other workspaces, agents and the user share it. Propose the load, its scope and duration first.
 - Leave the stack running when you finish so the user can review it.
 
-- Keep run data and temporary scripts in the workspace's `.scratch/`, never in the home directory.
+- Keep temporary run data and scripts in the workspace's `.scratch/`, never in the home directory.
+  Keep [telemetry](#telemetry) in the site folder so later runs can use it.
 
 ## Nix and the environment
 
@@ -63,6 +64,14 @@ removing it is not an irreversible action and needs no approval.
   also writes durable logs to `$DOTCORE_SITE_DIR/logs/`.
 - Open the console at `DOTCORE_PUBLIC_ORIGIN`, which direnv prints, never at
   `DOTCORE_FRONTEND_ORIGIN`: only the public origin serves the APIs.
+
+## Telemetry
+
+- Use the recording node's site folder for deployments and development workloads, including
+  before site initialization. Leave `DOTCORE_TELEMETRY_DIR` unset unless a test needs isolation.
+  Keep handles, logs and temporary copies in `.scratch/`.
+- Copy evidence you need before resetting or deleting an initialized site or removing a remote
+  workspace. Routine pruning keeps development measurements. A site reset removes them.
 
 ## Development site
 
