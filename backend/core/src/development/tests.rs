@@ -440,9 +440,9 @@ mod controlled_measurement {
     use dotcore_catalog::ACCELERATOR_MEMORY_RESOURCE;
     use dotcore_domain::clock::{Clock, VirtualClock};
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, EngineFactSource, LaunchTimeSpan,
-        MeasurementOutcome, RecordLine, RequestLoad, SamplingCoverage, StartupOutcome,
-        parameter_value, record_line::Line,
+        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, EngineFactSource, GpuMemorySource,
+        LaunchTimeSpan, MeasurementOutcome, MemoryQuantity, ReadGapReason, RecordLine, RequestLoad,
+        SamplingCoverage, StartupBoundMethod, StartupOutcome, parameter_value, record_line::Line,
     };
     use tokio::sync::{mpsc, oneshot};
 
@@ -929,6 +929,7 @@ mod controlled_measurement {
         let attributed = {
             let mut samples = hardware.samples.lock().expect("hardware samples");
             let attributed = samples[0].clone();
+            samples[0].accelerators[0].memory_used_bytes = Some(23 * GIB);
             samples[0].accelerator_processes =
                 AcceleratorProcessObservation::Unavailable(Default::default());
             attributed
@@ -961,6 +962,8 @@ mod controlled_measurement {
                     Duration::from_millis(25)
                 );
                 clock.next_wake().await;
+                hardware.samples.lock().unwrap()[0].accelerators[0].memory_used_bytes =
+                    Some(19 * GIB);
                 create.release.notify_one();
                 loop {
                     tokio::select! {
@@ -1135,7 +1138,37 @@ mod controlled_measurement {
             ),
             (0, startup.duration_ms)
         );
+        let evidence = startup.evidence.as_ref().expect("startup evidence");
+        let created = evidence.created_since_launch_ms.unwrap();
+        assert!(created >= 25);
+        let stopped = evidence.non_execution.unwrap();
+        assert_eq!(stopped.start_since_launch_ms, Some(0));
+        assert!(stopped.end_since_launch_ms.unwrap() >= created);
+        assert!(stopped.end_since_launch_ms.unwrap() <= startup.duration_ms);
+        let [device] = evidence.bounds.as_slice() else {
+            panic!("dedicated device only")
+        };
+        assert_eq!(device.method(), StartupBoundMethod::SampledDeviceUsed);
+        assert_eq!(device.upper_bytes, Some(23 * GIB));
+        assert_eq!(device.span.unwrap().start_since_launch_ms, Some(0));
+        let ready = startup.ready_acquisition.expect("Ready acquisition");
+        assert!(ready.start_since_launch_ms.unwrap() >= startup.duration_ms);
+        assert!(ready.start_since_launch_ms <= ready.end_since_launch_ms);
+        assert_eq!(
+            startup.ready_memory_method.unwrap().gpu_source(),
+            GpuMemorySource::ProcessObservations
+        );
         let startup_peak = startup.start_peak.as_ref().unwrap();
+        let quality = startup_peak.read_quality.as_ref().unwrap();
+        let [gpu, host, total] = quality.pools.as_slice() else {
+            panic!("dedicated pools")
+        };
+        assert_eq!(gpu.quantity(), MemoryQuantity::Gpu);
+        assert_eq!(host.quantity(), MemoryQuantity::Host);
+        assert!(host.usable_reads > gpu.usable_reads);
+        assert_eq!(total.usable_reads, Some(startup_peak.reading_count));
+        assert!(total.gaps().any(|gap| gap == ReadGapReason::PreCreate));
+        assert_eq!(quality.max_synchronized_skew_ms, Some(0));
         let highest = startup_peak.highest.as_ref().unwrap();
         assert_eq!(highest.host_bytes, Some(20 * GIB));
         assert_eq!(highest.gpus[0].bytes, 12 * GIB);
@@ -1366,7 +1399,25 @@ mod controlled_measurement {
             panic!("expected a controlled launch");
         };
         let startup = record.startup.as_ref().expect("startup");
+        assert!(startup.evidence.as_ref().unwrap().bounds.is_empty());
+        if !has_synchronized_sample {
+            let ready = startup.ready.as_ref().expect("host-only Ready reading");
+            assert_eq!((ready.host_bytes, ready.total_bytes), (Some(3 * GIB), None));
+            assert!(ready.gpus.is_empty());
+            assert!(
+                startup
+                    .ready_acquisition
+                    .unwrap()
+                    .start_since_launch_ms
+                    .unwrap()
+                    >= startup.duration_ms
+            );
+        }
         let peak = startup.start_peak.as_ref().expect("peak");
+        let pools = &peak.read_quality.as_ref().unwrap().pools;
+        assert_eq!(pools.len(), 4);
+        assert_eq!(pools[3].quantity(), MemoryQuantity::HostUsedIncrease);
+        assert_eq!(pools[3].usable_reads, Some(0));
         let highest = peak.highest.as_ref().unwrap();
         assert_eq!(highest.host_bytes, Some(20 * GIB));
         assert_eq!(
@@ -1468,7 +1519,19 @@ mod controlled_measurement {
         )
         .expect("arm");
         runtime.wait_for_measurement_reads(2).await;
-        let (_, peak, _) = sampler.finish();
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        let quality = peak.read_quality.unwrap();
+        let [total] = quality.pools.as_slice() else {
+            panic!("one footprint")
+        };
+        assert_eq!(total.quantity(), MemoryQuantity::Total);
+        assert_eq!(
+            total.method.unwrap().gpu_source(),
+            GpuMemorySource::RuntimeReported
+        );
+        assert_eq!(quality.max_synchronized_skew_ms, None);
         let reading = peak.highest.expect("footprint");
         assert_eq!(
             (reading.total_bytes, reading.host_bytes),
@@ -1482,6 +1545,7 @@ mod controlled_measurement {
         let runtime = Arc::new(RecordingDevelopmentRuntime {
             measurement_bytes: Some((Some(3 * GIB), 12 * GIB)),
             starts_on_create: true,
+            reuse_measurement_pid_once: true,
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::with_create_gate()
         });
@@ -1510,7 +1574,7 @@ mod controlled_measurement {
                 events.try_recv(),
                 Err(mpsc::error::TryRecvError::Empty)
             ));
-            runtime.wait_for_measurement_reads(3).await;
+            runtime.wait_for_measurement_reads(4).await;
             gate.release.notify_one();
             assert!(matches!(
                 event(&mut events).await,
@@ -1541,7 +1605,29 @@ mod controlled_measurement {
             match line.line.as_ref().expect("record") {
                 Line::Launch(launch) => {
                     let startup = launch.startup.as_ref().expect("startup");
+                    assert_eq!(startup.evidence.as_ref().unwrap().non_execution, None);
                     let peak = startup.start_peak.as_ref().expect("startup peak");
+                    let quality = peak.read_quality.as_ref().unwrap();
+                    assert!(
+                        quality
+                            .pools
+                            .iter()
+                            .all(|pool| pool.gaps().any(|g| g == ReadGapReason::OwnershipLost))
+                    );
+                    assert!(
+                        startup
+                            .evidence
+                            .as_ref()
+                            .unwrap()
+                            .created_since_launch_ms
+                            .unwrap()
+                            <= peak
+                                .coverage
+                                .as_ref()
+                                .unwrap()
+                                .first_sample_since_launch_ms
+                                .unwrap()
+                    );
                     assert!(
                         peak.reading_count >= 2,
                         "startup must sample before native create returns"
@@ -4520,6 +4606,7 @@ struct RecordingDevelopmentRuntime {
     create_gate: Mutex<Option<Arc<CreateGate>>>,
     namespace_checks: AtomicUsize,
     measurement_reads: AtomicUsize,
+    reuse_measurement_pid_once: bool,
     measurement_changed: Notify,
     measurement_bytes: Option<(Option<u64>, u64)>,
     first_measurement_host_bytes: Option<u64>,
@@ -4603,6 +4690,7 @@ impl RecordingDevelopmentRuntime {
             return None;
         }
         let read = self.measurement_reads.fetch_add(1, Ordering::SeqCst);
+        let reused = self.reuse_measurement_pid_once && read == 1;
         let host = if read == 0 {
             self.first_measurement_host_bytes.or(host)
         } else {
@@ -4612,7 +4700,9 @@ impl RecordingDevelopmentRuntime {
         Some(dotcore_runtime::ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: if self.starts_on_create {
-                dotcore_runtime::ProcessMemory::Available { bytes: footprint }
+                dotcore_runtime::ProcessMemory::Available {
+                    bytes: if reused { 99 * GIB } else { footprint },
+                }
             } else {
                 dotcore_runtime::ProcessMemory::NotReported
             },
@@ -4622,7 +4712,7 @@ impl RecordingDevelopmentRuntime {
             process: Some(HostProcessIdentity {
                 managed_node_id: SiteNodeId::for_test("development-node"),
                 process_id: 42,
-                process_start_token: 1,
+                process_start_token: if reused { 2 } else { 1 },
             }),
         })
     }
@@ -4910,7 +5000,11 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
             .exact_intent_fingerprint();
         Box::pin(ready(Ok(DevelopmentProcessFacts {
             runtime_process_id: "sha256:development-container".to_owned(),
-            process_id: running.then_some(4242),
+            process_id: running.then_some(if self.measurement_bytes.is_some() {
+                42
+            } else {
+                4242
+            }),
             launch_fingerprint,
             command: self.starts_on_create.then(|| {
                 vec![
@@ -5093,6 +5187,7 @@ pub(super) fn memory_sample(
             cached_bytes: None,
         }),
         accelerators: vec![dotcore_domain::hardware_observation::AcceleratorSample {
+            memory_total_bytes: device_used.map(|_| 32 * GIB),
             memory_used_bytes: device_used,
             ..dotcore_domain::hardware_observation::AcceleratorSample::new("GPU-a".to_owned())
         }],

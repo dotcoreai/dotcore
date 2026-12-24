@@ -5,33 +5,31 @@
 
 use std::time::Duration;
 
-use dotcore_proto::dotcore::telemetry::record::v1::{LaunchTimeSpan, MemoryPeak, SamplingCoverage};
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    LaunchTimeSpan, MemoryPeak, MemoryQuantity, SamplingCoverage, StartupBound,
+};
 
-use crate::hardware::memory_reading::{PeakReadings, Reading};
-use crate::telemetry::{SamplingSlots, all_samples_on_time};
+use crate::hardware::memory_reading::{Acquisition, HostScope, ReadingGpu, ScheduledPeak};
+use crate::telemetry::all_samples_on_time;
 
 pub(super) struct Window {
     start: u64,
-    peak: PeakReadings,
-    first: Option<u64>,
-    last: Option<u64>,
-    count: u32,
-    late: u32,
-    longest_gap: u64,
+    peak: ScheduledPeak,
     pending: Option<WindowReading>,
     acquisitions: Option<(Duration, Duration)>,
 }
 
 impl Window {
-    pub(super) fn new(start: u64) -> Self {
+    pub(super) fn new(start: u64, interval: u64, gpus: &[ReadingGpu], scope: HostScope) -> Self {
         Self {
             start,
-            peak: PeakReadings::default(),
-            first: None,
-            last: None,
-            count: 0,
-            late: 0,
-            longest_gap: 0,
+            peak: ScheduledPeak::new(
+                gpus,
+                scope,
+                true,
+                Duration::from_millis(start.next_multiple_of(interval) - start),
+                Duration::from_millis(interval),
+            ),
             pending: None,
             acquisitions: None,
         }
@@ -41,68 +39,74 @@ impl Window {
         &mut self,
         scheduled: u64,
         completed: Duration,
-        reading: Reading,
-        interval: u64,
+        reading: Acquisition,
+        hardware: Option<Duration>,
     ) {
-        self.push(
-            WindowReading {
-                scheduled,
-                started: None,
-                completed,
-                reading,
-            },
-            interval,
-        );
+        self.push(WindowReading {
+            scheduled,
+            started: None,
+            completed,
+            reading,
+            hardware,
+        });
     }
 
-    pub(super) fn close(self, cutoff: Duration, interval: u64, normal: bool) -> MemoryPeak {
-        self.seal(cutoff, interval, normal).peak
+    pub(super) fn omit(&mut self, scheduled: u64, cutoff: Duration) {
+        if scheduled >= self.start && Duration::from_millis(scheduled) < cutoff {
+            self.peak.omit_attempt();
+        }
     }
 
-    fn push(&mut self, sample: WindowReading, interval: u64) {
+    pub(super) fn close(self, cutoff: Duration, normal: bool) -> MemoryPeak {
+        self.seal(cutoff, normal).peak
+    }
+
+    fn push(&mut self, sample: WindowReading) {
         if sample.scheduled < self.start {
             return;
         }
         if let Some(previous) = self.pending.replace(sample) {
-            self.record(previous, interval);
+            self.record(previous);
         }
     }
 
-    fn seal(mut self, cutoff: Duration, interval: u64, normal: bool) -> WindowSummary {
+    pub(super) fn seal(mut self, cutoff: Duration, normal: bool) -> WindowSummary {
         // Only the latest publication can land on an immediate close's exact boundary.
-        if let Some(pending) = self.pending.take().filter(|sample| {
-            Duration::from_millis(sample.scheduled) < cutoff && sample.completed < cutoff
-        }) {
-            self.record(pending, interval);
+        if let Some(pending) = self.pending.take() {
+            if Duration::from_millis(pending.scheduled) < cutoff && pending.completed < cutoff {
+                self.record(pending);
+            } else {
+                self.omit(pending.scheduled, cutoff);
+            }
         }
         let end = ceil_millis(cutoff);
-        let slots = SamplingSlots::new(interval)
-            .expect("positive sampling interval")
-            .scheduled(self.start..end);
-        let missing = u32::try_from(slots.end.saturating_sub(slots.start))
-            .unwrap_or(u32::MAX)
-            .saturating_sub(self.count);
-        let coverage = SamplingCoverage {
+        let (mut peak, bounds) = self
+            .peak
+            .finish(Duration::from_millis(end.saturating_sub(self.start)));
+        let total = peak
+            .read_quality
+            .as_ref()
+            .unwrap()
+            .pools
+            .iter()
+            .find(|p| p.quantity() == MemoryQuantity::Total)
+            .expect("total coverage");
+        // A late total is a measured sample, but did not cover its scheduled slot on time.
+        let late = total.late_reads.unwrap_or_default();
+        let missing = total.missed_slots.unwrap_or_default().saturating_sub(late);
+        peak.coverage = Some(SamplingCoverage {
             start_since_launch_ms: self.start,
             end_since_launch_ms: end,
-            first_sample_since_launch_ms: self.first,
-            last_sample_since_launch_ms: self.last,
+            first_sample_since_launch_ms: total.first_usable_offset_ms.map(|t| self.start + t),
+            last_sample_since_launch_ms: total.last_usable_offset_ms.map(|t| self.start + t),
             missing_samples: missing,
-            late_samples: self.late,
-            longest_gap_ms: self.last.map(|last| self.longest_gap.max(end - last)),
-            complete: normal && all_samples_on_time(self.count, missing, self.late),
-        };
-        let mut peak = self
-            .peak
-            .peak(Duration::from_millis(interval))
-            .unwrap_or_else(|| MemoryPeak {
-                interval_ms: u32::try_from(interval).unwrap_or(u32::MAX),
-                ..MemoryPeak::default()
-            });
-        peak.reading_count = self.count;
-        peak.coverage = Some(coverage);
+            late_samples: late,
+            longest_gap_ms: total.longest_gap_ms,
+            complete: normal && all_samples_on_time(peak.reading_count, missing, late),
+        });
         WindowSummary {
             peak,
+            bounds,
             acquisitions: self.acquisitions.map(|(start, end)| LaunchTimeSpan {
                 start_since_launch_ms: Some(millis(start)),
                 end_since_launch_ms: Some(ceil_millis(end)),
@@ -110,34 +114,19 @@ impl Window {
         }
     }
 
-    fn record(&mut self, sample: WindowReading, interval: u64) {
-        let WindowReading {
-            scheduled,
-            started,
-            completed,
-            reading,
-        } = sample;
-        if let Some(start) = started {
-            let (first, last) = self.acquisitions.get_or_insert((start, completed));
+    fn record(&mut self, sample: WindowReading) {
+        if let Some(start) = sample.started {
+            let (first, last) = self.acquisitions.get_or_insert((start, sample.completed));
             *first = (*first).min(start);
-            *last = (*last).max(completed);
+            *last = (*last).max(sample.completed);
         }
-
-        let completed = millis(completed);
-        self.peak.add(&reading, completed - self.start);
-        // Coverage describes the whole workload. Partial bytes can raise a measured peak, but
-        // they cannot fill a gap in the synchronized readings.
-        if reading.reading.total_bytes.is_none() {
-            return;
-        }
-        self.first.get_or_insert(completed);
-        self.longest_gap = self
-            .longest_gap
-            .max(completed - self.last.unwrap_or(self.start));
-        self.last = Some(completed);
-        self.count += 1;
-        let slots = SamplingSlots::new(interval).expect("positive sampling interval");
-        self.late += u32::from(slots.containing(completed) > slots.containing(scheduled));
+        let origin = Duration::from_millis(self.start);
+        self.peak.add(
+            Duration::from_millis(sample.scheduled) - origin,
+            sample.completed - origin,
+            sample.hardware.and_then(|at| at.checked_sub(origin)),
+            &sample.reading,
+        );
     }
 }
 
@@ -145,6 +134,7 @@ impl Window {
 pub(super) struct WindowSummary {
     pub(super) peak: MemoryPeak,
     pub(super) acquisitions: Option<LaunchTimeSpan>,
+    pub(super) bounds: Vec<StartupBound>,
 }
 
 /// Samples taken entirely between two activity marks. The marks do not prove engine activity.
@@ -156,11 +146,11 @@ pub(super) struct ActivityWindow {
 }
 
 impl ActivityWindow {
-    pub(super) fn new(start: Duration) -> Self {
+    pub(super) fn new(start: Duration, window: Window) -> Self {
         Self {
             start,
             end: None,
-            window: Window::new(ceil_millis(start)),
+            window,
         }
     }
 
@@ -181,8 +171,7 @@ impl ActivityWindow {
         scheduled: u64,
         started: Duration,
         completed: Duration,
-        reading: &Reading,
-        interval: u64,
+        reading: &Acquisition,
     ) {
         if started < self.start
             || completed < started
@@ -192,23 +181,17 @@ impl ActivityWindow {
             return;
         }
 
-        self.window.push(
-            WindowReading {
-                scheduled,
-                started: Some(started),
-                completed,
-                reading: Reading {
-                    reading: reading.reading.clone(),
-                    host_method: reading.host_method,
-                },
-            },
-            interval,
-        );
+        self.window.push(WindowReading {
+            scheduled,
+            started: Some(started),
+            completed,
+            reading: reading.clone(),
+            hardware: None,
+        });
     }
 
-    pub(super) fn seal(self, interval: u64) -> WindowSummary {
-        self.window
-            .seal(self.end.expect("closed activity"), interval, true)
+    pub(super) fn seal(self) -> WindowSummary {
+        self.window.seal(self.end.expect("closed activity"), true)
     }
 }
 
@@ -216,7 +199,8 @@ struct WindowReading {
     scheduled: u64,
     started: Option<Duration>,
     completed: Duration,
-    reading: Reading,
+    reading: Acquisition,
+    hardware: Option<Duration>,
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {
@@ -234,14 +218,24 @@ mod tests {
     };
 
     use super::*;
-    use crate::hardware::memory_reading::Reading;
+    fn window_at(start: u64) -> Window {
+        Window::new(
+            start,
+            25,
+            &[ReadingGpu {
+                device_id: "gpu".into(),
+                unified: false,
+            }],
+            HostScope::Separate,
+        )
+    }
 
     #[test]
     fn startup_records_unobserved_slots_lateness_and_the_highest_synchronized_reading() {
-        let mut window = Window::new(0);
-        window.add(0, Duration::from_millis(25), reading(8), 25);
-        window.add(50, Duration::from_millis(54), reading(4), 25);
-        let peak = window.close(Duration::from_millis(80), 25, true);
+        let mut window = window_at(0);
+        window.add(0, Duration::from_millis(25), reading(8), None);
+        window.add(50, Duration::from_millis(54), reading(4), None);
+        let peak = window.close(Duration::from_millis(80), true);
         assert_eq!(peak.reading_count, 2);
         assert_eq!(peak.highest.as_ref().and_then(|r| r.total_bytes), Some(8));
         assert_eq!(peak.highest_total_offset_ms, 25);
@@ -263,11 +257,11 @@ mod tests {
     #[test]
     fn a_read_scheduled_before_a_window_or_finishing_at_its_end_does_not_enter_it() {
         for (end, completed, missing) in [(75, 76, 0), (76, 76, 1), (100, 100, 1)] {
-            let mut window = Window::new(31);
-            window.add(25, Duration::from_millis(35), reading(99), 25);
-            window.add(50, Duration::from_millis(55), reading(5), 25);
-            window.add(75, Duration::from_millis(completed), reading(100), 25);
-            let peak = window.close(Duration::from_millis(end), 25, true);
+            let mut window = window_at(31);
+            window.add(25, Duration::from_millis(35), reading(99), None);
+            window.add(50, Duration::from_millis(55), reading(5), None);
+            window.add(75, Duration::from_millis(completed), reading(100), None);
+            let peak = window.close(Duration::from_millis(end), true);
 
             assert_eq!(peak.reading_count, 1);
             assert_eq!(peak.highest.as_ref().and_then(|r| r.total_bytes), Some(5));
@@ -291,9 +285,9 @@ mod tests {
     #[test]
     fn a_submillisecond_capture_is_checked_before_rounding_the_cutoff() {
         let cut = Duration::from_micros(75_500);
-        let mut before = Window::new(51);
-        before.add(75, Duration::from_micros(75_499), reading(7), 25);
-        let peak = before.close(cut, 25, true);
+        let mut before = window_at(51);
+        before.add(75, Duration::from_micros(75_499), reading(7), None);
+        let peak = before.close(cut, true);
         assert_eq!(peak.reading_count, 1);
         assert_eq!(peak.highest_total_offset_ms, 24);
         let coverage = peak.coverage.unwrap();
@@ -302,9 +296,9 @@ mod tests {
         assert!(coverage.complete);
 
         for capture in [cut, cut + Duration::from_micros(1)] {
-            let mut outside = Window::new(51);
-            outside.add(75, capture, reading(99), 25);
-            let peak = outside.close(cut, 25, true);
+            let mut outside = window_at(51);
+            outside.add(75, capture, reading(99), None);
+            let peak = outside.close(cut, true);
             assert_eq!(peak.highest, None);
             assert_eq!(peak.reading_count, 0);
             assert_eq!(peak.coverage.unwrap().missing_samples, 1);
@@ -313,40 +307,34 @@ mod tests {
 
     #[test]
     fn uninterrupted_windows_need_usable_readings_and_no_gaps() {
-        let mut window = Window::new(31);
-        window.add(50, Duration::from_millis(52), reading(5), 25);
-        window.add(75, Duration::from_millis(79), reading(7), 25);
-        let peak = window.close(Duration::from_millis(100), 25, true);
+        let mut window = window_at(31);
+        window.add(50, Duration::from_millis(52), reading(5), None);
+        window.add(75, Duration::from_millis(79), reading(7), None);
+        let peak = window.close(Duration::from_millis(100), true);
         assert!(peak.coverage.expect("coverage").complete);
-        let peak = Window::new(31).close(Duration::from_millis(100), 25, false);
+        let peak = window_at(31).close(Duration::from_millis(100), false);
         assert_eq!(peak.highest, None);
         assert_eq!(peak.coverage.expect("coverage").missing_samples, 2);
     }
 
     #[test]
     fn partial_slots_contribute_peaks_but_are_missing_from_whole_workload_coverage() {
-        let host_only = Reading {
-            reading: MemoryReading {
-                host_bytes: Some(20),
-                ..MemoryReading::default()
-            },
-            host_method: None,
-        };
-        let gpu_only = Reading {
-            reading: MemoryReading {
-                gpus: vec![GpuReading {
-                    bytes: 18,
-                    ..GpuReading::default()
-                }],
-                ..MemoryReading::default()
-            },
-            host_method: None,
-        };
-        let mut window = Window::new(0);
-        window.add(0, Duration::from_millis(1), host_only, 25);
-        window.add(25, Duration::from_millis(26), reading(15), 25);
-        window.add(50, Duration::from_millis(51), gpu_only, 25);
-        let peak = window.close(Duration::from_millis(70), 25, true);
+        let host_only = Acquisition::fixture(MemoryReading {
+            host_bytes: Some(20),
+            ..MemoryReading::default()
+        });
+        let gpu_only = Acquisition::fixture(MemoryReading {
+            gpus: vec![GpuReading {
+                bytes: 18,
+                ..GpuReading::default()
+            }],
+            ..MemoryReading::default()
+        });
+        let mut window = window_at(0);
+        window.add(0, Duration::from_millis(1), host_only, None);
+        window.add(25, Duration::from_millis(26), reading(15), None);
+        window.add(50, Duration::from_millis(51), gpu_only, None);
+        let peak = window.close(Duration::from_millis(70), true);
         let highest = peak.highest.unwrap();
         assert_eq!(highest.host_bytes, Some(20));
         assert_eq!(highest.gpus[0].bytes, 18);
@@ -370,20 +358,17 @@ mod tests {
 
     #[test]
     fn a_window_with_only_host_evidence_has_no_total_or_covered_slots() {
-        let mut window = Window::new(0);
+        let mut window = window_at(0);
         window.add(
             0,
             Duration::from_millis(1),
-            Reading {
-                reading: MemoryReading {
-                    host_bytes: Some(20),
-                    ..MemoryReading::default()
-                },
-                host_method: None,
-            },
-            25,
+            Acquisition::fixture(MemoryReading {
+                host_bytes: Some(20),
+                ..MemoryReading::default()
+            }),
+            None,
         );
-        let peak = window.close(Duration::from_millis(30), 25, true);
+        let peak = window.close(Duration::from_millis(30), true);
         assert_eq!(
             peak.highest,
             Some(MemoryReading {
@@ -402,13 +387,10 @@ mod tests {
         );
     }
 
-    fn reading(total: u64) -> Reading {
-        Reading {
-            reading: MemoryReading {
-                total_bytes: Some(total),
-                ..Default::default()
-            },
-            host_method: None,
-        }
+    fn reading(total: u64) -> Acquisition {
+        Acquisition::fixture(MemoryReading {
+            total_bytes: Some(total),
+            ..Default::default()
+        })
     }
 }

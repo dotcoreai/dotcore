@@ -713,6 +713,10 @@ impl DirectWorkloadFacade {
         }
         custody.create_in_flight = true;
         let created = self.runtime.create(&launch).await;
+        let created_at = custody
+            .sampler
+            .as_ref()
+            .map(sampler::Sampler::elapsed_exact);
         custody.create_in_flight = measurement_interval_ms.is_some() && created.is_err();
         let (created, exited_on_create) = match created {
             Ok(WorkloadObservation::Stopped { workload, .. }) if !starts_on_create => {
@@ -787,16 +791,20 @@ impl DirectWorkloadFacade {
             None,
             None,
         )?;
-        if exited_on_create {
-            return Err(DirectWorkloadLaunchError::NotRunning);
-        }
         if let Some(sampler) = &custody.sampler {
             let runtime_id = handle
                 .handle()
                 .runtime_process_id
                 .as_deref()
                 .expect("runtime process proven");
-            sampler.note_created(&created.workload_id, runtime_id);
+            sampler.note_created(
+                &created.workload_id,
+                runtime_id,
+                created_at.expect("armed sampler"),
+            );
+        }
+        if exited_on_create {
+            return Err(DirectWorkloadLaunchError::NotRunning);
         }
         if measurement_interval_ms.is_some() && cancellation.is_cancelled() {
             return Err(OwnershipHandleError::Cancelled.into());
@@ -804,7 +812,13 @@ impl DirectWorkloadFacade {
         let started = if starts_on_create {
             Ok(WorkloadObservation::Running(created.clone()))
         } else {
-            self.runtime.start_workload(&created.workload_id).await
+            let observer = custody
+                .sampler
+                .as_mut()
+                .map(|sampler| sampler as &mut dyn dotcore_runtime::WorkloadStartObserver);
+            self.runtime
+                .start_workload_observed(&created.workload_id, observer)
+                .await
         };
         let observed = match started {
             Ok(WorkloadObservation::Running(observed)) => observed,
@@ -843,6 +857,7 @@ impl DirectWorkloadFacade {
             DirectWorkloadLaunchError::IdentityMismatch
         })?;
         if process.runtime_process_id.is_empty()
+            || handle.handle().runtime_process_id.as_ref() != Some(&process.runtime_process_id)
             || process_id == 0
             || process.launch_fingerprint != handle.handle().launch_fingerprint
             || process.loopback_endpoints != observed_endpoints

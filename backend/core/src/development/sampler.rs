@@ -16,9 +16,13 @@ use dotcore_domain::{
     real_time,
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    MemoryArchitecture, MemoryPeak, MemoryReading,
+    LaunchTimeSpan, MemoryArchitecture, MemoryMethod, MemoryPeak, ReadGapReason, Startup,
+    StartupBound, StartupEvidence,
 };
-use dotcore_runtime::{WorkloadCorrelation, WorkloadId, WorkloadLaunch};
+use dotcore_runtime::{
+    HostMemory, ProcessMemory, WorkloadCorrelation, WorkloadId, WorkloadLaunch,
+    WorkloadStartObserver, WorkloadStorageKey,
+};
 use tokio::{sync::Notify, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -28,15 +32,12 @@ use super::{
 };
 use crate::hardware::{
     attribution::AttributionSource,
-    memory_reading::{
-        HostScope, Reading, ReadingGpu, ReadingPass, host_memory_method, memory_reading,
-    },
+    memory_reading::{Acquisition, HostScope, ReadingGpu, ReadingPass, StartupCharge},
 };
 
 pub(super) struct Sampler {
     state: Arc<Sampling>,
     pub(super) started_at: u64,
-    pub(super) host_scope: HostScope,
 }
 
 impl Sampler {
@@ -62,21 +63,20 @@ impl Sampler {
         let executor = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let state = Arc::new(Sampling::new(clock, interval));
+        let gpus = machine
+            .gpus
+            .iter()
+            .map(|gpu| ReadingGpu {
+                device_id: gpu.device_id.clone(),
+                unified: gpu.memory_architecture() == MemoryArchitecture::Unified,
+            })
+            .collect();
+        let state = Arc::new(Sampling::new(clock, interval, gpus, host_scope));
         let worker = Worker {
             runtime,
             hardware,
             correlation: launch.correlation.clone(),
             fingerprint: launch.exact_intent_fingerprint(),
-            gpus: machine
-                .gpus
-                .iter()
-                .map(|gpu| ReadingGpu {
-                    device_id: gpu.device_id.clone(),
-                    unified: gpu.memory_architecture() == MemoryArchitecture::Unified,
-                })
-                .collect(),
-            host_scope,
             host_used_before_start: handle.host_used_before_launch_bytes,
             state: state.clone(),
         };
@@ -90,33 +90,39 @@ impl Sampler {
             .spawn(move || {
                 executor.block_on(worker.run());
             })?;
-        Ok(Self {
-            state,
-            started_at,
-            host_scope,
-        })
+        Ok(Self { state, started_at })
     }
 
-    pub(super) fn note_created(&self, workload: &WorkloadId, runtime_id: &str) {
-        self.state.windows().workload = Some((workload.clone(), runtime_id.to_owned()));
+    pub(super) fn note_created(&self, workload: &WorkloadId, runtime_id: &str, created: Duration) {
+        let mut windows = self.state.windows();
+        windows.workload = Some((workload.clone(), runtime_id.to_owned()));
+        windows
+            .evidence
+            .created_since_launch_ms
+            .get_or_insert(millis(created));
     }
 
     pub(super) fn note_ready(&self) -> u64 {
         let mut windows = self.state.windows();
         let end = self.state.elapsed();
+        windows.omit_outstanding(end);
         windows.generation += 1;
-        windows.ready_since = Some(ceil_millis(end));
-        windows.startup_peak = windows
-            .startup
-            .take()
-            .map(|window| window.close(end, self.state.interval, true));
+        windows.ready_since = Some(end);
+        windows.ready_at = Some(end);
+        windows.startup_peak = windows.startup.take().map(|window| window.seal(end, true));
         ceil_millis(end)
     }
 
     pub(super) async fn sample_ready(&self) {
         // Do not let an intentionally loaded scenario become the at-ready baseline.
         let _ = real_time::bound(Duration::from_millis(2 * self.state.interval), async {
-            while self.state.windows().ready.is_none() {
+            while self
+                .state
+                .windows()
+                .ready
+                .as_ref()
+                .is_none_or(|(_, read)| read.reading.total_bytes.is_none())
+            {
                 self.state.ready_read.notified().await;
             }
         })
@@ -127,7 +133,7 @@ impl Sampler {
         let mut windows = self.state.windows();
         windows.generation += 1;
         windows.scenario = Some(Scenario {
-            window: Window::new(self.elapsed()),
+            window: self.state.window(self.elapsed()),
             closing: None,
             activity: None,
         });
@@ -145,7 +151,10 @@ impl Sampler {
             return None;
         }
         let now = self.elapsed_exact();
-        scenario.activity = Some(ActivityWindow::new(now));
+        scenario.activity = Some(ActivityWindow::new(
+            now,
+            self.state.window(ceil_millis(now)),
+        ));
         Some(now)
     }
 
@@ -201,31 +210,41 @@ impl Sampler {
     pub(super) fn end(&self, normal: bool) -> MemoryPeak {
         let mut windows = self.state.windows();
         let now = self.state.elapsed();
-        windows.generation += 1;
-        let scenario = windows.scenario.take().expect("open scenario");
+        let scenario = windows.scenario.as_ref().expect("open scenario");
         if scenario.closing.is_some() {
             self.state.close_progress.notify_one();
         }
         let end = scenario.closing.map_or(now, |close| close.cutoff.min(now));
-        scenario.window.close(
-            end,
-            self.state.interval,
-            normal && scenario.closing.is_none(),
-        )
+        windows.omit_outstanding(end);
+        windows.generation += 1;
+        let scenario = windows.scenario.take().expect("open scenario");
+        scenario
+            .window
+            .close(end, normal && scenario.closing.is_none())
     }
 
-    pub(super) fn finish(&self) -> (u64, MemoryPeak, Option<MemoryReading>) {
+    pub(super) fn finish(&self, startup: &mut Startup) -> Option<MemoryMethod> {
         let mut windows = self.state.windows();
         let end = self.state.elapsed();
         self.state.stop.cancel();
-        let startup = windows.startup_peak.take().unwrap_or_else(|| {
-            windows.startup.take().expect("unfinished startup").close(
-                end,
-                self.state.interval,
-                false,
-            )
+        windows.omit_outstanding(end);
+        let summary = windows.startup_peak.take().unwrap_or_else(|| {
+            windows
+                .startup
+                .take()
+                .expect("unfinished startup")
+                .seal(end, false)
         });
-        (ceil_millis(end), startup, windows.ready.take())
+        windows.evidence.bounds.extend(summary.bounds);
+        startup.duration_ms = ceil_millis(windows.ready_at.unwrap_or(end));
+        startup.start_peak = Some(summary.peak);
+        startup.evidence = Some(std::mem::take(&mut windows.evidence));
+        if let Some((span, read)) = windows.ready.take() {
+            startup.ready = Some(read.reading);
+            startup.ready_memory_method = Some(read.method);
+            startup.ready_acquisition = Some(span);
+        }
+        windows.method.filter(|_| !windows.mixed)
     }
 
     /// Monotonic origin for observations made by the launch owner.
@@ -244,6 +263,21 @@ impl Sampler {
 
     pub(super) fn elapsed(&self) -> u64 {
         ceil_millis(self.state.elapsed())
+    }
+}
+
+impl WorkloadStartObserver for Sampler {
+    fn storage_checked(&mut self, _: WorkloadStorageKey, _: bool) {}
+
+    fn before_start(&mut self) {
+        // Only the verified stopped Docker start uses this observer. Round inward.
+        let end = millis(self.state.elapsed());
+        if end > 0 {
+            self.state.windows().evidence.non_execution = Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(0),
+                end_since_launch_ms: Some(end),
+            });
+        }
     }
 }
 
@@ -301,13 +335,12 @@ impl ScenarioClose<'_> {
                 } else if outstanding && now < closing.publish_until {
                     closing.publish_until
                 } else {
+                    windows.omit_outstanding(closing.cutoff);
                     windows.generation += 1;
                     let scenario = windows.scenario.take().expect("closing scenario");
                     return Some(ScenarioPeaks {
-                        activity: scenario
-                            .activity
-                            .map(|activity| activity.seal(state.interval)),
-                        whole: scenario.window.close(closing.cutoff, state.interval, true),
+                        activity: scenario.activity.map(ActivityWindow::seal),
+                        whole: scenario.window.close(closing.cutoff, true),
                     });
                 }
             };
@@ -331,6 +364,8 @@ struct Sampling {
     clock: Arc<dyn Clock>,
     epoch: Instant,
     interval: u64,
+    gpus: Vec<ReadingGpu>,
+    host_scope: HostScope,
     windows: Mutex<Windows>,
     ready_read: Notify,
     close_progress: Notify,
@@ -338,19 +373,30 @@ struct Sampling {
 }
 
 impl Sampling {
-    fn new(clock: Arc<dyn Clock>, interval: u64) -> Self {
+    fn new(
+        clock: Arc<dyn Clock>,
+        interval: u64,
+        gpus: Vec<ReadingGpu>,
+        host_scope: HostScope,
+    ) -> Self {
         Self {
             epoch: clock.now(),
             clock,
             interval,
             windows: Mutex::new(Windows {
-                startup: Some(Window::new(0)),
+                startup: Some(Window::new(0, interval, &gpus, host_scope)),
                 ..Windows::default()
             }),
+            gpus,
+            host_scope,
             ready_read: Notify::new(),
             close_progress: Notify::new(),
             stop: CancellationToken::new(),
         }
+    }
+
+    fn window(&self, start: u64) -> Window {
+        Window::new(start, self.interval, &self.gpus, self.host_scope)
     }
 
     fn elapsed(&self) -> Duration {
@@ -364,16 +410,14 @@ impl Sampling {
     fn start_pass(&self, scheduled: u64) -> Option<(Pass, Option<(WorkloadId, String)>)> {
         let mut windows = self.windows();
         let now = self.elapsed();
-        let mut slot = scheduled;
-        if let Some(scenario) = &windows.scenario {
-            if scenario
-                .closing
-                .is_some_and(|closing| now >= closing.cutoff)
-            {
-                return None;
-            }
-            // If a wake was delayed, measure the current slot rather than filling an old one.
-            slot = millis(now) / self.interval * self.interval;
+        let slot = scheduled.max(millis(now) / self.interval * self.interval);
+        if windows
+            .scenario
+            .as_ref()
+            .and_then(|s| s.closing)
+            .is_some_and(|closing| now >= closing.cutoff)
+        {
+            return None;
         }
         let pass = Pass {
             generation: windows.generation,
@@ -390,9 +434,34 @@ impl Sampling {
         Some((pass, windows.workload.clone()))
     }
 
-    fn publish(&self, pass: Pass, captured: Duration, reading: Option<Reading>) {
+    // The process reader can still be in flight at Ready. Keep only the independent
+    // hardware evidence until the full pass either publishes or misses the cutoff.
+    fn stage_devices(&self, at: Duration, sample: &MemorySample) {
+        let read = Acquisition::capture(
+            &ReadingPass {
+                source: AttributionSource::ProcessObservations,
+                gpus: &self.gpus,
+                identities: &BTreeSet::new(),
+                sample,
+                process: &ProcessMemory::NotReported,
+                host: &HostMemory::NotMeasured,
+                host_scope: self.host_scope,
+                host_used_before_start: None,
+            },
+            Err(ReadGapReason::MissedOrLate),
+            None,
+            Duration::from_millis(self.interval),
+        );
+        let mut windows = self.windows();
+        if windows.startup.is_some() {
+            windows.pending_devices = Some((at, read));
+        }
+    }
+
+    fn publish(&self, pass: Pass, captured: Duration, reading: Option<Capture>) {
         let mut windows = self.windows();
         let outstanding = windows.outstanding.take();
+        windows.pending_devices = None;
         debug_assert_eq!(outstanding, Some(pass));
         if self.stop.is_cancelled() || pass.generation != windows.generation {
             return;
@@ -409,49 +478,111 @@ impl Sampling {
                 || captured >= closing.cutoff
                 || self.elapsed() >= closing.publish_until
             {
+                let cutoff = closing.cutoff;
+                windows.omit(pass, cutoff);
                 return;
             }
         }
 
-        let Some(reading) = reading else {
+        let Some(Capture {
+            reading,
+            hardware,
+            bound,
+        }) = reading
+        else {
+            windows.omit(pass, Duration::MAX);
             return;
         };
-        if reading.reading.total_bytes.is_some()
-            && windows.ready_since.is_some_and(|ready| pass.slot >= ready)
-            && windows.ready.is_none()
+        if reading.reading.total_bytes.is_some() || reading.reading.host_bytes.is_some() {
+            windows.mixed |= windows
+                .method
+                .is_some_and(|method| method != reading.method);
+            windows.method = Some(reading.method);
+        }
+        if windows
+            .ready_since
+            .is_some_and(|ready| pass.started >= ready)
         {
-            windows.ready = Some(reading.reading.clone());
-            self.ready_read.notify_one();
+            if let Some(bound) = bound {
+                windows.evidence.bounds.push(bound);
+            }
+            // Prefer the first synchronized answer. If none arrives before the deadline,
+            // retain one actual partial acquisition, never a sum across passes.
+            let whole = reading.reading.total_bytes.is_some();
+            let partial = reading.reading.host_bytes.is_some() || !reading.reading.gpus.is_empty();
+            if (whole || partial)
+                && windows
+                    .ready
+                    .as_ref()
+                    .is_none_or(|(_, prior)| whole && prior.reading.total_bytes.is_none())
+            {
+                windows.ready = Some((
+                    LaunchTimeSpan {
+                        start_since_launch_ms: Some(millis(pass.started)),
+                        end_since_launch_ms: Some(ceil_millis(captured)),
+                    },
+                    reading,
+                ));
+                self.ready_read.notify_one();
+            }
+            return;
         }
 
-        let Windows {
-            startup, scenario, ..
-        } = &mut *windows;
-        if let Some(window) = startup {
-            window.add(pass.slot, captured, reading, self.interval);
-        } else if let Some(scenario) = scenario {
+        if let Some(window) = &mut windows.startup {
+            window.add(pass.slot, captured, reading, hardware);
+        } else if let Some(scenario) = &mut windows.scenario {
             if pass.during_activity
                 && let Some(activity) = &mut scenario.activity
             {
-                activity.add(pass.slot, pass.started, captured, &reading, self.interval);
+                activity.add(pass.slot, pass.started, captured, &reading);
             }
-            scenario
-                .window
-                .add(pass.slot, captured, reading, self.interval);
+            scenario.window.add(pass.slot, captured, reading, hardware);
         }
     }
+}
+
+struct Capture {
+    reading: Acquisition,
+    hardware: Option<Duration>,
+    bound: Option<StartupBound>,
 }
 
 #[derive(Default)]
 struct Windows {
     workload: Option<(WorkloadId, String)>,
     startup: Option<Window>,
-    startup_peak: Option<MemoryPeak>,
-    ready_since: Option<u64>,
-    ready: Option<MemoryReading>,
+    startup_peak: Option<WindowSummary>,
+    pending_devices: Option<(Duration, Acquisition)>,
+    evidence: StartupEvidence,
+    ready_at: Option<Duration>,
+    ready_since: Option<Duration>,
+    ready: Option<(LaunchTimeSpan, Acquisition)>,
+    method: Option<MemoryMethod>,
+    mixed: bool,
     scenario: Option<Scenario>,
     generation: u64,
     outstanding: Option<Pass>,
+}
+
+impl Windows {
+    fn omit_outstanding(&mut self, cutoff: Duration) {
+        if let Some(pass) = self.outstanding.filter(|p| p.generation == self.generation) {
+            self.omit(pass, cutoff);
+        }
+    }
+
+    fn omit(&mut self, pass: Pass, cutoff: Duration) {
+        if let Some(window) = self.startup.as_mut() {
+            if let Some((at, reading)) = self.pending_devices.take().filter(|(at, _)| *at < cutoff)
+            {
+                window.add(pass.slot, at, reading, Some(at));
+            } else {
+                window.omit(pass.slot, cutoff);
+            }
+        } else if let Some(scenario) = self.scenario.as_mut() {
+            scenario.window.omit(pass.slot, cutoff);
+        }
+    }
 }
 
 struct Scenario {
@@ -485,8 +616,6 @@ struct Worker {
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
     correlation: WorkloadCorrelation,
     fingerprint: String,
-    gpus: Vec<ReadingGpu>,
-    host_scope: HostScope,
     host_used_before_start: Option<u64>,
     state: Arc<Sampling>,
 }
@@ -496,6 +625,7 @@ impl Worker {
         let state = &self.state;
         let mut slot = 0;
         let mut lifetime = None;
+        let mut opening = None;
         loop {
             let next = state.epoch + Duration::from_millis(slot);
             tokio::select! {
@@ -507,11 +637,11 @@ impl Worker {
                 let reading = tokio::select! {
                     biased;
                     () = state.stop.cancelled() => break,
-                    reading = self.read(workload.as_ref(), &mut lifetime, Duration::from_millis(state.interval)) => reading,
+                    reading = self.read(workload.as_ref(), &mut lifetime, &mut opening) => reading,
                 };
                 // Stamp completion after all observations and attribution, before the window lock.
                 let captured = state.elapsed();
-                state.publish(pass, captured, reading);
+                state.publish(pass, captured, Some(reading));
             }
             slot = (millis(state.elapsed()) / state.interval + 1) * state.interval;
         }
@@ -521,83 +651,147 @@ impl Worker {
         &self,
         workload: Option<&(WorkloadId, String)>,
         lifetime: &mut Option<HostProcessIdentity>,
-        interval: Duration,
-    ) -> Option<Reading> {
+        opening: &mut Option<StartupCharge>,
+    ) -> Capture {
+        let state = &self.state;
         let native = self.runtime.starts_on_create();
+        let ready = state.windows().ready_at;
         let observe = async {
-            if native {
+            let observation = if native {
                 self.runtime
                     .observe_creating_memory(&self.correlation, &self.fingerprint)
                     .await
+            } else if let Some((id, _)) = workload {
+                self.runtime.observe_process_memory(id).await.ok()
             } else {
-                self.runtime.observe_process_memory(&workload?.0).await.ok()
+                None
+            };
+            (observation, state.elapsed())
+        };
+        let sample = async {
+            if state.host_scope == HostScope::WithinGpu {
+                return None;
+            }
+            let hardware = self.hardware.clone();
+            let clock = state.clock.clone();
+            let state = self.state.clone();
+            tokio::task::spawn_blocking(move || {
+                let sample = hardware.sample_memory();
+                let at = clock.now();
+                if ready.is_none() && state.gpus.iter().any(|gpu| !gpu.unified) {
+                    state.stage_devices(at - state.epoch, &sample);
+                }
+                (sample, at)
+            })
+            .await
+            .ok()
+        };
+        let ((observation, process_at), sample) = tokio::join!(biased; observe, sample);
+        let hardware = sample.as_ref().map(|(_, at)| *at - state.epoch);
+        let mut sample = sample.map_or_else(unavailable_memory_sample, |(sample, _)| sample);
+        let root = observation.as_ref().and_then(|o| o.process.as_ref());
+        let host = observation
+            .as_ref()
+            .map_or(&HostMemory::NotMeasured, |o| &o.host);
+        let process = observation
+            .as_ref()
+            .map_or(&ProcessMemory::NotReported, |o| &o.memory);
+        let mut identities = BTreeSet::new();
+        let mut bound = None;
+        let ownership = match root {
+            None if !native && workload.is_none() => Err(ReadGapReason::PreCreate),
+            None if lifetime.is_none() => Err(ReadGapReason::IdentityPending),
+            None => Err(ReadGapReason::OwnershipLost),
+            Some(root) if lifetime.as_ref().is_some_and(|known| known != root) => {
+                Err(ReadGapReason::OwnershipLost)
+            }
+            Some(root) if native => {
+                // The correlated launch can be measured before native create returns.
+                if workload.is_none() {
+                    let mut windows = state.windows();
+                    let created = &mut windows.evidence.created_since_launch_ms;
+                    *created = Some(created.unwrap_or(u64::MAX).min(millis(process_at)));
+                }
+                identities.insert(root.clone());
+                Ok(())
+            }
+            Some(root) => {
+                let (id, runtime_id) = workload.expect("container observation");
+                // A local charge has already verified the live root and its exact container.
+                // Engine statistics alone do not prove the host process or its group.
+                let verified = match host {
+                    HostMemory::LocalControlGroup { container_id, .. } => {
+                        container_id == runtime_id
+                    }
+                    _ => self.runtime.inspect_process(id).await.is_ok_and(|facts| {
+                        facts.runtime_process_id == *runtime_id
+                            && facts.launch_fingerprint == self.fingerprint
+                            && facts.process_id == Some(root.process_id)
+                    }),
+                };
+                if verified {
+                    identities = self
+                        .runtime
+                        .measurement_processes(
+                            runtime_id,
+                            root.clone(),
+                            &mut sample.accelerator_processes,
+                        )
+                        .unwrap_or_default();
+                    if ready.is_some() == opening.is_some()
+                        && let Some(charge) = StartupCharge::read(
+                            observation.as_ref().unwrap(),
+                            root,
+                            state.clock.clone(),
+                        )
+                        .await
+                    {
+                        if let Some(ready) = ready {
+                            bound = charge.bound_since(
+                                opening.as_ref().unwrap(),
+                                state.epoch,
+                                state.epoch + ready,
+                            );
+                            if bound.is_some() {
+                                *opening = None;
+                            }
+                        } else {
+                            *opening = Some(charge);
+                        }
+                    }
+                    Ok(())
+                } else {
+                    Err(ReadGapReason::OwnershipLost)
+                }
             }
         };
-        if !native && workload.is_none() {
-            return None;
+        if ownership.is_ok() && lifetime.is_none() {
+            *lifetime = root.cloned();
         }
-        let hardware = self.hardware.clone();
-        let clock = self.state.clock.clone();
-        let ((observation, process_at), sample) = tokio::join!(
-            async { (observe.await, self.state.clock.now()) },
-            tokio::task::spawn_blocking(move || (hardware.sample_memory(), clock.now()))
+        let reading = Acquisition::capture(
+            &ReadingPass {
+                source: if native {
+                    AttributionSource::RuntimeReported
+                } else {
+                    AttributionSource::ProcessObservations
+                },
+                gpus: &state.gpus,
+                identities: &identities,
+                sample: &sample,
+                process,
+                host,
+                host_scope: state.host_scope,
+                host_used_before_start: (!native).then_some(self.host_used_before_start).flatten(),
+            },
+            ownership,
+            hardware.map(|at| at.abs_diff(process_at)),
+            Duration::from_millis(state.interval),
         );
-        let observation = observation?;
-        let process = observation.process?;
-        if lifetime.get_or_insert_with(|| process.clone()) != &process {
-            return None;
-        }
-        // A host charge is useful on its own, but hardware read more than one sampling interval
-        // away cannot contribute to its total. A runtime-reported footprint needs no GPU rows.
-        let mut sample = sample
-            .ok()
-            .filter(|(_, hardware_at)| {
-                process_at
-                    .max(*hardware_at)
-                    .duration_since(process_at.min(*hardware_at))
-                    <= interval
-            })
-            .map_or_else(unavailable_memory_sample, |(sample, _)| sample);
-        if self.gpus.is_empty() {
-            return None;
-        }
-        let identities = if native {
-            BTreeSet::from([process])
-        } else {
-            self.runtime
-                .measurement_processes(&workload?.1, process, &mut sample.accelerator_processes)
-                .unwrap_or_default()
-        };
-        let source = if native {
-            AttributionSource::RuntimeReported
-        } else {
-            AttributionSource::ProcessObservations
-        };
-        let mut reading = memory_reading(&ReadingPass {
-            source,
-            gpus: &self.gpus,
-            identities: &identities,
-            sample: &sample,
-            process: &observation.memory,
-            host: &observation.host,
-            host_scope: self.host_scope,
-            host_used_before_start: self.host_used_before_start,
-        });
-        if reading.host_bytes.is_none() && reading.gpus.is_empty() {
-            return None;
-        }
-        if native
-            || reading.total_bytes.is_none()
-            || !reading.gpus.iter().all(|gpu| gpu.others_bytes == Some(0))
-        {
-            // A node-wide delta does not prove workload use without a whole reading and
-            // visibility into other accelerator allocations.
-            reading.host_used_increase_bytes = None;
-        }
-        Some(Reading {
+        Capture {
             reading,
-            host_method: host_memory_method(self.host_scope, &observation.host),
-        })
+            hardware,
+            bound,
+        }
     }
 }
 
@@ -610,8 +804,139 @@ fn unavailable_memory_sample() -> MemorySample {
 }
 
 #[cfg(test)]
+fn sampler() -> (Sampler, dotcore_domain::clock::VirtualClock) {
+    let (sampler, clock) = starting_sampler();
+    sampler.note_ready();
+    sampler.state.windows().ready_since = None;
+    (sampler, clock)
+}
+
+#[cfg(test)]
+fn starting_sampler() -> (Sampler, dotcore_domain::clock::VirtualClock) {
+    let clock = dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH);
+    let state = Arc::new(Sampling::new(
+        Arc::new(clock.clone()),
+        25,
+        vec![ReadingGpu {
+            device_id: "GPU-a".to_owned(),
+            unified: false,
+        }],
+        HostScope::Separate,
+    ));
+    let sampler = Sampler {
+        state,
+        started_at: 0,
+    };
+    (sampler, clock)
+}
+
+#[cfg(test)]
+fn ms(value: u64) -> Duration {
+    Duration::from_millis(value)
+}
+
+#[cfg(test)]
+fn reading(total: u64) -> Capture {
+    Capture {
+        reading: Acquisition::fixture(
+            dotcore_proto::dotcore::telemetry::record::v1::MemoryReading {
+                total_bytes: Some(total),
+                ..Default::default()
+            },
+        ),
+        hardware: None,
+        bound: None,
+    }
+}
+
+#[cfg(test)]
+async fn close(sampler: &Sampler, deadline: Instant) -> Option<(u64, MemoryPeak)> {
+    let closing = sampler.start_close(deadline)?;
+    let received = closing.received_ms();
+    Some((received, closing.seal().await?.whole))
+}
+
+#[cfg(test)]
+async fn assert_pending(mut future: std::pin::Pin<&mut impl Future>) {
+    std::future::poll_fn(|cx| {
+        assert!(future.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[cfg(test)]
+async fn ready<F: Future>(mut future: std::pin::Pin<&mut F>) -> F::Output {
+    std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
+        std::task::Poll::Ready(output) => std::task::Poll::Ready(output),
+        std::task::Poll::Pending => panic!("operation must not wait"),
+    })
+    .await
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_does_not_extend_startup_for_an_outstanding_acquisition() {
+        let (sampler, clock) = starting_sampler();
+        let state = &sampler.state;
+        let (first, _) = state.start_pass(0).unwrap();
+        state.publish(first, ms(2), Some(reading(8)));
+        clock.advance(ms(25));
+        let (pending, _) = state.start_pass(25).unwrap();
+        state.stage_devices(
+            ms(25),
+            &super::super::tests::memory_sample(100, Some(93), &[]),
+        );
+        clock.advance(Duration::from_micros(300));
+        assert_eq!(sampler.note_ready(), 26);
+        state.publish(pending, ms(27), Some(reading(99)));
+        clock.advance(Duration::from_micros(24_700));
+        let (after, _) = state.start_pass(50).unwrap();
+        state.publish(after, ms(58), Some(reading(12)));
+        clock.advance(ms(10));
+        let mut startup = Startup::default();
+        let method = sampler.finish(&mut startup);
+        assert_eq!(startup.duration_ms, 26);
+        let evidence = startup.evidence.unwrap();
+        let [device] = evidence.bounds.as_slice() else {
+            panic!("independent device observation")
+        };
+        assert_eq!(device.upper_bytes, Some(93));
+        assert_eq!(device.missed_sample_slots, Some(1));
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.highest.unwrap().total_bytes, Some(8));
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(2));
+        assert_eq!(peak.coverage.unwrap().missing_samples, 1);
+        assert_eq!(startup.ready.unwrap().total_bytes, Some(12));
+        assert_eq!(startup.ready_memory_method, method);
+        assert_eq!(
+            startup.ready_acquisition,
+            Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(50),
+                end_since_launch_ms: Some(58),
+            })
+        );
+    }
+
+    #[test]
+    fn stopping_before_ready_preserves_a_partial_peak_without_a_ready_read() {
+        let (sampler, clock) = starting_sampler();
+        let (pass, _) = sampler.state.start_pass(0).unwrap();
+        sampler.state.publish(pass, ms(4), Some(reading(19)));
+        clock.advance(ms(8));
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        assert_eq!(startup.duration_ms, 8);
+        assert_eq!(startup.ready, None);
+        assert_eq!(startup.ready_acquisition, None);
+        assert_eq!(startup.ready_memory_method, None);
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.highest.unwrap().total_bytes, Some(19));
+        assert!(!peak.coverage.unwrap().complete);
+    }
 
     #[tokio::test]
     async fn a_post_end_peak_stays_in_the_whole_window() {
@@ -981,7 +1306,9 @@ mod tests {
         tokio::pin!(close);
         assert_pending(close.as_mut()).await;
 
-        assert_eq!(sampler.finish().0, 25);
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        assert_eq!(startup.duration_ms, 0);
         assert!(ready(close.as_mut()).await.is_none());
         sampler.state.publish(pass, ms(24), Some(reading(99)));
         assert_eq!(sampler.end(false).highest, None);
@@ -1001,59 +1328,4 @@ mod tests {
         assert_eq!(coverage.missing_samples, 0);
         assert!(!coverage.complete);
     }
-}
-
-#[cfg(test)]
-fn sampler() -> (Sampler, dotcore_domain::clock::VirtualClock) {
-    let clock = dotcore_domain::clock::VirtualClock::starting_at(std::time::UNIX_EPOCH);
-    let state = Arc::new(Sampling::new(Arc::new(clock.clone()), 25));
-    let sampler = Sampler {
-        state,
-        started_at: 0,
-        host_scope: HostScope::Separate,
-    };
-    sampler.note_ready();
-    sampler.state.windows().ready_since = None;
-    (sampler, clock)
-}
-
-#[cfg(test)]
-fn ms(value: u64) -> Duration {
-    Duration::from_millis(value)
-}
-
-#[cfg(test)]
-fn reading(total: u64) -> Reading {
-    Reading {
-        reading: MemoryReading {
-            total_bytes: Some(total),
-            ..Default::default()
-        },
-        host_method: None,
-    }
-}
-
-#[cfg(test)]
-async fn close(sampler: &Sampler, deadline: Instant) -> Option<(u64, MemoryPeak)> {
-    let closing = sampler.start_close(deadline)?;
-    let received = closing.received_ms();
-    Some((received, closing.seal().await?.whole))
-}
-
-#[cfg(test)]
-async fn assert_pending(mut future: std::pin::Pin<&mut impl Future>) {
-    std::future::poll_fn(|cx| {
-        assert!(future.as_mut().poll(cx).is_pending());
-        std::task::Poll::Ready(())
-    })
-    .await;
-}
-
-#[cfg(test)]
-async fn ready<F: Future>(mut future: std::pin::Pin<&mut F>) -> F::Output {
-    std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
-        std::task::Poll::Ready(output) => std::task::Poll::Ready(output),
-        std::task::Poll::Pending => panic!("operation must not wait"),
-    })
-    .await
 }

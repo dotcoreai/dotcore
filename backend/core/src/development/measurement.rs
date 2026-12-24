@@ -13,11 +13,11 @@ use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
     model::v1::ResolvedLocalModelDeploymentSnapshot,
     telemetry::record::v1::{
-        ActiveLoadEvidence, AttributedScope, CapacityPolicy, ConcurrentRequest, ContextValueSource,
+        ActiveLoadEvidence, CapacityPolicy, ConcurrentRequest, ContextValueSource,
         ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun, DevelopmentScenario,
-        EngineFactSource, GpuMemorySource, HostMemoryMethod, LaunchLine, LaunchTimeSpan,
-        MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak, RecordLine, RequestLoad,
-        StartedContext, Startup, StartupOutcome, record_line::Line,
+        EngineFactSource, LaunchLine, LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod,
+        MemoryPeak, RecordLine, RequestLoad, StartedContext, Startup, StartupOutcome,
+        record_line::Line,
     },
 };
 use dotcore_runtime::{ObservedWorkload, WorkloadId, WorkloadObservation, WorkloadServiceAccess};
@@ -34,7 +34,6 @@ use super::{
     telemetry,
 };
 use crate::{
-    hardware::memory_reading::HostScope,
     inference::{EngineReadiness, inference_cancellation},
     model::engine::{
         self, EngineIntegrationRegistry,
@@ -243,10 +242,7 @@ impl DirectWorkloadFacade {
         let mut launch_record = None;
         if let (Some(sampler), Some(handle)) = (&custody.sampler, &custody.handle) {
             session.close_open(sampler, cause.outcome());
-            let (end, peak, ready) = sampler.finish();
-            session.startup.duration_ms = session.ready_since.unwrap_or(end);
-            session.startup.start_peak = Some(peak);
-            session.startup.ready = ready;
+            let memory_method = sampler.finish(&mut session.startup);
             if session.ready_since.is_none() {
                 let _ = real_time::bound(
                     FACTS_TIMEOUT,
@@ -258,7 +254,7 @@ impl DirectWorkloadFacade {
             launch_record = Some(controlled_launch(
                 handle.handle(),
                 sampler.started_at,
-                sampler.host_scope,
+                memory_method,
                 &mut session.startup,
             ));
         }
@@ -1106,7 +1102,7 @@ fn valid_load(load: &RequestLoad, outcome: MeasurementOutcome) -> bool {
 fn controlled_launch(
     handle: &super::DevelopmentOwnershipHandle,
     started_at: u64,
-    host_scope: HostScope,
+    memory_method: Option<MemoryMethod>,
     startup: &mut Startup,
 ) -> LaunchLine {
     let mut inputs = handle.launch_inputs.clone();
@@ -1120,27 +1116,13 @@ fn controlled_launch(
     inputs.custom_argument_tokens =
         safe_custom_argument_tokens(kind, &inputs.custom_argument_tokens);
     inputs.launch_argument_tokens.clear();
-    let (host, gpu_scope) = match host_scope {
-        HostScope::WithinGpu => (
-            HostMemoryMethod::NotApplicable,
-            AttributedScope::ProcessTree,
-        ),
-        HostScope::Separate => (
-            HostMemoryMethod::CgroupChargedLessPageCache,
-            AttributedScope::Accelerator,
-        ),
-    };
     LaunchLine {
         started_at_unix_ms: Some(started_at),
         eligibility: Some(telemetry::eligibility()),
         build: handle.build.clone(),
         inputs: Some(inputs),
         machine: handle.machine.clone(),
-        memory_method: Some(MemoryMethod {
-            host: host.into(),
-            gpu_scope: gpu_scope.into(),
-            gpu_source: GpuMemorySource::Unspecified.into(),
-        }),
+        memory_method,
         startup: Some(std::mem::take(startup)),
         development: None,
         workload_instance_id: String::new(),
@@ -1244,8 +1226,7 @@ mod tests {
                 }),
             )
             .expect("fixture owner");
-            let line =
-                controlled_launch(&handle, 100, HostScope::Separate, &mut Startup::default());
+            let line = controlled_launch(&handle, 100, None, &mut Startup::default());
             let inputs = line.inputs.expect("launch inputs");
 
             assert_eq!(

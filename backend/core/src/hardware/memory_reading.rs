@@ -190,6 +190,7 @@ fn charge_bound(
 
 /// A single acquisition, including independent devices even when the ordered reading is incomplete.
 /// A failed identity check cannot contribute workload bytes, but does not erase a device counter.
+#[derive(Clone)]
 pub(crate) struct Acquisition {
     pub(crate) reading: MemoryReading,
     pub(crate) method: MemoryMethod,
@@ -340,6 +341,22 @@ impl Acquisition {
             device_used,
             gap: None,
             skew: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(reading: MemoryReading) -> Self {
+        Self {
+            devices: vec![reading.gpus.first().copied()],
+            device_used: vec![None],
+            method: MemoryMethod {
+                host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+                gpu_scope: AttributedScope::Accelerator.into(),
+                gpu_source: GpuMemorySource::ProcessObservations.into(),
+            },
+            gap: None,
+            skew: None,
+            reading,
         }
     }
 }
@@ -581,6 +598,12 @@ impl ScheduledPeak {
         }
         self.peak
             .record(&read.reading, Some(read.method.host()), offset);
+    }
+
+    /// Counts an attempted pass whose acquisition or publication did not make the cutoff.
+    /// The scheduled slot remains missing when the window closes.
+    pub(crate) fn omit_attempt(&mut self) {
+        increment(&mut self.quality.attempted_reads, 1);
     }
 
     /// Closes through the final partial slot. Only a window starting at launch uses the
