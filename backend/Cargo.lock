@@ -4357,7 +4357,7 @@ dependencies = [
 [[package]]
 name = "tailcat"
 version = "0.1.0"
-source = "git+https://github.com/dotcoreai/tailcat-rs?rev=08a15d785621912d2046c7f8766df33f2c963a0a#08a15d785621912d2046c7f8766df33f2c963a0a"
+source = "git+https://github.com/dotcoreai/tailcat-rs?rev=ba282e4280d705ed4d31adb728a4a270dbdb1b78#ba282e4280d705ed4d31adb728a4a270dbdb1b78"
 dependencies = [
  "anyhow",
  "axum",

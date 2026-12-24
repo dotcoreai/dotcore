@@ -903,6 +903,45 @@ mod tests {
         );
     }
     #[test]
+    fn a_friends_model_recovers_without_a_request_within_two_minutes() {
+        let mut now = Instant::now();
+        let mut friend = HealthSchedule::new(now, Timing::production().model, true);
+        friend.record(now, ProbeClassification::Success, None, 0.2);
+        assert!(friend.ready());
+
+        // Fails until the retry pause stops growing.
+        let mut longest_retry = Duration::ZERO;
+        loop {
+            now = friend.next_probe_at();
+            friend.record(now, ProbeClassification::TransientFailure, None, 0.2);
+            let retry = friend.next_probe_at() - now;
+            if retry == longest_retry {
+                break;
+            }
+            longest_retry = retry;
+        }
+        assert!(!friend.ready());
+
+        now = friend.next_probe_at();
+        friend.record(now, ProbeClassification::Success, None, 0.2);
+        let confirming_delay = friend.next_probe_at() - now;
+        assert!(!friend.ready());
+        assert_eq!(confirming_delay, Duration::from_secs(72));
+
+        now = friend.next_probe_at();
+        friend.record(now, ProbeClassification::Success, None, 0.2);
+        assert!(friend.ready());
+
+        // The sharing site can return just as a check starts to time out, and the confirming
+        // check can take as long to answer.
+        let worst_recovery = longest_retry + confirming_delay + PROBE_TIMEOUT * 2;
+        assert!(
+            worst_recovery <= Duration::from_secs(120),
+            "recovery can take {worst_recovery:?}"
+        );
+    }
+
+    #[test]
     fn retry_after_accepts_delta_http_date_and_provider_reset_guidance() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         assert_eq!(parse_retry_after("10", now), Some(Duration::from_secs(10)));

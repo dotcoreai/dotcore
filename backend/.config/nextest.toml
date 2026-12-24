@@ -3,6 +3,14 @@ nextest-version = { required = "0.9.103" }
 [profile.default]
 retries = 0
 fail-fast = false
+# Ends and fails a test after two minutes, several times what the slowest one needs on a loaded host.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Real hardware and network qualification wait on real devices and long silences, so they only
+# report as slow. Every profile inherits this.
+[[profile.default.overrides]]
+filter = "test(/(^|::)(hw|net)_/)"
+slow-timeout = "10m"
 
 # Hardware profiles select one class by name prefix and run it serially; run them with
 # `--run-ignored only` through the `test-<class>` recipes.
