@@ -231,7 +231,7 @@ test("clean without a target stops everything, makes every worker leave, then de
   ]);
   assert.deepEqual(calls.slice(2).filter((call) => call.startsWith("dotc")), [
     "dotc dev workload teardown --all --yes",
-    `dotc site delete --site-dir ${f.site} --yes`,
+    `dotc site delete --site-dir ${f.site} --preserve-uninitialized-telemetry --yes`,
   ]);
   assert.equal(await f.exists(f.site), false);
   assert.equal(await f.record(), null);
@@ -417,7 +417,7 @@ test("cluster clean in a terminal asks once for the remote workers and leaves lo
   assert.deepEqual(calls.filter((call) => call.startsWith("dotc")), [
     `dotc node leave --site-dir ${f.workerDir}`,
     "dotc dev workload teardown --all",
-    `dotc site delete --site-dir ${f.site}`,
+    `dotc site delete --site-dir ${f.site} --preserve-uninitialized-telemetry`,
   ]);
   assert.equal(await f.record(), null);
 });
@@ -471,7 +471,7 @@ test("two-node-init joins a local worker, and the local worker stops and leaves 
   await f.reset();
   f.env.DOTCORE_YES = "1";
   assert.equal(f.run("dev::cluster::clean", "local").status, 0);
-  assert.deepEqual((await f.calls()).filter((call) => call.startsWith("dotc")), [`dotc site delete --site-dir ${f.workerDir} --skip-runtime-cleanup --yes`]);
+  assert.deepEqual((await f.calls()).filter((call) => call.startsWith("dotc")), [`dotc site delete --site-dir ${f.workerDir} --preserve-uninitialized-telemetry --skip-runtime-cleanup --yes`]);
 
   // Apple targets are ephemeral on both nodes, so the development stack leaves no native orphans.
   await rm(f.site, { recursive: true });
@@ -496,6 +496,27 @@ test("two-node-init gives the worker its own simulated hardware", async (t) => {
   assert.match(calls[2], /--name Mac --host 127\.0\.0\.2 --inference simulated:mac-64g --applications docker --private-port 61053 --yes$/);
 });
 
+test("cluster worker cleanup keeps pre-initialization telemetry and the site lock", async (t) => {
+  const f = await fixture(t);
+  const directory = path.join(f.workerDir, "telemetry", "records");
+  await mkdir(directory, { recursive: true });
+  const day = path.join(directory, "2026-12-23.jsonl");
+  await writeFile(day, "measurement\n");
+  const lock = `${f.workerDir}.lock`;
+  await writeFile(lock, "site lock");
+  const before = await stat(lock, { bigint: true });
+  f.env.TEST_KEEP_WORKER_TELEMETRY = "1";
+  f.env.DOTCORE_YES = "1";
+
+  const cleaned = f.run("dev::cluster::clean", "local");
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.deepEqual((await f.calls()).filter((call) => call.startsWith("dotc")), [
+    `dotc site delete --site-dir ${f.workerDir} --preserve-uninitialized-telemetry --skip-runtime-cleanup --yes`,
+  ]);
+  const after = await stat(lock, { bigint: true });
+  assert.deepEqual([after.dev, after.ino], [before.dev, before.ino]);
+  assert.equal(await readFile(day, "utf8"), "measurement\n");
+});
 // A fake repository holding the real root, dev, remote and cluster Justfiles, with recording stubs for dotc,
 // nix, Process Compose and the remote tool. The remote tool runs as `node dev/remote/remote-exec.mjs`, so a
 // `node` stub on PATH stands in for it and hands every other use to the real node.
@@ -548,7 +569,12 @@ case "$*" in
     touch "$TEST_JOINED" ;;
   "node list"*) printf 'nodes:\\n'; sed 's/^/- node:\\n    nodeId: /' "$TEST_NODES" ;;
   "node remove"*) id="$5"; grep -vx "$id" "$TEST_NODES" > "$TEST_NODES.tmp" || true; mv "$TEST_NODES.tmp" "$TEST_NODES" ;;
-  "node leave"*|"site delete"*) rm -rf "$site_dir" ;;
+  "node leave"*) rm -rf "$site_dir" ;;
+  "site delete"*)
+    if [ "\${TEST_KEEP_WORKER_TELEMETRY:-}" = 1 ] && [ "$site_dir" = "$DOTCORE_WORKER_DIR" ]; then
+      case " $* " in *" --preserve-uninitialized-telemetry "*) exit 0 ;; *) exit 1 ;; esac
+    fi
+    rm -rf "$site_dir" ;;
   "site init"*) mkdir -p "$site_dir" ;;
 esac
 `);

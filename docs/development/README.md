@@ -42,10 +42,17 @@ Models and apps are added with the `add-model` and `add-app` skills in `.agents/
 
 `dotc dev workload measure` launches one transient model workload, measures startup and caller-driven
 load, then attempts to remove it. It doesn't create a deployment or generate requests. Run
-`dotc dev workload measure --help` for launch inputs and the JSON line control protocol. Set
-`DOTCORE_TELEMETRY_DIR` to a local directory, and choose a model, profile, devices and runtime for
-that machine. Give the launch an ownership handle path you can use for recovery. Check free memory
-and leave room for the operating system and other workloads before launching.
+`dotc dev workload measure --help` for launch inputs and the JSON line control protocol. Choose a
+model, profile, devices and runtime for that machine. Give the launch an ownership handle path you
+can use for recovery. Check free memory and leave room for the OS and other workloads.
+
+Deployments and development workloads record measurements in the recording node's
+`$DOTCORE_SITE_DIR/telemetry/`. You can measure before initializing the site. Initialization
+keeps those measurements. Copy what you need before resetting or deleting an initialized site.
+
+`dotc dev telemetry fit` and `check` read the same directory by default. To analyze only copied
+records, pass `--telemetry-dir` once per input directory. For an isolated test, set
+`DOTCORE_TELEMETRY_DIR` for both recording and analysis.
 
 Use a caller that keeps the command's standard input and output open and reads each event before
 sending the next control:

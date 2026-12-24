@@ -172,7 +172,8 @@ test("workspace activation preserves the ordered development schema", () => {
   assert.deepEqual(Object.keys(environment), schemaOrder);
   assert.deepEqual(environment, {
     DOTCORE_MACHINE_HOST: "100.64.0.9", DOTCORE_DEV_INDEX: "07",
-    DOTCORE_SITE_DIR: "/workspace/.dotcore/site", DOTCORE_CATALOG_DIR: "/workspace/catalog",
+    DOTCORE_SITE_DIR: "/workspace/.dotcore/site",
+    DOTCORE_CATALOG_DIR: "/workspace/catalog",
     DOTCORE_CACHE_DIR: "/cache/dotcore", DOTCORE_BACKEND_RUN_MODE: "dev",
     DOTCORE_FRONTEND_RUN_MODE: "dev", HF_XET_CACHE: "/cache/dotcore/xet",
     DOTCORE_FRONTEND_PORT: "21070", DOTCORE_MANAGEMENT_PORT: "21071", DOTCORE_INFERENCE_PORT: "21072",
@@ -248,8 +249,10 @@ test("workspace discovery uses JJ roots and Git worktrees from fake executables"
   assert.deepEqual(parseGitWorktreePorcelain(gitRecord(main)), [main]);
 });
 
-test("activation allocates main slot 00 and the first unused secondary slot", async (t) => {
-  const root = await fixture(t); const main = await workspace(root, "main", true); const secondary = await workspace(root, "secondary");
+test("activation gives a remote-style secondary workspace its own slot and site roots", async (t) => {
+  const root = await fixture(t);
+  const main = await workspace(root, "main", true);
+  const secondary = await workspace(root, "main/.workspaces/remote-fixture");
   await writeFile(path.join(main, ".env.local"), "DOTCORE_DEV_INDEX=00\n");
   const fake = await fakeExecutables(root, { jj: `${JSON.stringify(main)}\n${JSON.stringify(secondary)}\n`, git: gitRecord(main) + gitRecord(secondary) });
   const env = { ...process.env, ...fake, XDG_CACHE_HOME: "/shared/cache" };
@@ -259,6 +262,9 @@ test("activation allocates main slot 00 and the first unused secondary slot", as
   assert.equal(result.environment.DOTCORE_FRONTEND_PORT, "21010");
   assert.equal(result.environment.DOTCORE_MANAGEMENT_PORT, "21011");
   assert.equal(result.environment.DOTCORE_INFERENCE_PORT, "21012");
+  assert.equal(result.environment.DOTCORE_SITE_DIR, path.join(secondary, ".dotcore", "site"));
+  assert.equal(result.environment.DOTCORE_WORKER_DIR, path.join(secondary, ".dotcore", "two-node-worker"));
+  assert.doesNotMatch(await readFile(result.artifactPath, "utf8"), /^DOTCORE_TELEMETRY_DIR=/m);
 });
 
 test("concurrent activation rechecks shared slot allocation before creating local environments", async (t) => {
@@ -638,15 +644,24 @@ test("post-allocation marker inspection failure keeps the established slot", asy
 test("local values override inherited/base inputs and pass through derived-looking and unknown keys", async (t) => {
   const root = await fixture(t); const main = await workspace(root, "main", true);
   await writeFile(path.join(main, ".env.base"), "DOTCORE_MACHINE_HOST=127.0.0.1\nJUST_TEMPDIR=/base\nRUST_LIB_BACKTRACE=1\nDOTCORE_BACKEND_RUN_MODE=nix\n");
-  await writeFile(path.join(main, ".env.local"), "DOTCORE_DEV_INDEX=00\nDOTCORE_SITE_DIR=/override/site\nDOTCORE_CATALOG_DIR=/override/catalog\nVITE_DOTCORE_INFERENCE_ORIGIN=/override/inference\nUNKNOWN_KEY=kept\n");
+  const localPath = path.join(main, ".env.local");
+  const local = "DOTCORE_DEV_INDEX=00\nDOTCORE_SITE_DIR=/override/site\nDOTCORE_CATALOG_DIR=/override/catalog\nVITE_DOTCORE_INFERENCE_ORIGIN=/override/inference\nUNKNOWN_KEY=kept\n";
+  await writeFile(localPath, local);
   const fake = await fakeExecutables(root, { jj: `${JSON.stringify(main)}\n`, git: gitRecord(main) });
-  const result = await initializeEnvironment({ cwd: main, env: { ...process.env, ...fake, DOTCORE_MACHINE_HOST: "100.64.0.9", JUST_TEMPDIR: "/inherited", DOTCORE_BACKEND_RUN_MODE: undefined } });
+  const env = { ...process.env, ...fake, DOTCORE_MACHINE_HOST: "100.64.0.9", JUST_TEMPDIR: "/inherited", DOTCORE_BACKEND_RUN_MODE: undefined };
+  const result = await initializeEnvironment({ cwd: main, env });
   assert.equal(result.environment.DOTCORE_MACHINE_HOST, "100.64.0.9");
   assert.equal(result.environment.DOTCORE_BACKEND_RUN_MODE, "nix");
   assert.equal(result.environment.DOTCORE_SITE_DIR, "/override/site");
+  assert.equal(Object.hasOwn(result.environment, "DOTCORE_TELEMETRY_DIR"), false);
   assert.equal(result.environment.DOTCORE_CATALOG_DIR, "/override/catalog");
   assert.equal(result.environment.VITE_DOTCORE_INFERENCE_ORIGIN, "/override/inference");
   assert.equal(result.environment.UNKNOWN_KEY, "kept");
+
+  await writeFile(localPath, `${local}DOTCORE_TELEMETRY_DIR=/isolated/telemetry\n`);
+  const explicit = await initializeEnvironment({ cwd: main, env });
+  assert.equal(explicit.environment.DOTCORE_SITE_DIR, "/override/site");
+  assert.match(await readFile(explicit.artifactPath, "utf8"), /^DOTCORE_TELEMETRY_DIR=\/isolated\/telemetry$/m);
 });
 
 test("the old DOTCORE_DEV_HOST name is an unrelated variable and never feeds the machine host", async (t) => {
