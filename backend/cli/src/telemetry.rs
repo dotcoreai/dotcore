@@ -15,7 +15,7 @@ use dotcore::{
         FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit,
         memory_lines_without_launch,
     },
-    telemetry::{MalformedTelemetryLine, RecordLines},
+    telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
 use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
@@ -69,8 +69,9 @@ struct CheckArgs {
 /// Records, catalog, and binding a fit or check reads.
 #[derive(Debug, Args)]
 struct SelectionArgs {
-    /// Telemetry directory to read; repeat to merge hosts.
-    #[arg(long = "telemetry-dir", required = true, action = clap::ArgAction::Append)]
+    /// Read this directory instead of DOTCORE_TELEMETRY_DIR or the configured site's telemetry.
+    /// Repeat to merge directories.
+    #[arg(long = "telemetry-dir")]
     telemetry_dirs: Vec<PathBuf>,
     #[arg(long, env = "DOTCORE_DEV_CATALOG_DIR")]
     development_catalog: Option<PathBuf>,
@@ -177,6 +178,18 @@ struct ReadLines {
 
 /// Loads the catalog and reads the launch and memory lines, reporting malformed lines on stderr.
 fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catalog, ReadLines)> {
+    let default_dir;
+    let directories = if selection.telemetry_dirs.is_empty() {
+        default_dir = paths.telemetry_dir()?.with_context(|| {
+            format!(
+                "no telemetry directory: pass --telemetry-dir, set {TELEMETRY_DIR}, or configure a site with --site-dir or DOTCORE_SITE_DIR"
+            )
+        })?;
+        std::slice::from_ref(&default_dir)
+    } else {
+        &selection.telemetry_dirs
+    };
+
     let master_catalog = paths.master_catalog()?;
     let catalog = dotcore::composition::load_catalog(
         &master_catalog,
@@ -194,8 +207,8 @@ fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catal
             .context("select the engine release for the telemetry read")?,
         None => catalog,
     };
-    let read = RecordLines::read_launches_and_memory(&selection.telemetry_dirs)
-        .context("read telemetry records")?;
+    let read =
+        RecordLines::read_launches_and_memory(directories).context("read telemetry records")?;
     let records = ReadLines {
         lines: read
             .lines
@@ -248,14 +261,12 @@ mod tests {
     }
 
     #[test]
-    fn fit_and_check_take_an_engine_release_to_read_records_on() {
-        let engine_release_id = |arguments: &[&str]| {
+    fn fit_and_check_accept_default_and_explicit_directories() {
+        let selection = |arguments: &[&str]| {
             let parsed = Telemetry::try_parse_from(
                 [
                     "telemetry",
                     arguments[0],
-                    "--telemetry-dir",
-                    "/telemetry",
                     "--model-id",
                     "model",
                     "--configuration-id",
@@ -270,16 +281,33 @@ mod tests {
             )
             .expect("telemetry arguments");
             match parsed.command.command {
-                Some(TelemetryAction::Fit(args)) => args.selection.engine_release_id,
-                Some(TelemetryAction::Check(args)) => args.selection.engine_release_id,
+                Some(TelemetryAction::Fit(args)) => args.selection,
+                Some(TelemetryAction::Check(args)) => args.selection,
                 None => panic!("expected a telemetry action"),
             }
         };
 
         for action in ["fit", "check"] {
-            assert_eq!(engine_release_id(&[action]), None, "{action}");
+            let defaults = selection(&[action]);
+            assert!(defaults.telemetry_dirs.is_empty(), "{action}");
+            assert_eq!(defaults.engine_release_id, None, "{action}");
+
+            let explicit = selection(&[
+                action,
+                "--telemetry-dir",
+                "/telemetry",
+                "--telemetry-dir",
+                "/other",
+                "--engine-release-id",
+                "release-two",
+            ]);
             assert_eq!(
-                engine_release_id(&[action, "--engine-release-id", "release-two"]).as_deref(),
+                explicit.telemetry_dirs,
+                ["/telemetry", "/other"].map(std::path::PathBuf::from),
+                "{action}"
+            );
+            assert_eq!(
+                explicit.engine_release_id.as_deref(),
                 Some("release-two"),
                 "{action}"
             );
