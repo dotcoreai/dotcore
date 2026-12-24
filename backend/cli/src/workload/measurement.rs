@@ -18,10 +18,13 @@ use dotcore::development::{
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     CapacityPolicy, ConcurrentRequest, DevelopmentLoad, EngineFactSource, LaunchTimeSpan,
-    MeasurementOutcome, RequestLoad,
+    MeasurementOutcome, RequestLoad, ScenarioWork,
 };
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde::{
+    Deserialize,
+    de::{self, DeserializeOwned},
+};
+use serde_json::{Map, Value, json};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::{mpsc, oneshot},
@@ -47,6 +50,7 @@ Number scenarios from 1 without gaps. Send your own requests only after began. W
 
 Sizing needs uninterrupted memory readings and successful requests. The largest single request (prompt plus completion tokens) and the peak number of requests in flight must each reach the requested target. Report actual counts using protobuf JSON field names. No request content is accepted.
 
+End may include scenario work, for example "work":{"uncachedPromptTokens":"2400","workSource":"ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE","decodeMs":"22","timingSource":"TIMING_SOURCE_ENGINE"}. Report observed totals over all applicable successful requests, never submitted images or resolved settings. Omit unobserved facts; report zero only when observed. Timings describe elapsed spans, not sums across concurrent requests. Include both draft counts under observed.drafts only when reported.
 Optional engine-backed activity:
   {"command":"open_activity","number":1,"source":"engine_status","timingUncertaintyMs":1,"observedSinceLaunchMs":100,"requests":[{"requestIndex":1,"progressBeforeTokens":2,"contextTokens":4096}]}
   {"command":"close_activity","number":1}
@@ -377,7 +381,7 @@ fn read_controls(
 enum Wire {
     Begin {
         number: u32,
-        requested: Value,
+        requested: ControlFields,
     },
 
     OpenActivity {
@@ -396,9 +400,11 @@ enum Wire {
 
     End {
         number: u32,
-        observed: Value,
+        observed: ControlFields,
         outcome: WireOutcome,
-        #[serde(default, deserialize_with = "present_proof")]
+        #[serde(default, deserialize_with = "present")]
+        work: Option<ControlFields>,
+        #[serde(default, deserialize_with = "present")]
         activity: Option<WireActivityProof>,
     },
 
@@ -452,10 +458,10 @@ struct WireAfterRequest {
     context_tokens: u64,
 }
 
-fn present_proof<'de, D: serde::Deserializer<'de>>(
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     value: D,
-) -> Result<Option<WireActivityProof>, D::Error> {
-    WireActivityProof::deserialize(value).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
 }
 
 fn bounded_requests(len: usize) -> Option<()> {
@@ -510,6 +516,7 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
             number,
             observed,
             outcome,
+            work,
             activity,
         } => {
             let observed = numeric_fields::<RequestLoad>(
@@ -534,12 +541,17 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                 WireOutcome::Interrupted => MeasurementOutcome::Interrupted,
                 WireOutcome::Failed => MeasurementOutcome::Failed,
             };
+            let work = match work {
+                Some(raw) => Some(work_fields(raw)?),
+                None => None,
+            };
             if let Some(activity) = activity {
                 bounded_requests(activity.requests.len())?;
                 Some(MeasurementControl::end_with_activity(
                     number,
                     observed,
                     outcome,
+                    work,
                     LaunchTimeSpan {
                         start_since_launch_ms: Some(activity.baseline_since_launch_ms),
                         end_since_launch_ms: Some(activity.observed_since_launch_ms),
@@ -561,6 +573,7 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                     number,
                     observed,
                     outcome,
+                    work,
                     active_proof: None,
                 })
             }
@@ -569,27 +582,109 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
     }
 }
 
-fn numeric_fields<T: DeserializeOwned>(value: Value, allowed: &[&str], drafts: bool) -> Option<T> {
-    // The record reader intentionally tolerates newer fields. Control input must instead fail
-    // closed, including nested evidence, so no caller-supplied text can enter any record.
-    let valid = |value: &Value| {
-        value.is_u64()
-            || value.as_str().is_some_and(|text| {
-                text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u64>().is_ok()
-            })
-    };
-    for (key, field) in value.as_object()? {
+fn numeric_fields<T: DeserializeOwned>(
+    fields: ControlFields,
+    allowed: &[&str],
+    drafts: bool,
+) -> Option<T> {
+    control_fields(fields, |key, field| {
         if key == "drafts" && drafts {
-            if !field.as_object()?.iter().all(|(key, value)| {
-                ["proposedTokens", "acceptedTokens"].contains(&key.as_str()) && valid(value)
-            }) {
-                return None;
-            }
-        } else if !allowed.contains(&key.as_str()) || !valid(field) {
-            return None;
+            field.as_object().is_some_and(|counts| {
+                ["proposedTokens", "acceptedTokens"]
+                    .iter()
+                    .all(|name| counts.get(*name).is_some_and(control_unsigned))
+                    && counts.len() == 2
+            })
+        } else {
+            allowed.contains(&key) && control_unsigned(field)
         }
+    })
+}
+
+fn work_fields(fields: ControlFields) -> Option<ScenarioWork> {
+    control_fields(fields, |key, field| match key {
+        "uncachedPromptTokens" | "processedImages" | "visualTokens" | "prefillMs" | "decodeMs" => {
+            control_unsigned(field)
+        }
+        "workSource" => matches!(
+            field.as_str(),
+            Some(
+                "ENGINE_FACT_SOURCE_ENGINE_STATUS"
+                    | "ENGINE_FACT_SOURCE_ENGINE_METRIC"
+                    | "ENGINE_FACT_SOURCE_ENGINE_DIAGNOSTIC"
+                    | "ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE"
+            ),
+        ),
+        "timingSource" => matches!(
+            field.as_str(),
+            Some("TIMING_SOURCE_ENGINE" | "TIMING_SOURCE_DIRECT_CALLER"),
+        ),
+        _ => false,
+    })
+}
+
+fn control_unsigned(value: &Value) -> bool {
+    value.is_u64()
+        || value.as_str().is_some_and(|text| {
+            text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u64>().is_ok()
+        })
+}
+
+fn control_fields<T: DeserializeOwned>(
+    fields: ControlFields,
+    allowed: impl Fn(&str, &Value) -> bool,
+) -> Option<T> {
+    // The record reader tolerates future fields, but controls may send only approved evidence.
+    if !fields.0.iter().all(|(key, value)| allowed(key, value)) {
+        return None;
     }
-    serde_json::from_value(value).ok()
+    serde_json::from_value(Value::Object(fields.0)).ok()
+}
+
+struct ControlFields(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for ControlFields {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object;
+
+        impl<'de> de::Visitor<'de> for Object {
+            type Value = ControlFields;
+
+            fn expecting(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                format.write_str("an object containing control evidence")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut fields = Map::new();
+                while let Some((name, value)) = entries.next_entry::<String, ControlField>()? {
+                    let value = match value {
+                        ControlField::Number(number) => Value::from(number),
+                        ControlField::Text(text) => Value::String(text),
+                        ControlField::Object(object) => Value::Object(object.0),
+                    };
+                    if fields.insert(name, value).is_some() {
+                        return Err(de::Error::custom("duplicate control evidence field"));
+                    }
+                }
+                Ok(ControlFields(fields))
+            }
+        }
+
+        deserializer.deserialize_map(Object)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ControlField {
+    Number(u64),
+
+    Text(String),
+
+    Object(ControlFields),
 }
 
 #[cfg(test)]
@@ -652,7 +747,7 @@ mod tests {
         });
         let fixture = concat!(
             "{\"command\":\"begin\",\"number\":1,\"requested\":{\"contextTokens\":\"4096\",\"parallelRequests\":2}}\n",
-            "{\"command\":\"end\",\"number\":1,\"observed\":{\"started\":2,\"succeeded\":2,\"mostAtOnce\":2,\"largestContextTokens\":4050,\"promptTokens\":7700,\"completionTokens\":350,\"drafts\":{\"proposedTokens\":400,\"acceptedTokens\":320}},\"outcome\":\"finished\"}\n",
+            "{\"command\":\"end\",\"number\":1,\"observed\":{\"started\":2,\"succeeded\":2,\"mostAtOnce\":2,\"largestContextTokens\":4050,\"promptTokens\":7700,\"completionTokens\":350,\"drafts\":{\"proposedTokens\":400,\"acceptedTokens\":320}},\"outcome\":\"finished\",\"work\":{\"uncachedPromptTokens\":\"0\",\"processedImages\":0,\"workSource\":\"ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE\",\"decodeMs\":\"22\",\"timingSource\":\"TIMING_SOURCE_ENGINE\"}}\n",
             "{\"command\":\"begin\",\"number\":2,\"requested\":{\"contextTokens\":4096,\"parallelRequests\":4}}\n",
             "{\"command\":\"end\",\"number\":2,\"observed\":{\"started\":3,\"succeeded\":1,\"cancelled\":1,\"mostAtOnce\":3},\"outcome\":\"interrupted\"}\n",
             "{\"command\":\"finish\"}\n",
@@ -662,13 +757,20 @@ mod tests {
         real_time::bound(Duration::from_secs(2), async {
             for number in 1..=2 {
                 assert!(matches!(input.recv().await, Some(Some(MeasurementControl::Begin { number: value, requested })) if value == number && requested.context_tokens == 4096 && requested.parallel_requests == number * 2));
-                let Some(Some(MeasurementControl::End { number: value, observed, outcome, active_proof: None })) = input.recv().await else { panic!("scenario end") };
+                let Some(Some(MeasurementControl::End { number: value, observed, outcome, work, active_proof: None })) = input.recv().await else { panic!("scenario end") };
                 assert_eq!((value, observed.started, observed.most_at_once), (number, number + 1, number + 1));
                 if number == 1 {
                     assert_eq!(observed.drafts.expect("draft usage").accepted_tokens, 320);
+                    let work = work.expect("work");
+                    assert_eq!(work.uncached_prompt_tokens, Some(0));
+                    assert_eq!(work.processed_images, Some(0));
+                    assert_eq!(work.visual_tokens, None);
+                    assert_eq!(work.work_source(), EngineFactSource::EngineResponseUsage);
+                    assert_eq!(work.decode_ms, Some(22));
                     assert_eq!(outcome, MeasurementOutcome::Finished);
                 } else {
                     assert_eq!(outcome, MeasurementOutcome::Interrupted);
+                    assert_eq!(work, None);
                 }
             }
             assert!(matches!(input.recv().await, Some(Some(MeasurementControl::Finish))));
@@ -685,6 +787,25 @@ mod tests {
             r#"{"command":"end","number":1,"observed":{"drafts":{"notes":"do not retain me"}},"outcome":"interrupted"}"#,
             r#"{"command":"end","number":1,"observed":{},"outcome":"user supplied note"}"#,
             r#"{"command":"finish","note":"not part of the protocol"}"#,
+        ] {
+            assert!(parse_control(invalid.as_bytes()).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn scenario_controls_reject_duplicate_and_untyped_facts() {
+        for invalid in [
+            r#"{"command":"begin","number":1,"requested":{"contextTokens":1,"contextTokens":2}}"#,
+            r#"{"command":"end","number":1,"observed":{"drafts":{}},"outcome":"finished"}"#,
+            r#"{"command":"end","number":1,"observed":{"drafts":{"proposedTokens":0}},"outcome":"finished"}"#,
+            r#"{"command":"end","number":1,"observed":{"drafts":{"proposedTokens":0,"acceptedTokens":0,"acceptedTokens":1}},"outcome":"finished"}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":null}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":{"processedImages":null}}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":{"uncachedPromptTokens":0,"uncachedPromptTokens":1}}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":{"workSource":"not a source"}}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":{"timingSource":2}}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","work":{"prompt":"caller text"}}"#,
+            r#"{"command":"end","number":1,"observed":{},"outcome":"finished","strataKvPlacement":"GPU"}"#,
         ] {
             assert!(parse_control(invalid.as_bytes()).is_none(), "{invalid}");
         }

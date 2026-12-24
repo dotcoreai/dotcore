@@ -4,8 +4,9 @@
 //! sets scenario boundaries and supplies only typed load evidence; this command sends no requests.
 
 use std::{
+    ops::Range,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
@@ -13,14 +14,16 @@ use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
     model::v1::ResolvedLocalModelDeploymentSnapshot,
     telemetry::record::v1::{
-        ActiveLoadEvidence, CapacityPolicy, ConcurrentRequest, ContextValueSource,
-        ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun, DevelopmentScenario,
-        EngineFactSource, LaunchLine, LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod,
-        MemoryPeak, RecordLine, RequestLoad, StartedContext, Startup, StartupOutcome,
-        record_line::Line,
+        ActiveLoadEvidence, CapacityPolicy, ConcurrentRequest, ControlledDevelopmentRun,
+        DevelopmentLoad, DevelopmentRun, DevelopmentScenario, EngineFactSource, LaunchLine,
+        LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak, RecordLine,
+        RequestLoad, ScenarioWork, Startup, StartupOutcome, TimingSource, record_line::Line,
+        startup::EngineFigures,
     },
 };
-use dotcore_runtime::{ObservedWorkload, WorkloadId, WorkloadObservation, WorkloadServiceAccess};
+use dotcore_runtime::{
+    ObservedWorkload, RuntimeLogQuery, WorkloadId, WorkloadObservation, WorkloadServiceAccess,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -38,7 +41,8 @@ use crate::{
     model::engine::{
         self, EngineIntegrationRegistry,
         started_context::{
-            StartedContextRead, StartupOutput, check_started_context, read_context_report,
+            StartedContextRead, StartupOutput, check_started_context, merge_startup_figures,
+            read_context_report_with_evidence,
         },
         startup_facts::read_startup_facts,
     },
@@ -92,6 +96,7 @@ pub enum MeasurementControl {
         number: u32,
         observed: RequestLoad,
         outcome: MeasurementOutcome,
+        work: Option<ScenarioWork>,
         active_proof: Option<AfterActivity>,
     },
 
@@ -109,6 +114,7 @@ impl MeasurementControl {
         number: u32,
         observed: RequestLoad,
         outcome: MeasurementOutcome,
+        work: Option<ScenarioWork>,
         observations: LaunchTimeSpan,
         held_since_launch_ms: u64,
         requests: Vec<ConcurrentRequest>,
@@ -117,6 +123,7 @@ impl MeasurementControl {
             number,
             observed,
             outcome,
+            work,
             active_proof: Some(AfterActivity {
                 observations,
                 held_since_launch_ms,
@@ -241,12 +248,17 @@ impl DirectWorkloadFacade {
         };
         let mut launch_record = None;
         if let (Some(sampler), Some(handle)) = (&custody.sampler, &custody.handle) {
+            let startup_end = real_time::wall_now();
             session.close_open(sampler, cause.outcome());
             let memory_method = sampler.finish(&mut session.startup);
             if session.ready_since.is_none() {
                 let _ = real_time::bound(
                     FACTS_TIMEOUT,
-                    self.fill_startup_facts(handle.handle(), &mut session),
+                    self.fill_failed_startup_facts(
+                        handle.handle(),
+                        startup_log_window(sampler.started_at, startup_end),
+                        &mut session.startup,
+                    ),
                 )
                 .await;
             }
@@ -382,6 +394,7 @@ impl DirectWorkloadFacade {
                 () = real_time::pause(PROBE_INTERVAL) => {}
             }
         };
+        let ready_at = real_time::wall_now();
         session.ready_since = Some(sampler.note_ready());
         note_ready(handle);
         tokio::select! {
@@ -391,7 +404,12 @@ impl DirectWorkloadFacade {
                 // Capture startup facts before publishing access to caller traffic.
                 let (_, _) = tokio::join!(
                     sampler.sample_ready(),
-                    real_time::bound(FACTS_TIMEOUT, self.fill_startup_facts(handle.handle(), session)),
+                    self.fill_ready_figures(
+                        handle.handle(),
+                        &observed,
+                        startup_log_window(sampler.started_at, ready_at),
+                        &mut session.startup,
+                    ),
                 );
             } => {}
         }
@@ -419,7 +437,7 @@ impl DirectWorkloadFacade {
                     if !session.begin(sampler, number, requested) {
                         return End::Failed("invalid_begin");
                     }
-                    MeasurementEvent::Began(number, sampler.elapsed())
+                    MeasurementEvent::Began(number, ceil_millis(session.began_at))
                 }
                 Some(Some(MeasurementControl::OpenActivity {
                     number,
@@ -452,12 +470,16 @@ impl DirectWorkloadFacade {
                     number,
                     observed,
                     outcome,
+                    work,
                     active_proof,
                 })) => {
+                    if !session.matches_open(number) {
+                        return End::Failed("invalid_end");
+                    }
                     let (drain, verified) = match session.accept_end(
                         sampler,
                         deadline,
-                        number,
+                        work,
                         observed,
                         outcome,
                         active_proof,
@@ -607,10 +629,69 @@ impl DirectWorkloadFacade {
         }
     }
 
-    async fn fill_startup_facts(
+    /// Collects optional figures during the controlled readiness handoff. Live replies must come
+    /// from the same running process while the caller still has no access to send load.
+    pub(super) async fn fill_ready_figures(
         &self,
         handle: &super::DevelopmentOwnershipHandle,
-        session: &mut Session,
+        ready: &ObservedWorkload,
+        log_window: Range<SystemTime>,
+        startup: &mut Startup,
+    ) {
+        let Some(snapshot) = handle.launch_snapshot.as_ref() else {
+            return;
+        };
+        let registry = EngineIntegrationRegistry::local_engines();
+        let live = ready
+            .host_process
+            .as_ref()
+            .filter(|process| Some(process.process_id) == handle.process_id)
+            .and_then(|_| engine::http_service(ready))
+            .and_then(|service| registry.reported_figures(snapshot, &service.access));
+        let logs =
+            startup.engine_figures.is_none() && registry.startup_fact_extractor(snapshot).is_some();
+        if live.is_none() && !logs {
+            return;
+        }
+
+        let read = async {
+            if !self.is_ready_start(handle, ready).await {
+                return None;
+            }
+            let figures = if let Some(read) = live {
+                read.await?
+            } else {
+                let output = super::DevelopmentWorkloadOutput {
+                    runtime: self.runtime.as_ref(),
+                    workload_id: &ready.workload_id,
+                };
+                read_logged_figures(snapshot, &output, log_window).await?
+            };
+            self.is_ready_start(handle, ready).await.then_some(figures)
+        };
+        if let Ok(Some(figures)) = real_time::bound(FACTS_TIMEOUT, read).await {
+            startup.engine_figures =
+                merge_startup_figures(startup.engine_figures.take(), Some(figures));
+        }
+    }
+
+    async fn is_ready_start(
+        &self,
+        handle: &super::DevelopmentOwnershipHandle,
+        ready: &ObservedWorkload,
+    ) -> bool {
+        matches!(
+            self.prove_runtime_identity(handle).await,
+            Ok(Some((WorkloadObservation::Running(current), process)))
+                if current == *ready && process.process_id == handle.process_id
+        )
+    }
+
+    async fn fill_failed_startup_facts(
+        &self,
+        handle: &super::DevelopmentOwnershipHandle,
+        log_window: Range<SystemTime>,
+        startup: &mut Startup,
     ) {
         let Some(snapshot) = handle.launch_snapshot.as_ref() else {
             return;
@@ -623,29 +704,23 @@ impl DirectWorkloadFacade {
             out_of_memory_killed,
             ..
         } = observation
-            && session.ready_since.is_none()
-            && session.startup.failure.is_none()
         {
             let refusal = self.startup_refusal(snapshot, &process.workload_id).await;
-            session.startup.failure = Some(crate::model::realizer::startup_failure(
+            startup.failure = Some(crate::model::realizer::startup_failure(
                 exit_status,
                 out_of_memory_killed,
                 refusal.as_ref(),
             ));
         }
-        let service = match &observation {
-            WorkloadObservation::Running(workload)
-                if session.ready_since.is_some() || session.startup.started_context.is_some() =>
-            {
-                engine::http_service(workload).map(|service| &service.access)
-            }
-            _ => None,
-        };
-        let output = super::DevelopmentWorkloadOutput {
-            runtime: self.runtime.as_ref(),
-            workload_id: &process.workload_id,
-        };
-        fill_engine_figures(snapshot, service, &output, &mut session.startup).await;
+
+        // Dated startup output can be read after failure; a live metric then is not a Ready fact.
+        if startup.engine_figures.is_none() {
+            let output = super::DevelopmentWorkloadOutput {
+                runtime: self.runtime.as_ref(),
+                workload_id: &process.workload_id,
+            };
+            startup.engine_figures = read_logged_figures(snapshot, &output, log_window).await;
+        }
     }
 }
 
@@ -683,8 +758,7 @@ impl Session {
         {
             return false;
         }
-        sampler.begin();
-        self.began_at = sampler.elapsed_exact();
+        self.began_at = sampler.begin();
         self.open = Some(DevelopmentScenario {
             number,
             requested: Some(requested),
@@ -731,20 +805,18 @@ impl Session {
         &mut self,
         sampler: &'a Sampler,
         deadline: Instant,
-        number: u32,
+        work: Option<ScenarioWork>,
         observed: RequestLoad,
         outcome: MeasurementOutcome,
         proof: Option<AfterActivity>,
     ) -> Result<(Option<ScenarioClose<'a>>, Option<ActiveLoadEvidence>), End> {
         let finished = outcome == MeasurementOutcome::Finished;
-        if !self.matches_open(number)
-            || !matches!(
-                outcome,
-                MeasurementOutcome::Finished
-                    | MeasurementOutcome::Failed
-                    | MeasurementOutcome::Interrupted
-            )
-            || !valid_load(&observed, outcome)
+        if !matches!(
+            outcome,
+            MeasurementOutcome::Finished
+                | MeasurementOutcome::Failed
+                | MeasurementOutcome::Interrupted
+        ) || !valid_load(&observed, outcome)
             || (proof.is_some() && !finished)
         {
             return Err(End::Failed("invalid_end"));
@@ -769,25 +841,35 @@ impl Session {
         };
         let received = drain
             .as_ref()
-            .map_or_else(|| sampler.elapsed(), ScenarioClose::received_ms);
+            .map_or_else(|| sampler.elapsed_exact(), ScenarioClose::received_exact);
+        if work.as_ref().is_some_and(|work| {
+            !valid_work(
+                work,
+                &observed,
+                ceil_millis(received.saturating_sub(self.began_at)),
+            )
+        }) {
+            return Err(End::Failed("invalid_scenario_work"));
+        }
+
         let verified = if let Some(proof) = proof {
             let activity = self
                 .activity
                 .as_ref()
                 .ok_or(End::Failed("invalid_activity_proof"))?;
-            activity.verify(
-                proof,
-                &observed,
-                self.began_at,
-                drain.as_ref().expect("finished scenario").received_exact(),
-            )?
+            activity.verify(proof, &observed, self.began_at, received)?
         } else {
             None
         };
 
         let scenario = self.open.as_mut().expect("open scenario");
         scenario.observed = Some(observed);
-        scenario.end_received_since_launch_ms = Some(received);
+        scenario.end_received_since_launch_ms = Some(
+            drain
+                .as_ref()
+                .map_or_else(|| ceil_millis(received), ScenarioClose::received_ms),
+        );
+        scenario.work = work;
         Ok((drain, verified))
     }
 
@@ -867,9 +949,19 @@ impl MarkedActivity {
                     + u128::from(request.progress_after_tokens)
             })
             .sum();
+        let total_tokens =
+            u128::from(observed.prompt_tokens) + u128::from(observed.completion_tokens);
+        let context_exceeds_total = [before, after].iter().any(|requests| {
+            requests
+                .iter()
+                .map(|request| u128::from(request.context_tokens.unwrap_or_default()))
+                .sum::<u128>()
+                > total_tokens
+        });
         if requests.len() > observed.most_at_once as usize
             || requests.len() > observed.succeeded as usize
             || progress > u128::from(observed.completion_tokens)
+            || context_exceeds_total
         {
             return Err(End::Failed("invalid_activity_proof"));
         }
@@ -902,7 +994,7 @@ impl MarkedActivity {
         if before
             .checked_sub(uncertainty)
             .is_none_or(|first| first < began || held_since + uncertainty > first)
-            || before + uncertainty > self.mark
+            || before + uncertainty >= self.mark
             || baseline
                 .checked_sub(uncertainty)
                 .is_none_or(|first| first <= acknowledged)
@@ -985,52 +1077,56 @@ async fn read_controlled_context(
     startup: &mut Startup,
 ) -> Result<bool, End> {
     let registry = EngineIntegrationRegistry::local_engines();
+    let (read, evidence) =
+        read_context_report_with_evidence(&registry, snapshot, service, output).await;
     let StartedContextRead::Started {
         context,
         engine_figures,
-    } = read_context_report(&registry, snapshot, service, output).await
+    } = read
     else {
         return Ok(false);
     };
+    startup.started_context = evidence;
     startup.engine_figures = engine_figures;
-    if let Some(context) = context {
-        startup.started_context = Some(StartedContext {
-            total_context_tokens: context.total_context_tokens,
-            context_tokens_per_request: context.context_tokens_per_request,
-            total_source: ContextValueSource::Unspecified.into(),
-            per_request_source: ContextValueSource::Unspecified.into(),
-        });
-        if check_started_context(snapshot, context).is_err() {
-            // A smaller context shows the launch fell short, but does not identify why.
-            return Err(End::InsufficientStartedContext);
-        }
+    if let Some(context) = context
+        && check_started_context(snapshot, context).is_err()
+    {
+        // A smaller context shows the launch fell short, but does not identify why.
+        return Err(End::InsufficientStartedContext);
     }
     Ok(true)
 }
 
-async fn fill_engine_figures(
+async fn read_logged_figures(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
-    service: Option<&WorkloadServiceAccess>,
     output: &dyn StartupOutput,
-    startup: &mut Startup,
-) {
-    if startup.engine_figures.is_some() {
-        return;
-    }
+    window: Range<SystemTime>,
+) -> Option<EngineFigures> {
     let registry = EngineIntegrationRegistry::local_engines();
-    startup.engine_figures = if let Some(extractor) = registry.startup_fact_extractor(snapshot) {
-        read_startup_facts(extractor, |query| output.read_page(query))
-            .await
-            .ok()
-            .flatten()
-            .map(|read| read.extracted.facts)
-    } else if let Some(report) =
-        service.and_then(|service| registry.reported_figures(snapshot, service))
-    {
-        report.await
-    } else {
-        None
-    };
+    let extractor = registry.startup_fact_extractor(snapshot)?;
+    let read = read_startup_facts(extractor, |query| {
+        let window = &window;
+        async move {
+            let before = query
+                .before_timestamp()
+                .unwrap_or(window.end)
+                .min(window.end);
+            let query = RuntimeLogQuery::new(query.maximum_entries(), Some(before))?;
+            let mut history = output.read_page(query).await?;
+            history
+                .entries
+                .retain(|entry| window.contains(&entry.timestamp));
+            Ok::<_, anyhow::Error>(history)
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(read.extracted.facts)
+}
+
+fn startup_log_window(started_at: u64, end: SystemTime) -> Range<SystemTime> {
+    UNIX_EPOCH + Duration::from_millis(started_at)..end
 }
 
 /// Drops the in-flight control operation on interruption so cleanup can proceed independently.
@@ -1092,11 +1188,40 @@ fn valid_load(load: &RequestLoad, outcome: MeasurementOutcome) -> bool {
     terminal <= u64::from(load.started)
         && (outcome != MeasurementOutcome::Finished || terminal == u64::from(load.started))
         && load.most_at_once <= load.started
-        && load
-            .drafts
-            .as_ref()
-            .is_none_or(|draft| draft.accepted_tokens <= draft.proposed_tokens)
+        && load.drafts.as_ref().is_none_or(|draft| {
+            load.started > 0
+                && draft.accepted_tokens <= draft.proposed_tokens
+                && draft.accepted_tokens <= load.completion_tokens
+        })
+        && (load.started > 0 || (load.prompt_tokens == 0 && load.completion_tokens == 0))
         && load.largest_context_tokens <= load.prompt_tokens.saturating_add(load.completion_tokens)
+}
+
+fn valid_work(work: &ScenarioWork, load: &RequestLoad, load_ms: u64) -> bool {
+    let has_work = work.uncached_prompt_tokens.is_some()
+        || work.processed_images.is_some()
+        || work.visual_tokens.is_some();
+    let has_timing = work.prefill_ms.is_some() || work.decode_ms.is_some();
+    let work_source_matches = match EngineFactSource::try_from(work.work_source) {
+        Ok(EngineFactSource::Unspecified) => !has_work,
+        Ok(_) => has_work,
+        Err(_) => false,
+    };
+    let timing_source_matches = match TimingSource::try_from(work.timing_source) {
+        Ok(TimingSource::Unspecified) => !has_timing,
+        Ok(TimingSource::Engine | TimingSource::DirectCaller) => has_timing,
+        _ => false,
+    };
+    (has_work || has_timing)
+        && load.succeeded > 0
+        && work_source_matches
+        && timing_source_matches
+        && work.uncached_prompt_tokens.is_none_or(|tokens| tokens <= load.prompt_tokens)
+        && !(work.processed_images == Some(0) && work.visual_tokens.is_some_and(|tokens| tokens > 0))
+        // Only a fully successful load makes timing comparable to the reported token totals.
+        && (!has_timing || load.started == load.succeeded)
+        && work.prefill_ms.is_none_or(|ms| ms <= load_ms)
+        && work.decode_ms.is_none_or(|ms| ms <= load_ms && load.completion_tokens > 0)
 }
 
 fn controlled_launch(
@@ -1159,7 +1284,10 @@ fn write_records(
 mod tests {
     use dotcore_proto::dotcore::{
         model::v1::{ModelDeploymentSnapshot, model_deployment_snapshot::Source},
-        telemetry::record::v1::{BasaltFigures, StrataFigures, startup::EngineFigures},
+        telemetry::record::v1::{
+            BasaltFigures, ContextValueSource, StartedContext, StrataFigures,
+            startup::EngineFigures,
+        },
     };
     use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery};
     use tokio::{io::AsyncWriteExt as _, net::TcpListener, task::JoinHandle};
@@ -1238,6 +1366,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_output_cannot_supply_figures_from_before_launch_or_after_ready() {
+        use dotcore_proto::dotcore::telemetry::record::v1::LlamaCppFigures;
+        use dotcore_runtime::{RuntimeLogEntry, RuntimeLogSource, RuntimeLogStreamKind};
+
+        struct Output(RuntimeLogEntry, SystemTime);
+
+        impl StartupOutput for Output {
+            fn read_page(
+                &self,
+                query: RuntimeLogQuery,
+            ) -> InferenceFuture<'_, anyhow::Result<RuntimeLogHistory>> {
+                assert_eq!(query.before_timestamp(), Some(self.1));
+                Box::pin(std::future::ready(Ok(RuntimeLogHistory {
+                    entries: vec![self.0.clone()],
+                    has_older_output: false,
+                    candidate_budget_truncated: false,
+                })))
+            }
+        }
+
+        let snapshot = local(dotcore_domain::test_support::model::local_model_snapshot(
+            "fixture",
+        ));
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        let window = at(10)..at(12);
+        for (timestamp, expected) in [
+            (at(9), None),
+            (at(11), Some(49)),
+            (at(12), None),
+            (at(13), None),
+        ] {
+            let output = Output(
+                RuntimeLogEntry {
+                    source: RuntimeLogSource {
+                        name: "fixture".to_owned(),
+                        label: "fixture".to_owned(),
+                    },
+                    timestamp,
+                    stream: RuntimeLogStreamKind::Stderr,
+                    content: b"load_tensors: offloaded 49/49 layers to GPU".to_vec(),
+                    truncated: false,
+                },
+                window.end,
+            );
+            assert_eq!(
+                read_logged_figures(&snapshot, &output, window.clone()).await,
+                expected.map(|count| EngineFigures::LlamaCpp(LlamaCppFigures {
+                    extractor_version: 1,
+                    layers_on_gpu: Some(count),
+                    layer_count: Some(count),
+                })),
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn basalt_records_bounded_and_elastic_expert_cache_figures() {
         let elastic = local(basalt::local_model_snapshot("fixture-basalt"));
         let mut bounded = elastic.clone();
@@ -1255,17 +1439,26 @@ mod tests {
         const METRICS: &str =
             r#"{"engine":{"expert_slots":2427,"expert_cache_mib":4096,"vram_elastic":1}}"#;
 
-        for (snapshot, responses, total, fits) in [
-            (&bounded, vec![HEALTH, METRICS], 262_144, true),
-            (&elastic, vec![HEALTH, STATUS, METRICS], 540_672, true),
+        for (snapshot, responses, total, total_source, fits) in [
+            (
+                &bounded,
+                vec![HEALTH, METRICS],
+                262_144,
+                ContextValueSource::Derived,
+                true,
+            ),
             (
                 &elastic,
-                vec![
-                    HEALTH,
-                    r#"{"context":{"elastic_kv_ceiling":32768}}"#,
-                    METRICS,
-                ],
+                vec![HEALTH, STATUS, METRICS],
+                540_672,
+                ContextValueSource::EngineReported,
+                true,
+            ),
+            (
+                &elastic,
+                vec![HEALTH, r#"{"context":{"elastic_kv_ceiling":32768}}"#],
                 32_768,
+                ContextValueSource::EngineReported,
                 false,
             ),
         ] {
@@ -1278,14 +1471,23 @@ mod tests {
                 let end = read.expect_err("less total context than requested prevents readiness");
                 assert_eq!(end.reason(), "insufficient_started_context");
             }
-            fill_engine_figures(snapshot, Some(&service), &NoOutput, &mut startup).await;
+            if fits
+                && let Some(figures) =
+                    EngineIntegrationRegistry::local_engines().reported_figures(snapshot, &service)
+            {
+                startup.engine_figures =
+                    merge_startup_figures(startup.engine_figures, figures.await);
+            }
             finish_server(server).await;
 
-            assert_eq!(startup.started_context, Some(context(total, 65_536)));
+            assert_eq!(
+                startup.started_context,
+                Some(context(total, 65_536, total_source))
+            );
             assert_eq!(startup.failure, None);
             assert_eq!(
                 startup.engine_figures,
-                Some(EngineFigures::Basalt(BasaltFigures {
+                fits.then_some(EngineFigures::Basalt(BasaltFigures {
                     expert_slots: Some(2427),
                     expert_cache_bytes: Some(4_096 << 20),
                     elastic_memory: Some(true),
@@ -1325,10 +1527,12 @@ mod tests {
             let read =
                 read_controlled_context(&snapshot, &service, &NoOutput, &mut session.startup).await;
             let startup = &mut session.startup;
-            fill_engine_figures(&snapshot, Some(&service), &NoOutput, startup).await;
             finish_server(server).await;
 
-            assert_eq!(startup.started_context, Some(context(tokens, tokens)));
+            assert_eq!(
+                startup.started_context,
+                Some(context(tokens, tokens, ContextValueSource::Derived))
+            );
             assert_eq!(
                 startup.engine_figures,
                 Some(EngineFigures::Strata(StrataFigures {
@@ -1352,6 +1556,135 @@ mod tests {
     }
 
     #[test]
+    fn work_and_timing_require_observed_counts_and_provenance() {
+        let load = RequestLoad {
+            started: 2,
+            succeeded: 2,
+            prompt_tokens: 200,
+            completion_tokens: 40,
+            ..Default::default()
+        };
+        let work = ScenarioWork {
+            uncached_prompt_tokens: Some(120),
+            processed_images: Some(0),
+            visual_tokens: Some(0),
+            work_source: EngineFactSource::EngineResponseUsage.into(),
+            timing_source: TimingSource::Engine.into(),
+            prefill_ms: Some(0),
+            decode_ms: Some(25),
+        };
+        assert!(valid_work(&work, &load, 25));
+        assert!(valid_work(
+            &ScenarioWork {
+                uncached_prompt_tokens: Some(0),
+                decode_ms: None,
+                timing_source: TimingSource::DirectCaller.into(),
+                ..work
+            },
+            &load,
+            25
+        ));
+        for invalid in [
+            ScenarioWork::default(),
+            ScenarioWork {
+                work_source: 1234,
+                ..work
+            },
+            ScenarioWork {
+                work_source: EngineFactSource::Unspecified.into(),
+                ..work
+            },
+            ScenarioWork {
+                uncached_prompt_tokens: Some(201),
+                ..work
+            },
+            ScenarioWork {
+                visual_tokens: Some(1),
+                ..work
+            },
+            ScenarioWork {
+                timing_source: TimingSource::Router.into(),
+                ..work
+            },
+            ScenarioWork {
+                timing_source: TimingSource::Unspecified.into(),
+                ..work
+            },
+            ScenarioWork {
+                decode_ms: Some(26),
+                ..work
+            },
+            ScenarioWork {
+                prefill_ms: None,
+                decode_ms: None,
+                ..work
+            },
+        ] {
+            assert!(!valid_work(&invalid, &load, 25), "{invalid:?}");
+        }
+        let mut failed = load;
+        failed.succeeded = 0;
+        assert!(!valid_work(&work, &failed, 25));
+        let partial = RequestLoad {
+            succeeded: 1,
+            other_errors: 1,
+            ..load
+        };
+        assert!(!valid_work(&work, &partial, 25));
+        assert!(valid_work(
+            &ScenarioWork {
+                prefill_ms: None,
+                decode_ms: None,
+                timing_source: TimingSource::Unspecified.into(),
+                ..work
+            },
+            &partial,
+            25
+        ));
+    }
+
+    #[test]
+    fn draft_usage_preserves_absence_and_rejects_impossible_counts() {
+        use dotcore_proto::dotcore::telemetry::record::v1::DraftCounts;
+
+        let mut load = RequestLoad {
+            started: 1,
+            succeeded: 1,
+            most_at_once: 1,
+            completion_tokens: 4,
+            ..Default::default()
+        };
+        for (drafts, valid) in [
+            (None, true),
+            (Some(DraftCounts::default()), true),
+            (
+                Some(DraftCounts {
+                    proposed_tokens: 8,
+                    accepted_tokens: 4,
+                }),
+                true,
+            ),
+            (
+                Some(DraftCounts {
+                    proposed_tokens: 3,
+                    accepted_tokens: 4,
+                }),
+                false,
+            ),
+            (
+                Some(DraftCounts {
+                    proposed_tokens: 8,
+                    accepted_tokens: 5,
+                }),
+                false,
+            ),
+        ] {
+            load.drafts = drafts;
+            assert_eq!(valid_load(&load, MeasurementOutcome::Finished), valid);
+        }
+    }
+
+    #[test]
     fn inconsistent_activity_indices_or_counts_are_invalid_controls() {
         let (activity, proof, load) = joint_activity();
         let verify = |proof, load: &RequestLoad| {
@@ -1367,16 +1700,18 @@ mod tests {
             .expect("activity");
         assert_eq!(verified.requests[0].context_tokens, Some(100));
         assert_eq!(verified.requests[1].progress_after_tokens, 3);
-        for (indices, completion, largest) in [
-            ([1, 1], 40, 120),
-            ([2, 1], 40, 120),
-            ([1, 3], 40, 120),
-            ([1, 2], 9, 120),
-            ([1, 2], 40, 99),
+        for (indices, prompt, completion, largest) in [
+            ([1, 1], 200, 40, 120),
+            ([2, 1], 200, 40, 120),
+            ([1, 3], 200, 40, 120),
+            ([1, 2], 220, 9, 120),
+            ([1, 2], 200, 40, 99),
+            ([1, 2], 150, 40, 120),
         ] {
             let (_, mut proof, mut load) = joint_activity();
             proof.requests[0].request_index = indices[0];
             proof.requests[1].request_index = indices[1];
+            load.prompt_tokens = prompt;
             load.completion_tokens = completion;
             load.largest_context_tokens = largest;
             assert!(matches!(
@@ -1390,7 +1725,7 @@ mod tests {
     fn queued_or_stale_observations_do_not_prove_joint_activity() {
         for (before, held_since, baseline, progress) in [
             (8, 6, 62, 66),   // Before the scenario.
-            (20, 16, 62, 66), // Uncertainty reaches past the opening mark.
+            (19, 16, 62, 66), // Uncertainty reaches the opening mark.
             (18, 23, 62, 66), // Engine says the common context began after the opening mark.
             (18, 16, 60, 66), // A buffered pre-acknowledgement observation.
             (18, 16, 62, 64), // The two post-acknowledgement observations may overlap.
@@ -1534,11 +1869,12 @@ mod tests {
         snapshot
     }
 
-    fn context(total: u64, per_request: u64) -> StartedContext {
+    fn context(total: u64, per_request: u64, total_source: ContextValueSource) -> StartedContext {
         StartedContext {
             total_context_tokens: Some(total),
             context_tokens_per_request: Some(per_request),
-            ..StartedContext::default()
+            total_source: total_source.into(),
+            per_request_source: ContextValueSource::EngineReported.into(),
         }
     }
 

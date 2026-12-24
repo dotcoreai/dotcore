@@ -76,6 +76,23 @@ pub(crate) async fn read_context_report_with_evidence(
     (read, evidence)
 }
 
+/// Keeps the initial startup figures and adds only missing Basalt occupancy from the scoped
+/// readiness read. Other engine figures are accepted only when there is no initial report.
+pub(crate) fn merge_startup_figures(
+    reported: Option<EngineFigures>,
+    optional: Option<EngineFigures>,
+) -> Option<EngineFigures> {
+    match (reported, optional) {
+        (Some(EngineFigures::Basalt(mut first)), Some(EngineFigures::Basalt(extra))) => {
+            first.conversation_cache_bytes = first
+                .conversation_cache_bytes
+                .or(extra.conversation_cache_bytes);
+            Some(EngineFigures::Basalt(first))
+        }
+        (reported, optional) => reported.or(optional),
+    }
+}
+
 /// What the engine does when its active requests fill the context it `started` with, when that
 /// total is below the derived total of the started context per request at the deployment's parallel
 /// requests; none when it isn't overcommitted or the snapshot's context behavior can't be read.

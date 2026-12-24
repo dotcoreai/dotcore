@@ -83,7 +83,7 @@ use crate::{
             resolved_launch::ResolvedModelLaunch,
             started_context::{
                 StartedBelowDeployment, StartedContextRead, check_started_context,
-                read_context_report_with_evidence,
+                merge_startup_figures, read_context_report_with_evidence,
             },
         },
         engine_artifact_selection::RetainedTargetCapabilityError,
@@ -3420,19 +3420,6 @@ async fn readiness_figures(
     is_current().await.then_some(figures)
 }
 
-/// Keeps the first reported figures, adding only cache occupancy from the scoped Basalt read.
-fn merge_startup_figures(
-    reported: Option<StartupEngineFigures>,
-    optional: Option<StartupEngineFigures>,
-) -> Option<StartupEngineFigures> {
-    match (reported, optional) {
-        (Some(StartupEngineFigures::Basalt(mut first)), Some(StartupEngineFigures::Basalt(extra))) => {
-            first.conversation_cache_bytes = first.conversation_cache_bytes.or(extra.conversation_cache_bytes);
-            Some(StartupEngineFigures::Basalt(first))
-        }
-        (reported, optional) => reported.or(optional),
-    }
-}
 struct CheckedStartup {
     report: StartupReport,
     check: Result<(), StartedBelowDeployment>,

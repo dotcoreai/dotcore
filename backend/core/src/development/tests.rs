@@ -440,9 +440,10 @@ mod controlled_measurement {
     use dotcore_catalog::ACCELERATOR_MEMORY_RESOURCE;
     use dotcore_domain::clock::{Clock, VirtualClock};
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, EngineFactSource, GpuMemorySource,
-        LaunchTimeSpan, MeasurementOutcome, MemoryQuantity, ReadGapReason, RecordLine, RequestLoad,
-        SamplingCoverage, StartupBoundMethod, StartupOutcome, parameter_value, record_line::Line,
+        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, DraftCounts, EngineFactSource,
+        GpuMemorySource, LaunchTimeSpan, MeasurementOutcome, MemoryQuantity, ReadGapReason,
+        RecordLine, RequestLoad, SamplingCoverage, ScenarioWork, StartupBoundMethod,
+        StartupOutcome, TimingSource, parameter_value, record_line::Line,
     };
     use tokio::sync::{mpsc, oneshot};
 
@@ -451,6 +452,152 @@ mod controlled_measurement {
         sizing_fit::{self, FitEquation, FitError, FitRequest, ObservedQuantity, SeriesSelection},
         telemetry::RecordLines,
     };
+
+    #[tokio::test]
+    async fn dense_basalt_ready_figures_keep_slots_and_require_same_start() {
+        use dotcore_domain::host_process::HostProcessIdentity;
+        use dotcore_proto::dotcore::{
+            engine::v1::resolved_engine_model_state::State,
+            model::v1::model_deployment_snapshot::Source,
+            telemetry::record::v1::{
+                AppliedUnsigned, BasaltFigures, Startup, startup::EngineFigures,
+            },
+        };
+        use tokio::{
+            io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+            net::TcpListener,
+        };
+
+        use crate::model::engine::test_support::basalt;
+
+        let Some(Source::Local(mut snapshot)) = basalt::local_model_snapshot("fixture").source
+        else {
+            panic!("local snapshot");
+        };
+        let Some(State::Basalt(state)) = snapshot
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|resolved| resolved.state.as_mut())
+        else {
+            panic!("Basalt state");
+        };
+        let settings = state.fixed_settings.as_mut().unwrap();
+        settings.dense_pack = true;
+        settings.expert_slot_bytes = 0;
+        settings.expert_slot_count = 0;
+        settings.expert_vram_mib_parameter_id.clear();
+        settings.expert_host_memory_mib_parameter_id.clear();
+
+        for (state, conversation, disruption, expected) in [
+            ("idle", r#"{"bytes":0}"#, "", Some(0)),
+            ("idle", r#"{"bytes":480}"#, "", Some(480)),
+            ("idle", r#"{"cache_mib":0}"#, "", None),
+            ("generating", r#"{"bytes":480}"#, "", None),
+            ("idle", r#"{"bytes":480}"#, "restart", None),
+            ("idle", r#"{"bytes":480}"#, "timeout", None),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("listener");
+            let port = listener.local_addr().unwrap().port();
+            let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+            let (facade, request, root, path) =
+                direct_fixture(runtime.clone(), "dense-ready", true);
+            facade
+                .launch(
+                    request,
+                    CancellationToken::new(),
+                    DevelopmentLaunchProgress::default(),
+                )
+                .await
+                .expect("fake launch");
+
+            let process = HostProcessIdentity {
+                managed_node_id: SiteNodeId::for_test("development-node"),
+                process_id: 4242,
+                process_start_token: 1,
+            };
+            *runtime.host_process.lock().unwrap() = Some(process.clone());
+            let ready = runtime.observed(&runtime.launches()[0]);
+            let mut handle = OwnershipHandleFile::open(&path).unwrap().handle().clone();
+            handle.launch_snapshot = Some(snapshot.clone());
+            let slots = AppliedUnsigned {
+                value: Some(4),
+                source: EngineFactSource::EngineStatus.into(),
+            };
+            let mut startup = Startup {
+                engine_figures: Some(EngineFigures::Basalt(BasaltFigures {
+                    serving_slots: Some(slots),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            let server = async {
+                let (stream, _) = listener.accept().await.expect("metrics request");
+                let mut stream = BufReader::new(stream);
+                let mut header = String::new();
+                stream.read_line(&mut header).await.unwrap();
+                assert!(header.starts_with("GET /metrics "), "{header}");
+                loop {
+                    header.clear();
+                    if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                if disruption == "restart" {
+                    *runtime.host_process.lock().unwrap() = Some(HostProcessIdentity {
+                        process_start_token: 2,
+                        ..process.clone()
+                    });
+                }
+                let body = format!(
+                    r#"{{"engine":{{"model":"fixture"}},"live":{{"state":"{state}"}},"conversation":{conversation}}}"#,
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if disruption == "timeout" {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(3)).await;
+                    tokio::task::yield_now().await;
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    tokio::time::resume();
+                } else {
+                    stream
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("metrics response");
+                }
+            };
+            real_time::bound(Duration::from_secs(5), async {
+                tokio::join!(
+                    facade.fill_ready_figures(
+                        &handle,
+                        &ready,
+                        SystemTime::UNIX_EPOCH..real_time::wall_now(),
+                        &mut startup,
+                    ),
+                    server,
+                );
+            })
+            .await
+            .expect("bounded readiness read");
+            assert_eq!(
+                startup.engine_figures,
+                Some(EngineFigures::Basalt(BasaltFigures {
+                    serving_slots: Some(slots),
+                    conversation_cache_bytes: expected.map(|value| AppliedUnsigned {
+                        value: Some(value),
+                        source: EngineFactSource::EngineMetric.into(),
+                    }),
+                    ..Default::default()
+                }))
+            );
+
+            *runtime.host_process.lock().unwrap() = Some(process);
+            facade.teardown(&path).await.expect("fake launch cleanup");
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
 
     #[tokio::test]
     async fn controlled_capacity_comparison_freezes_inputs_before_image_identity() {
@@ -789,6 +936,7 @@ mod controlled_measurement {
                             ..RequestLoad::default()
                         },
                         outcome: MeasurementOutcome::Finished,
+                        work: None,
                         active_proof: None,
                     }))
                     .await
@@ -997,7 +1145,7 @@ mod controlled_measurement {
                 _ => panic!("ready before scenarios"),
             }
             let mut expected = Vec::new();
-            for (number, gpu_gib) in [(1, 12), (2, 13)] {
+            for (number, gpu_gib) in [(1, 12), (2, 13), (3, 14)] {
                 hardware.samples.lock().expect("hardware samples")[0] = memory_sample(
                     32 * GIB,
                     Some(19 * GIB),
@@ -1030,20 +1178,35 @@ mod controlled_measurement {
                 .expect("three completed memory readings");
                 // End after the last sample, but within the same recorded millisecond.
                 clock.advance(Duration::from_micros(100));
-                let observed = RequestLoad {
-                    started: number,
-                    succeeded: number,
-                    most_at_once: 1,
-                    largest_context_tokens: u64::from(number) * 120,
-                    prompt_tokens: u64::from(number).pow(2) * 112,
-                    completion_tokens: u64::from(number).pow(2) * 8,
-                    ..RequestLoad::default()
+                let observed = if number == 3 {
+                    RequestLoad::default()
+                } else {
+                    RequestLoad {
+                        started: number,
+                        succeeded: number,
+                        most_at_once: 1,
+                        largest_context_tokens: u64::from(number) * 120,
+                        prompt_tokens: u64::from(number).pow(2) * 112,
+                        completion_tokens: u64::from(number).pow(2) * 8,
+                        drafts: (number == 1).then(DraftCounts::default),
+                        ..RequestLoad::default()
+                    }
                 };
+                let work = (number == 1).then_some(ScenarioWork {
+                    uncached_prompt_tokens: Some(0),
+                    processed_images: Some(0),
+                    visual_tokens: None,
+                    work_source: EngineFactSource::EngineResponseUsage.into(),
+                    timing_source: TimingSource::DirectCaller.into(),
+                    prefill_ms: None,
+                    decode_ms: Some(45),
+                });
                 commands
                     .send(Some(MeasurementControl::End {
                         number,
                         observed,
                         outcome: MeasurementOutcome::Finished,
+                        work,
                         active_proof: None,
                     }))
                     .await
@@ -1089,7 +1252,7 @@ mod controlled_measurement {
                 result.scenarios,
                 result.cleanup_confirmed
             ),
-            (MeasurementOutcome::Finished, "finished", 2, true)
+            (MeasurementOutcome::Finished, "finished", 3, true)
         );
         assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
         assert_eq!(
@@ -1098,8 +1261,8 @@ mod controlled_measurement {
         );
 
         let lines = read_measurement(directory);
-        let [first, second, launch] = lines.as_slice() else {
-            panic!("expected two scenarios and their launch");
+        let [first, second, idle, launch] = lines.as_slice() else {
+            panic!("expected three scenarios and their launch");
         };
         assert_eq!(
             result.launch_record_id.as_deref(),
@@ -1187,10 +1350,10 @@ mod controlled_measurement {
         assert_eq!(run.outcome(), MeasurementOutcome::Finished);
         assert_eq!(
             run.end_since_launch_ms,
-            Some(expected[1].3.end_since_launch_ms)
+            Some(expected[2].3.end_since_launch_ms)
         );
         for (index, (line, (requested, observed, gpu_gib, coverage))) in
-            [first, second].into_iter().zip(expected).enumerate()
+            [first, second, idle].into_iter().zip(expected).enumerate()
         {
             assert_eq!(line.key, launch.key);
             let Some(Line::Memory(memory)) = &line.line else {
@@ -1201,6 +1364,21 @@ mod controlled_measurement {
             assert_eq!(scenario.outcome(), MeasurementOutcome::Finished);
             assert_eq!(scenario.requested.as_ref(), Some(&requested));
             assert_eq!(scenario.observed.as_ref(), Some(&observed));
+            assert_eq!(scenario.active, None);
+            assert_eq!(scenario.strata_kv_placement, None);
+            assert_eq!(scenario.basalt_conversation_cache_high_water_bytes, None);
+            if index == 0 {
+                let work = scenario.work.as_ref().expect("observed work");
+                assert_eq!(work.uncached_prompt_tokens, Some(0));
+                assert_eq!(work.processed_images, Some(0));
+                assert_eq!(work.visual_tokens, None);
+                assert_eq!(work.work_source(), EngineFactSource::EngineResponseUsage);
+                assert_eq!(work.timing_source(), TimingSource::DirectCaller);
+                assert_eq!(work.prefill_ms, None);
+                assert_eq!(work.decode_ms, Some(45));
+            } else {
+                assert_eq!(scenario.work, None);
+            }
             assert_eq!(
                 scenario.end_received_since_launch_ms,
                 coverage.last_sample_since_launch_ms.map(|last| last + 1)
@@ -1220,23 +1398,29 @@ mod controlled_measurement {
         let Err(FitError::NoUsableRecords { skipped }) =
             sizing_fit::fit(&facade.catalog, &selection, &lines)
         else {
-            panic!("two windows must not choose a fit point");
+            panic!("multiple loaded windows must not choose a fit point");
         };
+        let ambiguous =
+            "multiple scenario windows for this launch; no single fit reading is identified";
+        let no_load = "scenario: not all started requests succeeded";
         assert_eq!(
             skipped
                 .iter()
                 .map(|record| (record.record_id.as_str(), record.reason.as_str()))
                 .collect::<BTreeSet<_>>(),
-            [first, second]
-                .map(|line| (
-                    line.record_id.as_str(),
-                    "multiple scenario windows for this launch; no single fit reading is identified"
-                ))
-                .into_iter()
-                .collect(),
+            [
+                (first.record_id.as_str(), ambiguous),
+                (second.record_id.as_str(), ambiguous),
+                (idle.record_id.as_str(), no_load),
+            ]
+            .into_iter()
+            .collect(),
         );
         let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
             .expect("check recorded scenarios");
+        assert_eq!(checked.skipped.len(), 1);
+        assert_eq!(checked.skipped[0].record_id, idle.record_id);
+        assert_eq!(checked.skipped[0].reason, no_load);
         assert!(checked.start_peaks.is_empty());
         let [diagnostic] = checked.incomplete_start_peaks.as_slice() else {
             panic!(
@@ -1784,6 +1968,7 @@ mod controlled_measurement {
                     1,
                     observed,
                     MeasurementOutcome::Finished,
+                    None,
                     LaunchTimeSpan {
                         start_since_launch_ms: Some(baseline),
                         end_since_launch_ms: Some(elapsed() - 1),
@@ -1882,6 +2067,7 @@ mod controlled_measurement {
     async fn interrupted_end_or_lost_acknowledgement_never_records_a_successful_scenario() {
         for (failure, reason, outcome) in [
             ("invalid", "invalid_control", MeasurementOutcome::Failed),
+            ("work", "invalid_scenario_work", MeasurementOutcome::Failed),
             ("queued", "control_during_close", MeasurementOutcome::Failed),
             ("output", "output_closed", MeasurementOutcome::Interrupted),
             ("cancel", "cancelled", MeasurementOutcome::Interrupted),
@@ -1924,10 +2110,18 @@ mod controlled_measurement {
                         number: 1,
                         observed: RequestLoad::default(),
                         outcome: MeasurementOutcome::Finished,
+                        work: (failure == "work").then_some(ScenarioWork {
+                            uncached_prompt_tokens: Some(100),
+                            work_source: EngineFactSource::EngineResponseUsage.into(),
+                            ..Default::default()
+                        }),
                         active_proof: None,
                     }))
                     .await
                     .expect("end");
+                if failure == "work" {
+                    return (commands, events, None);
+                }
                 drop(commands.reserve().await.expect("End handled"));
                 let ack = match failure {
                     "invalid" => {
@@ -1981,7 +2175,11 @@ mod controlled_measurement {
                 panic!("scenario record")
             };
             let scenario = memory.scenario.as_ref().unwrap();
-            assert!(scenario.end_received_since_launch_ms.is_some(), "{failure}");
+            assert_eq!(
+                scenario.end_received_since_launch_ms.is_some(),
+                failure != "work"
+            );
+            assert_eq!(scenario.work, None);
             assert_eq!(scenario.outcome(), outcome);
             assert_eq!(scenario.active, None);
             assert!(
@@ -2077,6 +2275,7 @@ mod controlled_measurement {
                     number: 2,
                     observed: RequestLoad::default(),
                     outcome: MeasurementOutcome::Finished,
+                    work: None,
                     active_proof: None,
                 }))
                 .await
@@ -4611,6 +4810,8 @@ struct RecordingDevelopmentRuntime {
     measurement_bytes: Option<(Option<u64>, u64)>,
     first_measurement_host_bytes: Option<u64>,
     startup_log: Option<&'static str>,
+    startup_log_at: Mutex<Option<SystemTime>>,
+    host_process: Mutex<Option<dotcore_domain::host_process::HostProcessIdentity>>,
     cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
     removed_storage: Mutex<Vec<WorkloadStorageKey>>,
     /// Whether creating also starts the workload and reports its command, as a native runtime
@@ -4633,7 +4834,10 @@ impl RecordingDevelopmentRuntime {
     }
 
     fn observed(&self, workload: &WorkloadLaunch) -> ObservedWorkload {
-        observed_workload(workload, self.port())
+        ObservedWorkload {
+            host_process: self.host_process.lock().expect("host identity").clone(),
+            ..observed_workload(workload, self.port())
+        }
     }
 
     fn launches(&self) -> Vec<WorkloadLaunch> {
@@ -4763,7 +4967,7 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
                     name: "workload".to_owned(),
                     label: "workload".to_owned(),
                 },
-                timestamp: SystemTime::UNIX_EPOCH,
+                timestamp: self.startup_log_at.lock().unwrap().expect("startup time"),
                 stream: dotcore_runtime::RuntimeLogStreamKind::Stderr,
                 content: log.as_bytes().to_vec(),
                 truncated: false,
@@ -4846,6 +5050,9 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         self.mutations.lock().expect("mutations").push("start");
         *self.running.lock().expect("running") = true;
+        if self.startup_log.is_some() {
+            *self.startup_log_at.lock().unwrap() = Some(real_time::wall_now());
+        }
         if let Some(error) = self.injected_failure("start") {
             return Box::pin(ready(Err(error)));
         }

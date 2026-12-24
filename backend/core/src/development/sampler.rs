@@ -129,14 +129,16 @@ impl Sampler {
         .await;
         self.state.windows().ready_since = None;
     }
-    pub(super) fn begin(&self) {
+    pub(super) fn begin(&self) -> Duration {
         let mut windows = self.state.windows();
+        let began = self.elapsed_exact();
         windows.generation += 1;
         windows.scenario = Some(Scenario {
-            window: self.state.window(self.elapsed()),
+            window: self.state.window(ceil_millis(began)),
             closing: None,
             activity: None,
         });
+        began
     }
 
     /// Marks the start of the one inner sampling interval allowed in this scenario.
