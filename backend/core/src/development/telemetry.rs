@@ -251,7 +251,7 @@ fn launch_line(
         eligibility: Some(eligibility()),
         build: identity.build.clone(),
         inputs: Some(identity.launch_inputs.clone()),
-        machine: Some(machine(host, observation)),
+        machine: Some(machine(host, identity.platform.as_ref(), observation)),
         memory_method: Some(MemoryMethod {
             host: host_method.into(),
             gpu_scope: AttributedScope::Accelerator.into(),
@@ -267,8 +267,11 @@ fn launch_line(
     }
 }
 
-fn machine(host: &HostFacts, observation: &VramObservation) -> Machine {
-    let platform = ExecutionPlatform::normalize(std::env::consts::OS, std::env::consts::ARCH).ok();
+fn machine(
+    host: &HostFacts,
+    platform: Option<&ExecutionPlatform>,
+    observation: &VramObservation,
+) -> Machine {
     let gpu = &observation.gpu;
     let (architecture, memory_bytes, host_memory_bytes) = match gpu.memory {
         VramGpuMemory::Dedicated { total_bytes } => {
@@ -280,11 +283,10 @@ fn machine(host: &HostFacts, observation: &VramObservation) -> Machine {
     };
     Machine {
         node_id: host.host_name.clone(),
-        os: platform.as_ref().map_or_else(String::new, |platform| {
+        os: platform.map_or_else(String::new, |platform| {
             platform.operating_system().to_owned()
         }),
         architecture: platform
-            .as_ref()
             .map_or_else(String::new, |platform| platform.architecture().to_owned()),
         os_version: host.os_version.clone(),
         kernel_version: host.kernel_version.clone(),
@@ -451,9 +453,7 @@ mod tests {
                 machine: Some(Machine {
                     node_id: "spark".to_owned(),
                     os: "linux".to_owned(),
-                    architecture: ExecutionPlatform::normalize("linux", std::env::consts::ARCH)
-                        .map(|platform| platform.architecture().to_owned())
-                        .unwrap_or_default(),
+                    architecture: "arm64".to_owned(),
                     os_version: "Linux 24.04".to_owned(),
                     kernel_version: "6.11.0".to_owned(),
                     host_memory_bytes: Some(130_000_000_000),
@@ -713,6 +713,7 @@ mod tests {
                 memory_mode: MemoryMode::FullGpu.into(),
                 ..LaunchInputs::default()
             },
+            platform: Some(ExecutionPlatform::linux_arm64()),
             host_used_before_launch_bytes: Some(20 * GIB),
             build: Some(build()),
         }

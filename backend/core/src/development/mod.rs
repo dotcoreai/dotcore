@@ -33,7 +33,7 @@ use dotcore_artifact::{
 };
 use dotcore_catalog::{Catalog, CatalogModelId};
 use dotcore_domain::{
-    ResolvedAccelerators,
+    ExecutionPlatform, ResolvedAccelerators,
     clock::{Clock, SystemClock},
     deployment::launch_pin::{LaunchPinResolver as _, RetainedArtifact, pin_source},
     hardware_observation::{AcceleratorProcessObservation, HardwareSnapshotSource},
@@ -406,28 +406,20 @@ impl DirectWorkloadFacade {
         ))
     }
 
-    /// The memory free on this machine before the engine starts on `devices`, and the machine
-    /// the launch runs on, read as a deployment's launch line reads them; a part the hardware read
-    /// can't give stays absent.
-    async fn machine_before_start(&self, devices: &[String]) -> (PoolBytes, Machine) {
+    /// Captures the workload's execution platform and free memory before startup.
+    /// Unavailable hardware readings stay absent.
+    async fn machine_before_start(&self, launch: &WorkloadLaunch) -> (PoolBytes, Machine) {
+        let devices = &launch.execution_target.accelerator_device_ids;
+        let platform = &launch.spec.required_platform;
         let hardware = Arc::clone(&self.hardware);
         let snapshot = tokio::task::spawn_blocking(move || hardware.collect_snapshot())
             .await
             .ok();
         let devices = ResolvedAccelerators::resolve(devices, snapshot.as_ref()).ids;
-        let platform = dotcore_domain::ExecutionPlatform::normalize(
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-        )
-        .ok();
         let machine = Machine {
             node_id: telemetry::host_name(),
-            os: platform.as_ref().map_or_else(String::new, |platform| {
-                platform.operating_system().to_owned()
-            }),
-            architecture: platform
-                .as_ref()
-                .map_or_else(String::new, |platform| platform.architecture().to_owned()),
+            os: platform.operating_system().to_owned(),
+            architecture: platform.architecture().to_owned(),
             ..crate::model::realizer::snapshot_machine(snapshot.as_ref(), &devices)
         };
         (
@@ -610,9 +602,9 @@ impl DirectWorkloadFacade {
             )
         };
         let mut launch_inputs = resolved.launch_inputs();
-        let devices = &request.execution_target.accelerator_device_ids;
+        let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         let before_start = if measurement_interval_ms.is_none() {
-            Some(self.machine_before_start(devices).await)
+            Some(self.machine_before_start(&launch).await)
         } else {
             None
         };
@@ -628,7 +620,6 @@ impl DirectWorkloadFacade {
         if namespace_evidence != 0 || !existing.is_empty() {
             return Err(DirectWorkloadLaunchError::NamespaceNotEmpty);
         }
-        let launch = WorkloadLaunch::new(runtime_owner_id, request.execution_target, spec);
         // Only an engine whose launch keeps a cache waits for the state its start sees.
         if launch_inputs.engine_cache() == EngineCacheState::Unspecified
             && let Some(engine_cache) = self.engine_cache_state(&launch).await
@@ -637,10 +628,7 @@ impl DirectWorkloadFacade {
         }
         let (free_before_start, machine) = match before_start {
             Some(baseline) => baseline,
-            None => {
-                self.machine_before_start(&launch.execution_target.accelerator_device_ids)
-                    .await
-            }
+            None => self.machine_before_start(&launch).await,
         };
         launch_inputs.free_before_start = Some(free_before_start);
         if measurement_interval_ms.is_some() && cancellation.is_cancelled() {
@@ -1760,6 +1748,8 @@ pub struct DevelopmentWorkloadProcessIdentity {
     pub runtime_process_id: String,
     pub process_id: u32,
     pub launch_inputs: LaunchInputs,
+    /// The execution target, when recorded in the ownership handle.
+    pub platform: Option<ExecutionPlatform>,
     /// The host's used memory read just before the launch, when it was read.
     pub host_used_before_launch_bytes: Option<u64>,
     /// Dotcore and catalog revisions behind the launch, when the handle holds them.
@@ -2201,6 +2191,9 @@ fn live_process_identity(
         runtime_process_id: process.runtime_process_id,
         process_id,
         launch_inputs: handle.launch_inputs.clone(),
+        platform: handle.machine.as_ref().and_then(|machine| {
+            ExecutionPlatform::normalize(&machine.os, &machine.architecture).ok()
+        }),
         host_used_before_launch_bytes: handle.host_used_before_launch_bytes,
         build: handle.build.clone(),
     })

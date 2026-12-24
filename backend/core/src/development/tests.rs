@@ -228,14 +228,7 @@ async fn facade_launches_exact_materialized_workload_and_reports_private_facts()
             .machine
             .as_ref()
             .map(|machine| (machine.os.as_str(), machine.architecture.as_str())),
-        Some((
-            std::env::consts::OS,
-            if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "amd64"
-            }
-        ))
+        Some(("linux", "amd64"))
     );
     assert_eq!(
             oci.requests(),
@@ -500,7 +493,7 @@ mod controlled_measurement {
             ),
         ] {
             let runtime = Arc::new(RecordingDevelopmentRuntime {
-                measurement_bytes: Some((3 * GIB, 0)),
+                measurement_bytes: Some((Some(3 * GIB), 0)),
                 startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
                 ..RecordingDevelopmentRuntime::listening_on(port)
             });
@@ -699,7 +692,7 @@ mod controlled_measurement {
         let readiness = Arc::new(Notify::new());
         let (port, mut server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
         let runtime = Arc::new(RecordingDevelopmentRuntime {
-            measurement_bytes: Some((3 * GIB, 0)),
+            measurement_bytes: Some((Some(3 * GIB), 0)),
             first_measurement_host_bytes: Some(20 * GIB),
             startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
             loopback_port: Some(port),
@@ -1061,7 +1054,7 @@ mod controlled_measurement {
         let readiness = Arc::new(Notify::new());
         let (port, server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
         let runtime = Arc::new(RecordingDevelopmentRuntime {
-            measurement_bytes: Some((3 * GIB, 0)),
+            measurement_bytes: Some((Some(3 * GIB), 0)),
             first_measurement_host_bytes: Some(20 * GIB),
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::default()
@@ -1204,10 +1197,62 @@ mod controlled_measurement {
     }
 
     #[tokio::test]
+    async fn native_apple_sampler_counts_the_footprint_without_a_separate_host_charge() {
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((None, 12 * GIB)),
+            ..RecordingDevelopmentRuntime::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "apple-footprint", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+
+        // Exercise a native target independently of the runner and the fixture catalog.
+        let mut launch = runtime.launches().pop().expect("launch");
+        launch.spec.required_platform = ExecutionPlatform::darwin_arm64();
+        runtime
+            .launches
+            .lock()
+            .expect("launches")
+            .push(launch.clone());
+        let (_, machine) = facade.machine_before_start(&launch).await;
+        assert_eq!(
+            (machine.os.as_str(), machine.architecture.as_str()),
+            ("darwin", "arm64")
+        );
+        handle.machine = Some(machine);
+        let sampler = sampler::Sampler::arm(
+            runtime.clone(),
+            facade.hardware.clone(),
+            &launch,
+            &handle,
+            25,
+            facade.sample_clock.clone(),
+        )
+        .expect("arm");
+        runtime.wait_for_measurement_reads(2).await;
+        let (_, peak, _) = sampler.finish();
+        let reading = peak.highest.expect("footprint");
+        assert_eq!(
+            (reading.total_bytes, reading.host_bytes),
+            (Some(12 * GIB), None)
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[tokio::test]
     async fn sampling_starts_during_native_create_and_eof_cleans_up_only_the_owner() {
         let (port, server) = engine_server(true, 90_112).await;
         let runtime = Arc::new(RecordingDevelopmentRuntime {
-            measurement_bytes: Some((3 * GIB, 12 * GIB)),
+            measurement_bytes: Some((Some(3 * GIB), 12 * GIB)),
             starts_on_create: true,
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::with_create_gate()
@@ -1277,7 +1322,7 @@ mod controlled_measurement {
                         peak.highest
                             .as_ref()
                             .and_then(|reading| reading.total_bytes),
-                        Some(if cfg!(target_os = "macos") { 12 } else { 15 } * GIB)
+                        Some(15 * GIB)
                     );
                 }
                 Line::Memory(memory) => {
@@ -3879,7 +3924,7 @@ struct RecordingDevelopmentRuntime {
     namespace_checks: AtomicUsize,
     measurement_reads: AtomicUsize,
     measurement_changed: Notify,
-    measurement_bytes: Option<(u64, u64)>,
+    measurement_bytes: Option<(Option<u64>, u64)>,
     first_measurement_host_bytes: Option<u64>,
     startup_log: Option<&'static str>,
     cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
@@ -3962,7 +4007,7 @@ impl RecordingDevelopmentRuntime {
         }
         let read = self.measurement_reads.fetch_add(1, Ordering::SeqCst);
         let host = if read == 0 {
-            self.first_measurement_host_bytes.unwrap_or(host)
+            self.first_measurement_host_bytes.or(host)
         } else {
             host
         };
@@ -3974,7 +4019,9 @@ impl RecordingDevelopmentRuntime {
             } else {
                 dotcore_runtime::ProcessMemory::NotReported
             },
-            host: dotcore_runtime::HostMemory::ControlGroup { bytes: host },
+            host: host.map_or(dotcore_runtime::HostMemory::NotMeasured, |bytes| {
+                dotcore_runtime::HostMemory::ControlGroup { bytes }
+            }),
             process: Some(HostProcessIdentity {
                 managed_node_id: SiteNodeId::for_test("development-node"),
                 process_id: 42,
