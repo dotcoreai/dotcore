@@ -47,7 +47,8 @@ backend/
 
 ## Workflow
 
-- Use `just backend::<recipe>` from the repository root. Before completing backend changes, run `format`, `clippy`, `test` and `build`.
+- Run `just backend::<recipe>` from the repository root. Narrow tests by package, test binary or name, for example `just backend::test -p dotcore --test backend -E 'test(ready_upstream_metadata_update)'`. Filters apply to nextest. Workspace doctests still run.
+- Before completing backend changes, run `just backend::check` (format, Clippy and tests) and `just backend::build`. `just check` already includes `backend::check`.
 - Development builds carry line tables only; use the `debugging` Cargo profile when you need full debug symbols.
 - Follow [`dev/AGENTS.md`](../dev/AGENTS.md) for the development stack, the workspace environment and `DOTCORE_BACKEND_RUN_MODE`. Composition owns the `DOTCORE_*` variables the backend reads; `dev/workspace-environment.mjs` derives them.
 - Every crate is published to crates.io, and each one must build from its own package: no build input outside its folder. `proto/dotcore` is a link to the repository's contracts for that reason; keep it a link. A new workspace crate:
