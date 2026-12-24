@@ -106,6 +106,12 @@ message RequestBatch {
 
   // Kept samples in start order, one per request that finished in the batch.
   repeated RequestSample samples = 6;
+
+  // Bound on router-to-node clock error; absent when it cannot be established.
+  optional uint64 clock_uncertainty_ms = 7;
+
+  // Sequence, window closure and losses of unthinned summaries, independent of sample thinning.
+  RequestContinuity continuity = 8;
 }
 
 // Facts a sharing filter decides on without a catalog.
@@ -139,6 +145,9 @@ message LaunchInputs {
 
   // Model-local engine configuration.
   string configuration_id = 2;
+
+  // Exact artifact binding selected within the configuration; absent when not retained.
+  optional string model_artifact_binding_id = 20;
 
   // Model profile the launch started from.
   string profile_id = 18;
@@ -224,6 +233,9 @@ message MemoryMethod {
 
   // What the per-GPU readings cover.
   AttributedScope gpu_scope = 2;
+
+  // How the accelerator or process-tree bytes were attributed, independently of their scope.
+  GpuMemorySource gpu_source = 3;
 }
 
 // Engine startup from launch until readiness, failure, or interruption.
@@ -231,7 +243,7 @@ message Startup {
   // How startup ended.
   StartupOutcome outcome = 1;
 
-  // Monotonic elapsed time from engine start until startup ended.
+  // Monotonic elapsed time to the actual startup outcome, including readiness when it was reached.
   uint64 duration_ms = 2;
 
   // Highest startup readings; controlled startup keeps coverage even without readings.
@@ -240,11 +252,20 @@ message Startup {
   // First reading once ready; absent if the engine never became ready or no reading was available.
   MemoryReading ready = 4;
 
-  // Context the engine reported it started with; absent when none was read.
+  // Acquisition through completion of the ready reading and its attribution, not the readiness instant.
+  LaunchTimeSpan ready_acquisition = 11;
+
+  // Context the engine started with, observed or derived; absent when none is known.
   StartedContext started_context = 5;
 
   // Why the engine failed to start; present only on a failed start.
   StartupFailure failure = 6;
+
+  // Lifecycle scope and optional enclosing observations for startup; independent of its sampled maxima.
+  StartupEvidence evidence = 12;
+
+  // Method of the ready acquisition itself; absent when only launch-level provenance is known.
+  MemoryMethod ready_memory_method = 13;
 
   // Figures the engine reported about itself while starting; absent when its engine reports none.
   oneof engine_figures {
@@ -284,6 +305,9 @@ message ControlledDevelopmentRun {
 
   // When it ended, in monotonic milliseconds since launch; absent if the end was not observed.
   optional uint64 end_since_launch_ms = 2;
+
+  // Optional inputs of an explicit capacity comparison captured at decision time, not an offer.
+  CapacityDecisionInputs capacity_decision = 3;
 }
 
 // One local load window of a controlled development launch, never a router request batch.
@@ -299,6 +323,21 @@ message DevelopmentScenario {
 
   // How the scenario ended, independent of individual request outcomes and sampling coverage.
   MeasurementOutcome outcome = 4;
+
+  // Receipt of valid caller End, in monotonic milliseconds from launch; coverage records the separate sampling cutoff.
+  optional uint64 end_received_since_launch_ms = 5;
+
+  // Verified activity interval and the acquisitions it contains; never a substitute for the whole-window peak.
+  ActiveLoadEvidence active = 6;
+
+  // Work performed by the scenario's successful requests, distinct from submitted input sizes.
+  ScenarioWork work = 7;
+
+  // Conversation cache high-water bytes measured by Basalt within this scenario, not its configured budget.
+  AppliedUnsigned basalt_conversation_cache_high_water_bytes = 8;
+
+  // Strata KV placement checked during this scenario; absence does not mean fully resident.
+  ObservedKvPlacement strata_kv_placement = 9;
 }
 
 // Highest readings over a stretch of time: each value is its own maximum, and the total is the
@@ -318,15 +357,18 @@ message MemoryPeak {
 
   // Evidence for a controlled startup or scenario window; absent on records without measured coverage.
   SamplingCoverage coverage = 5;
+
+  // Acquisition quality for startup, controlled scenarios or ordinary memory windows.
+  MemoryReadQuality read_quality = 6;
 }
 
-// Bounded evidence for a sampled window, using monotonic milliseconds from engine launch.
+// Bounded evidence for a sampled window, using monotonic milliseconds from the recorder's launch origin.
 // The window starts inclusive, ends exclusive, and can include no usable samples.
 message SamplingCoverage {
   // Start of the window; zero for startup coverage.
   uint64 start_since_launch_ms = 1;
 
-  // Actual end of the window, even if the attempt ended early.
+  // Exclusive acquisition cutoff, fixed at normal scenario close; otherwise the time the attempt ended.
   uint64 end_since_launch_ms = 2;
 
   // Time of the first usable in-window reading; absent if none were usable.
@@ -338,7 +380,7 @@ message SamplingCoverage {
   // Scheduled readings with no usable result inside the window.
   uint32 missing_samples = 5;
 
-  // Usable readings that arrived inside the window but after their own scheduled interval.
+  // Usable acquisitions completed inside the window but after their own scheduled interval.
   uint32 late_samples = 6;
 
   // Longest gap between usable readings or to a window edge; absent without usable readings.
@@ -403,7 +445,7 @@ message RequestLoad {
   // Requests that waited for a paused deployment to wake past the wait limit.
   uint32 timed_out_waiting = 12;
 
-  // Most requests running at once on the launch.
+  // Most requests in flight on the launch; not proof of joint engine progress.
   uint32 most_at_once = 6;
 
   // Largest context a request reported using, prompt and completion together; zero without usage.
@@ -530,13 +572,19 @@ message Gpu {
   optional uint64 working_set_limit_bytes = 7;
 }
 
-// Context an engine reported after it started.
+// Context held after startup, either observed or derived from another context value.
 message StartedContext {
   // Context pool the engine holds for its parallel requests.
   optional uint64 total_context_tokens = 1;
 
   // Largest context one request can use.
   optional uint64 context_tokens_per_request = 2;
+
+  // Whether the total came from the engine or was derived; absent provenance stays unknown.
+  ContextValueSource total_source = 3;
+
+  // Whether the per-request context came from the engine or was derived; absent provenance stays unknown.
+  ContextValueSource per_request_source = 4;
 }
 
 // Why an engine failed to start, with the figures it gave.
@@ -597,7 +645,7 @@ message LlamaCppFigures {
   optional uint32 layer_count = 3;
 }
 
-// Expert placement a Basalt engine picks for itself.
+// Applied allocation and preparation facts a Basalt engine reports at startup.
 message BasaltFigures {
   // Expert slots the engine allocated on the GPU.
   optional uint32 expert_slots = 1;
@@ -607,12 +655,39 @@ message BasaltFigures {
 
   // Whether the engine grows its GPU memory after ready.
   optional bool elastic_memory = 3;
+
+  // Serving slots reported by the engine; not the resolved parallel requests or achieved concurrency.
+  AppliedUnsigned serving_slots = 4;
+
+  // Conversation cache occupancy in bytes at readiness; not its configured budget or peak.
+  AppliedUnsigned conversation_cache_bytes = 5;
+
+  // Whether the engine performed graph capture at startup, independently of cache presence.
+  EnginePreparation graph_capture = 6;
+
+  // Whether the engine compiled graphs at startup, independently of cache presence.
+  EnginePreparation compilation = 7;
+
+  // Whether the engine tuned at startup, independently of cache presence.
+  EnginePreparation tuning = 8;
 }
 
-// Context a Strata engine reports it fit.
+// Applied context, chunk and page layout a Strata engine reports at startup.
 message StrataFigures {
   // Largest context the engine reported.
   optional uint64 reported_maximum_context_tokens = 1;
+
+  // Applied prefill chunk in tokens.
+  AppliedUnsigned prefill_chunk_tokens = 2;
+
+  // Physical KV pages allocated at readiness.
+  AppliedUnsigned kv_page_count = 3;
+
+  // Allocated bytes per physical KV page.
+  AppliedUnsigned kv_page_bytes = 4;
+
+  // KV placement checked at readiness; absence does not mean fully resident.
+  ObservedKvPlacement kv_placement = 5;
 }
 
 // Load a legacy measurement sent, or the target for a controlled development scenario.
@@ -634,6 +709,256 @@ message GpuReading {
 
   // Device memory in use, driver reserve and every process included; absent when not read.
   optional uint64 device_used_bytes = 3;
+}
+
+// Positive continuity evidence from the best-effort router; a gap or a missing final batch stays unknown.
+message RequestContinuity {
+  // Launch-scoped sequence epoch; changes on loss of writer state and never identifies the router or host.
+  optional uint64 epoch = 1;
+
+  // First attempt sequence in this batch, inclusive; sequence starts at one only for a witnessed opening.
+  optional uint64 first_attempt_sequence = 2;
+
+  // Next attempt sequence after this batch, exclusive; counts lost attempts as well as retained summaries.
+  optional uint64 next_attempt_sequence = 3;
+
+  // Exclusive end of the closed batch on the same clock as its start; absent when closure is unproven.
+  optional int64 end_since_ready_ms = 4;
+
+  // Whether this closed batch witnessed the end of requests for this engine start.
+  optional bool terminal = 5;
+
+  // Attempts known lost from the unthinned summary, including losses from previously dropped batches when known.
+  optional uint32 lost_attempts = 6;
+
+  // Attempts in scope for which attribution to this launch could not be confirmed; not counted as its load.
+  optional uint32 unmatched_attempts = 7;
+}
+
+// Two monotonic millisecond offsets from the recorder's launch origin, with interval semantics set by the owning field.
+message LaunchTimeSpan {
+  // Start of the span; zero can be a measured offset.
+  optional uint64 start_since_launch_ms = 1;
+
+  // End of the span on the same clock.
+  optional uint64 end_since_launch_ms = 2;
+}
+
+// Verified scope of the startup window, ending at the actual readiness or failure instant in Startup.
+message StartupEvidence {
+  // When the workload identity first existed in the runtime, in monotonic milliseconds from launch.
+  optional uint64 created_since_launch_ms = 1;
+
+  // Verified non-execution interval, start inclusive and end exclusive; absent attribution is not proof.
+  LaunchTimeSpan non_execution = 2;
+
+  // Separately observed enclosing memory, at most one bound per quantity and device index.
+  repeated StartupBound bounds = 3;
+}
+
+// Enclosing evidence for one startup quantity. It can support safety, not a measured workload peak.
+message StartupBound {
+  // Quantity the observation encloses.
+  MemoryQuantity quantity = 1;
+
+  // Zero-based index in machine GPU order, set only for a GPU quantity.
+  optional uint32 gpu_index = 2;
+
+  // What the counter or limit covers, including memory not attributable to the workload.
+  StartupBoundScope scope = 3;
+
+  // What was read and whether it covers intervening instants.
+  StartupBoundMethod method = 4;
+
+  // First and last instants enclosed, or the span sampled for a sampled bound.
+  LaunchTimeSpan span = 5;
+
+  // Enclosing bytes for the scope; absent means no usable bound.
+  optional uint64 upper_bytes = 6;
+
+  // Due slots not covered by a sampled observation in this span; absent when unknown or continuous.
+  optional uint32 missed_sample_slots = 7;
+}
+
+// Bounded acquisition counts and provenance for a peak window. Missing evidence is not a zero read.
+message MemoryReadQuality {
+  // Passes actually attempted, including ones that returned nothing; does not count skipped slots.
+  optional uint32 attempted_reads = 1;
+
+  // Largest hardware/runtime observation skew for accepted synchronized readings, rounded up.
+  optional uint64 max_synchronized_skew_ms = 2;
+
+  // At most one summary per applicable quantity and device index; each counts only its own usable readings.
+  repeated PoolReadQuality pools = 3;
+}
+
+// Coverage of one memory quantity, with offsets relative to the beginning of the enclosing peak window.
+message PoolReadQuality {
+  // Which value in the peak this summary describes.
+  MemoryQuantity quantity = 1;
+
+  // Zero-based index in machine GPU order, set only for a GPU quantity.
+  optional uint32 gpu_index = 2;
+
+  // Actual method of the usable observations; absent when unknown or when methods were mixed.
+  MemoryMethod method = 3;
+
+  // Attempts supplying an admissible value, including admissible late values; other attempts omitted this quantity.
+  optional uint32 usable_reads = 4;
+
+  // Due slots without an on-time usable reading, including skipped slots.
+  optional uint32 missed_slots = 5;
+
+  // Usable readings completed after their scheduled interval, still inside this peak's window.
+  optional uint32 late_reads = 6;
+
+  // First usable reading's acquisition completion offset.
+  optional uint64 first_usable_offset_ms = 7;
+
+  // Last usable reading's acquisition completion offset.
+  optional uint64 last_usable_offset_ms = 8;
+
+  // Longest gap between usable acquisitions or to an edge of the window; absent when not known.
+  optional uint64 longest_gap_ms = 9;
+
+  // Distinct known reasons for missing or incomparable readings; not an event sequence.
+  repeated ReadGapReason gaps = 10;
+
+  // Start of the earliest missed slot, absent without a known missed slot.
+  optional uint64 first_missed_offset_ms = 11;
+
+  // Exclusive end of the last missed slot, clipped to this window; absent without a known missed slot.
+  optional uint64 last_missed_end_offset_ms = 12;
+}
+
+// The recorder's verified inner activity interval and a bounded summary of work demonstrably in flight together.
+message ActiveLoadEvidence {
+  // Maxima from full acquisitions inside the verified interval; coverage gives the acknowledged inner boundaries.
+  MemoryPeak peak = 1;
+
+  // Engine observation used to prove activity; caller delivery or overlapping connections alone are not evidence.
+  EngineFactSource source = 2;
+
+  // Established upper timing uncertainty of the progress observations, including buffering and clock alignment.
+  optional uint64 timing_uncertainty_ms = 3;
+
+  // One entry per jointly progressing successful request, sorted by distinct one-based scenario request index.
+  repeated ConcurrentRequest requests = 4;
+
+  // Envelope of admitted acquisition spans, each checked against both activity boundaries before rounding.
+  LaunchTimeSpan acquisitions = 5;
+}
+
+// Joint work for one successful request, with proof on both sides of the acknowledged inner interval.
+message ConcurrentRequest {
+  // One-based local index, bounded by the scenario's started request count; not a request identifier.
+  uint32 request_index = 1;
+
+  // Positive token progress verified before the opening marker was sent.
+  uint64 progress_before_tokens = 2;
+
+  // Positive new token progress verified after closure was acknowledged, not a buffered pre-close delivery.
+  uint64 progress_after_tokens = 3;
+
+  // Context depth known to be held during the joint interval, not the final context at request completion.
+  optional uint64 context_tokens = 4;
+}
+
+// Work observed across the scenario's successful requests; a total is absent unless all applicable requests are covered.
+message ScenarioWork {
+  // Prompt tokens actually processed without a cache hit.
+  optional uint64 uncached_prompt_tokens = 1;
+
+  // Images the engine processed, not images submitted or a loaded projector.
+  optional uint32 processed_images = 2;
+
+  // Visual tokens actually processed by the engine.
+  optional uint64 visual_tokens = 3;
+
+  // Source of measured prefill and decode timings; kept apart from progress and recorder boundaries.
+  TimingSource timing_source = 4;
+
+  // Measured elapsed prefill span, if meaningful for this workload; never a sum of parallel request timings.
+  optional uint64 prefill_ms = 5;
+
+  // Measured elapsed decode span for the scenario's reported completion tokens; absent if not comparable.
+  optional uint64 decode_ms = 6;
+
+  // Engine source of the observed work counts, independent of the timing clock.
+  EngineFactSource work_source = 7;
+}
+
+// One numeric fact observed at the engine, not a value inferred from the requested or resolved settings.
+message AppliedUnsigned {
+  // Measured or reported value, including zero when confirmed.
+  optional uint64 value = 1;
+
+  // Where the adapter obtained the fact.
+  EngineFactSource source = 2;
+}
+
+// Placement of the engine's KV pages observed during the phase that contains the fact.
+message ObservedKvPlacement {
+  // Where the allocated KV pages actually reside; not where the engine was asked to put them.
+  KvResidency residency = 1;
+
+  // Where the adapter obtained the fact.
+  EngineFactSource source = 2;
+}
+
+// One observed engine preparation activity during startup, independently of cache presence on disk.
+message EnginePreparation {
+  // Whether work was performed, reused, or confirmed not to run.
+  EnginePreparationOutcome outcome = 1;
+
+  // Where the adapter obtained the fact.
+  EngineFactSource source = 2;
+
+  // Engine-reported duration of the work, when known.
+  optional uint64 duration_ms = 3;
+}
+
+// Context-fit solver inputs captured for the launch's selector, normalized options and matching catalog.
+// This is local evidence only; candidate estimates, projection results and offers are not stored here.
+message CapacityDecisionInputs {
+  // Decision instant relative to launch on the recorder's monotonic clock; negative before launch.
+  optional int64 since_launch_ms = 1;
+
+  // Exact capacity solver pool order, with one host pool and each applicable dedicated device pool.
+  repeated CapacityPoolInput pools = 2;
+
+  // Capacity policy used by the decision; its rules come from the matching solver revision.
+  CapacityPolicy policy = 3;
+
+  // Inputs after applying requested settings and profile defaults, but before deriving missing values.
+  CapacityScenarioInputs scenario = 4;
+}
+
+// Decision-time facts for one pool, without workload or device identities.
+message CapacityPoolInput {
+  // Dedicated device or host pool; device entries follow machine GPU order.
+  CapacityPoolKind kind = 1;
+
+  // Pool total used by the decision; absent when unknown.
+  optional uint64 total_bytes = 2;
+
+  // Pool use accepted as fresh by the solver; absent when stale or unknown.
+  optional uint64 measured_used_bytes = 3;
+
+  // Sum of claims of known size, beyond measured use; zero is distinct from missing.
+  optional uint64 known_claimed_bytes = 4;
+
+  // Whether any competing claim had unknown size, without retaining its workload identity.
+  optional bool has_unknown_claims = 5;
+
+  // Working set limit used by the solver, when available; not a measured use or a claim.
+  optional uint64 working_set_limit_bytes = 6;
+}
+
+// Pre-derivation values for replaying the context-fit probes, not the values the measured engine ran with.
+message CapacityScenarioInputs {
+  // Typed inputs of the selector's declared parameters in ID order; absent context inputs float as in resolution.
+  repeated ParameterValue engine_parameter_values = 1;
 }
 
 // What launched an engine.
@@ -718,6 +1043,21 @@ enum AttributedScope {
 
   // The launch's whole process tree, accelerator allocations included.
   ATTRIBUTED_SCOPE_PROCESS_TREE = 2;
+}
+
+// Where attributed accelerator or process-tree memory was read.
+enum GpuMemorySource {
+  // Source is unknown.
+  GPU_MEMORY_SOURCE_UNSPECIFIED = 0;
+
+  // Process rows observed by the host, matched to the workload's process identities.
+  GPU_MEMORY_SOURCE_PROCESS_OBSERVATIONS = 1;
+
+  // Workload process memory reported directly by the runtime.
+  GPU_MEMORY_SOURCE_RUNTIME_REPORTED = 2;
+
+  // The simulated runtime's estimate, not a hardware reading.
+  GPU_MEMORY_SOURCE_SIMULATED = 3;
 }
 
 // Whether a GPU has its own memory.
@@ -832,6 +1172,9 @@ enum TimingSource {
 
   // The engine's own timings.
   TIMING_SOURCE_ENGINE = 2;
+
+  // The direct caller's clock, including transport or queueing where the engine did not time it.
+  TIMING_SOURCE_DIRECT_CALLER = 3;
 }
 
 // How a request ended.
@@ -856,4 +1199,175 @@ enum RequestOutcome {
 
   // Waited for a paused deployment to wake past the wait limit.
   REQUEST_OUTCOME_TIMED_OUT_WAITING = 6;
+}
+
+// Source of a started context value; absence is not a reported value.
+enum ContextValueSource {
+  // Provenance is unknown.
+  CONTEXT_VALUE_SOURCE_UNSPECIFIED = 0;
+
+  // The engine reported this context, including a conversion of its own reported units.
+  CONTEXT_VALUE_SOURCE_ENGINE_REPORTED = 1;
+
+  // Derived from another reported context using the release's context behavior.
+  CONTEXT_VALUE_SOURCE_DERIVED = 2;
+}
+
+// Quantity summarized in a peak; only applicable quantities support a pool comparison.
+enum MemoryQuantity {
+  // No quantity is known.
+  MEMORY_QUANTITY_UNSPECIFIED = 0;
+
+  // One GPU's attributed accelerator bytes, excluding a process-tree footprint.
+  MEMORY_QUANTITY_GPU = 1;
+
+  // Separately attributed host bytes, the host pool use on a dedicated target.
+  MEMORY_QUANTITY_HOST = 2;
+
+  // Workload total, a synchronized GPU and host read or a single process-tree read.
+  MEMORY_QUANTITY_TOTAL = 3;
+
+  // Controlled host-wide increase, not an attributed or synchronized total.
+  MEMORY_QUANTITY_HOST_USED_INCREASE = 4;
+}
+
+// Why a pool has a gap or a change in the meaning of its readings.
+enum ReadGapReason {
+  // No specific reason is known.
+  READ_GAP_REASON_UNSPECIFIED = 0;
+
+  // The runtime had not created the workload yet; this alone does not prove non-execution.
+  READ_GAP_REASON_PRE_CREATE = 1;
+
+  // No proved process identity was available yet.
+  READ_GAP_REASON_IDENTITY_PENDING = 2;
+
+  // The source did not return attributable bytes for this pool.
+  READ_GAP_REASON_BYTES_UNAVAILABLE = 3;
+
+  // The expected workload identity or lifetime could not be verified across the pass.
+  READ_GAP_REASON_OWNERSHIP_LOST = 4;
+
+  // Required observations were too far apart to use together.
+  READ_GAP_REASON_SKEW = 5;
+
+  // A due pass could not complete and publish in its allowed interval and grace, if any.
+  READ_GAP_REASON_MISSED_OR_LATE = 6;
+
+  // The measurement method or scope changed in the window.
+  READ_GAP_REASON_METHOD_CHANGED = 7;
+
+  // The recorder was interrupted or had to recover a running workload.
+  READ_GAP_REASON_RECORDER_GAP = 8;
+}
+
+// What memory a startup bound encloses; two independently enclosing component bounds need not be disjoint.
+enum StartupBoundScope {
+  // The scope is unknown.
+  STARTUP_BOUND_SCOPE_UNSPECIFIED = 0;
+
+  // All memory on the named dedicated accelerator, whether attributed or not.
+  STARTUP_BOUND_SCOPE_DEDICATED_DEVICE = 1;
+
+  // Host memory enclosing the workload and its children, including cache but not proved to enclose accelerator use.
+  STARTUP_BOUND_SCOPE_WORKLOAD_HOST = 2;
+
+  // The workload's whole memory, including accelerator allocations and its processes.
+  STARTUP_BOUND_SCOPE_WORKLOAD_TOTAL = 3;
+
+  // The entire unified host pool, regardless of attribution.
+  STARTUP_BOUND_SCOPE_UNIFIED_POOL = 4;
+
+  // The workload's accelerator allocations only, including on a unified device.
+  STARTUP_BOUND_SCOPE_WORKLOAD_ACCELERATOR = 5;
+}
+
+// Method of startup enclosure. Only a continuously valid method can cover an unobserved running interval.
+enum StartupBoundMethod {
+  // Method or enclosure is unknown.
+  STARTUP_BOUND_METHOD_UNSPECIFIED = 0;
+
+  // Highest whole-device used memory seen at the applicable sampling instants only.
+  STARTUP_BOUND_METHOD_SAMPLED_DEVICE_USED = 1;
+
+  // Scoped cgroup charge high-water, including children and page cache, valid across the stated span.
+  STARTUP_BOUND_METHOD_CGROUP_CHARGE_HIGH_WATER = 2;
+
+  // A validated runtime or OS high-water counter that encloses the stated scope across the whole span.
+  STARTUP_BOUND_METHOD_HIGH_WATER = 3;
+
+  // A validated enforced limit on the stated scope across the whole span.
+  STARTUP_BOUND_METHOD_ENFORCED_LIMIT = 4;
+}
+
+// Source an adapter used for an applied engine fact or engine-backed progress observation.
+enum EngineFactSource {
+  // Source is unknown.
+  ENGINE_FACT_SOURCE_UNSPECIFIED = 0;
+
+  // A scoped engine status report.
+  ENGINE_FACT_SOURCE_ENGINE_STATUS = 1;
+
+  // A scoped engine metric.
+  ENGINE_FACT_SOURCE_ENGINE_METRIC = 2;
+
+  // A typed fact extracted from an unambiguous engine diagnostic, never the diagnostic text.
+  ENGINE_FACT_SOURCE_ENGINE_DIAGNOSTIC = 3;
+
+  // Usage returned by the engine for a request; final usage alone does not prove activity.
+  ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE = 4;
+}
+
+// Where the engine's KV pages reside during the stated phase.
+enum KvResidency {
+  // Placement is unknown.
+  KV_RESIDENCY_UNSPECIFIED = 0;
+
+  // All pages reside on the accelerator.
+  KV_RESIDENCY_ACCELERATOR = 1;
+
+  // Pages reside in host memory as well as on the accelerator, including observed spill.
+  KV_RESIDENCY_ACCELERATOR_AND_HOST = 2;
+
+  // All pages reside in host memory.
+  KV_RESIDENCY_HOST = 3;
+}
+
+// What actually happened for an engine preparation activity.
+enum EnginePreparationOutcome {
+  // Outcome is unknown.
+  ENGINE_PREPARATION_OUTCOME_UNSPECIFIED = 0;
+
+  // The engine performed the activity at this start.
+  ENGINE_PREPARATION_OUTCOME_PERFORMED = 1;
+
+  // The engine confirmed it reused prior work, not merely that a cache existed.
+  ENGINE_PREPARATION_OUTCOME_REUSED = 2;
+
+  // The engine confirmed that the activity did not run and prior work was not reused.
+  ENGINE_PREPARATION_OUTCOME_NOT_RUN = 3;
+}
+
+// Pool kinds understood by the capacity solver.
+enum CapacityPoolKind {
+  // Kind is unknown.
+  CAPACITY_POOL_KIND_UNSPECIFIED = 0;
+
+  // The memory of one dedicated accelerator.
+  CAPACITY_POOL_KIND_DEVICE = 1;
+
+  // The host pool, also used by unified accelerators.
+  CAPACITY_POOL_KIND_HOST = 2;
+}
+
+// Existing capacity solver basis for a controlled comparison.
+enum CapacityPolicy {
+  // Policy is unknown.
+  CAPACITY_POLICY_UNSPECIFIED = 0;
+
+  // Compare with free memory after claims and policy headroom.
+  CAPACITY_POLICY_FREE_NOW = 1;
+
+  // Compare with total memory without subtracting use, claims or headroom.
+  CAPACITY_POLICY_TOTAL = 2;
 }

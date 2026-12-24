@@ -370,7 +370,9 @@ What a deployment keeps from resolution. Later catalog edits, removals or new ar
 never redefine it.
 
 - Normalized option values.
-- The selected immutable artifacts and their concrete platforms.
+- The exact artifact binding selected within the configuration, and the selected immutable artifacts
+  and their concrete platforms. A restart keeps both the binding and artifacts, even when another
+  binding uses the same artifacts.
 - The selected hardware class and its resolved selector.
 - Concrete engine state and capabilities.
 - The configuration's thinking declaration, which the hosting node's binding reads

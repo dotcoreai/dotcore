@@ -177,6 +177,9 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Exact configuration-derived engine artifact.
   ResolvedEngineArtifact engine_artifact = 6;
 
+  // Exact catalog artifact binding selected within the configuration; absent when not retained.
+  optional string model_artifact_binding_id = 30;
+
   // Exact selected model artifact.
   dotcore.catalog.v1.ModelArtifact model_artifact = 7;
 
