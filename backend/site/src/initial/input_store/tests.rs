@@ -10,7 +10,7 @@ use super::{
     DirectoryTransactionFileSystem, InitialSiteInputWriter, InitialSitePresence,
     InitialSiteWriteError, InitialSiteWriteOutcome, SITE_FILE, SiteInputLockError,
     SiteRepositoryError, StdDirectoryTransactionFileSystem, acquire_shared_site_lock, backup_path,
-    reject_provisioned_worker_topology_change,
+    reject_provisioned_worker_topology_change, try_acquire_exclusive_site_lock,
 };
 use crate::initial::{
     request::{InitialApplicationRuntime, InitialInferenceRuntime, InitialSiteRequest},
@@ -153,6 +153,407 @@ fn if_missing_inspection_is_read_only_and_rejects_invalid_or_running_sites() {
     assert!(!PathBuf::from(format!("{}.lock", partial.display())).exists());
 }
 
+#[test]
+fn first_initialization_preserves_existing_telemetry_and_refuses_replacement() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let telemetry = root.join("telemetry");
+    let day = telemetry.join("2026-12-23.jsonl");
+    fs::create_dir_all(&telemetry).expect("telemetry directory");
+    fs::write(&day, b"first measurement\n").expect("measurement");
+    let identity = |path: &Path| fs::metadata(path).expect("metadata").ino();
+    let before = (identity(&root), identity(&telemetry), identity(&day));
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    let inputs = initial_site_inputs();
+    let request = InitialSiteRequest::new(
+        [InitialInferenceRuntime::Simulated],
+        [InitialApplicationRuntime::Simulated],
+    );
+
+    assert!(matches!(
+        writer.inspect_if_missing(&root),
+        Ok(InitialSitePresence::Missing)
+    ));
+    assert_eq!(directory_entries(&root), ["telemetry"]);
+    assert!(!root.with_extension("lock").exists());
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, false),
+        Ok(InitialSiteWriteOutcome::Published)
+    ));
+    assert_eq!(
+        directory_entries(&root),
+        ["node.yaml", "site.yaml", "telemetry", "trust"]
+    );
+    assert_eq!(
+        before,
+        (identity(&root), identity(&telemetry), identity(&day))
+    );
+    assert_eq!(fs::read(&day).expect("measurement"), b"first measurement\n");
+    let trust = manager_certificate(&root);
+    assert!(matches!(
+        writer.inspect_if_missing(&root),
+        Ok(InitialSitePresence::Initialized)
+    ));
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, false),
+        Ok(InitialSiteWriteOutcome::AlreadyInitialized(_))
+    ));
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, true),
+        Err(InitialSiteWriteError::RetainedStateResetRequired)
+    ));
+    assert_eq!(manager_certificate(&root), trust);
+}
+
+#[test]
+fn telemetry_name_does_not_make_symlinks_or_mixed_roots_initializable() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let telemetry = root.join("telemetry");
+    let outside = fixture.root.join("outside");
+    fs::create_dir(&root).expect("root");
+    fs::create_dir(&outside).expect("unrelated directory");
+    symlink(&outside, &telemetry).expect("telemetry symlink");
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    assert!(writer.inspect_if_missing(&root).is_err());
+    assert!(writer.create(&root, &initial_site_inputs()).is_err());
+    assert_eq!(
+        fs::read_link(&telemetry).expect("unchanged symlink"),
+        outside
+    );
+
+    fs::remove_file(&telemetry).expect("remove fixture symlink");
+    fs::create_dir(&telemetry).expect("telemetry directory");
+    for name in ["worker.yaml", "node.yaml", ".unrecognized"] {
+        let file = root.join(name);
+        fs::write(&file, b"unrelated data").expect("mixed root");
+        assert!(writer.inspect_if_missing(&root).is_err());
+        assert!(writer.create(&root, &initial_site_inputs()).is_err());
+        assert_eq!(
+            fs::read(&file).expect("unchanged unrelated file"),
+            b"unrelated data"
+        );
+        fs::remove_file(file).expect("remove fixture file");
+    }
+}
+
+#[test]
+fn interrupted_telemetry_initialization_keeps_evidence_and_retries_at_every_publication() {
+    use crate::reset::transaction::{
+        SiteResetIdentityError, SiteResetSession, SiteResetTransactionError,
+    };
+
+    for (name, after) in [
+        ("trust", false),
+        ("trust", true),
+        ("node.yaml", false),
+        ("node.yaml", true),
+        ("site.yaml", false),
+        ("site.yaml", true),
+    ] {
+        let fixture = SiteRoot::new();
+        let root = fixture.root.join("site");
+        let telemetry = root.join("telemetry");
+        let day = telemetry.join("2026-12-23.jsonl");
+        fs::create_dir_all(&telemetry).expect("telemetry directory");
+        fs::write(&day, b"first measurement\n").expect("measurement");
+        let inputs = initial_site_inputs();
+        let request = InitialSiteRequest::new(
+            [InitialInferenceRuntime::Simulated],
+            [InitialApplicationRuntime::Simulated],
+        );
+        let writer = writer_with_failure(FailurePoint::InterruptPublication { name, after });
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            writer.initialize(&root, &inputs, &request, false)
+        }));
+        assert!(
+            stopped.is_err(),
+            "expected interruption at {name}, after={after}"
+        );
+        let committed = name == "site.yaml" && after;
+        assert_eq!(root.join("site.yaml").exists(), committed);
+        assert!(!committed || root.join("node.yaml").is_file());
+        let trust = committed.then(|| manager_certificate(&root));
+
+        let cleanups = crate::test_support::site_runtime_cleanups();
+        for result in [0, 1, 2].into_iter().map(|kind| match kind {
+            0 => SiteResetSession::begin(&root, Arc::clone(&cleanups)),
+            1 => SiteResetSession::begin_unidentified(&root, Arc::clone(&cleanups)),
+            _ => SiteResetSession::begin_unidentified_site(&root, Arc::clone(&cleanups)),
+        }) {
+            if committed {
+                drop(result.expect("committed site can be reset or deleted"));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SiteResetTransactionError::ExistingSiteIdentity(
+                        SiteResetIdentityError::InitializationIncomplete
+                    ))
+                ));
+            }
+        }
+        assert_eq!(
+            fs::read(&day).expect("telemetry retained"),
+            b"first measurement\n"
+        );
+
+        let retry = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+        let inspection = retry
+            .inspect_if_missing(&root)
+            .expect("read-only inspection after interruption");
+        assert_eq!(
+            matches!(inspection, InitialSitePresence::Initialized),
+            committed
+        );
+        let outcome = retry
+            .initialize(&root, &inputs, &request, false)
+            .expect("retry incomplete publication");
+        assert_eq!(
+            matches!(outcome, InitialSiteWriteOutcome::AlreadyInitialized(_)),
+            committed
+        );
+        if let Some(trust) = trust {
+            assert_eq!(manager_certificate(&root), trust);
+        }
+        assert_eq!(
+            fs::read(&day).expect("telemetry retained"),
+            b"first measurement\n"
+        );
+        assert_eq!(
+            directory_entries(&root),
+            ["node.yaml", "site.yaml", "telemetry", "trust"]
+        );
+    }
+}
+
+#[test]
+fn retry_refuses_nested_trust_additions_or_in_place_node_edits() {
+    use std::os::unix::fs::MetadataExt;
+
+    for nested in [true, false] {
+        let fixture = SiteRoot::new();
+        let root = fixture.root.join("site");
+        let telemetry = root.join("telemetry");
+        fs::create_dir_all(&telemetry).expect("telemetry directory");
+        let day = telemetry.join("2026-12-23.jsonl");
+        fs::write(&day, b"measurement\n").expect("measurement");
+        let inputs = initial_site_inputs();
+        let writer = writer_with_failure(FailurePoint::InterruptPublication {
+            name: "node.yaml",
+            after: true,
+        });
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            writer.create(&root, &inputs)
+        }));
+        assert!(
+            stopped.is_err(),
+            "publish node input before the interruption"
+        );
+        let certificate = manager_certificate(&root);
+        let pending = root.join(".initial-site-publication");
+        let before = directory_entries(&pending);
+
+        let (changed, bytes) = if nested {
+            let path = root.join("trust").join("worker-pins").join("operator-note");
+            let bytes = b"must not disappear during recovery".to_vec();
+            fs::write(&path, &bytes).expect("new nested file");
+            (path, bytes)
+        } else {
+            let path = root.join("node.yaml");
+            let previous = fs::metadata(&path).expect("published node metadata");
+            let mut bytes = fs::read(&path).expect("published node bytes");
+            bytes[0] = b'#';
+            fs::write(&path, &bytes).expect("rewrite node input in place");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open modified node")
+                .set_modified(previous.modified().expect("mtime"))
+                .expect("restore node mtime");
+            let modified = fs::metadata(&path).expect("modified node metadata");
+            assert_eq!(modified.ino(), previous.ino());
+            assert_eq!(modified.modified().unwrap(), previous.modified().unwrap());
+            (path, bytes)
+        };
+
+        let retry = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+        assert!(matches!(
+            retry.create(&root, &inputs),
+            Err(InitialSiteWriteError::PublicationConflict { .. })
+        ));
+        assert_eq!(fs::read(changed).expect("retained change"), bytes);
+        assert_eq!(manager_certificate(&root), certificate);
+        assert_eq!(directory_entries(&pending), before);
+        assert!(!root.join("site.yaml").exists());
+        assert_eq!(
+            fs::read(day).expect("retained measurement"),
+            b"measurement\n"
+        );
+    }
+}
+
+#[test]
+fn trailing_slash_uses_the_same_sibling_site_lock_for_writes_and_inspection() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let alias = root.join("");
+    assert_ne!(root.as_os_str(), alias.as_os_str());
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer
+        .create(&root, &initial_site_inputs())
+        .expect("initialize site");
+
+    let running = acquire_shared_site_lock(&root, Duration::ZERO).expect("running site lock");
+    assert!(
+        try_acquire_exclusive_site_lock(&alias)
+            .expect("probe writer lock")
+            .is_none()
+    );
+    assert!(matches!(
+        writer.inspect_if_missing(&alias),
+        Err(InitialSiteWriteError::SiteRunning)
+    ));
+    drop(running);
+
+    let writer_lock = try_acquire_exclusive_site_lock(&alias)
+        .expect("acquire writer lock")
+        .expect("lock is free");
+    assert!(
+        matches!(acquire_shared_site_lock(&root, Duration::ZERO), Err(SiteInputLockError::Held { path, .. }) if path == fixture.root.join("site.lock"))
+    );
+    drop(writer_lock);
+    assert!(matches!(
+        writer.inspect_if_missing(&alias),
+        Ok(InitialSitePresence::Initialized)
+    ));
+    assert_eq!(
+        directory_entries(&root),
+        ["node.yaml", "site.yaml", "trust"]
+    );
+}
+
+#[test]
+fn stale_staging_names_do_not_block_preparation_or_receipt_retirement() {
+    for before_commit in [false, true] {
+        let fixture = SiteRoot::new();
+        let root = fixture.root.join("site");
+        fs::create_dir_all(root.join("telemetry")).expect("telemetry directory");
+        let inputs = initial_site_inputs();
+        if before_commit {
+            let interrupted = writer_with_failure(FailurePoint::InterruptPublication {
+                name: "site.yaml",
+                after: false,
+            });
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                interrupted.create(&root, &inputs)
+            }));
+            assert!(stopped.is_err());
+        }
+
+        let writer = writer_with_failure(FailurePoint::StaleStagingNames);
+        writer
+            .create(&root, &inputs)
+            .expect("pick exclusive names past stale directories");
+        let siblings = fs::read_dir(&fixture.root).expect("fixture contents");
+        let mut stale = Vec::new();
+        for entry in siblings {
+            let path = entry.expect("fixture entry").path();
+            if is_staging_path(&path) {
+                stale.push(fs::read(path.join("marker")).expect("stale directory remains intact"));
+            }
+        }
+        stale.sort();
+        let mut expected = vec![b"preparation".to_vec(), b"retirement".to_vec()];
+        if before_commit {
+            expected.push(b"retirement".to_vec());
+        }
+        assert_eq!(stale, expected);
+        assert_eq!(
+            directory_entries(&root),
+            ["node.yaml", "site.yaml", "telemetry", "trust"]
+        );
+    }
+}
+
+#[test]
+fn a_nested_addition_during_rollback_retirement_is_not_swept() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    fs::create_dir_all(root.join("telemetry")).expect("telemetry directory");
+    let inputs = initial_site_inputs();
+    let interrupted = writer_with_failure(FailurePoint::InterruptPublication {
+        name: "site.yaml",
+        after: false,
+    });
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interrupted.create(&root, &inputs)
+    }));
+    assert!(stopped.is_err());
+
+    let writer = writer_with_failure(FailurePoint::AddEntryOnRetirement);
+    let Err(InitialSiteWriteError::PublicationConflict { path }) = writer.create(&root, &inputs)
+    else {
+        panic!("an unexpected retirement entry must stop initialization");
+    };
+    assert!(is_staging_path(&path));
+    assert_eq!(
+        fs::read(path).expect("preserved retirement entry"),
+        b"new entry during retirement"
+    );
+    assert_eq!(directory_entries(&root), ["telemetry"]);
+}
+
+#[test]
+fn a_concurrent_append_and_unrelated_node_input_survive_failed_publication() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let telemetry = root.join("telemetry");
+    let day = telemetry.join("2026-12-23.jsonl");
+    fs::create_dir_all(&telemetry).expect("telemetry directory");
+    fs::write(&day, b"first measurement\n").expect("measurement");
+    let inputs = initial_site_inputs();
+    let writer = writer_with_failure(FailurePoint::AppendAndConflict);
+
+    assert!(writer.create(&root, &inputs).is_err());
+    let retry = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    assert!(retry.create(&root, &inputs).is_err());
+    assert_eq!(
+        fs::read(&day).expect("both records"),
+        b"first measurement\nsecond measurement\n"
+    );
+    assert_eq!(
+        fs::read(root.join("node.yaml")).expect("foreign node input"),
+        b"unrelated contents"
+    );
+    assert!(!root.join("site.yaml").exists());
+
+    fs::remove_file(root.join("node.yaml")).expect("remove fixture conflict");
+    let trust = root.join("trust");
+    let quarantined = fixture.root.join("original-trust");
+    fs::rename(&trust, &quarantined).expect("keep the published trust inode alive");
+    fs::create_dir(&trust).expect("unrelated trust directory");
+    fs::write(trust.join("marker"), b"unrelated contents").expect("unrelated file");
+    assert!(retry.create(&root, &inputs).is_err());
+    assert_eq!(
+        fs::read(trust.join("marker")).expect("foreign trust data"),
+        b"unrelated contents"
+    );
+    fs::remove_dir_all(&trust).expect("remove unrelated fixture directory");
+    fs::rename(quarantined, trust).expect("restore the published trust inode");
+    retry
+        .create(&root, &inputs)
+        .expect("roll back owned trust and retry");
+    assert_eq!(
+        fs::read(&day).expect("both records after retry"),
+        b"first measurement\nsecond measurement\n"
+    );
+    assert_eq!(
+        directory_entries(&root),
+        ["node.yaml", "site.yaml", "telemetry", "trust"]
+    );
+}
 #[test]
 fn an_empty_site_folder_is_initialized_as_a_new_site() {
     let fixture = SiteRoot::new();
@@ -1039,6 +1440,11 @@ fn assert_no_backup_directory(root: &Path) {
 
 #[derive(Clone, Copy)]
 enum FailurePoint {
+    InterruptPublication { name: &'static str, after: bool },
+
+    AppendAndConflict,
+    StaleStagingNames,
+    AddEntryOnRetirement,
     CreateDirectory,
 
     Write,
@@ -1062,6 +1468,7 @@ struct FailingFileSystem {
     failure: FailurePoint,
     inner: StdDirectoryTransactionFileSystem,
     parent_syncs: Mutex<usize>,
+    staging_collision_injected: Mutex<bool>,
 }
 
 impl FailingFileSystem {
@@ -1070,7 +1477,23 @@ impl FailingFileSystem {
             failure,
             inner: StdDirectoryTransactionFileSystem,
             parent_syncs: Mutex::new(0),
+            staging_collision_injected: Mutex::new(false),
         }
+    }
+
+    fn inject_stale_staging_name(&self, path: &Path, operation: &str) -> io::Result<()> {
+        if matches!(self.failure, FailurePoint::StaleStagingNames) {
+            let mut injected = self
+                .staging_collision_injected
+                .lock()
+                .expect("collision flag");
+            if !*injected {
+                fs::create_dir(path)?;
+                fs::write(path.join("marker"), operation)?;
+            }
+            *injected = !*injected;
+        }
+        Ok(())
     }
 
     fn fail_rename(&self, from: &Path, to: &Path) -> bool {
@@ -1089,6 +1512,7 @@ impl DirectoryTransactionFileSystem for FailingFileSystem {
                 "injected staging directory creation failure",
             ));
         }
+        self.inject_stale_staging_name(path, "preparation")?;
         self.inner.create_directory(path)
     }
 
@@ -1117,6 +1541,40 @@ impl DirectoryTransactionFileSystem for FailingFileSystem {
         self.inner.rename(from, to)
     }
 
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        use std::io::Write;
+
+        if let FailurePoint::InterruptPublication { name, after } = self.failure
+            && to.file_name().is_some_and(|target| target == name)
+        {
+            if after {
+                self.inner.rename_noreplace(from, to)?;
+            }
+            panic!("interrupted at {name}");
+        }
+        if matches!(self.failure, FailurePoint::AppendAndConflict)
+            && to.file_name().is_some_and(|name| name == "node.yaml")
+        {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(to.with_file_name("telemetry").join("2026-12-23.jsonl"))?
+                .write_all(b"second measurement\n")?;
+            fs::write(to, b"unrelated contents")?;
+        }
+        if is_staging_path(to) {
+            self.inject_stale_staging_name(to, "retirement")?;
+        }
+        self.inner.rename_noreplace(from, to)?;
+        if is_staging_path(to) && matches!(self.failure, FailurePoint::AddEntryOnRetirement) {
+            fs::write(
+                to.join(super::SITE_TRUST_DIRECTORY)
+                    .join(super::WORKER_PIN_DIRECTORY)
+                    .join("addition"),
+                b"new entry during retirement",
+            )?;
+        }
+        Ok(())
+    }
     fn remove_directory_all(&self, path: &Path) -> io::Result<()> {
         if matches!(self.failure, FailurePoint::BackupRemoval) && is_backup_path(path) {
             return Err(io::Error::other("injected backup cleanup failure"));
@@ -1175,6 +1633,14 @@ fn is_backup_path(path: &Path) -> bool {
     })
 }
 
+fn manager_certificate(site_root: &Path) -> Vec<u8> {
+    fs::read(
+        site_root
+            .join("trust")
+            .join(crate::node::folder::NODE_CERTIFICATE_FILE),
+    )
+    .expect("public manager certificate")
+}
 fn trust_bytes(site_root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let trust_root = site_root.join("trust");
     let mut bytes = std::collections::BTreeMap::new();

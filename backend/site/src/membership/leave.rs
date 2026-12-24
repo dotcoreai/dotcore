@@ -10,6 +10,7 @@
 use std::{
     collections::BTreeSet,
     fs, io,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -26,13 +27,14 @@ use tracing::{info, warn};
 
 use crate::{
     SITE_FILE,
+    atomic::{StdFileSystem, persist_bytes, rename_noreplace},
     node::folder::{
         NodeFolderValidationError, WORKER_MANIFEST_FILE, WorkerNodeCustody, WorkerNodeCustodyError,
         read_bootstrap,
     },
     reset::{
         runtime_removal::{RuntimeRemoval, RuntimeRemovalError},
-        transaction::SitePersistenceCleanup,
+        transaction::{SitePersistenceCleanup, SiteResetLock, SiteResetLockError},
     },
 };
 
@@ -51,6 +53,8 @@ pub struct NodeLeave {
 
     /// Runtime cleanup still to run, or `None` when an earlier leave already finished it.
     runtime_removal: Option<RuntimeRemoval>,
+    staging: Option<PathBuf>,
+    _lock: SiteResetLock,
     _custody: Option<WorkerNodeCustody>,
 }
 
@@ -59,25 +63,47 @@ impl NodeLeave {
     /// Refuses a manager site folder, a folder that is not a joined node folder, a node whose
     /// server is running, and a node with an execution target that has no runtime binding.
     ///
-    /// A folder whose earlier leave finished runtime cleanup but was interrupted while deleting
-    /// the folder opens in a resumed state that only finishes the deletion.
+    /// A leave interrupted after moving the folder aside resumes deletion of that folder only.
+    /// It does not take custody of a new folder at the original path.
     pub fn open(
         node_root: &Path,
         cleanups: Arc<dyn SiteRuntimeCleanups>,
     ) -> Result<Self, NodeLeaveError> {
-        if let Some(resumed) = Self::resume(node_root, &cleanups)? {
-            return Ok(resumed);
+        if !exists(&pending_marker(node_root))? {
+            require_joined_node_folder(node_root)?;
         }
-        require_joined_node_folder(node_root)?;
-        let custody = WorkerNodeCustody::try_acquire(node_root).map_err(|source| match source {
-            WorkerNodeCustodyError::AlreadyHeld => NodeLeaveError::NodeRunning {
-                node_root: node_root.to_owned(),
-            },
-            source => NodeLeaveError::Custody {
-                node_root: node_root.to_owned(),
-                source,
-            },
+        let lock = SiteResetLock::try_acquire(node_root).map_err(|source| match source {
+            SiteResetLockError::SiteRunning { .. } | SiteResetLockError::NodeRunning { .. } => {
+                NodeLeaveError::NodeRunning {
+                    node_root: node_root.to_owned(),
+                }
+            }
+            source => NodeLeaveError::Exclusion { source },
         })?;
+        reject_manager_folder(node_root)?;
+
+        let pending = PendingLeave::read(node_root)?;
+        if let Some(pending) = &pending {
+            let parked = pending.parked_folder()?;
+            if parked.is_some() || !exists(&node_root.join(WORKER_MANIFEST_FILE))? {
+                let custody = parked.as_deref().map(acquire_custody).transpose()?;
+                return Ok(Self {
+                    node_root: node_root.to_owned(),
+                    site_id: pending.site_id.clone(),
+                    node_id: pending.node_id.clone(),
+                    execution_target_ids: BTreeSet::new(),
+                    binding_kinds: BTreeSet::new(),
+                    cleanups,
+                    runtime_removal: None,
+                    staging: pending.staging.clone(),
+                    _lock: lock,
+                    _custody: custody,
+                });
+            }
+        }
+
+        require_joined_node_folder(node_root)?;
+        let custody = acquire_custody(node_root)?;
         let bootstrap =
             read_bootstrap(node_root).map_err(|source| NodeLeaveError::InvalidNodeFolder {
                 node_root: node_root.to_owned(),
@@ -122,62 +148,10 @@ impl NodeLeave {
             binding_kinds,
             cleanups,
             runtime_removal: Some(runtime_removal),
+            staging: pending.and_then(|pending| pending.staging),
+            _lock: lock,
             _custody: Some(custody),
         })
-    }
-
-    fn resume(
-        node_root: &Path,
-        cleanups: &Arc<dyn SiteRuntimeCleanups>,
-    ) -> Result<Option<Self>, NodeLeaveError> {
-        if exists(&node_root.join(SITE_FILE))? {
-            return Err(NodeLeaveError::ManagerFolder {
-                node_root: node_root.to_owned(),
-            });
-        }
-        if exists(&node_root.join(WORKER_MANIFEST_FILE))? {
-            return Ok(None);
-        }
-        let marker = pending_marker(node_root);
-        let contents = match fs::read_to_string(&marker) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(NodeLeaveError::Inspection {
-                    path: marker,
-                    source,
-                });
-            }
-        };
-        let Some((site_id, node_id)) = contents.trim_end().split_once('\n') else {
-            return Ok(None);
-        };
-
-        let custody = if exists(node_root)? {
-            Some(
-                WorkerNodeCustody::try_acquire(node_root).map_err(|source| match source {
-                    WorkerNodeCustodyError::AlreadyHeld => NodeLeaveError::NodeRunning {
-                        node_root: node_root.to_owned(),
-                    },
-                    source => NodeLeaveError::Custody {
-                        node_root: node_root.to_owned(),
-                        source,
-                    },
-                })?,
-            )
-        } else {
-            None
-        };
-        Ok(Some(Self {
-            node_root: node_root.to_owned(),
-            site_id: site_id.to_owned(),
-            node_id: node_id.to_owned(),
-            execution_target_ids: BTreeSet::new(),
-            binding_kinds: BTreeSet::new(),
-            cleanups: Arc::clone(cleanups),
-            runtime_removal: None,
-            _custody: custody,
-        }))
     }
 
     /// Returns the identity of the site this node is leaving.
@@ -225,8 +199,8 @@ impl NodeLeave {
     /// Removes the runtime resources of this node's execution targets and the native workloads in
     /// the node folder, then deletes the folder. A folder unsafe to delete and untrusted native
     /// evidence both refuse before any runtime changes. A native stop or removal failing later
-    /// can leave the other runtimes already cleaned; the folder is untouched when any cleanup
-    /// fails, so the leave can be retried.
+    /// can leave the other runtimes already cleaned, but the folder stays in place until runtime
+    /// cleanup succeeds.
     pub async fn leave(
         self,
         runtime: &dyn SiteRuntimeCleanup,
@@ -234,7 +208,7 @@ impl NodeLeave {
     ) -> Result<SiteRuntimeCleanupReport, NodeLeaveError> {
         info!(event_kind = "node_leave_requested", site_id = %self.site_id, node_id = %self.node_id, node_root = %self.node_root.display(), "node leave requested");
         let marker = pending_marker(&self.node_root);
-        let report = if let Some(removal) = &self.runtime_removal {
+        let (report, staging) = if let Some(removal) = &self.runtime_removal {
             persistence
                 .preflight(&self.node_root)
                 .await
@@ -242,30 +216,33 @@ impl NodeLeave {
                     node_root: self.node_root.clone(),
                     source,
                 })?;
+            // A prior leave that never moved the folder may still have an empty staging directory.
+            if let Some(staging) = &self.staging {
+                remove_staging_directory(staging)
+                    .map_err(|source| self.folder_cleanup_error(source))?;
+            }
             let report = removal
                 .cleanup(runtime)
                 .await
                 .map_err(|error| self.runtime_removal_error(error))?;
-            // The marker sits beside the folder so it outlives an interrupted folder deletion,
-            // which can remove the manifest before the rest.
-            fs::write(&marker, format!("{}\n{}\n", self.site_id, self.node_id)).map_err(
-                |source| NodeLeaveError::FolderCleanup {
-                    node_root: self.node_root.clone(),
-                    source: anyhow::Error::new(source)
-                        .context("record the pending folder deletion"),
-                },
-            )?;
-            report
+            let staging =
+                stage_for_deletion(&self.node_root, &marker, &self.site_id, &self.node_id)
+                    .map_err(|source| self.folder_cleanup_error(source))?;
+            (report, Some(staging))
         } else {
-            SiteRuntimeCleanupReport::default()
+            (SiteRuntimeCleanupReport::default(), self.staging.clone())
         };
-        persistence
-            .cleanup(&self.node_root)
-            .await
-            .map_err(|source| NodeLeaveError::FolderCleanup {
-                node_root: self.node_root.clone(),
-                source,
-            })?;
+        if let Some(staging) = staging {
+            let parked = staging.join("node");
+            if exists(&parked)? {
+                persistence
+                    .cleanup(&parked)
+                    .await
+                    .map_err(|source| self.folder_cleanup_error(source))?;
+            }
+            remove_staging_directory(&staging)
+                .map_err(|source| self.folder_cleanup_error(source))?;
+        }
         if let Err(error) = fs::remove_file(&marker)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -275,6 +252,12 @@ impl NodeLeave {
         Ok(report)
     }
 
+    fn folder_cleanup_error(&self, source: anyhow::Error) -> NodeLeaveError {
+        NodeLeaveError::FolderCleanup {
+            node_root: self.node_root.clone(),
+            source,
+        }
+    }
     fn runtime_removal_error(&self, error: RuntimeRemovalError) -> NodeLeaveError {
         match error {
             RuntimeRemovalError::Native(source) => NodeLeaveError::NativeCleanup {
@@ -313,6 +296,14 @@ pub enum NodeLeaveError {
     NodeRunning {
         /// Folder whose custody lock is held.
         node_root: PathBuf,
+    },
+
+    /// Operations on the worker path could not be excluded.
+    #[error("take the site lock for the node folder")]
+    Exclusion {
+        /// Underlying lock failure.
+        #[source]
+        source: SiteResetLockError,
     },
 
     /// The custody lock could not be taken for a reason other than another holder.
@@ -422,12 +413,144 @@ fn pending_marker(node_root: &Path) -> PathBuf {
     node_root.with_file_name(format!("{name}.leave-pending"))
 }
 
-fn require_joined_node_folder(node_root: &Path) -> Result<(), NodeLeaveError> {
+struct PendingLeave {
+    site_id: String,
+    node_id: String,
+    staging: Option<PathBuf>,
+}
+
+impl PendingLeave {
+    fn read(node_root: &Path) -> Result<Option<Self>, NodeLeaveError> {
+        let marker = pending_marker(node_root);
+        let contents = match fs::read_to_string(&marker) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(NodeLeaveError::Inspection {
+                    path: marker,
+                    source,
+                });
+            }
+        };
+        let mut lines = contents.lines();
+        let (Some(site_id), Some(node_id)) = (lines.next(), lines.next()) else {
+            return Ok(None);
+        };
+        let staging = match lines.next() {
+            Some(id) if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                Some(staging_path(node_root, id))
+            }
+            // A marker without a staging ID never proves ownership of the current node path.
+            None => None,
+            Some(_) => return Ok(None),
+        };
+        Ok(Some(Self {
+            site_id: site_id.to_owned(),
+            node_id: node_id.to_owned(),
+            staging,
+        }))
+    }
+
+    fn parked_folder(&self) -> Result<Option<PathBuf>, NodeLeaveError> {
+        let Some(staging) = &self.staging else {
+            return Ok(None);
+        };
+        let parked = staging.join("node");
+        for path in [staging, &parked] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                result => {
+                    return Err(NodeLeaveError::Inspection {
+                        path: path.to_owned(),
+                        source: result.err().unwrap_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::NotADirectory,
+                                "expected a real directory",
+                            )
+                        }),
+                    });
+                }
+            }
+        }
+        Ok(Some(parked))
+    }
+}
+
+fn stage_for_deletion(
+    node_root: &Path,
+    marker: &Path,
+    site_id: &str,
+    node_id: &str,
+) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    use dotcore_domain::fs_sync::sync_directory;
+
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).context("choose a private staging directory for deletion")?;
+    let id = hex::encode(id);
+    let staging = staging_path(node_root, &id);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging)
+        .context("create the private staging directory for deletion")?;
+
+    persist_bytes(
+        &StdFileSystem,
+        marker,
+        format!("{site_id}\n{node_id}\n{id}\n").as_bytes(),
+    )
+    .context("record the pending folder deletion")?;
+    // Only the renamed folder can be deleted by a retry. The original path can be reused
+    // immediately, including by a telemetry writer that does not take the site lock.
+    rename_noreplace(node_root, &staging.join("node"))
+        .context("move the node folder aside for deletion")?;
+    sync_directory(&staging).context("sync the staged node folder")?;
+    let parent = staging
+        .parent()
+        .context("find the staging directory's parent")?;
+    sync_directory(parent).context("sync the node folder move")?;
+    Ok(staging)
+}
+
+fn staging_path(node_root: &Path, id: &str) -> PathBuf {
+    let name = node_root.file_name().unwrap_or_default().to_string_lossy();
+    node_root.with_file_name(format!(".{name}.leave-{id}"))
+}
+
+fn remove_staging_directory(staging: &Path) -> anyhow::Result<()> {
+    match fs::remove_dir(staging) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => {
+            Err(anyhow::Error::new(source).context("remove the empty staging directory"))
+        }
+    }
+}
+
+fn acquire_custody(node_root: &Path) -> Result<WorkerNodeCustody, NodeLeaveError> {
+    WorkerNodeCustody::try_acquire(node_root).map_err(|source| match source {
+        WorkerNodeCustodyError::AlreadyHeld => NodeLeaveError::NodeRunning {
+            node_root: node_root.to_owned(),
+        },
+        source => NodeLeaveError::Custody {
+            node_root: node_root.to_owned(),
+            source,
+        },
+    })
+}
+
+fn reject_manager_folder(node_root: &Path) -> Result<(), NodeLeaveError> {
     if exists(&node_root.join(SITE_FILE))? {
         return Err(NodeLeaveError::ManagerFolder {
             node_root: node_root.to_owned(),
         });
     }
+    Ok(())
+}
+
+fn require_joined_node_folder(node_root: &Path) -> Result<(), NodeLeaveError> {
+    reject_manager_folder(node_root)?;
     let manifest = node_root.join(WORKER_MANIFEST_FILE);
     match fs::symlink_metadata(&manifest) {
         Ok(metadata) if metadata.is_file() => Ok(()),
@@ -521,7 +644,10 @@ mod tests {
         },
         membership::join::test_fixtures::{initialized_site, worker_node, worker_targets},
         node::{
-            folder::{CertificateFingerprint, NodeFolderBootstrap, NodeFolderManager},
+            folder::{
+                CertificateFingerprint, NodeFolderBootstrap, NodeFolderManager,
+                WORKER_CUSTODY_LOCK_FILE,
+            },
             observation_configuration::node_observation_configuration,
         },
         reset::persistence::SitePersistenceReset,
@@ -739,19 +865,33 @@ mod tests {
             .expect("joined folder opens");
 
         let error = leave
-            .leave(&runtime, &InterruptedDeletion)
+            .leave(&runtime, &InterruptedDeletion::RemoveManifest)
             .await
             .expect_err("interrupted deletion");
         assert_eq!(
             format!("{error:#}"),
             format!("delete the node folder {}", fixture.root.display())
         );
-        assert!(!fixture.root.join(WORKER_MANIFEST_FILE).exists());
-        assert!(fixture.root.is_dir());
+        assert!(!fixture.root.exists());
+        let pending = PendingLeave::read(&fixture.root)
+            .expect("read marker")
+            .expect("pending leave");
+        let parked = pending
+            .parked_folder()
+            .expect("inspect parked folder")
+            .expect("original folder");
+        assert!(!parked.join(WORKER_MANIFEST_FILE).exists());
         // Native state that a fresh leave would refuse; the resumed leave never inspects it.
-        fs::create_dir_all(fixture.native_target().join("deployment-one_1"))
-            .expect("native create in progress");
-
+        fs::create_dir_all(
+            parked
+                .join("runtime/native")
+                .join(TEST_EXECUTION_TARGET)
+                .join("deployment-one_1"),
+        )
+        .expect("native create in progress");
+        let retained = fixture.root.join("telemetry/day.jsonl");
+        fs::create_dir_all(retained.parent().expect("data parent")).expect("recreate root");
+        fs::write(&retained, "first record\n").expect("first append");
         let retry = NodeLeave::open(&fixture.root, crate::test_support::site_runtime_cleanups())
             .expect("retry opens the leftovers");
         assert_eq!(retry.site_id(), fixture.site_id);
@@ -765,8 +905,13 @@ mod tests {
             )
             .await
             .expect("retry finishes the deletion");
-
-        assert!(!fixture.root.exists());
+        assert!(!parked.exists());
+        assert!(!pending.staging.expect("staging directory").exists());
+        assert_eq!(
+            fs::read_to_string(&retained).expect("retained data"),
+            "first record\n"
+        );
+        assert!(!fixture.root.join(WORKER_CUSTODY_LOCK_FILE).exists());
         assert!(!pending_marker(&fixture.root).exists());
         // Only the first attempt touched the runtime.
         assert_eq!(runtime.calls.lock().expect("calls").len(), 1);
@@ -774,6 +919,97 @@ mod tests {
             NodeLeave::open(&fixture.root, crate::test_support::site_runtime_cleanups()),
             Err(NodeLeaveError::NotJoinedNodeFolder { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_stale_leave_marker_does_not_authorize_deleting_a_recreated_folder() {
+        for relative_path in ["telemetry/day.jsonl", "unrelated.txt"] {
+            let directory = canonical_tempdir().expect("temporary directory");
+            let root = directory.path().join("node");
+            let marker = pending_marker(&root);
+            fs::write(&marker, "old-site\nnode-worker\n").expect("stale marker");
+            let retained = root.join(relative_path);
+            fs::create_dir_all(retained.parent().expect("data parent")).expect("recreate root");
+            fs::write(&retained, "new data\n").expect("write new data");
+            let runtime = RecordingRuntime::default();
+
+            let retry = NodeLeave::open(&root, crate::test_support::site_runtime_cleanups())
+                .expect("open pending leave");
+            retry
+                .leave(&runtime, &UnsafeFolder)
+                .await
+                .expect("clear the stale marker");
+
+            assert_eq!(
+                fs::read_to_string(&retained).expect("retained data"),
+                "new data\n"
+            );
+            assert!(!root.join(WORKER_CUSTODY_LOCK_FILE).exists());
+            assert!(!marker.exists());
+            assert!(runtime.calls.lock().expect("calls").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_leave_opened_without_a_root_never_deletes_a_later_first_record() {
+        let fixture = NodeFolderFixture::new();
+        let root = &fixture.root;
+        let marker = pending_marker(root);
+        let runtime = RecordingRuntime::default();
+        let leave = NodeLeave::open(root, crate::test_support::site_runtime_cleanups())
+            .expect("open the joined folder");
+        leave
+            .leave(&runtime, &InterruptedDeletion::RemoveFolder)
+            .await
+            .expect_err("interrupt after folder deletion");
+        assert!(!root.exists());
+        assert!(marker.is_file());
+        let retry = NodeLeave::open(root, crate::test_support::site_runtime_cleanups())
+            .expect("open pending leave with an absent root");
+        assert!(!root.exists());
+
+        let retained = root.join("telemetry/day.jsonl");
+        fs::create_dir_all(retained.parent().expect("data parent")).expect("recreate root");
+        fs::write(&retained, "first record\n").expect("first append");
+        retry
+            .leave(&runtime, &UnsafeFolder)
+            .await
+            .expect("clear the stale marker");
+
+        assert_eq!(
+            fs::read_to_string(&retained).expect("retained data"),
+            "first record\n"
+        );
+        assert!(!marker.exists());
+        assert_eq!(runtime.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_leave_interrupted_before_moving_the_folder_retries_the_joined_worker() {
+        let fixture = NodeFolderFixture::new();
+        let marker = pending_marker(&fixture.root);
+        let id = "0123456789abcdef0123456789abcdef";
+        let staging = staging_path(&fixture.root, id);
+        fs::create_dir(&staging).expect("empty staging directory");
+        fs::write(&marker, format!("{}\nnode-worker\n{id}\n", fixture.site_id))
+            .expect("record pending leave before rename");
+        let runtime = RecordingRuntime::default();
+
+        let retry = NodeLeave::open(&fixture.root, crate::test_support::site_runtime_cleanups())
+            .expect("joined folder opens");
+        assert_eq!(retry.execution_target_ids().len(), 2);
+        retry
+            .leave(
+                &runtime,
+                &SitePersistenceReset::new(crate::test_support::site_runtime_cleanups()),
+            )
+            .await
+            .expect("retry completes the leave");
+
+        assert!(!fixture.root.exists());
+        assert!(!staging.exists());
+        assert!(!marker.exists());
+        assert_eq!(runtime.calls.lock().expect("calls").len(), 1);
     }
 
     #[tokio::test]
@@ -1125,8 +1361,11 @@ mod tests {
         host.stop(&workload).await;
     }
 
-    /// Removes the manifest and then fails, as a folder deletion interrupted midway would.
-    struct InterruptedDeletion;
+    /// Interrupts deletion before the operation clears the marker.
+    enum InterruptedDeletion {
+        RemoveManifest,
+        RemoveFolder,
+    }
 
     impl SitePersistenceCleanup for InterruptedDeletion {
         fn preflight<'a>(
@@ -1140,7 +1379,10 @@ mod tests {
             &'a self,
             node_root: &'a Path,
         ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
-            let removed = fs::remove_file(node_root.join(WORKER_MANIFEST_FILE));
+            let removed = match self {
+                Self::RemoveManifest => fs::remove_file(node_root.join(WORKER_MANIFEST_FILE)),
+                Self::RemoveFolder => fs::remove_dir_all(node_root),
+            };
             Box::pin(std::future::ready(
                 removed
                     .map_err(anyhow::Error::from)
