@@ -25,6 +25,7 @@ use dotcore_proto::dotcore::{
         application_deployment_service_server::ApplicationDeploymentService as ApplicationDeploymentServiceContract,
     },
     model::v1::{
+        CheckSharedModelAddSupportRequest, CheckSharedModelAddSupportResponse,
         CheckSharedModelRequest, CheckSharedModelResponse, CreateModelDeploymentRequest,
         CreateModelDeploymentResponse, EstimateLocalModelResourcesRequest,
         EstimateLocalModelResourcesResponse, FollowDeploymentLogsRequest,
@@ -122,6 +123,13 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
         request: Request<ListModelDeploymentsRequest>,
     ) -> Result<Response<ListModelDeploymentsResponse>, Status> {
         self.service.list_model_deployments(request).await
+    }
+
+    async fn check_shared_model_add_support(
+        &self,
+        request: Request<CheckSharedModelAddSupportRequest>,
+    ) -> Result<Response<CheckSharedModelAddSupportResponse>, Status> {
+        self.service.check_shared_model_add_support(request).await
     }
 
     async fn check_shared_model(

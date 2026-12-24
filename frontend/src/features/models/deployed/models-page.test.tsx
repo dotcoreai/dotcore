@@ -82,6 +82,7 @@ vi.mock("uplot", () => ({
 afterEach(() => {
   vi.useRealTimers();
 });
+
 describe("ModelsPage data contract", () => {
   it("keeps the catalog model independent from local deployment state", () => {
     const model = create(ModelSchema, {
@@ -764,7 +765,9 @@ describe("ModelsPage sharing", () => {
       inferenceRouteId: "id-chat",
       sharedWith: "Alex",
     });
-    expect(await screen.findByLabelText("message")).toHaveTextContent("dcshare1.secret");
+    expect(await screen.findByLabelText("message")).toHaveTextContent(
+      "--add-share dcshare1.secret",
+    );
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText("message")).not.toBeInTheDocument();
   });

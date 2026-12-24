@@ -47,7 +47,8 @@ use dotcore_proto::dotcore::{
         route_service_server::{RouteService, RouteServiceServer},
     },
     model::v1::{
-        self as model, CheckSharedModelRequest, CheckSharedModelResponse,
+        self as model, AlreadyAddedSharedModel, CheckSharedModelAddSupportRequest,
+        CheckSharedModelAddSupportResponse, CheckSharedModelRequest, CheckSharedModelResponse,
         CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         EstimateLocalModelResourcesRequest, EstimateLocalModelResourcesResponse,
         FollowDeploymentLogsRequest, FollowDeploymentLogsResponse, ListCatalogSupportRequest,
@@ -362,6 +363,13 @@ pub struct FakeCatalog {
     /// Create requests received, oldest first.
     pub create_requests: Vec<CreateModelDeploymentRequest>,
 
+    /// When set, a friend's model create answers it was already added, served by the route
+    /// inside when there is one, in place of adding it.
+    pub already_added_route: Option<Option<String>>,
+
+    /// Lose the response after saving the model.
+    pub lose_create_response: bool,
+
     /// Catalog applications.
     pub applications: Vec<catalog::Application>,
 
@@ -438,6 +446,8 @@ pub enum Rpc {
     EstimateLocalModelResources,
 
     CreateModelDeployment,
+
+    CheckSharedModelAddSupport,
 
     ListApplications,
 
@@ -879,9 +889,22 @@ impl ModelDeploymentService for FakeModels {
         let request = request.into_inner();
         state.catalog.create_requests.push(request.clone());
         let deployment = created_deployment(&request, state.catalog.create_requests.len());
+        if let Some(route_name) = state.catalog.already_added_route.clone() {
+            return Ok(Response::new(CreateModelDeploymentResponse {
+                already_added: Some(AlreadyAddedSharedModel {
+                    model_deployment_id: deployment.model_deployment_id.clone(),
+                    route_name,
+                }),
+                deployment: Some(deployment),
+            }));
+        }
         state.model_deployments.push(deployment.clone());
+        if state.catalog.lose_create_response {
+            return Err(Status::unavailable("response lost"));
+        }
         Ok(Response::new(CreateModelDeploymentResponse {
             deployment: Some(deployment),
+            already_added: None,
         }))
     }
 
@@ -940,6 +963,18 @@ impl ModelDeploymentService for FakeModels {
         _request: Request<ListCatalogSupportRequest>,
     ) -> Result<Response<ListCatalogSupportResponse>, Status> {
         Err(not_faked())
+    }
+
+    async fn check_shared_model_add_support(
+        &self,
+        _request: Request<CheckSharedModelAddSupportRequest>,
+    ) -> Result<Response<CheckSharedModelAddSupportResponse>, Status> {
+        record(
+            &mut self.state.lock().expect("fake manager state"),
+            Rpc::CheckSharedModelAddSupport,
+            None,
+        )?;
+        Ok(Response::new(CheckSharedModelAddSupportResponse {}))
     }
 
     async fn check_shared_model(

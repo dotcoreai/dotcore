@@ -88,6 +88,7 @@ describe("separate catalog and model read contracts", () => {
       "ListModelDeployments",
       "CreateModelDeployment",
       "CheckSharedModel",
+      "CheckSharedModelAddSupport",
       "PreviewLocalModelDeployment",
       "EstimateLocalModelResources",
       "ListModelProfileCompatibility",
@@ -121,12 +122,15 @@ describe("separate catalog and model read contracts", () => {
       "LocalModelDeploymentConfiguration",
       "CreateUpstreamModelDeploymentRequest",
       "CreateSharedModelDeploymentRequest",
+      "CheckSharedModelAddSupportRequest",
+      "CheckSharedModelAddSupportResponse",
       "CheckSharedModelRequest",
       "CheckSharedModelResponse",
       "ModelDeploymentExposure",
       "DirectRouteExposure",
       "HiddenDeploymentExposure",
       "CreateModelDeploymentResponse",
+      "AlreadyAddedSharedModel",
       "PreviewLocalModelDeploymentRequest",
       "PreviewLocalModelDeploymentResponse",
       "EstimateLocalModelResourcesRequest",
@@ -373,7 +377,7 @@ describe("separate catalog and model read contracts", () => {
     ).toEqual(["local", "upstream", "shared", "exposure", "model_deployment_name"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "CreateModelDeploymentResponse")),
-    ).toEqual(["deployment"]);
+    ).toEqual(["deployment", "already_added"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "UpdateModelDeploymentRequest")),
     ).toEqual(["model_deployment_id", "upstream_desired_configuration"]);

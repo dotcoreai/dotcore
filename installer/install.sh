@@ -1,8 +1,9 @@
 #!/bin/sh
 # Dotcore installer: takes a Linux or macOS host from no Dotcore to a running node. It checks
 # Docker and Nix, adds Dotcore to the user's Nix profile, then tells you how to start it, or joins
-# an existing site when given a join token. Its `uninstall` command removes Dotcore again, asking
-# before it deletes any data.
+# an existing site when given a join token. Given a share string, it adds the model a friend shared
+# once Dotcore runs, and skips the install when the installed Dotcore can already add it. Its
+# `uninstall` command removes Dotcore again, asking before it deletes any data.
 #
 # Run it piped from curl, or by path to install from a Dotcore checkout.
 # `install.sh --help` lists the commands and options.
@@ -18,11 +19,14 @@ NIX_DAEMON_PROFILE="/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh"
 DEFAULT_DOCKER_SOCKET="/var/run/docker.sock"
 DEFAULT_DOCKER_ENDPOINT="unix://$DEFAULT_DOCKER_SOCKET"
 START_COUNTDOWN_SECONDS=2
+SHARE_ADD_TIMEOUT=2m
+DEFAULT_MANAGEMENT_ADDR="127.0.0.1:50051"
 
 # Runs the requested command after the checks both share.
 main() {
   detect_colors
   parse_options "$@"
+  set_cleanup_traps
 
   check_terminal
   check_development_environment
@@ -35,36 +39,52 @@ main() {
 
 # Installs Dotcore, one step after the other; each step stops the run on a failure it can't fix.
 # The development environment's own Dotcore replaces the install when the user picks it. With a
-# join token, it checks first that this machine can join, and ends by joining the site.
+# join token, it checks first that this machine can join, and ends by joining the site. With a
+# share string, it checks first that this machine can add it, skips the install when the installed
+# Dotcore can, and ends by adding the shared model. Sets `installed_this_run` when it changed the
+# Nix profile, which `add_share` reads.
 run_install() {
   if [ -n "$join_token" ]; then
     step "Checking this machine can join a site"
     check_join_ready
   fi
 
-  step "Checking Docker"
-  check_docker
+  share_ready=false
+  if [ -n "$share_string" ]; then
+    step "Checking this machine can add a shared model"
+    check_share_ready
+  fi
 
-  step "Checking Nix"
-  ensure_nix
+  installed_this_run=false
+  if ! "$share_ready"; then
+    step "Checking Docker"
+    check_docker
 
-  if "$use_dev_tools"; then
-    step "Using the development environment's Dotcore"
-    check_development_tools
-  else
-    step "Choosing the install source"
-    select_source
+    step "Checking Nix"
+    ensure_nix
 
-    step "Looking for an existing install"
-    detect_existing_install
+    if "$use_dev_tools"; then
+      step "Using the development environment's Dotcore"
+      check_development_tools
+    else
+      step "Choosing the install source"
+      select_source
 
-    step "Installing Dotcore"
-    install_profile
+      step "Looking for an existing install"
+      detect_existing_install
+
+      step "Installing Dotcore"
+      install_profile
+      installed_this_run=true
+    fi
   fi
 
   if [ -n "$join_token" ]; then
     step "Joining the site"
     join_site
+  elif [ -n "$share_string" ]; then
+    step "Adding the shared model"
+    add_share
   else
     step "Next steps"
     print_next_steps
@@ -92,7 +112,7 @@ run_uninstall() {
 
 usage() {
   cat <<EOF
-Usage: install.sh [--flake-ref <ref>] [--join <token>]
+Usage: install.sh [--flake-ref <ref>] [--join <token> | --add-share <share string>]
        install.sh uninstall
 
 Commands:
@@ -107,6 +127,9 @@ Options:
                      Variable: DOTCORE_INSTALL_FLAKE_REF
   --join <token>     After installing, join this machine to a site and start it. The token
                      comes from the console's Add machine or 'dotc node add' on the manager.
+  --add-share <share string>
+                     Install Dotcore if needed, start it, and add the model a friend shared
+                     with you. The friend's share dialog gives the whole command.
   -h, --help         Show this help.
 
 The installer asks before every choice, so it needs a terminal.
@@ -117,6 +140,8 @@ parse_options() {
   command=install
   flake_ref="${DOTCORE_INSTALL_FLAKE_REF:-}"
   join_token=""
+  share_string=""
+  share_file=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -132,6 +157,16 @@ parse_options() {
       --join=*)
         join_token="${1#--join=}"
         [ -n "$join_token" ] || fail "--join needs the join token from the console's Add machine or 'dotc node add'."
+        shift
+        ;;
+      --add-share)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "--add-share needs the share string your friend sent."
+        share_string="$2"
+        shift 2
+        ;;
+      --add-share=*)
+        share_string="${1#--add-share=}"
+        [ -n "$share_string" ] || fail "--add-share needs the share string your friend sent."
         shift
         ;;
       --flake-ref)
@@ -155,14 +190,26 @@ parse_options() {
     esac
   done
 
-  [ -z "$join_token" ] && return 0
-  [ "$command" = uninstall ] && fail "--join installs and joins; it doesn't go with uninstall."
-  # Only the token kind is checked, not its version, so later token versions need no installer
-  # change; dotc reads the rest.
-  case "$join_token" in
-    dcjoin*) ;;
-    *) fail "The --join value isn't a join token. Copy the whole command again from the console's Add machine or 'dotc node add'." ;;
-  esac
+  if [ -n "$join_token" ]; then
+    [ "$command" = uninstall ] && fail "--join installs and joins; it doesn't go with uninstall."
+    [ -n "$share_string" ] && fail "--join and --add-share don't go together: a joined machine's shared models are added on its site's manager."
+    # Only the token kind is checked, not its version, so later token versions need no installer
+    # change; dotc reads the rest.
+    case "$join_token" in
+      dcjoin*) ;;
+      *) fail "The --join value isn't a join token. Copy the whole command again from the console's Add machine or 'dotc node add'." ;;
+    esac
+  fi
+
+  if [ -n "$share_string" ]; then
+    [ "$command" = uninstall ] && fail "--add-share installs and adds a shared model; it doesn't go with uninstall."
+    # The value is a secret: errors never print it back.
+    case "$share_string" in
+      dcshare1.*) ;;
+      *) fail "The --add-share value isn't a share string. Copy the whole command again from your friend." ;;
+    esac
+  fi
+  return 0
 }
 
 # Handles the Dotcore development environment when it is active: its settings would point the run,
@@ -225,6 +272,26 @@ check_join_ready() {
     info "The node folder at $site_dir joins its site again."
   fi
   success "This machine can join a site."
+}
+
+# Refuses a joined node before anything changes, since its site's manager adds shared models, then
+# checks whether the installed Dotcore can add one. Sets `share_ready` through
+# `probe_share_support`, so the run skips the Docker and Nix checks and the install when it can.
+check_share_ready() {
+  probe_share_support
+  locate_site
+
+  if [ "$site_role" = joined-node ]; then
+    error "This machine is a node of another site, so it can't add a shared model itself."
+    hint "Add it from that site's console instead: Models > Catalog, then Add from a friend."
+    exit 1
+  fi
+
+  if "$share_ready"; then
+    success "The installed Dotcore can add the shared model, so nothing needs installing."
+  else
+    info "Dotcore needs installing or updating first."
+  fi
 }
 
 # Checks Docker reachability. A supported Apple Silicon Mac can continue without Docker: native
@@ -419,7 +486,8 @@ detect_existing_install() {
 }
 
 # Adds Dotcore to the user's Nix profile, or updates the existing entry. An entry from another
-# source is replaced, so the profile follows the chosen source.
+# source is replaced, so the profile follows the chosen source. Sets `bundle` and
+# `dotcore_command` to what it installed.
 install_profile() {
   info "Nix builds Dotcore from source, which can take a while the first time."
 
@@ -442,13 +510,16 @@ install_profile() {
   [ -n "$entry" ] || fail "Dotcore isn't in your Nix profile after the install. Check 'nix profile list'."
   bundle=$(printf '%s\n' "$entry" | cut -f3)
   "$bundle/bin/dotc" --help >/dev/null 2>&1 || fail "The installed dotc doesn't run: $bundle/bin/dotc --help failed."
+  dotcore_command="$bundle/bin/dotcore"
 
   success "Dotcore is installed: 'dotcore' and 'dotc' are in your Nix profile."
 }
 
-# Checks that the development environment's `dotc` runs, so the next steps start from working tools.
+# Checks that the development environment's `dotc` runs, so the next steps start from working tools,
+# and sets `dotcore_command` to its `dotcore`.
 check_development_tools() {
   dotc --help >/dev/null 2>&1 || fail "The development environment's dotc doesn't run: dotc --help failed."
+  dotcore_command=$(command -v dotcore)
 
   success "Using 'dotcore' and 'dotc' from the development environment. Nothing was installed."
 }
@@ -479,18 +550,15 @@ print_next_steps() {
   fi
 }
 
-# Starts Dotcore once a short countdown runs out, unless the user cancels it; the next steps stay
-# on screen for a cancel. Nothing starts when Dotcore already runs, as it keeps its old version
-# until restarted.
+# Starts the Dotcore `dotcore_command` names once a short countdown runs out, unless the user
+# cancels it; the next steps stay on screen for a cancel. Nothing starts when Dotcore already runs,
+# as it keeps its old version until restarted.
 offer_start() {
   dotcore_running && return 0
 
   if countdown "Starting Dotcore" "$START_COUNTDOWN_SECONDS"; then
     printf '\n'
-    # The installed dotcore may not be on PATH yet, and an `env -i` shell may not export PATH.
-    "$use_dev_tools" || PATH="$bundle/bin:$PATH"
-    export PATH
-    exec dotcore </dev/tty
+    exec_dotcore
   fi
 
   printf '\n'
@@ -498,12 +566,12 @@ offer_start() {
 }
 
 # Counts down `$2` seconds on the terminal, redrawing the line `$1 in Ns`. Enter ends it at once
-# and succeeds; Escape cancels and fails. The terminal's settings are restored on every exit.
+# and succeeds; Escape cancels and fails. The terminal's settings are restored when it ends, and
+# by the run's cleanup traps on a signal.
 countdown() {
   title="$1"
   remaining="$2"
   saved_stty=$(stty -g </dev/tty)
-  trap 'stty "$saved_stty" </dev/tty; exit 130' INT TERM
   # `time 10` is tenths of a second: each read waits up to one second.
   stty -icanon -echo min 0 time 10 </dev/tty
 
@@ -526,7 +594,7 @@ countdown() {
   done
 
   stty "$saved_stty" </dev/tty
-  trap - INT TERM
+  saved_stty=""
   [ "$outcome" != cancel ]
 }
 
@@ -554,6 +622,86 @@ join_site() {
   PATH="$bundle/bin:$PATH"
   export PATH
   exec "$bundle/bin/dotc" node join --token "$join_token" </dev/tty
+}
+
+# Adds the shared model with the Dotcore found: to the running site right away, else by starting
+# Dotcore with the share, which adds it once the site is up. A Dotcore that still can't add shares
+# starts as usual, and the share is added from the console. A running Dotcore is never asked to add
+# when this run changed the profile, since it doesn't run what was installed. Reads
+# `installed_this_run` and `share_ready`; probes again only after an install.
+add_share() {
+  if "$installed_this_run"; then
+    probe_share_support
+  fi
+
+  if ! "$share_ready"; then
+    warn "This Dotcore version can't add a shared model during the install."
+    info "Once it runs, add it in the console: Models > Catalog, then Add from a friend, and paste"
+    info "the share string your friend sent."
+    print_next_steps
+    offer_start
+    return 0
+  fi
+
+  locate_management_address
+  if ! management_address_answers; then
+    start_with_share
+  elif "$installed_this_run" && [ -n "$profile_entry" ]; then
+    error "Dotcore is running and keeps its old version until you restart it, so it can't add the shared model."
+    hint "Stop it (Ctrl-C in its terminal) and start it again with 'dotcore'."
+    hint "Then run the same installer command again to add the shared model."
+    exit 1
+  elif "$installed_this_run"; then
+    error "Dotcore is installed, but another Dotcore already answers at its management address, so the new one can't start."
+    hint "Stop the other one (Ctrl-C in its terminal), then run the same installer command again to"
+    hint "start Dotcore and add the shared model."
+    exit 1
+  else
+    # Only the client can verify the running manager supports repeat adds after an update.
+    add_share_to_running
+  fi
+}
+
+# Adds the shared model to the Dotcore that answers at `management_address`, then ends the run
+# with the add's exit code. The add says itself how it went, so the installer adds nothing.
+add_share_to_running() {
+  write_share_file
+  status=0
+  "$dotc_command" model share add --share-string-file "$share_file" --manager "$management_address" \
+    --timeout "$SHARE_ADD_TIMEOUT" </dev/tty || status=$?
+  remove_share_file
+  # `dotc model share add --help` documents what each exit code means.
+  exit "$status"
+}
+
+# Starts Dotcore with the share once a short countdown runs out, unless the user cancels it.
+# Dotcore asks its first-run questions, then adds the shared model once the site is up; it takes
+# the share file over, so the file is written only right before the hand-over. Reads
+# `installed_this_run` to show the next steps on a cancel after an install.
+start_with_share() {
+  info "Dotcore starts, then adds the shared model once your site is up."
+  if countdown "Starting Dotcore and adding the model" "$START_COUNTDOWN_SECONDS"; then
+    printf '\n'
+    [ -x "$dotcore_command" ] || fail "Can't start Dotcore: $dotcore_command isn't an executable file."
+    write_share_file
+    exec_dotcore --add-share-file "$share_file"
+  fi
+
+  printf '\n'
+  info "Not started. Run the same installer command again to start Dotcore and add the model."
+  if "$installed_this_run"; then
+    step "Next steps"
+    print_next_steps
+  fi
+}
+
+# Runs the Dotcore `dotcore_command` names in place of the installer, on the terminal, with the
+# given arguments.
+exec_dotcore() {
+  # The found dotcore may not be on PATH yet, and an `env -i` shell may not export PATH.
+  PATH="$(dirname "$dotcore_command"):$PATH"
+  export PATH
+  exec "$dotcore_command" "$@" </dev/tty
 }
 
 # Finds what Dotcore left on this host and reports it with folder sizes, so the user sees what
@@ -605,6 +753,89 @@ find_dotc() {
   if [ -z "$dotc_command" ]; then
     dotc_command=$(command -v dotc 2>/dev/null || true)
   fi
+}
+
+# Sets `dotcore_command`, `dotc_command` and `share_ready`: the Dotcore `find_share_tools` finds,
+# and whether it can add a shared model.
+probe_share_support() {
+  find_share_tools
+  share_ready=false
+  if dotcore_takes_share; then
+    share_ready=true
+  fi
+}
+
+# Sets `dotcore_command` and `dotc_command` to the Dotcore a start would run: the development
+# environment's when the user picked it, else the Nix profile's, else the one on PATH. With the
+# development environment active and not picked, only the profile counts, as the user chose to
+# install. Each is empty when not found.
+find_share_tools() {
+  if "$use_dev_tools"; then
+    dotcore_command=$(command -v dotcore 2>/dev/null || true)
+    dotc_command=$(command -v dotc 2>/dev/null || true)
+    return 0
+  fi
+
+  find_dotc
+  dotcore_command=""
+  if [ -n "$uninstall_entry" ]; then
+    dotcore_command="$(dirname "$dotc_command")/dotcore"
+  elif [ -z "${DOTCORE_DEV_INDEX+x}" ]; then
+    dotcore_command=$(command -v dotcore 2>/dev/null || true)
+  fi
+}
+
+# Succeeds when the found Dotcore can add a shared model: its help lists the share option. Older
+# versions have no help and fail.
+dotcore_takes_share() {
+  [ -n "$dotcore_command" ] && [ -n "$dotc_command" ] || return 1
+  # The launcher's package tests (nix/all-in-one/package.sh) assert its usage lists this option.
+  usage_text=$("$dotcore_command" --help 2>/dev/null </dev/null) || return 1
+  case "$usage_text" in
+    *--add-share-file*) return 0 ;;
+  esac
+  return 1
+}
+
+# Writes the share string to a new file only this user can read, under the runtime folder when
+# there is one. The cleanup traps delete it, unless Dotcore takes it over first.
+write_share_file() {
+  share_folder="${TMPDIR:-/tmp}"
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    share_folder="$XDG_RUNTIME_DIR"
+  fi
+
+  saved_umask=$(umask)
+  umask 077
+  share_file=$(mktemp "${share_folder%/}/dotcore-share.XXXXXX") || fail "Can't create a private file for the share string in $share_folder."
+  # printf is a shell builtin, so the string never shows in a process's command line.
+  printf '%s\n' "$share_string" >"$share_file"
+  umask "$saved_umask"
+}
+
+# Deletes the share file, if the run wrote one.
+remove_share_file() {
+  [ -n "$share_file" ] || return 0
+  rm -f "$share_file"
+  share_file=""
+}
+
+# Restores what the run changed on every exit: the terminal a countdown set up, and the share file.
+# Each signal exits through the EXIT trap, since dash skips it on a signal with no trap.
+set_cleanup_traps() {
+  saved_stty=""
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+# Restores the terminal a countdown set up and deletes the share file, on every exit.
+cleanup() {
+  if [ -n "$saved_stty" ]; then
+    stty "$saved_stty" </dev/tty 2>/dev/null || true
+  fi
+  remove_share_file
 }
 
 # Sets `site_dir`, `cache_dir` and `site_role` (`manager` or `joined-node`): the dotc that
@@ -733,8 +964,29 @@ default_site_dir() {
   printf '%s\n' "${DOTCORE_SITE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/dotcore/site}"
 }
 
+# Succeeds when any Dotcore of this user runs, whatever its site.
 dotcore_running() {
   pgrep -u "$(id -u)" -f '/bin/dotcore( |$)' >/dev/null 2>&1
+}
+
+# Sets `management_address` to the address dotc reaches the site's manager at: the management
+# variable, else Dotcore's default. Sites don't record it, so this matches the `dotcore` started in
+# the same environment. A wildcard listener is dialed on loopback, as the launcher does.
+locate_management_address() {
+  management_address="${DOTCORE_MANAGEMENT_ADDR:-$DEFAULT_MANAGEMENT_ADDR}"
+  management_address="${management_address#http://}"
+  case "$management_address" in
+    0.0.0.0:*) management_address="127.0.0.1:${management_address#0.0.0.0:}" ;;
+  esac
+}
+
+# Succeeds when something answers HTTP at `management_address`: the running site's manager. It
+# bypasses proxies and the user's curl config file (`-q` must come first); without curl, nothing
+# counts as answering.
+management_address_answers() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -q --noproxy '*' --max-time 5 --connect-timeout 3 -s -o /dev/null \
+    "http://$management_address/" >/dev/null 2>&1
 }
 
 # Prints a top-level string field of a flat YAML document, without its quotes; enough for dotc's

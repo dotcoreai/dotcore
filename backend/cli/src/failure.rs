@@ -26,6 +26,7 @@ use crate::{
     code::{CodeError, CodingAgent},
     hint,
     management::{DeploymentGroup, ManagementError, WaitError},
+    model::share::{ShareAddError, ShareAddOutcome},
     node::RejoinNameMismatch,
     reference::{Candidate, ReferenceError, ReferenceKind},
     terminal::{Message, NextStep},
@@ -46,6 +47,9 @@ pub(crate) struct Failure {
 impl Failure {
     /// Reads the failure from the error and its cause chain.
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(error) = error.downcast_ref::<ShareAddError>() {
+            return share_add_failure(error);
+        }
         let causes = cause_messages(error);
         let mapped = error.chain().find_map(typed_failure);
         let exit_code = error
@@ -111,6 +115,39 @@ impl Failure {
             causes,
             exit_code: None,
         }
+    }
+}
+
+/// Leads with what became of a friend's model whose add didn't end ready: the outcome as the
+/// verdict, the failure behind it as facts, and its next steps followed by the console's.
+fn share_add_failure(error: &ShareAddError) -> Failure {
+    let behind = Failure::from_error(&error.source);
+    let mut facts = vec![Message::Info(format!("  {}", behind.verdict))];
+    facts.extend(behind.facts);
+    let mut next = behind.next;
+    match &error.outcome {
+        ShareAddOutcome::ManagerUnreachable | ShareAddOutcome::Unconfirmed => {}
+        ShareAddOutcome::NotAdded => next.push(NextStep::new(
+            "Add it in the console instead: Models > Catalog, Add from a friend",
+        )),
+        ShareAddOutcome::NotReadyYet { .. } => {
+            facts.push(Message::Info(
+                "  The sharing site's model may be asleep or still connecting".to_owned(),
+            ));
+            next.push(NextStep::new("Follow it in the console's Models"));
+        }
+        ShareAddOutcome::NotReady { .. } => {
+            next.push(NextStep::new("Check it in the console's Models"));
+        }
+    }
+    let mut causes = vec![error.to_string()];
+    causes.extend(behind.causes);
+    Failure {
+        verdict: capitalize(&error.to_string()),
+        facts,
+        next,
+        causes,
+        exit_code: error.outcome.exit_code().or(behind.exit_code),
     }
 }
 
@@ -861,6 +898,7 @@ mod tests {
     use super::{Failure, chain_line};
     use crate::{
         management::{DeploymentGroup, ManagementError, Manager, ManagerAddress, call_failed},
+        model::share::{ShareAddError, ShareAddOutcome},
         node::RejoinNameMismatch,
         reference::{Candidate, ReferenceError, ReferenceKind},
         terminal::{Message, NextStep},
@@ -1322,6 +1360,51 @@ mod tests {
                     std::io::Error::from_raw_os_error(libc::ECONNREFUSED)
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_share_add_leads_with_what_became_of_the_model_and_exits_69_without_a_manager() {
+        let (address, error) = unreachable_manager();
+        let unreachable = Failure::from_error(&anyhow::Error::new(ShareAddError::new(
+            ShareAddOutcome::ManagerUnreachable,
+            error,
+        )));
+        let refused = Failure::from_error(&anyhow::Error::new(ShareAddError::new(
+            ShareAddOutcome::NotAdded,
+            call_failed(DeploymentGroup::Model, "add a friend's model")(
+                Status::failed_precondition("The share was revoked"),
+            )
+            .into(),
+        )));
+
+        assert_eq!(
+            (lines(&unreachable, false), unreachable.exit_code()),
+            (
+                vec![
+                    "✘ The friend's model was not added: no site manager answered".to_owned(),
+                    format!("  Can't reach the manager at http://{address}"),
+                    "Next".to_owned(),
+                    "  › Start the site manager:".to_owned(),
+                    "      dotcore".to_owned(),
+                    "  › Or pass its address with --manager or DOTCORE_MANAGEMENT_ADDR".to_owned(),
+                ],
+                69
+            )
+        );
+        assert_eq!(
+            (lines(&refused, false), refused.exit_code()),
+            (
+                vec![
+                    "✘ The friend's model was not added".to_owned(),
+                    "  The manager refused to add a friend's model".to_owned(),
+                    "  The share was revoked".to_owned(),
+                    "Next".to_owned(),
+                    "  › Add it in the console instead: Models > Catalog, Add from a friend"
+                        .to_owned(),
+                ],
+                1
+            )
         );
     }
 

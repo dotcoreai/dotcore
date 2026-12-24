@@ -4,13 +4,16 @@
 //!
 //! A share is created for an inference route named by its name, and prints its share string
 //! once; a share is named by its id or by who it's for. The other way round, a share string a
-//! friend sent adds their model to this site and waits until it is ready. On a terminal the
+//! friend sent adds their model to this site and waits until it is ready; however it ends, the
+//! add says what became of the model and its exit code tells the outcome apart. On a terminal the
 //! commands print tables and messages, and as plain text without one. Asked for YAML, every
-//! command prints the manager's own response instead (the ready deployment for an added
-//! model), with credentials masked.
+//! command prints the manager's own response instead (the friend's model as a deployment
+//! document for an add), with credentials masked.
 
 use std::{
     collections::HashMap,
+    error::Error,
+    fmt,
     path::{Path, PathBuf},
 };
 
@@ -24,8 +27,10 @@ use dotcore_proto::{
         },
         inference::v1::{InferenceRouteView, ListRoutesRequest},
         model::v1::{
+            AlreadyAddedSharedModel, CheckSharedModelAddSupportRequest,
             CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest, DirectRouteExposure,
-            ModelDeploymentExposure, create_model_deployment_request, model_deployment_exposure,
+            ModelDeployment, ModelDeploymentExposure, create_model_deployment_request,
+            model_deployment_exposure,
         },
     },
     google::protobuf::Timestamp,
@@ -33,8 +38,8 @@ use dotcore_proto::{
 
 use crate::{
     management::{
-        DeploymentGroup, ManagementError, Manager, ManagerArgs, WaitTimeout, call_failed,
-        single_line, wait_for,
+        DeploymentDocument, DeploymentGroup, ManagedDeployment as _, ManagementError, Manager,
+        ManagerArgs, WaitError, WaitTimeout, call_failed, single_line, wait_for,
     },
     output::{LazyTerminal, OutputFormat, confirm, present, require_consent, rfc3339, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
@@ -75,9 +80,14 @@ enum ShareSubcommand {
     /// Add a friend's model from the share string they sent
     ///
     /// Waits for the connection to their site and checks that the share works, then until the
-    /// model is ready or fails, showing its start steps. The share string is the argument, or a
-    /// file's content, or asked for on a terminal, hidden. An argument stays in the shell
-    /// history.
+    /// model is ready or fails, showing its start steps. A share already added is reported with
+    /// its route, or as its deployment when no route serves it, and not added twice, whatever
+    /// --route asks for. The share string is the argument, or a file's content, or asked for on
+    /// a terminal, hidden. An argument stays in the shell history.
+    ///
+    /// However it ends, it says what became of the model. Exits 0 once the model is ready or
+    /// was already added, 124 when it is added but --timeout passes before it is ready, 69 when
+    /// no site manager answers, and 1 when the add fails or its outcome is uncertain.
     Add(ShareAddArgs),
 }
 
@@ -142,7 +152,7 @@ struct ShareAddArgs {
     #[arg(value_name = "SHARE_STRING", conflicts_with = "share_string_file")]
     share_string: Option<String>,
 
-    /// Name of the route that serves the model; the shared name by default.
+    /// Name of the route that serves the model; the shared name by default, suffixed when taken.
     #[arg(long, value_name = "ROUTE")]
     route: Option<String>,
 
@@ -223,13 +233,38 @@ async fn share_create(arguments: ShareCreateArgs, format: OutputFormat) -> anyho
     ])
 }
 
-/// Adds a friend's model from a share string read from a file or a hidden prompt.
+/// Adds a friend's model from a share string and reports whether it is ready or already added.
+/// A failed or uncertain add returns a [`ShareAddError`] describing the outcome.
 async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Result<()> {
+    let not_added = |source: anyhow::Error| ShareAddError::new(ShareAddOutcome::NotAdded, source);
     let share_string = match arguments.share_string {
         Some(share_string) => share_string.trim().to_owned(),
-        None => read_share_string(arguments.share_string_file.as_deref(), format)?,
+        None => {
+            read_share_string(arguments.share_string_file.as_deref(), format).map_err(not_added)?
+        }
     };
-    let manager = arguments.manager.connect().await?;
+    let manager =
+        arguments.manager.connect().await.map_err(|error| {
+            ShareAddError::new(ShareAddOutcome::ManagerUnreachable, error.into())
+        })?;
+
+    // The installed client can be newer than the running manager after an update.
+    manager
+        .models()
+        .check_shared_model_add_support(CheckSharedModelAddSupportRequest {})
+        .await
+        .map_err(|status| {
+            if status.code() == tonic::Code::Unimplemented {
+                not_added(anyhow::anyhow!(
+                    "restart Dotcore to enable adding shared models, then try again"
+                ))
+            } else {
+                not_added(
+                    call_failed(DeploymentGroup::Model, "check shared model support")(status)
+                        .into(),
+                )
+            }
+        })?;
 
     let response = manager
         .models()
@@ -250,11 +285,32 @@ async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Res
             model_deployment_name: arguments.name,
         })
         .await
-        .map_err(call_failed(DeploymentGroup::Model, "add a friend's model"))?
+        .map_err(|status| {
+            // Only a definite refusal rules out a save before the reply was lost.
+            let outcome = match status.code() {
+                tonic::Code::InvalidArgument
+                | tonic::Code::FailedPrecondition
+                | tonic::Code::AlreadyExists
+                | tonic::Code::PermissionDenied
+                | tonic::Code::Unauthenticated
+                | tonic::Code::NotFound
+                | tonic::Code::Unimplemented => ShareAddOutcome::NotAdded,
+                _ => ShareAddOutcome::Unconfirmed,
+            };
+            let error = call_failed(DeploymentGroup::Model, "add a friend's model")(status);
+            ShareAddError::new(outcome, error.into())
+        })?
         .into_inner();
     let Some(deployment) = response.deployment else {
-        anyhow::bail!("the manager answered without the added deployment");
+        return Err(ShareAddError::new(
+            ShareAddOutcome::Unconfirmed,
+            anyhow::anyhow!("the manager answered without the added deployment"),
+        )
+        .into());
     };
+    if let Some(already_added) = response.already_added {
+        return report_already_added(&manager, deployment, &already_added, format).await;
+    }
 
     wait_for(
         &manager,
@@ -264,6 +320,119 @@ async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Res
         format,
     )
     .await
+    .map_err(|error| match error.downcast_ref::<WaitError>() {
+        Some(wait) => {
+            let name = wait.subject().name.clone();
+            let outcome = if matches!(wait, WaitError::TimedOut { .. }) {
+                ShareAddOutcome::NotReadyYet { name }
+            } else {
+                ShareAddOutcome::NotReady { name }
+            };
+            ShareAddError::new(outcome, error).into()
+        }
+        // An interrupt or an unexpected answer ends the add as it is.
+        None => error,
+    })
+}
+
+/// How adding a friend's model ended when it is neither ready nor already added: its outcome,
+/// with the failure behind it as its source.
+#[derive(Debug)]
+pub(crate) struct ShareAddError {
+    pub(crate) outcome: ShareAddOutcome,
+    pub(crate) source: anyhow::Error,
+}
+
+impl ShareAddError {
+    pub(crate) fn new(outcome: ShareAddOutcome, source: anyhow::Error) -> Self {
+        Self { outcome, source }
+    }
+}
+
+impl fmt::Display for ShareAddError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.outcome {
+            ShareAddOutcome::ManagerUnreachable => {
+                write!(
+                    formatter,
+                    "the friend's model was not added: no site manager answered"
+                )
+            }
+            ShareAddOutcome::NotAdded => write!(formatter, "the friend's model was not added"),
+            ShareAddOutcome::Unconfirmed => write!(
+                formatter,
+                "could not confirm whether the friend's model was added; check Models or safely retry the same share"
+            ),
+            ShareAddOutcome::NotReadyYet { name } => {
+                write!(
+                    formatter,
+                    "{} is added but not ready yet",
+                    single_line(name)
+                )
+            }
+            ShareAddOutcome::NotReady { name } => {
+                write!(formatter, "{} is added but not ready", single_line(name))
+            }
+        }
+    }
+}
+
+impl Error for ShareAddError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+/// What became of a friend's model whose add ended neither ready nor already added.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ShareAddOutcome {
+    /// No site manager answered, so nothing was added.
+    ManagerUnreachable,
+
+    /// Nothing was added: the share string couldn't be read or the manager refused it.
+    NotAdded,
+
+    /// The request may have succeeded without a usable reply.
+    Unconfirmed,
+
+    /// The model was added, but the time limit passed before it was ready.
+    NotReadyYet { name: String },
+
+    /// The model was added, but the wait ended without it ready: it failed, was paused or
+    /// removed, or the manager went away.
+    NotReady { name: String },
+}
+
+impl ShareAddOutcome {
+    /// The process exit code the outcome asks for, when it has one of its own.
+    pub(crate) fn exit_code(&self) -> Option<u8> {
+        // Distinct from 1 so that callers can tell a missing site manager from a refused share.
+        matches!(self, Self::ManagerUnreachable).then_some(69)
+    }
+}
+
+/// Reports the friend's model the site had already added from the same share: its route, or the
+/// deployment itself when no route serves it, or its document when asked for YAML.
+async fn report_already_added(
+    manager: &Manager,
+    mut deployment: ModelDeployment,
+    already_added: &AlreadyAddedSharedModel,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    if format == OutputFormat::Yaml {
+        deployment.mask_secrets();
+        let nodes = manager.node_names().await;
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
+    }
+    let added_as = match &already_added.route_name {
+        Some(route_name) => single_line(route_name),
+        None => format!(
+            "{} ({}), which no route serves",
+            single_line(&deployment.model_deployment_name),
+            single_line(&deployment.model_deployment_id)
+        ),
+    };
+    present(&[Message::Success(format!("Already added as {added_as}"))])
 }
 
 /// Reads the share string from `file`, or asks for it hidden on the terminal.

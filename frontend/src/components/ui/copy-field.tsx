@@ -25,7 +25,9 @@ export function CopyField({
         aria-label={label}
         className={cn(
           "max-h-40 min-w-0 flex-1 self-center overflow-y-auto leading-normal",
-          prose ? "text-[13.5px] whitespace-pre-line" : "font-mono text-[12.5px] break-all",
+          prose
+            ? "text-[13.5px] wrap-anywhere whitespace-pre-line"
+            : "font-mono text-[12.5px] break-all",
         )}
       >
         {value}

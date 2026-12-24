@@ -26,20 +26,18 @@ import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import { timing } from "@/lib/timing";
 
-import { type ShareRefusal, shareRefusal } from "./friend-model";
+import {
+  type AddedFriendModel,
+  type FriendModelValues,
+  type OpenedFriendModel,
+  type ShareRefusal,
+  shareRefusal,
+} from "./friend-model";
 import { shareStringIn } from "./share-string";
 
-/** What the operator entered to add a friend's model. */
-export interface FriendModelValues {
-  /** The route name the apps and clients call it by. */
-  routeName: string;
-  shareString: string;
-}
-
 /**
- * The dialog that adds a friend's model, step by step: the share string they sent, checked as soon
- * as it is pasted, the name to add it under, then what to do with the added model. Without a share
- * string yet, it offers a message asking a friend for one.
+ * Checks a friend's invitation and offers a route for a new model. A model the site
+ * already has can be opened directly without adding it again.
  */
 export function FriendModelDialog({
   add,
@@ -51,7 +49,7 @@ export function FriendModelDialog({
   onOpenModel,
 }: {
   /** Adds the model; rejects with the reason it failed. */
-  add: (values: FriendModelValues) => Promise<ModelDeployment>;
+  add: (values: FriendModelValues) => Promise<AddedFriendModel>;
   /** Checks a share string without adding it; rejects with the reason it can't be added. */
   check: (shareString: string) => Promise<CheckSharedModelResponse>;
   existingRouteNames?: readonly string[];
@@ -60,16 +58,31 @@ export function FriendModelDialog({
   /** Opens the chat on the added model's route; absent where the console has no chat. */
   onChat?: (deployment: ModelDeployment, routeName: string) => void;
   onOpenChange: (open: boolean) => void;
-  onOpenModel: (deployment: ModelDeployment) => void;
+  onOpenModel: (opened: OpenedFriendModel) => void;
 }) {
   const [shareString, setShareString] = useState(initialShareString);
   const shareCheck = useShareCheck(check, initialShareString);
-  const [added, setAdded] = useState<{ deployment: ModelDeployment; routeName: string }>();
+  const [added, setAdded] = useState<AddedFriendModel & { routeName: string }>();
   const [adding, setAdding] = useState(false);
   const shareStringRef = useRef<HTMLTextAreaElement>(null);
   const useItRef = useRef<HTMLDivElement>(null);
   const checking = useDelayedLoading(shareCheck.result.state === "checking");
   const { result } = shareCheck;
+  const alreadyAdded =
+    added?.alreadyAdded ?? (result.state === "checked" ? result.offer.alreadyAdded : undefined);
+  const finished = Boolean(added || alreadyAdded);
+  const finishedTitle = alreadyAdded
+    ? alreadyAdded.routeName === undefined
+      ? "Already added"
+      : `Already added as ${alreadyAdded.routeName}`
+    : added && `Added as ${added.routeName}`;
+  const openModel = () => {
+    if (alreadyAdded) {
+      onOpenModel({ kind: "existing", modelDeploymentId: alreadyAdded.modelDeploymentId });
+    } else if (added) {
+      onOpenModel({ deployment: added.deployment, kind: "added" });
+    }
+  };
 
   // A pasted message that carries a share string leaves only the share string in the field.
   const changeShareString = (text: string, pasted: boolean) => {
@@ -89,8 +102,7 @@ export function FriendModelDialog({
   const submit = async (values: FriendModelValues) => {
     setAdding(true);
     try {
-      const deployment = await add(values);
-      setAdded({ deployment, routeName: values.routeName });
+      setAdded({ ...(await add(values)), routeName: values.routeName });
       return undefined;
     } catch (failure) {
       return describeMutationError("Add", failure);
@@ -100,8 +112,8 @@ export function FriendModelDialog({
   };
 
   useEffect(() => {
-    if (added) useItRef.current?.querySelector("button")?.focus();
-  }, [added]);
+    if (finished) useItRef.current?.querySelector("button")?.focus();
+  }, [finished]);
 
   return (
     <Dialog
@@ -122,7 +134,7 @@ export function FriendModelDialog({
             <DialogClose
               render={
                 <Button disabled={adding} variant="outline">
-                  {added ? "Close" : "Cancel"}
+                  {finished ? "Close" : "Cancel"}
                 </Button>
               }
             />
@@ -166,8 +178,8 @@ export function FriendModelDialog({
               )}
             </Step>
           )}
-          {added ? (
-            <Step number={2} status="done" title={`Added as ${added.routeName}`} />
+          {finishedTitle ? (
+            <Step number={2} status="done" title={finishedTitle} />
           ) : result.state === "checked" ? (
             <AddStep
               existingRouteNames={existingRouteNames}
@@ -178,10 +190,10 @@ export function FriendModelDialog({
           ) : (
             <Step number={2} status="todo" title="Add it to your site" />
           )}
-          {added ? (
+          {finished ? (
             <Step number={3} status="active" title="Use it">
               <div className="grid gap-2" ref={useItRef}>
-                {onChat ? (
+                {onChat && added && !alreadyAdded ? (
                   <ChoiceButton
                     description={`Opens the chat on ${added.routeName}.`}
                     onSelect={() => onChat(added.deployment, added.routeName)}
@@ -190,7 +202,7 @@ export function FriendModelDialog({
                 ) : null}
                 <ChoiceButton
                   description="See who shared it, whether you're connected and what it can do."
-                  onSelect={() => onOpenModel(added.deployment)}
+                  onSelect={openModel}
                   title="Open model"
                 />
               </div>
@@ -225,7 +237,7 @@ function AddStep({
   onSubmit: (routeName: string) => Promise<string | undefined>;
   pending: boolean;
 }) {
-  const [routeName, setRouteName] = useState(offer.proposedRouteName);
+  const [routeName, setRouteName] = useState(offer.proposedRouteName ?? "");
   const [nameError, setNameError] = useState<ReturnType<typeof validateRouteName>>();
   const [error, setError] = useState<string>();
   const dirtyFields = useDirtyFields<"routeName">(true);

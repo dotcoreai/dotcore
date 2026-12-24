@@ -1,6 +1,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
+import type { AlreadyAddedSharedModel } from "@/gen/dotcore/model/v1/service_pb";
 import {
   SharedModelState,
   SharingSiteConnection,
@@ -18,6 +19,25 @@ export interface FriendConnectionView {
   /** What happened and what the operator can do about it; absent when nothing is needed. */
   message?: FieldMessage;
 }
+
+/** What the operator entered to add a friend's model. */
+export interface FriendModelValues {
+  /** The route name the apps and clients call it by. */
+  routeName: string;
+  shareString: string;
+}
+
+/** What adding a friend's model answers. */
+export interface AddedFriendModel {
+  /** The deployment added, or the one added before. */
+  deployment: ModelDeployment;
+  /** Set when the same share was already added; nothing was saved. */
+  alreadyAdded?: AlreadyAddedSharedModel;
+}
+
+/** The friend's model to open: one just added, or one that was added before. */
+export type OpenedFriendModel =
+  { kind: "added"; deployment: ModelDeployment } | { kind: "existing"; modelDeploymentId: string };
 
 /** Why a share string can't be added, and what to do about it. */
 export interface ShareRefusal {

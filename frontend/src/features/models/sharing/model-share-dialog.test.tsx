@@ -109,11 +109,14 @@ describe("ModelShareDialog", () => {
     const user = setupUser();
     const { props } = renderDialog();
 
-    await createFor(user, "  Alex ");
+    await createFor(user, "Alex");
 
     expect(props.onCreate).toHaveBeenCalledExactlyOnceWith("route-1", "Alex");
     expect(await screen.findByLabelText("message")).toHaveTextContent(
       "dotc model share add dcshare1.secret",
+    );
+    expect(screen.getByLabelText("message")).toHaveTextContent(
+      "curl -fsSL https://dotcore.ai/install.sh | sh -s -- --add-share dcshare1.secret",
     );
     expect(stepTitles()).toEqual([
       "done: Shared with Alex",
@@ -136,6 +139,21 @@ describe("ModelShareDialog", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
   });
 
+  it("copies the standalone install command for a new friend", async () => {
+    const user = setupUser();
+    renderDialog();
+    await createFor(user, "Alex");
+
+    await user.click(await screen.findByRole("radio", { name: "New to Dotcore" }));
+
+    const command =
+      "curl -fsSL https://dotcore.ai/install.sh | sh -s -- --add-share dcshare1.secret";
+    expect(screen.getByText("on Alex's machine")).toBeVisible();
+    expect(screen.getByText(command)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(await navigator.clipboard.readText()).toBe(command);
+  });
+
   it("switches to the bare share string for the friend's console", async () => {
     const user = setupUser();
     renderDialog();
@@ -149,6 +167,9 @@ describe("ModelShareDialog", () => {
       "In their console, under Models › Catalog, Add from a friend takes this share string.",
     );
     expect(screen.getByRole("button", { name: "Copy share string" })).toBeVisible();
+    expect(
+      screen.getByText("Shown only once. Send it privately: it works like a password."),
+    ).toBeVisible();
   });
 
   it("switches to the command the friend runs on their machine", async () => {
