@@ -1,0 +1,90 @@
+# The Basalt build for the dense Glimmer pack. Other configurations keep the default release.
+engineReleaseId: "basalt-0-11-0"
+engineKind: "ENGINE_KIND_BASALT"
+version: "0.11.0"
+releasedOn: "2026-12-23"
+parameterSchema:
+  contextBehavior:
+    shared:
+      # Requests share one context pool. Idle conversations can use spare room until running
+      # requests need it.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      # In a growing pool, idle conversations leave first. If that is not enough, the newest
+      # running request moves to host memory and resumes without a reread.
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+      # The host conversation cache keeps idle conversations, not the preempted running requests.
+      hostCache: { parameterId: "conversation-cache-mib" }
+  parameters:
+    - parameterId: "total-context"
+      displayName: "Total context"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Context all running requests can hold. With one parallel request in full GPU, the cache grows as needed and the total is the started context per request. Otherwise, Basalt holds enough cache at startup for each serving slot's full context. Change context per request or parallel requests to adjust the total."
+      summary: "Context all running requests can hold."
+      # Dotcore's context floor. Basalt does not accept an explicit total other than the derived
+      # total by context.
+      unsignedInteger:
+        minimum: "512"
+        unit: "tokens"
+    - parameterId: "context-per-request"
+      displayName: "Context per request"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Largest context one request may use. Basalt must fit one full conversation of this length before it starts, or one per slot when it sets aside the full cache. Keep it as small as your longest request needs."
+      summary: "Longest conversation one request can hold."
+      # Basalt accepts 1,024 through the Glimmer pack's 1,048,576 positions.
+      unsignedInteger:
+        minimum: "1024"
+        maximum: "1048576"
+        unit: "tokens"
+        defaultValue: "32768"
+    - parameterId: "parallel-requests"
+      displayName: "Parallel requests"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Requests generated at once; more wait. With more than one, Basalt reserves enough cache at startup for their full context, even in full GPU. If the model cannot start, lower parallel requests or context per request."
+      summary: "How many requests run at the same time."
+      # This build runs up to 64 slots, one by default.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "64"
+        unit: "requests"
+        defaultValue: "1"
+    - parameterId: "conversation-cache-mib"
+      displayName: "Conversation cache"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      description: "Host memory budget for idle conversations moved out of the accelerator's context pool. Keeping them lets a returning conversation skip processing its prompt again. On unified-memory machines it competes with the model. Set 0 to turn the extra host cache off."
+      summary: "Host memory for reusing idle conversations after they leave accelerator memory."
+      # Takes whole MiB, with 0 turning off the budget. The byte budget must fit a signed 64-bit integer.
+      unsignedInteger:
+        minimum: "0"
+        maximum: "8796093022207"
+        unit: "MiB"
+        defaultValue: "0"
+        memoryPool: "MEMORY_POOL_HOST"
+# The engine's home has the deployment's logs and cache.
+storageBindings:
+  - bindingName: "data"
+    mountPath: "/data"
+    kind: "STORAGE_KIND_CACHE"
+    placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+artifacts:
+  - artifactId: "linux-amd64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt-0-11-0.docker"
+      dockerImage: {}
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "amd64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
+        # The CUDA 13 image requires the R580 driver branch or newer.
+        minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "linux-arm64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt-0-11-0.docker"
+      dockerImage: {}
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "arm64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
+        # The CUDA 13 image requires the R580 driver branch or newer.
+        minimumNvidiaDriverMajorVersion: 580

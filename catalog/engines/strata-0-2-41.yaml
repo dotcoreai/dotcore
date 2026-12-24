@@ -1,0 +1,82 @@
+# CUDA 13 image with the Glimmer engine and its keyless launcher. Only configurations that use
+# the Glimmer engine select this release; the other Strata execution paths keep their own releases.
+engineReleaseId: "strata-0-2-41"
+engineKind: "ENGINE_KIND_STRATA"
+version: "0.2.41"
+releasedOn: "2026-12-23"
+parameterSchema:
+  # Each slot has its own context limit. Paged batching does not expose an independently sized
+  # total, and Dotcore's launcher keeps the cache on the accelerator rather than parking it in RAM.
+  contextBehavior:
+    requestShares: {}
+  parameters:
+    - parameterId: "total-context"
+      displayName: "Total context"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Memory the model holds for all requests at once. Each request slot has the same context limit, so the total is context per request times parallel requests."
+      summary: "Context memory for all requests: context per request times parallel requests."
+      # At least Dotcore's context floor. The engine accepts the per-request limit, not a total.
+      unsignedInteger:
+        minimum: "512"
+        unit: "tokens"
+    - parameterId: "context-per-request"
+      displayName: "Context per request"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Largest context one request may use. Keep it as small as your longest request needs; each parallel request can grow to this much."
+      summary: "Longest conversation each parallel request can hold."
+      # Dotcore's context floor and Glimmer's maximum supported context.
+      unsignedInteger:
+        minimum: "512"
+        maximum: "1048576"
+        unit: "tokens"
+        defaultValue: "32768"
+    - parameterId: "parallel-requests"
+      displayName: "Parallel requests"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Requests generated at once; more wait for a free slot. Each slot adds its own context memory."
+      summary: "How many requests run at once; each adds its own context memory."
+      # The Dotcore launcher limits Strata to eight slots.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "8"
+        unit: "requests"
+        defaultValue: "1"
+    - parameterId: "prefill-chunk"
+      displayName: "Prompt processing chunk"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      description: "Upper limit on the tokens the engine processes together when reading a prompt. Smaller chunks use less working memory."
+      summary: "Smaller prompt chunks use less working memory."
+      # The engine clamps an explicit chunk to 64 through 4096 tokens.
+      unsignedInteger:
+        minimum: "64"
+        maximum: "4096"
+        unit: "tokens"
+        defaultValue: "4096"
+storageBindings:
+  - bindingName: "data"
+    mountPath: "/data"
+    kind: "STORAGE_KIND_CACHE"
+    placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+artifacts:
+  - artifactId: "linux-amd64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.strata-0-2-41.docker"
+      dockerImage: {}
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "amd64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
+        # The signed build requires driver 580.65 or later; selectors match the driver branch.
+        minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "linux-arm64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.strata-0-2-41.docker"
+      dockerImage: {}
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "arm64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
+        # The arm64 package targets GB10 and requires driver 580.65 or later.
+        minimumNvidiaDriverMajorVersion: 580

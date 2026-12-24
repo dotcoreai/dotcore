@@ -2,6 +2,7 @@
 engineLineId: "strata"
 default: "strata-0-2-31"
 candidate: "strata-0-2-38"
+pinned: ["strata-0-2-41"]
 retired: ["strata-0-2-13", "strata-0-2-21", "strata-0-2-23"]
 sameSizing:
   - release: "strata-0-2-31"
