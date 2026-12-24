@@ -235,8 +235,12 @@ fn a_failed_pass_removes_nothing_is_reported_and_the_next_pass_retries_while_rec
 fn development_measurements_survive_the_age_limit_even_when_a_later_one_is_in_another_file() {
     let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
     let sink = FileTelemetrySink::new(directory.path().to_path_buf());
+    let mixed_day = sink
+        .append(&launch_line("ordinary-launch", 2), "2026-10-01")
+        .expect("ordinary launch on a shared day");
     sink.append(&development_launch("dev-launch"), "2026-10-01")
         .expect("development launch");
+    let mixed_records = fs::read(&mixed_day).expect("mixed day before pruning");
     sink.append(&memory_line("dev-memory", "dev-owner"), "2026-10-02")
         .expect("later development measurement");
     sink.append(&launch_line("deployment-launch", 1), "2026-10-03")
@@ -254,6 +258,10 @@ fn development_measurements_survive_the_age_limit_even_when_a_later_one_is_in_an
 
     let report = pruner.prune(noon("2026-12-16"));
 
+    assert_eq!(
+        fs::read(mixed_day).expect("mixed day after pruning"),
+        mixed_records
+    );
     assert_eq!(before.len(), 7);
     assert_eq!(report.removed, ["2026-10-03.jsonl", "2026-10-04.jsonl"]);
     assert_eq!(

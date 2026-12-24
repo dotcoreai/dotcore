@@ -16,7 +16,7 @@ use clap::{
     Args,
     builder::{OsStringValueParser, TypedValueParser},
 };
-use dotcore::composition::PathOverrides;
+use dotcore::{composition::PathOverrides, telemetry::resolve_directory};
 use dotcore_domain::{
     CACHE_DIR, CATALOG_DIR, HOME, ResolvedSitePaths, SITE_DIR, SitePaths, XDG_CACHE_HOME,
     XDG_STATE_HOME,
@@ -149,15 +149,13 @@ impl RootPathArgs {
     }
 
     fn telemetry_dir_in(&self, telemetry: Option<&str>) -> Result<Option<PathBuf>> {
-        let site = self
-            .site_dir
-            .is_some()
-            .then(|| self.site_dir())
-            .transpose()?;
-        Ok(dotcore::telemetry::resolve_directory(
-            telemetry.map(Path::new),
-            site.as_deref(),
-        ))
+        let explicit = resolve_directory(telemetry.map(Path::new), None);
+        if explicit.is_some() || self.site_dir.is_none() {
+            return Ok(explicit);
+        }
+
+        let site = self.site_dir()?;
+        Ok(resolve_directory(None, Some(&site)))
     }
 
     fn site_dir_in(&self, base: &BaseDirectories) -> Result<PathBuf> {
@@ -534,32 +532,41 @@ mod tests {
             ..RootPathArgs::default()
         };
 
-        assert_eq!(
-            site("/a/../b").telemetry_dir_in(None).expect("telemetry"),
-            Some(PathBuf::from("/b/telemetry"))
-        );
-        assert_eq!(
-            site("/a")
-                .telemetry_dir_in(Some("/t"))
-                .expect("explicit telemetry"),
-            Some(PathBuf::from("/t"))
-        );
-        assert_eq!(
-            RootPathArgs::default()
-                .telemetry_dir_in(None)
-                .expect("none"),
-            None
-        );
+        for override_value in [None, Some("")] {
+            assert_eq!(
+                site("/a/../b")
+                    .telemetry_dir_in(override_value)
+                    .expect("telemetry"),
+                Some(PathBuf::from("/b/telemetry"))
+            );
+            assert_eq!(
+                RootPathArgs::default()
+                    .telemetry_dir_in(override_value)
+                    .expect("none"),
+                None
+            );
+        }
+
         for invalid in ["relative", ""] {
             assert_eq!(
-                format!(
-                    "{:#}",
-                    site(invalid).telemetry_dir_in(None).expect_err(invalid)
-                ),
-                format!(
-                    "Invalid site path: DOTCORE_SITE_DIR must be an absolute path, got {invalid:?}"
-                )
+                site(invalid)
+                    .telemetry_dir_in(Some("/t"))
+                    .expect("unused site does not affect workload recording"),
+                Some(PathBuf::from("/t"))
             );
+            for override_value in [None, Some("")] {
+                assert_eq!(
+                    format!(
+                        "{:#}",
+                        site(invalid)
+                            .telemetry_dir_in(override_value)
+                            .expect_err("invalid selected site")
+                    ),
+                    format!(
+                        "Invalid site path: DOTCORE_SITE_DIR must be an absolute path, got {invalid:?}"
+                    )
+                );
+            }
         }
     }
 
