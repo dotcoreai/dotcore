@@ -14,22 +14,36 @@ let
   ];
   hasPin = name: builtins.hasAttr name pins;
   hasExtraShapes = lib.any hasPin extraShapeArgs;
+  glimmerOnly = (pins.GLIMMER_VERSION or null) == "0.1.93";
+  # A source fileset has the same identity on Linux and macOS, which share the arm64 record.
+  context = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions (
+      if glimmerOnly then
+        [
+          ./Glimmer.Dockerfile
+          ./start_glimmer.py
+        ]
+      else
+        [
+          ./Dockerfile
+          ./start.py
+        ]
+    );
+  };
 in
 {
   dockerfile = {
-    # Only the build inputs, so documentation and test edits keep the recipe and its stored images.
-    context = lib.fileset.toSource {
-      root = ./.;
-      fileset = lib.fileset.unions [
-        ./Dockerfile
-        ./start.py
-      ];
-    };
+    inherit context;
+    file = if glimmerOnly then "Glimmer.Dockerfile" else "Dockerfile";
     buildArgs =
-      assert lib.assertMsg (
-        !hasExtraShapes || lib.all hasPin extraShapeArgs
-      ) "Strata arm64 Nano and Glimmer need a URL, checksum and version each";
-      pins // lib.optionalAttrs hasExtraShapes { ARM64_PACKAGES = "extended"; };
+      if glimmerOnly then
+        pins
+      else
+        assert lib.assertMsg (
+          !hasExtraShapes || lib.all hasPin extraShapeArgs
+        ) "Strata arm64 Nano and Glimmer need a URL, checksum and version each";
+        pins // lib.optionalAttrs hasExtraShapes { ARM64_PACKAGES = "extended"; };
     platforms = [
       "linux/amd64"
       "linux/arm64"

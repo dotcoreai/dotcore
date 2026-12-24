@@ -5,65 +5,45 @@
 * Each release is a pin folder, `releases/<key>/`, named after its catalog release (`basalt-<key>`)
   and built as `engines.basalt-<key>.docker`. Its `docker-image.pins.json` holds the source commit
   and hash, and its `docker-image.stored.json` the stored image records.
-* [`docker-image.nix`](docker-image.nix) builds upstream's own Dockerfile at a release's commit; no
-  Dockerfile is vendored here. The pin is a release tag's commit. JSON holds no comments, so an
-  unreleased `main` commit's `CHECK` goes in its catalog release file.
-* Upstream's CMake compiles for one chip per build: sm_121 on arm64 (GB10), sm_120 elsewhere. Each
-  platform therefore needs its own build, on its own architecture. Every model is built in
-  (upstream's `BASALT_MODELS=all` default).
-* Upstream's image has no init process, and `basalt serve` runs the native engine as a child, so
-  the deployment's command runs under `tini`. The recipe appends one `RUN` that installs it to the
-  final stage of upstream's Dockerfile instead of vendoring a Dockerfile. The deployment replaces
-  upstream's entrypoint.
-* The CUDA base images are tag-pinned, so one commit can build different bytes over time; a
-  deployment keeps the loader store path it pinned.
-* The image is never pushed; its recipes are not part of root `just build`, `test` or `check`
-  (heavy, GPU-specific build).
-* Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
-
-## Release roles
-
-* Each release has a role in the `basalt` engine line (`catalog/engine-lines/basalt.yaml`, which
-  owns the roles); the `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
+* [`docker-image.nix`](docker-image.nix) patches the upstream Dockerfile at the pinned commit.
+  The pin's `models` field can restrict what CMake builds; the Glimmer-only release builds
+  `museglimmer`, while pins without that field use upstream's model selection. Build each Linux
+  platform natively: arm64 targets sm_121 (GB10), amd64 targets sm_120.
+* The deployment replaces the image entrypoint. Keep the adapter's launch plan and the image's
+  launcher in sync: images with `useStorageOwner` run `dotcore-basalt`, which adopts the owner of
+  the writable `/data` mount and drops capabilities before starting Basalt under `tini`. Other
+  images invoke `tini` directly. Don't assume a fixed user ID can write the node's storage.
+* The CUDA base images use tags. Keep the stored records: rebuilding the same source pin can
+  produce different image bytes.
 
 ## Update
 
-1. Review upstream changes since the pin: `Dockerfile` (its final stage must still end in a layer
-   where `apt-get` works), `cmake/target_arch.cmake`, `serve/config.py` (`build_parser`),
-   `src/program/cli/arguments.cpp`. Basalt rejects unknown flags, so a renamed flag fails startup.
-   * By context the adapter bounds Basalt's memory with flags upstream documents only in its
-     source and model notes. Re-check at the new pin that `--expert-cache N` still starts exactly
-     N slots or stops, and that `--vram-elastic` still backs every request's whole context from
-     the start instead of growing the context pool after it.
-   * A configuration's `expertSlotBytes` is its pack's largest expert, padded as Basalt lays out
-     its slots. Recompute it when the engine's slot layout or the model's pack changes; a
-     by-context start logs a warning when the cache Basalt reports differs.
-   * A force-pushed upstream branch can drop the pinned commit; pick one that still exists.
-   * When a release has the models this repository needs, pin its tag and remove the `CHECK`.
-2. Add a release folder keyed like the release id (`0-7-3`, or the short SHA for an unreleased
-   commit) with a `docker-image.pins.json`: set `rev` to the full 40-character SHA and `hash` to a
-   fake one, then build `engines.basalt-<key>.docker` and copy the hash from the mismatch error.
-   Don't use `nix flake prefetch`: the recipe's `postFetch` appends the `tini` layer, so the real
-   hash differs, and with the prefetch hash Nix silently reuses the plain source and builds an
-   image without `tini`.
-3. `just image-store <key>` on an x86_64 Linux host and on a GB10 host: each updates its platform's
-   entry in the release's `docker-image.stored.json`; commit both. See
+1. Review the pinned upstream Dockerfile, architecture selection, server parser and engine argument
+   parser against [`plan.rs`](../../backend/core/src/model/engine/basalt/plan.rs). Basalt rejects
+   unknown flags. Check how the final stage installs `tini` and, where used, drops to the storage
+   owner.
+   * For dense packs such as Glimmer, check the KV precisions, embedded DFlash 2, optional vision,
+     and started-context reporting in both memory modes. The dense path does not take expert cache
+     settings. Use the [adapter and release declarations](../AGENTS.md) for flags and limits.
+   * For packs with routed experts, check that by context still reserves each request's whole
+     context and caps the cache at the requested expert slots. Recompute `expertSlotBytes` if the
+     pack or engine slot layout changes; the adapter warns when the reported cache differs.
+2. Add the release's pin folder, keyed like its catalog release. Set `rev` to the full commit SHA
+   and `hash` to a placeholder. Run `just image-store <key>` and use the hash from the mismatch.
+   Don't use `nix flake prefetch`: the hash must cover the patched source, not just the upstream tree.
+   Put any `CHECK` for an unreleased commit in the catalog release file, not the pin JSON.
+3. Run `just image-store <key>` on x86_64 Linux and GB10 to refresh both platform records. See
    [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs.
-4. Declare the release in `catalog/engines/basalt-<key>.yaml`, with its id (`basalt-<version>` with
-   dashes, such as `basalt-0-7-3`, or `basalt-<short-sha>` for an unreleased commit), version and
-   package path, and make it the candidate of the `basalt` engine line (`catalog/engine-lines/`);
-   the `bump-engines` skill promotes it.
-
-## Sizing
-
-Distinguish context reserved at startup from idle conversations that grow with use. Bound the host copy of borrowed experts at its plateau.
+4. Declare `catalog/engines/basalt-<key>.yaml` with the package path. Follow `bump-engines` for a
+   candidate and promotion; keep a Glimmer-only release pinned to its model, not the line default.
 
 ## Validate
 
-1. Bump: `just image-test <key>` on both platforms: `tini` and `basalt serve --help` run without a GPU. It
-   cannot start the engine (that needs `libcuda.so.1` from a GPU host).
-2. Bump: Run `ldd` on the binaries in `/opt/basalt/bin` inside the image: `libcuda.so.1` is the only
-   library allowed to be missing.
-3. Promotion: From the root, through `just dev::remote::run` for the GB10: deploy a Basalt model on an RTX
-   5090 and on a GB10. Check the host's free memory first.
+1. Run `just image-test <key>` on both native platforms. It checks `tini`, server help through the
+   release's launcher, and binary dependencies without loading a model. The storage-owner path uses
+   a private `/data` bind mount. Only the host-provided `libcuda.so.1` may be missing.
+2. For hardware qualification, follow `hardware-runs` on RTX 5090 and GB10. Check free memory and
+   verify the deployment resolved the intended release. On Glimmer, check started context and
+   exercise reasoning, tools, vision, and actual DFlash 2 draft acceptance. For sizing samples,
+   distinguish reserved context from idle conversations, and measure borrowed experts at their
+   host-memory plateau.

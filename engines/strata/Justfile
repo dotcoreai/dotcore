@@ -32,11 +32,13 @@ image-test key:
 
       components=${STRATA_COMPONENTS_DIR:?}
       target=linux-$(uname -m)-cuda-cuda13
-      check_component "$components"/engine/*-"$target"/strata
-      check_component "$components"/engine/*-"$target"/strata-vision
-      check_component "$components"/shapes/inkling2/engine/*-"$target"/strata-inkling
-      if [ -n "$1" ]; then
-        check_component "$components/shapes/nemochonk/engine/$1-$target/strata-nemochonk"
+      if [ "$2" != "0.1.93" ]; then
+        check_component "$components"/engine/*-"$target"/strata
+        check_component "$components"/engine/*-"$target"/strata-vision
+        check_component "$components"/shapes/inkling2/engine/*-"$target"/strata-inkling
+        if [ -n "$1" ]; then
+          check_component "$components/shapes/nemochonk/engine/$1-$target/strata-nemochonk"
+        fi
       fi
       if [ -n "$2" ]; then
         check_component "$components/shapes/glimmer/engine/$2-$target/strata-glimmer"
@@ -46,37 +48,54 @@ image-test key:
     name=dotcore-strata-image-test
     trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 
-    refuses() {
-      expected=$1
-      shift
-      if output=$(docker run --rm --network none "$image" dotcore-strata-start "$@" 2>&1); then
-        echo "wrapper accepted: $*" >&2
-        exit 1
-      fi
-      case $output in
-      *"$expected"*) echo "wrapper refuses: $expected" ;;
-      *) echo "wrapper refused $* without '$expected':" >&2; echo "$output" >&2; exit 1 ;;
-      esac
-    }
-    refuses "the following arguments are required" --model /bin/sh
-    ok="--model-name m --arch qwen35moe --mtp 2 --context 4096"
-    refuses "is not a file" --model /none.gguf $ok
-    refuses "--parallel must be 1 to 8" --model /bin/sh $ok --parallel 9
-    refuses "--model-name takes" --model /bin/sh --model-name 'a b' --arch qwen35moe --mtp 2 --context 4096
-    refuses "--arch takes" --model /bin/sh --model-name m --arch 'Qwen 3' --mtp 2 --context 4096
-    refuses "--mtp must be 1 to 8" --model /bin/sh --model-name m --arch qwen35moe --mtp 0 --context 4096
-    refuses "--expert-vram-mib must be at least 1" --model /bin/sh $ok --expert-vram-mib 0
-    refuses "need --draft-layer" --model /bin/sh $ok --unified-memory
-    refuses "is not a folder" --model /bin/sh --draft-layer /tmp $ok
-    refuses "go together" --model /tmp --draft-layer /tmp --pack pack $ok
-    refuses "is not a path within --model" --model /tmp --draft-layer /tmp --pack ../pack \
-      --dense-gguf d.gguf --lookup-table-gguf l.gguf --token-embedding-gguf e.gguf $ok
-    refuses "are needed without --inkling" --model /bin/sh --model-name m --context 4096
-    refuses "takes no --draft-layer" --model /tmp --inkling p.strata --tokenizer /tmp $ok
-    refuses "is not a .strata or .gguf file within --model" --model /tmp --inkling p.bin --tokenizer /tmp --model-name m --context 4096
-    refuses "--inkling needs --tokenizer" --model /tmp --inkling p.gguf --model-name m --context 4096
-    docker run --rm --network none -v "$PWD/engines/strata/test_start.py:/test_start.py:ro" "$image" \
-      /opt/strata/terminal/python/bin/python3 -I /test_start.py
+    if [ "$glimmer" != "0.1.93" ]; then
+      refuses() {
+        expected=$1
+        shift
+        if output=$(docker run --rm --network none "$image" dotcore-strata-start "$@" 2>&1); then
+          echo "wrapper accepted: $*" >&2
+          exit 1
+        fi
+        case $output in
+        *"$expected"*) echo "wrapper refuses: $expected" ;;
+        *) echo "wrapper refused $* without '$expected':" >&2; echo "$output" >&2; exit 1 ;;
+        esac
+      }
+      refuses "the following arguments are required" --model /bin/sh
+      ok="--model-name m --arch qwen35moe --mtp 2 --context 4096"
+      refuses "is not a file" --model /none.gguf $ok
+      refuses "--parallel must be 1 to 8" --model /bin/sh $ok --parallel 9
+      refuses "--model-name takes" --model /bin/sh --model-name 'a b' --arch qwen35moe --mtp 2 --context 4096
+      refuses "--arch takes" --model /bin/sh --model-name m --arch 'Qwen 3' --mtp 2 --context 4096
+      refuses "--mtp must be 1 to 8" --model /bin/sh --model-name m --arch qwen35moe --mtp 0 --context 4096
+      refuses "--expert-vram-mib must be at least 1" --model /bin/sh $ok --expert-vram-mib 0
+      refuses "need --draft-layer" --model /bin/sh $ok --unified-memory
+      refuses "is not a folder" --model /bin/sh --draft-layer /tmp $ok
+      refuses "go together" --model /tmp --draft-layer /tmp --pack pack $ok
+      refuses "is not a path within --model" --model /tmp --draft-layer /tmp --pack ../pack \
+        --dense-gguf d.gguf --lookup-table-gguf l.gguf --token-embedding-gguf e.gguf $ok
+      refuses "are needed without --inkling" --model /bin/sh --model-name m --context 4096
+      refuses "takes no --draft-layer" --model /tmp --inkling p.strata --tokenizer /tmp $ok
+      refuses "is not a .strata or .gguf file within --model" --model /tmp --inkling p.bin --tokenizer /tmp --model-name m --context 4096
+      refuses "--inkling needs --tokenizer" --model /tmp --inkling p.gguf --model-name m --context 4096
+      docker run --rm --network none -v "$PWD/engines/strata/test_start.py:/test_start.py:ro" "$image" \
+        /opt/strata/terminal/python/bin/python3 -I /test_start.py
+    else
+      docker run --rm --network none -v "$PWD/engines/strata/test_start_glimmer.py:/test_start_glimmer.py:ro" "$image" \
+        /opt/strata/terminal/python/bin/python3 -I /test_start_glimmer.py
+      docker run --rm --network none "$image" /bin/sh -eu -c '
+        component="$STRATA_COMPONENTS_DIR/shapes/glimmer/engine/$1-linux-$(uname -m)-cuda-cuda13"
+        reported=$("$component/strata-glimmer" --version)
+        test "$reported" = "strata-glimmer $1 (muse-glimmer)"
+        case $(uname -m) in
+          x86_64) digest=d72439b996509eb5c039d3339e26fcd6dc83e10d3668e738573dfaeae930ff70 ;;
+          aarch64) digest=e073688150e066b14f9b69cf47d240c13a29bd72d9326786d1662106202ae382 ;;
+          *) exit 1 ;;
+        esac
+        printf "%s  %s\n" "$digest" "$component/engine-component.json" | sha256sum -c -
+        echo "$reported"
+      ' glimmer-component "$glimmer"
+    fi
 
     docker run -d --name "$name" --network none "$image" \
       /opt/strata/terminal/python/bin/python3 /opt/strata/terminal/serve/server.py \
