@@ -69,7 +69,11 @@ pub(super) fn select_cells<'a>(
     for line in lines {
         index.insert(line);
     }
-    let (diagnostics, _) = launch_readings(lines);
+    let diagnostics = if manifest.phase == EvidencePhase::Active {
+        launch_readings(lines).0
+    } else {
+        Vec::new()
+    };
     let diagnostics = diagnostics
         .iter()
         .filter(|reading| reading.kind == ReadingKind::Scenario)
@@ -99,6 +103,8 @@ pub(super) fn select_cells<'a>(
             claims: BTreeMap::new(),
             observations: Vec::new(),
             whole_window: None,
+            serving: None,
+            serving_custody: BTreeMap::new(),
             startup: None,
             startup_pools: Vec::new(),
             candidate: None,
@@ -149,6 +155,7 @@ struct RecordIndex<'a> {
     by_id: BTreeMap<&'a str, Vec<&'a RecordLine>>,
     launches: BTreeMap<KeyOf, BTreeSet<&'a str>>,
     scenarios: BTreeMap<(KeyOf, u32), BTreeSet<&'a str>>,
+    serving: BTreeMap<KeyOf, BTreeSet<&'a str>>,
 }
 
 impl<'a> RecordIndex<'a> {
@@ -166,15 +173,22 @@ impl<'a> RecordIndex<'a> {
                         .or_default()
                         .insert(&line.record_id);
                 }
-                Some(Line::Memory(memory)) => {
-                    if let Some(scenario) = &memory.scenario {
-                        self.scenarios
-                            .entry((key_of(key), scenario.number))
-                            .or_default()
-                            .insert(&line.record_id);
-                    }
+                Some(Line::Memory(MemoryLine {
+                    scenario: Some(scenario),
+                    ..
+                })) => {
+                    self.scenarios
+                        .entry((key_of(key), scenario.number))
+                        .or_default()
+                        .insert(&line.record_id);
                 }
-                _ => {}
+                Some(Line::Memory(_) | Line::Requests(_)) => {
+                    self.serving
+                        .entry(key_of(key))
+                        .or_default()
+                        .insert(&line.record_id);
+                }
+                None => {}
             }
         }
     }
@@ -233,9 +247,9 @@ fn select_cell<'a>(
             ));
         }
         validate_launch(catalog, manifest, cell, launch)?;
-        Ok((launch_line, launch))
+        Ok((launch_line, launch, attempt))
     };
-    let (line, launch) = match prepare() {
+    let (line, launch, attempt) = match prepare() {
         Ok(value) => value,
         Err(reason) => {
             report.selection = reason;
@@ -246,6 +260,37 @@ fn select_cell<'a>(
     let key = line.key.as_ref().expect("exact validated key");
     report.recorded_inputs = launch.inputs.clone();
     report.startup = launch.startup.clone();
+    for id in &attempt.serving_record_ids {
+        let decision = if manifest.phase != EvidencePhase::Ready
+            || id.is_empty()
+            || report.serving_custody.contains_key(id)
+        {
+            Decision::contradicted("invalid or repeated serving record ID")
+        } else {
+            match index.exact(id, key) {
+                Err(error) => error,
+                Ok(record)
+                    if matches!(
+                        &record.line,
+                        Some(Line::Requests(_) | Line::Memory(MemoryLine { scenario: None, .. }))
+                    ) =>
+                {
+                    Decision::passed()
+                }
+                Ok(_) => Decision::contradicted("expected an ordinary memory or request record"),
+            }
+        };
+        report.serving_custody.insert(id.clone(), decision);
+    }
+    if manifest.phase == EvidencePhase::Ready {
+        let records = index
+            .serving
+            .get(&key_of(key))
+            .into_iter()
+            .flatten()
+            .map(|id| (*id, index.by_id[*id].as_slice()));
+        report.serving = Some(super::serving::collect(manifest, launch, records));
+    }
     let reading = match manifest.phase {
         EvidencePhase::Ready => ready_reading(manifest, cell, line, launch),
         EvidencePhase::Active => {
@@ -573,14 +618,20 @@ fn ready_reading<'a>(
     let startup = launch
         .startup
         .as_ref()
-        .filter(|s| s.outcome() == StartupOutcome::Ready)
+        .filter(|s| s.outcome() == StartupOutcome::Ready && s.failure.is_none())
         .ok_or_else(|| Decision::insufficient("ready outcome not recorded"))?;
     if startup.ready_memory_method.as_ref() != Some(&manifest.memory_method)
         || startup
             .ready_acquisition
             .as_ref()
             .and_then(|s| s.start_since_launch_ms.zip(s.end_since_launch_ms))
-            .is_none_or(|(start, end)| start < startup.duration_ms || start > end)
+            .is_none_or(|(start, end)| {
+                start < startup.duration_ms
+                    || start > end
+                    || (manifest.quantity == EvidenceQuantity::SynchronizedTotal
+                        && manifest.memory_method.gpu_scope() == AttributedScope::Accelerator
+                        && end - start > manifest.maximum_skew_ms)
+            })
     {
         return Err(Decision::insufficient(
             "ready acquisition time or attribution is not verified",

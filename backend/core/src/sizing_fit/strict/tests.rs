@@ -150,6 +150,296 @@ fn evidence_custody_is_unique_and_order_invariant() {
     );
 }
 
+#[tokio::test]
+async fn ordinary_router_flushes_join_their_hour_not_the_terminal_peak() {
+    use std::{
+        sync::Arc,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    use dotcore_domain::{
+        clock::{Clock, VirtualClock},
+        real_time,
+    };
+    use dotcore_proto::dotcore::telemetry::record::v1::{RequestOutcome, RequestSample};
+
+    use crate::telemetry::{FileTelemetrySink, RecordLines, RequestLaunch, RequestRecords};
+
+    let (manifest, candidate, mut lines) = ordinary_case();
+    let request = RequestLaunch {
+        key: lines[0].key.clone().unwrap(),
+        ready_at: UNIX_EPOCH,
+        via_peer: false,
+    };
+    let directory = crate::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().to_owned();
+    let sink = Arc::new(FileTelemetrySink::new(path.clone()));
+    real_time::bound(Duration::from_secs(5), async {
+        for offset in [0, 60] {
+            let clock = VirtualClock::starting_at(UNIX_EPOCH + Duration::from_secs(offset));
+            let records = RequestRecords::for_test(sink.clone(), Arc::new(clock.clone()));
+            records.request_started(&request, 1);
+            records.request_finished(
+                &request,
+                1,
+                clock.wall_now(),
+                RequestSample {
+                    outcome: RequestOutcome::Success.into(),
+                    most_at_once: 1,
+                    ..Default::default()
+                },
+                None,
+            );
+            clock.advance_to_next_wake().await;
+            clock.next_wake().await;
+            records.close().await;
+        }
+    })
+    .await
+    .expect("two router flushes across a restart");
+    let records = RecordLines::read_serving_evidence(&[path]).unwrap();
+    lines.truncate(2);
+    let Some(Line::Memory(stop)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    stop.hour_since_ready = 1;
+    stop.stop.as_mut().unwrap().since_ready_ms = Some(3_600_010);
+    let mut peak = memory_peak(0, 3_600_000, &[GPU], SYNCHRONIZED - GPU, SYNCHRONIZED, None);
+    peak.coverage = None;
+    for pool in &mut peak.read_quality.as_mut().unwrap().pools {
+        pool.longest_gap_ms = Some(10);
+    }
+    lines.push(RecordLine {
+        record_id: "hour".into(),
+        key: Some(request.key),
+        line: Some(Line::Memory(MemoryLine {
+            peak: Some(peak),
+            ..Default::default()
+        })),
+    });
+    lines.extend(records.lines.into_iter().map(|r| r.line));
+    let check =
+        |lines: &[RecordLine]| check_strict(&fixture::catalog(), &candidate, &manifest, lines);
+    let result = check(&lines);
+    assert!(result.evidence.passed(), "{result:?}");
+    let report = result.evidence.cells[0].serving.as_ref().unwrap();
+    assert_eq!(report.windows.len(), 2);
+    assert_eq!(report.batches.len(), 2);
+    for batch in &report.batches {
+        assert_eq!(batch.window_record_id.as_deref(), Some("hour"), "{batch:?}");
+        assert_eq!(batch.retained_samples, 1);
+    }
+    assert_ne!(
+        report.batches[0].continuity.unwrap().epoch,
+        report.batches[1].continuity.unwrap().epoch
+    );
+    assert_eq!(report.continuity.outcome, Verdict::Insufficient);
+    assert!(report.continuity.reason.as_ref().unwrap().contains("epoch"));
+
+    lines.remove(1);
+    let missing_stop = check(&lines);
+    let claims = &missing_stop.evidence.cells[0].claims;
+    assert_eq!(claims["window_safety"].outcome, Verdict::Insufficient);
+    assert_eq!(claims["serving_requests"].outcome, Verdict::Passed);
+}
+
+#[test]
+fn serving_windows_are_keyed_and_do_not_turn_thinning_into_summary_loss() {
+    let (mut manifest, candidate, mut lines) = ordinary_case();
+    let catalog = fixture::catalog();
+    let mut restart = lines[1].clone();
+    restart.record_id = "restart".into();
+    restart.key.as_mut().unwrap().engine_start += 1;
+    lines.push(restart);
+    let check = |manifest: &EvidenceManifest, lines: &[RecordLine]| {
+        check_strict(&catalog, &candidate, manifest, lines)
+    };
+    let result = check(&manifest, &lines);
+    assert!(result.evidence.passed(), "{result:?}");
+    let cell = &result.evidence.cells[0];
+    let serving = cell.serving.as_ref().unwrap();
+    assert_eq!(serving.windows.len(), 1);
+    assert_eq!(serving.windows[0].comparisons[0].headroom_bytes, Some(50));
+    assert_eq!(serving.batches[0].window_record_id.as_deref(), Some("stop"));
+    assert_eq!(serving.batches[0].dropped_samples, 1);
+    assert_eq!(serving.continuity.outcome, Verdict::Insufficient);
+    lines.extend(lines.clone());
+    lines.reverse();
+    assert_eq!(
+        serde_json::to_value(check(&manifest, &lines)).unwrap(),
+        serde_json::to_value(result).unwrap()
+    );
+
+    manifest.cells[0].claims.request_continuity = true;
+    assert!(!check(&manifest, &lines).evidence.passed());
+    manifest.cells[0].claims = RequiredClaims {
+        prediction_tolerance_bytes: Some(0),
+        ..Default::default()
+    };
+    let launches: Vec<_> = lines
+        .into_iter()
+        .filter(|l| l.record_id == "launch")
+        .collect();
+    assert!(check(&manifest, &launches).evidence.passed());
+    manifest.cells[0]
+        .attempt
+        .as_mut()
+        .unwrap()
+        .serving_record_ids
+        .push("stop".into());
+    assert!(!check(&manifest, &launches).evidence.passed());
+}
+
+#[test]
+fn serving_gaps_and_conflicts_do_not_erase_independent_observations() {
+    let catalog = fixture::catalog();
+    for cause in [
+        "clock",
+        "outside",
+        "loss",
+        "missing_hour",
+        "unknown_stop",
+        "conflict",
+        "method",
+    ] {
+        let (manifest, candidate, mut lines) = ordinary_case();
+        let [_, memory, requests] = lines.as_mut_slice() else {
+            unreachable!()
+        };
+        let Some(Line::Memory(window)) = &mut memory.line else {
+            unreachable!()
+        };
+        let Some(Line::Requests(batch)) = &mut requests.line else {
+            unreachable!()
+        };
+        match cause {
+            "clock" => {
+                batch.via_peer = true;
+                batch.clock_uncertainty_ms = None;
+            }
+            "outside" => batch.continuity.as_mut().unwrap().end_since_ready_ms = Some(11),
+            "loss" => batch.continuity.as_mut().unwrap().lost_attempts = Some(1),
+            "missing_hour" => {
+                window.hour_since_ready = 1;
+                window.stop.as_mut().unwrap().since_ready_ms = Some(3_600_010);
+            }
+            "unknown_stop" => window.stop.as_mut().unwrap().since_ready_ms = None,
+            "conflict" => {
+                let mut other = requests.clone();
+                other.key.as_mut().unwrap().engine_start += 1;
+                lines.push(other);
+            }
+            "method" => {
+                window
+                    .peak
+                    .as_mut()
+                    .unwrap()
+                    .read_quality
+                    .as_mut()
+                    .unwrap()
+                    .pools[2]
+                    .method = None
+            }
+            _ => unreachable!(),
+        }
+        let result = check_strict(&catalog, &candidate, &manifest, &lines);
+        let cell = &result.evidence.cells[0];
+        assert!(!result.evidence.passed(), "{cause}");
+        assert_eq!(cell.claims["prediction"].outcome, Verdict::Passed);
+        if matches!(cause, "clock" | "outside" | "loss" | "conflict") {
+            assert_eq!(cell.claims["window_safety"].outcome, Verdict::Passed);
+            assert_eq!(
+                cell.claims["serving_requests"].outcome,
+                Verdict::Insufficient
+            );
+        }
+        assert_eq!(
+            cell.serving.as_ref().unwrap().continuity.outcome,
+            Verdict::Insufficient
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_partial_peak_can_disprove_safety_without_claiming_machine_growth() {
+    let (manifest, candidate, mut lines) = ordinary_case();
+    let Some(Line::Memory(memory)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    let peak = memory.peak.as_mut().unwrap();
+    peak.highest.as_mut().unwrap().total_bytes = Some(DEMAND + 7);
+    peak.highest.as_mut().unwrap().host_bytes = Some(DEMAND + 7 - GPU);
+    peak.highest.as_mut().unwrap().host_used_increase_bytes = Some(DEMAND + 100);
+    peak.read_quality.as_mut().unwrap().pools[2]
+        .gaps
+        .push(ReadGapReason::RecorderGap.into());
+    let result = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+    let cell = &result.evidence.cells[0];
+    assert_eq!(cell.claims["window_safety"].outcome, Verdict::Contradicted);
+    let comparison = &cell.serving.as_ref().unwrap().windows[0].comparisons[0];
+    assert_eq!(comparison.headroom_bytes, Some(-7));
+    assert!(!comparison.complete);
+}
+
+fn ordinary_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        RequestBatch, RequestContinuity, Stop, StopReason, TimingSource,
+    };
+
+    let (mut manifest, candidate, mut lines) = unified_case();
+    manifest.phase = EvidencePhase::Ready;
+    let cell = &mut manifest.cells[0];
+    cell.load = None;
+    cell.attempt.as_mut().unwrap().scenario = None;
+    cell.claims.serving_requests = true;
+    let Some(Line::Launch(launch)) = &mut lines[0].line else {
+        unreachable!()
+    };
+    launch.eligibility.as_mut().unwrap().source = LaunchSource::Deployment.into();
+    launch.development = None;
+    let startup = launch.startup.as_mut().unwrap();
+    startup.ready = recorder_peak(&[GPU], SYNCHRONIZED - GPU, None, true).highest;
+    startup.ready_acquisition = Some(span(5, 6));
+    startup.ready_memory_method = Some(method());
+    lines[1].record_id = "stop".into();
+    lines[1].line = Some(Line::Memory(MemoryLine {
+        peak: Some(recorder_peak(&[GPU], DEMAND - GPU - 50, None, true)),
+        stop: Some(Stop {
+            reason: StopReason::Stopped.into(),
+            since_ready_ms: Some(10),
+            exit_code: None,
+        }),
+        ..Default::default()
+    }));
+    lines.push(RecordLine {
+        record_id: "batch".into(),
+        key: lines[0].key.clone(),
+        line: Some(Line::Requests(RequestBatch {
+            timing_source: TimingSource::Router.into(),
+            start_since_ready_ms: 1,
+            clock_uncertainty_ms: Some(0),
+            dropped_samples: 1,
+            load: Some(RequestLoad {
+                started: 1,
+                succeeded: 1,
+                most_at_once: 1,
+                ..Default::default()
+            }),
+            continuity: Some(RequestContinuity {
+                epoch: Some(7),
+                first_attempt_sequence: Some(2),
+                next_attempt_sequence: Some(3),
+                end_since_ready_ms: Some(9),
+                lost_attempts: Some(0),
+                unmatched_attempts: Some(0),
+                terminal: None,
+            }),
+            ..Default::default()
+        })),
+    });
+    (manifest, candidate, lines)
+}
+
 #[test]
 fn incomplete_activity_cannot_fall_back_to_ready_but_keeps_the_whole_window_overrun() {
     let catalog = fixture::catalog();
@@ -903,6 +1193,7 @@ fn unified_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
                     record_id: "scenario".into(),
                     number: 1,
                 }),
+                serving_record_ids: Vec::new(),
             }),
             profile_id: inputs.profile_id.clone(),
             auxiliary_artifact_ids: vec![],

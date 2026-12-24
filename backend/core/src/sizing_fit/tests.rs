@@ -2541,7 +2541,7 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
             report.warm_growth.maximum_growth_bytes,
             report.warm_growth.realizations.len()
         ),
-        (500, 2)
+        (Some(500), 2)
     );
     assert_eq!(memory_lines_without_launch(&records), 1);
 }
@@ -3241,7 +3241,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
             .record_id,
         "restarted"
     );
-    assert_eq!(report.warm_growth.maximum_growth_bytes, 500);
+    assert_eq!(report.warm_growth.maximum_growth_bytes, Some(500));
     assert_eq!(report.warm_growth.realizations.len(), 2);
 }
 
@@ -3703,7 +3703,7 @@ fn fact_equations_still_report_growth_from_peaks_without_facts() {
 
     let report = fit(&catalog, &request, &records).expect("fit");
 
-    assert_eq!(report.warm_growth.maximum_growth_bytes, 700);
+    assert_eq!(report.warm_growth.maximum_growth_bytes, Some(700));
     assert_eq!(
         report
             .skipped

@@ -15,7 +15,7 @@ use dotcore::{
         FitEquation, FitRequest, ObservedQuantity, SeriesSelection,
         candidate::SizingCandidate,
         check, fit, memory_lines_without_launch,
-        strict::{EvidenceManifest, check_strict, fit_strict},
+        strict::{EvidenceManifest, EvidencePhase, check_strict, fit_strict},
     },
     telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
@@ -145,7 +145,7 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
     if let Some(manifest) = manifest.as_ref() {
         request.observed = manifest.quantity.into();
     }
-    let (catalog, records) = read_inputs(paths, &args.selection)?;
+    let (catalog, records) = read_inputs(paths, &args.selection, manifest.as_ref())?;
     if let Some(manifest) = manifest {
         let mut report = fit_strict(&catalog, &request, &manifest, &records.lines);
         report
@@ -180,7 +180,7 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     let manifest = read_manifest(&args.selection)?;
     if let (Some(manifest), Some(candidate)) = (manifest.as_ref(), args.candidate.as_deref()) {
         let candidate: SizingCandidate = read_json(candidate)?;
-        let (catalog, records) = read_inputs(paths, &args.selection)?;
+        let (catalog, records) = read_inputs(paths, &args.selection, Some(manifest))?;
         let mut report = check_strict(&catalog, &candidate, manifest, &records.lines);
         report
             .evidence
@@ -192,7 +192,7 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     }
     let equation = FitEquation::Estimate(args.selection.estimate.clone());
     let request = request(&args.selection, equation, Vec::new())?;
-    let (catalog, records) = read_inputs(paths, &args.selection)?;
+    let (catalog, records) = read_inputs(paths, &args.selection, None)?;
     let report =
         check(&catalog, &request, &records.lines).context("check stored sizing constants")?;
     let failure = report.failure();
@@ -293,7 +293,11 @@ struct ReadLines {
 }
 
 /// Loads the catalog and reads the launch and memory lines, reporting malformed lines on stderr.
-fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catalog, ReadLines)> {
+fn read_inputs(
+    paths: &RootPathArgs,
+    selection: &SelectionArgs,
+    manifest: Option<&EvidenceManifest>,
+) -> Result<(Catalog, ReadLines)> {
     let default_dir;
     let directories = if selection.telemetry_dirs.is_empty() {
         default_dir = paths.telemetry_dir()?.with_context(|| {
@@ -313,7 +317,7 @@ fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catal
         OciArtifactPolicy::Development,
     )
     .context("load catalog for the telemetry read")?;
-    let strict = selection.manifest.is_some();
+    let strict = manifest.is_some();
     let catalog = if strict {
         let (bundled_revision, bundled_root) = crate::config::workload_provenance();
         let bundled_revision = bundled_revision.filter(|_| {
@@ -345,7 +349,9 @@ fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catal
     } else {
         catalog
     };
-    let read = if strict {
+    let read = if manifest.is_some_and(|m| m.phase == EvidencePhase::Ready) {
+        RecordLines::read_serving_evidence(directories)
+    } else if strict {
         RecordLines::read_evidence(directories)
     } else {
         RecordLines::read_launches_and_memory(directories)

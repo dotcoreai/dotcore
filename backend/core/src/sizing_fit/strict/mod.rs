@@ -22,6 +22,7 @@ use selection::select_cells;
 
 mod scoring;
 mod selection;
+pub mod serving;
 mod startup;
 
 #[cfg(test)]
@@ -77,6 +78,9 @@ pub struct CellAttempt {
     pub launch_key: LaunchKey,
     pub launch_record_id: String,
     pub scenario: Option<ScenarioIdentity>,
+    /// Additional memory or request records whose presence the custodian requires.
+    #[serde(default)]
+    pub serving_record_ids: Vec<String>,
 }
 
 /// Identifies a numbered load window by both its sequence and its record ID.
@@ -118,6 +122,10 @@ impl From<EvidenceQuantity> for ObservedQuantity {
 pub struct RequiredClaims {
     pub prediction_tolerance_bytes: Option<u64>,
     pub window_safety: bool,
+    /// At least one successful completion in a verified serving interval.
+    pub serving_requests: bool,
+    /// Uninterrupted request summaries from a witnessed opening through termination.
+    pub request_continuity: bool,
     pub require_host: bool,
     pub startup_safety: bool,
     pub allowance_support: bool,
@@ -130,6 +138,8 @@ impl RequiredClaims {
         [
             (self.prediction_tolerance_bytes.is_some(), "prediction"),
             (self.window_safety || self.require_host, "window_safety"),
+            (self.serving_requests, "serving_requests"),
+            (self.request_continuity, "request_continuity"),
             (self.startup_safety, "startup_safety"),
             (self.allowance_support, "allowance_support"),
             (self.projection.is_some(), "candidate_projection"),
@@ -199,6 +209,9 @@ pub fn fit_strict(
         ) {
             Ok(mut report) => {
                 report.proposal.block.clear();
+                if manifest.phase == EvidencePhase::Ready {
+                    serving::warm_growth(&evidence.cells, &mut report.warm_growth);
+                }
                 fit = Some(report);
             }
             Err(error) => {
@@ -345,6 +358,10 @@ impl EvidenceReport {
             && self.cells.iter().all(|cell| {
                 cell.selection.outcome == Verdict::Passed
                     && cell
+                        .serving_custody
+                        .values()
+                        .all(|record| record.outcome == Verdict::Passed)
+                    && cell
                         .claims
                         .values()
                         .all(|claim| claim.outcome == Verdict::Passed)
@@ -355,7 +372,7 @@ impl EvidenceReport {
     pub fn note_malformed_lines(&mut self, count: usize) {
         if count > 0 {
             self.errors.push(format!(
-                "{count} malformed launch or memory line(s) prevent strict comparison"
+                "{count} malformed telemetry line(s) prevent strict comparison"
             ));
         }
     }
@@ -379,6 +396,8 @@ pub struct CellReport {
     pub claims: BTreeMap<&'static str, Decision>,
     pub observations: Vec<PoolComparison>,
     pub whole_window: Option<MemoryPeak>,
+    pub serving: Option<serving::ServingReport>,
+    pub serving_custody: BTreeMap<String, Decision>,
     pub startup: Option<Startup>,
     pub startup_pools: Vec<StartupPoolReport>,
     pub candidate: Option<CandidateEvaluation>,
@@ -435,7 +454,7 @@ pub struct PoolComparison {
 }
 
 /// A claim's result and the reason it was not established, if any.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Decision {
     pub outcome: Verdict,
     pub reason: Option<String>,

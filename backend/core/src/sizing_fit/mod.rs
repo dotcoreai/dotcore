@@ -464,7 +464,7 @@ impl ResidualSummary {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WarmGrowthReport {
     pub observational: bool,
-    pub maximum_growth_bytes: u64,
+    pub maximum_growth_bytes: Option<u64>,
     pub realizations: Vec<RealizationGrowth>,
 }
 
@@ -1576,11 +1576,7 @@ fn warm_growth<'a>(
         .collect::<Vec<_>>();
     WarmGrowthReport {
         observational: true,
-        maximum_growth_bytes: realizations
-            .iter()
-            .map(|growth| growth.growth_bytes)
-            .max()
-            .unwrap_or_default(),
+        maximum_growth_bytes: realizations.iter().map(|growth| growth.growth_bytes).max(),
         realizations,
     }
 }

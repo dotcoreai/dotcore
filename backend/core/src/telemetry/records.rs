@@ -58,9 +58,15 @@ impl RecordLines {
         )
     }
 
-    /// Reads launch and memory lines while preserving conflicting copies for evidence selection.
+    /// Reads launches and memory for strict comparisons, preserving conflicting copies.
     pub fn read_evidence(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
         Self::read_kept(directories, launch_or_memory, RepeatedRecord::KeepConflicts)
+    }
+
+    /// Includes router summaries in an ordinary comparison. The strict reader needs
+    /// conflicting copies to remain visible even when they occur in different folders.
+    pub fn read_serving_evidence(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
+        Self::read_kept(directories, |_| Ok(true), RepeatedRecord::KeepConflicts)
     }
     /// Reads launch and memory lines under one directory, preserving the first copy of each
     /// record. A day file that cannot be read is returned separately instead of failing the read.

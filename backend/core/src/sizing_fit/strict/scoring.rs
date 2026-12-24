@@ -50,7 +50,7 @@ pub(super) fn score(
             }
         }
     }
-    if cell.claims.window_safety || cell.claims.require_host {
+    if report.serving.is_none() && (cell.claims.window_safety || cell.claims.require_host) {
         let unified =
             matches!(evaluation.pools.as_slice(), [pool] if pool.kind == CapacityPoolKind::Host);
         let pool_count = if unified || evaluation.direct_host_prediction || cell.claims.require_host
@@ -74,6 +74,19 @@ pub(super) fn score(
 
     if let Some(launch) = selection.launch {
         report.startup_pools = super::startup::judge(manifest, launch, &evaluation);
+    }
+    if let Some(serving) = &mut report.serving {
+        serving.score(&cell.claims, &evaluation, &mut report.claims);
+        if (cell.claims.window_safety || cell.claims.require_host)
+            && let Some(overrun) = report
+                .startup_pools
+                .iter()
+                .find(|pool| pool.ready_decision.outcome == super::Verdict::Contradicted)
+        {
+            report
+                .claims
+                .insert("window_safety", overrun.ready_decision.clone());
+        }
     }
     if cell.claims.startup_safety {
         report.claims.insert(
@@ -344,7 +357,7 @@ pub(super) fn safety_observations(
 }
 
 impl PoolComparison {
-    fn new(
+    pub(super) fn new(
         phase: &'static str,
         pool_index: usize,
         source: &'static str,

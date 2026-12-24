@@ -1067,6 +1067,17 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
     let (first, mut rows) = point("train-one", 4096, false);
     let (second, other) = point("train-two", 16384, false);
     rows.extend(other);
+    let mut gpu = quality("MEMORY_QUANTITY_GPU");
+    gpu["gpuIndex"] = json!(0);
+    gpu["longestGapMs"] = json!(8);
+    gpu["method"].as_object_mut().unwrap().remove("host");
+    rows.push(
+        json!({"recordId":"train-last", "key":rows[0]["key"], "memory":{
+            "stop":{"reason":"STOP_REASON_STOPPED","sinceReadyMs":10},
+            "peak":{"highest":{"gpus":[{"bytes":16600}]},"intervalMs":10,
+                "readQuality":{"attemptedReads":1,"pools":[gpu]}}
+        }}),
+    );
     write_records(&train, &rows);
     let training = root.join("training.json");
     std::fs::write(
@@ -1093,6 +1104,9 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
         .expect("fitted base");
     assert_eq!(base, 192.0);
     assert_eq!(fit["payload"]["fit"]["fit"]["point_count"], 2);
+    let growth = &fit["payload"]["fit"]["fit"]["warm_growth"];
+    assert_eq!(growth["maximum_growth_bytes"], 24);
+    assert_eq!(growth["realizations"].as_array().unwrap().len(), 1);
     assert_eq!(fit["payload"]["fit"]["fit"]["proposal"]["block"], "");
     assert_eq!(
         fit["payload"]["fit"]["allowance_support"]["outcome"],
@@ -1181,6 +1195,51 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
     assert_eq!(malformed.status.code(), Some(1));
     assert!(malformed.stdout.is_empty());
     assert!(text(&malformed.stderr).contains("unknown field `predictionToleranceByte`"));
+
+    let (mut ordinary, mut records) = point("ordinary", 8192, false);
+    ordinary["claims"] =
+        json!({"predictionToleranceBytes": 0, "servingRequests": true, "windowSafety": true});
+    ordinary["attempt"]["servingRecordIds"] = json!(["last", "requests"]);
+    let key = ordinary["attempt"]["launchKey"].clone();
+    let mut expected = manifest("ready", vec![ordinary]);
+    expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    records.push(json!({"recordId":"last", "key":key, "memory":{
+        "stop":{"reason":"STOP_REASON_STOPPED","sinceReadyMs":10},
+        "peak":{"highest":{"gpus":[{"bytes":33000}]},"intervalMs":10,
+            "readQuality":{"attemptedReads":1,"pools":[gpu]}}
+    }}));
+    records.push(json!({"recordId":"requests","key":key,"requests":{
+        "timingSource":"TIMING_SOURCE_ROUTER","clockUncertaintyMs":0,"startSinceReadyMs":1,
+        "load":{"started":1,"succeeded":1,"mostAtOnce":1},"droppedSamples":1,
+        "continuity":{"epoch":9,"firstAttemptSequence":2,"nextAttemptSequence":3,
+            "endSinceReadyMs":8,"lostAttempts":0,"unmatchedAttempts":0}
+    }}));
+    write_records(&evidence, &records);
+    let result = run(&mut check(), true);
+    let cell = &result["payload"]["check"]["evidence"]["cells"][0];
+    assert_eq!(cell["selected_bytes"], 32960);
+    assert_eq!(
+        cell["serving"]["windows"][0]["samples"][0]["growth_bytes"],
+        40
+    );
+    assert_eq!(cell["serving"]["batches"][0]["window_record_id"], "last");
+    assert_eq!(cell["serving"]["continuity"]["outcome"], "insufficient");
+    records.pop();
+    write_records(&evidence, &records);
+    let result = run(&mut check(), false);
+    let cell = &result["payload"]["check"]["evidence"]["cells"][0];
+    assert_eq!(cell["claims"]["prediction"]["outcome"], "passed");
+    assert_eq!(
+        cell["serving_custody"]["requests"]["outcome"],
+        "insufficient"
+    );
+    assert!(
+        cell["serving_custody"]["requests"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requests")
+    );
 }
 
 fn telemetry_analysis(action: &str) -> Command {

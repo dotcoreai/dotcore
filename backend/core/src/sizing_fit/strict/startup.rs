@@ -103,6 +103,60 @@ const TOTAL: Quantity = (MemoryQuantity::Total, None);
 const HOST: Quantity = (MemoryQuantity::Host, None);
 const GROWTH: Quantity = (MemoryQuantity::HostUsedIncrease, None);
 
+pub(super) fn serving_samples(
+    manifest: &EvidenceManifest,
+    launch: &LaunchLine,
+    peak: &MemoryPeak,
+    duration: u64,
+) -> Vec<super::serving::ServingSample> {
+    let Some(machine) = launch.machine.as_ref() else {
+        return Vec::new();
+    };
+    let study = Study {
+        manifest,
+        machine,
+        controlled: false,
+        controlled_end: None,
+    };
+    let mut ready = Vec::new();
+    if let Some(startup) = &launch.startup {
+        study.ready_samples(startup, TOTAL, &mut ready);
+    }
+    study
+        .quantities(TOTAL)
+        .into_iter()
+        .filter_map(|key| {
+            let observation = study.sample(peak, duration, key)?;
+            if key == TOTAL && study.accelerator() {
+                let reading = peak.highest.as_ref()?;
+                let sum = reading
+                    .gpus
+                    .iter()
+                    .try_fold(reading.host_bytes?, |bytes, gpu| {
+                        bytes.checked_add(gpu.bytes)
+                    })?;
+                if observation.bytes > sum {
+                    return None;
+                }
+            }
+            let pool = pool_quality(peak, key)?;
+            let attempted = peak.read_quality.as_ref()?.attempted_reads?;
+            let complete = peak.interval_ms > 0
+                && peak.coverage.is_none()
+                && study.gap(peak, pool, attempted, duration, true) == Ok(None);
+            let growth_bytes = ready
+                .iter()
+                .find(|r| (r.quantity, r.gpu_index) == key)
+                .map(|r| i128::from(observation.bytes) - i128::from(r.bytes));
+            Some(super::serving::ServingSample {
+                observation,
+                complete,
+                growth_bytes,
+            })
+        })
+        .collect()
+}
+
 struct Study<'a> {
     manifest: &'a EvidenceManifest,
     machine: &'a Machine,
@@ -408,6 +462,26 @@ impl Study<'_> {
     }
 
     fn ready(&self, startup: &Startup, target: Quantity, row: &mut StartupPoolReport) {
+        self.ready_samples(startup, target, &mut row.ready);
+        row.ready_decision = if let Some(overrun) = overrun(&row.ready, row.demand_bytes) {
+            Decision::contradicted(format!(
+                "observed Ready demand shortfall of {overrun} bytes"
+            ))
+        } else if row.demand_bytes.is_some()
+            && row.ready.iter().any(|o| o.source == self.source(target))
+        {
+            Decision::passed()
+        } else {
+            Decision::insufficient("no compatible Ready measurement and demand for this pool")
+        };
+    }
+
+    fn ready_samples(
+        &self,
+        startup: &Startup,
+        target: Quantity,
+        ready: &mut Vec<StartupObservation>,
+    ) {
         if startup.outcome() != StartupOutcome::Ready || startup.failure.is_some() {
             return;
         }
@@ -429,8 +503,7 @@ impl Study<'_> {
                 continue;
             }
             if matches!(key, TOTAL | GROWTH) && self.accelerator() {
-                // The launch stores no Ready-specific skew. The full acquisition span is an
-                // independent upper bound on skew; startup's peak skew says nothing about Ready.
+                // The full Ready acquisition span bounds skew independently of startup.
                 if end - start > self.manifest.maximum_skew_ms || !self.ready_total(reading) {
                     continue;
                 }
@@ -439,20 +512,9 @@ impl Study<'_> {
                 }
             }
             if let Some(observed) = self.observation(reading, key, Some(end)) {
-                row.ready.push(observed);
+                ready.push(observed);
             }
         }
-        row.ready_decision = if let Some(overrun) = overrun(&row.ready, row.demand_bytes) {
-            Decision::contradicted(format!(
-                "observed Ready demand shortfall of {overrun} bytes"
-            ))
-        } else if row.demand_bytes.is_some()
-            && row.ready.iter().any(|o| o.source == self.source(target))
-        {
-            Decision::passed()
-        } else {
-            Decision::insufficient("no compatible Ready measurement and demand for this pool")
-        };
     }
 
     fn bound(
