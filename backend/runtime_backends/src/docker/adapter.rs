@@ -13,18 +13,23 @@ use std::{
 };
 
 use dotcore_domain::ExecutionPlatform;
-use dotcore_domain::{HostResolver, SiteNodeId, SystemHostResolver, clock::Clock};
+use dotcore_domain::{
+    HostResolver, SiteNodeId, SystemHostResolver, clock::Clock, host_process::HostProcessIdentity,
+    real_time,
+};
+use dotcore_node_hardware::cgroup_memory;
 use dotcore_runtime::{
-    LoopbackEndpoint, ObservedWorkload, ObservedWorkloadGroup, RuntimeBackend, RuntimeBackendError,
+    HostMemory, LoopbackEndpoint, ObservedWorkload, ObservedWorkloadGroup, ProcessMemory,
+    ProcessMemoryObservation, ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError,
     RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery, RuntimeLogFuture,
     RuntimeLogHistory, RuntimeLogSourceHistory, RuntimeLogSourceSelection, RuntimeLogSourceStream,
     RuntimeLogStream, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
     WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch, WorkloadGroupObservation,
-    WorkloadId, WorkloadLaunch, WorkloadObservation, WorkloadServiceBinding, WorkloadStorageKey,
-    WorkloadUnitName, WorkloadUnitResourceObservation,
+    WorkloadId, WorkloadLaunch, WorkloadObservation, WorkloadServiceBinding, WorkloadStartObserver,
+    WorkloadStorageKey, WorkloadUnitName, WorkloadUnitResourceObservation,
 };
 use tokio::time::Instant;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub(super) use super::configuration::{DockerAcceleratorTransport, DockerRuntimeConfig};
 use super::{
@@ -32,7 +37,7 @@ use super::{
     configuration::DockerBackendFuture,
     request::{DockerPort, PreparedWorkload},
     site_data::remove_folder_tree,
-    storage::{materialize_storage, retained_storage_folders, storage_key_path},
+    storage::{materialize_storage_observed, retained_storage_folders, storage_key_path},
 };
 
 pub const BACKEND_ID: &str = "runtime/docker";
@@ -108,6 +113,10 @@ pub(super) struct DockerAdapter<C> {
     pub(super) config: DockerRuntimeConfig,
     managed_node_id: Option<SiteNodeId>,
     known: Mutex<BTreeMap<String, KnownWorkload>>,
+
+    /// The main process each running container had when its memory was last read, by container,
+    /// so later reads skip the Engine while that process lives.
+    main_processes: Mutex<BTreeMap<String, HostProcessIdentity>>,
     pub(super) groups: std::sync::OnceLock<Mutex<BTreeMap<String, super::group::KnownGroup>>>,
     /// Resolves the site host names group containers get as host entries.
     pub(super) host_resolver: Arc<dyn HostResolver>,
@@ -202,7 +211,7 @@ impl DockerRuntimeBackend {
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
         self.adapter()
             .await?
-            .create_stopped_workload(workload)
+            .create_stopped_workload(workload, &mut None)
             .await
     }
 
@@ -252,12 +261,23 @@ impl RuntimeBackend for DockerRuntimeBackend {
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.create_workload_observed(workload, None)
+    }
+
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
             let daemon = self.connected().await?;
             workload
                 .spec
                 .validate_runtime_platform(&daemon.execution_platform)?;
-            daemon.adapter.create_workload(workload).await
+            daemon
+                .adapter
+                .create_workload_observed(workload, observer)
+                .await
         })
     }
 
@@ -265,7 +285,20 @@ impl RuntimeBackend for DockerRuntimeBackend {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(async move { self.adapter().await?.start_workload(workload_id).await })
+        self.start_workload_observed(workload_id, None)
+    }
+
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .start_workload_observed(workload_id, observer)
+                .await
+        })
     }
 
     fn inspect_workload<'a>(
@@ -275,12 +308,40 @@ impl RuntimeBackend for DockerRuntimeBackend {
         Box::pin(async move { self.adapter().await?.inspect_workload(workload_id).await })
     }
 
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        Box::pin(async move {
+            self.adapter()
+                .await?
+                .observe_process_memory(workload_id)
+                .await
+        })
+    }
+
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
         Box::pin(async move { self.adapter().await?.stop_workload(workload_id).await })
     }
 
     fn remove_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
         Box::pin(async move { self.adapter().await?.remove_workload(workload_id).await })
+    }
+
+    // Unlike a group's data, an engine's storage is only checked, so the daemon isn't needed. The
+    // lookup runs off the async workers, since a stalled filesystem would block one.
+    fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        let (config, storage) = (self.config.clone(), storage.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || storage_folder_exists(&config, &storage))
+                .await
+                .map_err(|error| {
+                    RuntimeBackendError::docker_with_source(
+                        "Workload storage existence check stopped",
+                        error,
+                    )
+                })?
+        })
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
@@ -372,14 +433,7 @@ impl WorkloadGroupBackend for DockerRuntimeBackend {
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
             self.connected().await?;
-            match std::fs::symlink_metadata(storage_key_path(&self.config, storage)?) {
-                Ok(_) => Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(RuntimeBackendError::docker_with_source(
-                    "Workload storage existence check failed",
-                    error,
-                )),
-            }
+            storage_folder_exists(&self.config, storage)
         })
     }
 
@@ -592,6 +646,21 @@ fn connect_cause(error: RuntimeBackendError) -> ConnectCause {
 }
 
 /// Removes the folder one storage key names under the backend's data root; it needs no daemon.
+/// Whether the storage folder of one owner key exists on the host.
+fn storage_folder_exists(
+    config: &DockerRuntimeConfig,
+    storage: &WorkloadStorageKey,
+) -> Result<bool, RuntimeBackendError> {
+    match std::fs::symlink_metadata(storage_key_path(config, storage)?) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(RuntimeBackendError::docker_with_source(
+            "Workload storage existence check failed",
+            error,
+        )),
+    }
+}
+
 async fn remove_storage_folder(
     config: &DockerRuntimeConfig,
     storage: &WorkloadStorageKey,
@@ -618,6 +687,7 @@ impl<C> DockerAdapter<C> {
             config,
             managed_node_id,
             known: Mutex::new(BTreeMap::new()),
+            main_processes: Mutex::new(BTreeMap::new()),
             groups: std::sync::OnceLock::new(),
             host_resolver: Arc::new(SystemHostResolver),
         }
@@ -702,12 +772,25 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.create_workload_observed(workload, None)
+    }
+
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        mut observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
-            let observation = self.create_stopped_workload(workload).await?;
+            let observation = self
+                .create_stopped_workload(workload, &mut observer)
+                .await?;
             match observation {
                 WorkloadObservation::Stopped {
                     workload: observed, ..
-                } => self.start_workload(&observed.workload_id).await,
+                } => {
+                    self.start_retained_container(&observed.workload_id, &mut observer)
+                        .await
+                }
                 observation => Ok(observation),
             }
         })
@@ -717,38 +800,17 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
+        self.start_workload_observed(workload_id, None)
+    }
+
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        mut observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
-            let known = self.live_known_workload(workload_id).await?;
-            let inspection = self
-                .client
-                .inspect_container(&known.container_id)
+            self.start_retained_container(workload_id, &mut observer)
                 .await
-                .map_err(|error| {
-                    RuntimeBackendError::docker_with_source(
-                        format!(
-                            "Docker container mount inspection failed for workload {}",
-                            known.container_id
-                        ),
-                        error,
-                    )
-                })?;
-            materialize_storage(
-                &self.config,
-                retained_storage_folders(&self.config, &inspection.bind_sources)?,
-            )?;
-            self.client
-                .start_container(&known.container_id)
-                .await
-                .map_err(|error| {
-                    RuntimeBackendError::docker_with_source(
-                        format!(
-                            "Docker container start failed for workload {}",
-                            known.container_id
-                        ),
-                        error,
-                    )
-                })?;
-            self.inspect_known_workload(workload_id).await
         })
     }
 
@@ -757,6 +819,13 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(self.inspect_known_workload(workload_id))
+    }
+
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        Box::pin(self.process_memory(workload_id, cgroup_memory::process_held_bytes))
     }
 
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
@@ -853,6 +922,7 @@ impl<C: DockerClient> DockerAdapter<C> {
     async fn create_stopped_workload(
         &self,
         workload: &WorkloadLaunch,
+        observer: &mut Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
         let prepared = PreparedWorkload::from_launch(
             workload,
@@ -888,7 +958,11 @@ impl<C: DockerClient> DockerAdapter<C> {
                 prepared.request.name
             )));
         }
-        materialize_storage(&self.config, workload.spec.storage.iter().map(Into::into))?;
+        materialize_storage_observed(
+            &self.config,
+            workload.spec.storage.iter().map(Into::into),
+            observer,
+        )?;
         let container_id = self
             .client
             .create_container(&prepared.request)
@@ -913,6 +987,51 @@ impl<C: DockerClient> DockerAdapter<C> {
             },
         );
         Ok(WorkloadObservation::stopped(prepared.identity))
+    }
+
+    /// Validates the retained mounts and starts the workload's container.
+    async fn start_retained_container(
+        &self,
+        workload_id: &WorkloadId,
+        observer: &mut Option<&mut dyn WorkloadStartObserver>,
+    ) -> Result<WorkloadObservation, RuntimeBackendError> {
+        let known = self.live_known_workload(workload_id).await?;
+        let inspection = self
+            .client
+            .inspect_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container mount inspection failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        materialize_storage_observed(
+            &self.config,
+            retained_storage_folders(&self.config, &inspection.bind_sources)?,
+            observer,
+        )?;
+        if !inspection.running
+            && let Some(observer) = observer
+        {
+            observer.before_start();
+        }
+        self.client
+            .start_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container start failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        self.inspect_known_workload(workload_id).await
     }
 
     #[cfg(test)]
@@ -995,6 +1114,148 @@ impl<C: DockerClient> DockerAdapter<C> {
         })
     }
 
+    /// Measures a workload container's host memory: its control group's charge less page cache,
+    /// read with `read_group` from the group files of the container's main process. Process memory
+    /// stays with node attribution, which reads the accelerator process rows.
+    async fn process_memory(
+        &self,
+        workload_id: &WorkloadId,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
+        if let Some(observation) = self.main_process_memory(workload_id, read_group).await {
+            return Ok(observation);
+        }
+        let known = self.live_known_workload(workload_id).await?;
+        let inspection = self
+            .client
+            .inspect_container(&known.container_id)
+            .await
+            .map_err(|error| {
+                RuntimeBackendError::docker_with_source(
+                    format!(
+                        "Docker container inspect failed for workload {}",
+                        known.container_id
+                    ),
+                    error,
+                )
+            })?;
+        let process = known
+            .managed_node_id
+            .filter(|_| inspection.running)
+            .zip(inspection.process_id)
+            .and_then(|(node, process_id)| container_host_process(node, process_id));
+        let host = if inspection.running {
+            self.container_host_memory(&known.container_id, process.as_ref(), read_group)
+                .await
+        } else {
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        };
+        let mut main_processes = self
+            .main_processes
+            .lock()
+            .expect("Docker container main processes");
+        match (&host, &process) {
+            (HostMemory::ControlGroup { .. }, Some(process)) => {
+                main_processes.insert(known.container_id.clone(), process.clone());
+            }
+            _ => {
+                main_processes.remove(&known.container_id);
+            }
+        }
+        drop(main_processes);
+        Ok(ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: ProcessMemory::NotReported,
+            host,
+            process,
+        })
+    }
+
+    /// Reads a container's memory from its control group alone when its main process is the one
+    /// an earlier read found and still lives, so frequent reads cost a few file reads and no
+    /// Engine request. `None` when the process changed or the group can't be read, which the
+    /// Engine then answers.
+    async fn main_process_memory(
+        &self,
+        workload_id: &WorkloadId,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> Option<ProcessMemoryObservation> {
+        let container_id = self.known_workload(workload_id).ok()?.container_id;
+        let process = self
+            .main_processes
+            .lock()
+            .expect("Docker container main processes")
+            .get(&container_id)
+            .cloned()?;
+        let (process_id, start_token) = (process.process_id, process.process_start_token);
+        let bytes = tokio::task::spawn_blocking(move || {
+            let alive = || {
+                dotcore_host_process::read_process_start_token(process_id).ok() == Some(start_token)
+            };
+            // Checked on both sides, so a process that exits mid-read never lends its figure.
+            let bytes = alive().then(|| read_group(process_id).ok()).flatten()?;
+            alive().then_some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        Some(ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: ProcessMemory::NotReported,
+            host: HostMemory::ControlGroup { bytes },
+            process: Some(process),
+        })
+    }
+
+    /// Reads a running container's held memory from its control group files, which cost a few
+    /// file reads, falling back to the Engine's statistics when no host process names the group,
+    /// as under Docker Desktop, or its files can't be read.
+    async fn container_host_memory(
+        &self,
+        container_id: &str,
+        process: Option<&HostProcessIdentity>,
+        read_group: fn(u32) -> anyhow::Result<u64>,
+    ) -> HostMemory {
+        if let Some(process) = process {
+            let process_id = process.process_id;
+            match tokio::task::spawn_blocking(move || read_group(process_id)).await {
+                Ok(Ok(bytes)) => return HostMemory::ControlGroup { bytes },
+                Ok(Err(error)) => debug!(
+                    event_kind = "docker_container_group_memory_unreadable",
+                    container_id,
+                    process_id,
+                    error = %format!("{error:#}"),
+                    "container control group memory unreadable; asking the Docker Engine"
+                ),
+                Err(error) => debug!(
+                    event_kind = "docker_container_group_memory_unreadable",
+                    container_id,
+                    process_id,
+                    error = %error,
+                    "container control group memory read failed; asking the Docker Engine"
+                ),
+            }
+        }
+        let stats = match self.client.container_stats(container_id).await {
+            Ok(stats) => stats,
+            Err(error) => {
+                return HostMemory::Unavailable(ProcessMemoryUnavailable::Read(
+                    anyhow::Error::new(error).context("read the container's Docker Engine stats"),
+                ));
+            }
+        };
+        // The Engine answers a container that stopped meanwhile with empty statistics.
+        let Some(charged) = stats.memory_usage_bytes else {
+            return HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning);
+        };
+        match cgroup_memory::held_bytes(charged, &stats.memory_stat) {
+            Ok(bytes) => HostMemory::ControlGroup { bytes },
+            Err(error) => HostMemory::Unavailable(ProcessMemoryUnavailable::Read(
+                error.context("derive held memory from the container's Docker Engine stats"),
+            )),
+        }
+    }
+
     async fn inspect_known_workload(
         &self,
         workload_id: &WorkloadId,
@@ -1020,6 +1281,7 @@ impl<C: DockerClient> DockerAdapter<C> {
             return Ok(WorkloadObservation::Stopped {
                 workload: known.identity,
                 exit_status: inspection.exit_status,
+                out_of_memory_killed: inspection.out_of_memory_killed,
             });
         }
         let loopback_endpoints = loopback_endpoints(&known, &inspection)?;
@@ -1104,10 +1366,17 @@ impl<C: DockerClient> DockerAdapter<C> {
     }
 
     fn forget_workload(&self, workload_id: &WorkloadId) {
-        self.known
+        let known = self
+            .known
             .lock()
             .expect("Docker workload registry")
             .remove(&workload_id.0);
+        if let Some(known) = known {
+            self.main_processes
+                .lock()
+                .expect("Docker container main processes")
+                .remove(&known.container_id);
+        }
     }
 }
 
@@ -1205,8 +1474,8 @@ mod tests {
 
     use super::super::{
         client::{
-            ClientError, ContainerInspection, DockerContainer, DockerLogOutput, DockerLogRequest,
-            DockerLogStream,
+            ClientError, ContainerInspection, DockerContainer, DockerContainerStats,
+            DockerLogOutput, DockerLogRequest, DockerLogStream,
         },
         ownership::{
             LABEL_CORRELATION, LABEL_EXECUTION_TARGET, LABEL_GENERATION, LABEL_LAUNCH_FINGERPRINT,
@@ -1252,20 +1521,29 @@ mod tests {
             std::fs::create_dir_all(folder).expect("data folder");
         }
 
-        assert!(backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         RuntimeBackend::remove_storage(&backend, &group)
             .await
             .expect("data removal");
 
         assert!(!data_root.join("deployment/open-webui-1").exists());
-        assert!(!backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            !WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         for folder in kept {
             assert!(folder.is_dir(), "{}", folder.display());
         }
     }
 
     #[tokio::test]
-    async fn storage_removal_needs_no_daemon_and_an_existence_check_reports_the_outage() {
+    async fn storage_removal_and_a_workload_storage_check_need_no_daemon_and_a_group_check_reports_the_outage()
+     {
         let directory = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
             .expect("data root");
         let data_root = directory.path().to_path_buf();
@@ -1288,8 +1566,7 @@ mod tests {
         assert!(!data_root.join("deployment/open-webui-1").exists());
         assert_eq!(daemon.attempts(), 0, "removal never reaches the daemon");
 
-        let error = backend
-            .storage_exists(&group)
+        let error = WorkloadGroupBackend::storage_exists(&backend, &group)
             .await
             .expect_err("existence can't be answered while the daemon is down");
         assert_eq!(
@@ -1297,6 +1574,24 @@ mod tests {
             UNREACHABLE_CHAIN
         );
         assert_eq!(daemon.attempts(), 1, "the existence check tried the daemon");
+
+        // A workload's storage check answers from the folders alone.
+        std::fs::create_dir_all(&data).expect("data folder");
+        assert!(
+            RuntimeBackend::storage_exists(&backend, &group)
+                .await
+                .expect("existence without the daemon")
+        );
+        assert!(
+            !RuntimeBackend::storage_exists(&backend, &deployment_data("open-webui-2"))
+                .await
+                .expect("absence without the daemon")
+        );
+        assert_eq!(
+            daemon.attempts(),
+            1,
+            "the workload check never reaches the daemon"
+        );
     }
 
     #[tokio::test]
@@ -1504,11 +1799,19 @@ mod tests {
             );
         }
 
-        assert!(backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         RuntimeBackend::remove_storage(&backend, &group)
             .await
             .expect("root-owned data removal");
-        assert!(!backend.storage_exists(&group).await.expect("probe"));
+        assert!(
+            !WorkloadGroupBackend::storage_exists(&backend, &group)
+                .await
+                .expect("probe")
+        );
         WorkloadGroupBackend::remove_storage(&backend, &group)
             .await
             .expect("absent data is already removed");
@@ -2132,6 +2435,7 @@ mod tests {
         let root = root.canonicalize().expect("canonical cache root");
         let cache = root.join("site-one/deployment/deployment-one/engine-cache");
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        client.stopped_exit_status = Some(0);
         client.bind_sources = vec![
             dotcore_domain::test_support::canonical_temp_dir(),
             cache.clone(),
@@ -2140,13 +2444,37 @@ mod tests {
         adapter.config.workload_cache_root = root.clone();
         assert!(!cache.exists());
 
-        adapter
-            .start_workload(&workload_id)
-            .await
-            .expect("retained workload start");
-
-        assert!(cache.is_dir());
+        let key = WorkloadStorageKey {
+            kind: dotcore_runtime::WorkloadStorageKind::Cache,
+            namespace: "deployment".to_owned(),
+            key: "deployment-one".to_owned(),
+        };
+        for existed in [false, true] {
+            let mut observed = StartStorageEvidence::default();
+            adapter
+                .start_workload_observed(&workload_id, Some(&mut observed))
+                .await
+                .expect("retained workload start");
+            assert!(cache.is_dir());
+            assert_eq!(observed.before_start, Some((key.clone(), existed)));
+        }
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[derive(Default)]
+    struct StartStorageEvidence {
+        checked: Option<(WorkloadStorageKey, bool)>,
+        before_start: Option<(WorkloadStorageKey, bool)>,
+    }
+
+    impl WorkloadStartObserver for StartStorageEvidence {
+        fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool) {
+            self.checked = Some((key, existed));
+        }
+
+        fn before_start(&mut self) {
+            self.before_start = self.checked.take();
+        }
     }
 
     #[tokio::test]
@@ -2188,10 +2516,145 @@ mod tests {
         (adapter, workload_id)
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn stopped_inspection_exposes_terminal_exit_status() {
+    async fn host_memory_reads_the_container_group_of_its_main_process() {
+        let adapter = known_adapter(TestDockerClient::new(Arc::new(Mutex::new(0))));
+
+        let observation = adapter
+            .process_memory(&known_workload_id(), |process_id| {
+                assert_eq!(process_id, std::process::id());
+                Ok(4_500)
+            })
+            .await
+            .expect("memory");
+
+        assert!(
+            matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+            "{observation:?}"
+        );
+        assert!(matches!(observation.memory, ProcessMemory::NotReported));
+        assert_eq!(observation.process, expected_host_process("node-test"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn host_memory_asks_the_engine_again_only_when_the_main_process_changed() {
+        let client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        let inspections = Arc::clone(&client.inspections);
+        let adapter = known_adapter(client);
+        let read = || async {
+            let observation = adapter
+                .process_memory(&known_workload_id(), |_| Ok(4_500))
+                .await
+                .expect("memory");
+            (
+                matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+                inspections.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        };
+
+        let first = read().await;
+        let second = read().await;
+        // Another process now holds the remembered process id.
+        let main = expected_host_process("node-test").expect("main process");
+        adapter
+            .main_processes
+            .lock()
+            .expect("main processes")
+            .insert(
+                "owned".to_owned(),
+                HostProcessIdentity {
+                    process_start_token: main.process_start_token + 1,
+                    ..main
+                },
+            );
+        let replaced = read().await;
+        let after = read().await;
+
+        // Each Engine read is an ownership inspect and a container inspect.
+        assert_eq!(
+            [first, second, replaced, after],
+            [(true, 2), (true, 2), (true, 4), (true, 4)]
+        );
+    }
+
+    #[tokio::test]
+    async fn host_memory_falls_back_to_engine_stats_of_either_group_version() {
+        let host = |memory_stat: &[(&str, u64)]| {
+            let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+            client.stats = Some(stats(Some(10_000), memory_stat));
+            known_adapter(client)
+        };
+        let v2 = host(&[("anon", 3_000), ("file", 6_000), ("shmem", 500)]);
+        let v1 = host(&[
+            ("cache", 6_000),
+            ("total_cache", 6_000),
+            ("total_shmem", 500),
+        ]);
+
+        for adapter in [v2, v1] {
+            let observation = adapter
+                .process_memory(&known_workload_id(), unreadable_group)
+                .await
+                .expect("memory");
+            assert!(
+                matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+                "{observation:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_memory_without_a_complete_figure_is_unavailable() {
+        let observe = |stats: Option<DockerContainerStats>, stopped: bool| async move {
+            let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+            client.stats = stats;
+            client.stopped_exit_status = stopped.then_some(0);
+            known_adapter(client)
+                .process_memory(&known_workload_id(), unreadable_group)
+                .await
+                .expect("memory")
+                .host
+        };
+
+        assert!(matches!(
+            observe(None, false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::Read(_))
+        ));
+        assert!(matches!(
+            observe(Some(stats(Some(10_000), &[("anon", 3_000)])), false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::Read(_))
+        ));
+        assert!(matches!(
+            observe(Some(stats(None, &[])), false).await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+        assert!(matches!(
+            observe(
+                Some(stats(Some(10_000), &[("file", 1), ("shmem", 1)])),
+                true
+            )
+            .await,
+            HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+    }
+
+    #[tokio::test]
+    async fn stopped_inspection_exposes_terminal_exit_status_and_out_of_memory_kill() {
+        for killed in [false, true] {
+            assert_eq!(
+                stopped_inspection(Some(17), killed).await,
+                (Some(17), killed)
+            );
+        }
+    }
+
+    /// The exit status and out-of-memory kill a stopped container's inspection reports.
+    async fn stopped_inspection(exit_status: Option<i64>, killed: bool) -> (Option<i64>, bool) {
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
-        client.stopped_exit_status = Some(17);
+        client.stopped_exit_status = exit_status;
+        client.out_of_memory_killed = killed;
         let adapter = DockerAdapter::new(client, config());
         let workload_id = WorkloadId("dotcore_site-one_deployment-one_1".to_owned());
         adapter.known.lock().expect("registry").insert(
@@ -2214,12 +2677,52 @@ mod tests {
         let WorkloadObservation::Stopped {
             workload,
             exit_status,
+            out_of_memory_killed,
         } = observation
         else {
             panic!("expected a stopped workload");
         };
-        assert_eq!(exit_status, Some(17));
         assert_eq!(workload.workload_id, workload_id);
+        (exit_status, out_of_memory_killed)
+    }
+
+    fn known_workload_id() -> WorkloadId {
+        WorkloadId("dotcore_site-one_deployment-one_1".to_owned())
+    }
+
+    /// An adapter that knows the test client's owned container as a node's workload.
+    fn known_adapter(client: TestDockerClient) -> DockerAdapter<TestDockerClient> {
+        let adapter = DockerAdapter::new(client, config());
+        let workload_id = known_workload_id();
+        adapter.known.lock().expect("registry").insert(
+            workload_id.0.clone(),
+            KnownWorkload {
+                container_id: "owned".to_owned(),
+                identity: observed(&workload_id),
+                ports: vec![DockerPort {
+                    name: "http".to_owned(),
+                    container_port: 8080,
+                }],
+                launch_fingerprint: "a".repeat(64),
+                managed_node_id: Some(SiteNodeId::for_test("node-test")),
+            },
+        );
+        adapter
+    }
+
+    fn unreadable_group(_: u32) -> anyhow::Result<u64> {
+        Err(anyhow!("control group files are unreadable"))
+    }
+
+    fn stats(usage: Option<u64>, memory_stat: &[(&str, u64)]) -> DockerContainerStats {
+        DockerContainerStats {
+            cpu_time_ns: Some(1),
+            memory_usage_bytes: usage,
+            memory_stat: memory_stat
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), *value))
+                .collect(),
+        }
     }
 
     /// The test process identity the adapter reports for a node. Only Linux resolves it; on macOS
@@ -2273,7 +2776,10 @@ mod tests {
         logs: Arc<Mutex<Vec<Result<DockerLogOutput, ClientError>>>>,
         host_port: Arc<Mutex<u16>>,
         stopped_exit_status: Option<i64>,
+        out_of_memory_killed: bool,
         bind_sources: Vec<std::path::PathBuf>,
+        stats: Option<DockerContainerStats>,
+        inspections: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl TestDockerClient {
@@ -2286,64 +2792,43 @@ mod tests {
                 logs: Arc::new(Mutex::new(Vec::new())),
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
+                out_of_memory_killed: false,
                 bind_sources: Vec::new(),
+                stats: None,
+                inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
         }
 
         fn with_logs(logs: Vec<Result<DockerLogOutput, ClientError>>) -> Self {
             Self {
-                mutations: Arc::new(Mutex::new(0)),
-                live: owned_container(),
-                discovered: Vec::new(),
-                create_error: Arc::new(Mutex::new(None)),
                 logs: Arc::new(Mutex::new(logs)),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
+                ..Self::new(Arc::new(Mutex::new(0)))
             }
         }
 
         fn with_discovered(mutations: Arc<Mutex<usize>>, discovered: Vec<DockerContainer>) -> Self {
             Self {
-                mutations,
-                live: owned_container(),
                 discovered,
-                create_error: Arc::new(Mutex::new(None)),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
+                ..Self::new(mutations)
             }
         }
 
         fn create_failure(mutations: Arc<Mutex<usize>>, error: ClientError) -> Self {
             Self {
-                mutations,
-                live: owned_container(),
-                discovered: Vec::new(),
                 create_error: Arc::new(Mutex::new(Some(error))),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
+                ..Self::new(mutations)
             }
         }
 
         fn unowned(mutations: Arc<Mutex<usize>>) -> Self {
             Self {
-                mutations,
                 live: DockerContainer {
                     id: "replacement".to_owned(),
                     name: "dotcore_site-one_deployment-one_1".to_owned(),
                     name_is_unambiguous: true,
                     labels: BTreeMap::new(),
                 },
-                discovered: Vec::new(),
-                create_error: Arc::new(Mutex::new(None)),
-                logs: Arc::new(Mutex::new(Vec::new())),
-                host_port: Arc::new(Mutex::new(50000)),
-                stopped_exit_status: None,
-                bind_sources: Vec::new(),
+                ..Self::new(mutations)
             }
         }
     }
@@ -2388,6 +2873,8 @@ mod tests {
             &self,
             _container_id: &str,
         ) -> impl Future<Output = Result<DockerContainer, ClientError>> + Send {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ready(Ok(self.live.clone()))
         }
         fn container_exists(
@@ -2413,13 +2900,26 @@ mod tests {
             &self,
             _workload_id: &str,
         ) -> impl Future<Output = Result<ContainerInspection, ClientError>> + Send {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ready(Ok(ContainerInspection {
                 running: self.stopped_exit_status.is_none(),
                 exit_status: self.stopped_exit_status,
+                out_of_memory_killed: self.out_of_memory_killed,
                 process_id: self.stopped_exit_status.is_none().then(std::process::id),
                 host_ports: BTreeMap::from([(8080, *self.host_port.lock().expect("host port"))]),
                 bind_sources: self.bind_sources.clone(),
             }))
+        }
+        fn container_stats(
+            &self,
+            _container_id: &str,
+        ) -> impl Future<Output = Result<DockerContainerStats, ClientError>> + Send {
+            ready(
+                self.stats
+                    .clone()
+                    .ok_or_else(|| ClientError::new("Docker container stats are unavailable")),
+            )
         }
         fn stop_container(
             &self,

@@ -525,6 +525,8 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
             ),
         }),
         maximum_context_tokens: 32_768,
+        catalog_source: 0,
+        catalog_revision: None,
             },
         )),
     }
@@ -1478,5 +1480,6 @@ fn accelerator_facts(
         used_memory_bytes,
         working_set_limit_bytes: None,
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }
 }

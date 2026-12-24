@@ -104,6 +104,22 @@ impl HardwareSample {
     }
 }
 
+/// Memory of the local host and its accelerators, with the processes on each accelerator device,
+/// from one light pass without a full collection: cheap enough to take several times a second for
+/// a workload's memory readings. A reading that could not be taken is absent, never zero.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemorySample {
+    /// Host memory; absent when the host could not be read.
+    pub host: Option<HostMemorySample>,
+
+    /// Each accelerator with a vendor device identity and its memory; its other signals are
+    /// absent.
+    pub accelerators: Vec<AcceleratorSample>,
+
+    /// Process rows on each accelerator device, or why they could not be read.
+    pub accelerator_processes: AcceleratorProcessObservation,
+}
+
 /// Readings of the local host from one light pass.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostSample {
@@ -192,6 +208,22 @@ pub trait HardwareSnapshotSource {
     /// on its own schedule, so a sample never runs a full collection.
     fn sample(&self) -> HardwareSample;
 
+    /// Returns host and accelerator memory with the processes on each accelerator device, without
+    /// a full collection. A source without such a read reports nothing read and its process rows
+    /// unavailable.
+    fn sample_memory(&self) -> MemorySample {
+        MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                ObservationUnavailable {
+                    code: "PROCESS_OBSERVATION_UNAVAILABLE".to_owned(),
+                    message: "Accelerator process observation is unavailable.".to_owned(),
+                },
+            ),
+        }
+    }
+
     /// Returns one complete public and private node observation.
     fn collect_observation(&self) -> NodeHardwareObservation {
         NodeHardwareObservation {
@@ -206,6 +238,24 @@ pub trait HardwareSnapshotSource {
     }
 }
 
+impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for std::sync::Arc<S> {
+    fn collect_snapshot(&self) -> HardwareSnapshot {
+        (**self).collect_snapshot()
+    }
+
+    fn collect_observation(&self) -> NodeHardwareObservation {
+        (**self).collect_observation()
+    }
+
+    fn sample(&self) -> HardwareSample {
+        (**self).sample()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        (**self).sample_memory()
+    }
+}
+
 impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for Box<S> {
     fn collect_snapshot(&self) -> HardwareSnapshot {
         (**self).collect_snapshot()
@@ -217,5 +267,9 @@ impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for Box<S> {
 
     fn sample(&self) -> HardwareSample {
         (**self).sample()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        (**self).sample_memory()
     }
 }

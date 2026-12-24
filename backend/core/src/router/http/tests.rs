@@ -44,7 +44,7 @@ use crate::{
             REQUEST_IN_FLIGHT, REQUEST_TTFT, REQUEST_WAIT, REQUESTS, TOKENS_CACHED_PROMPT,
             TOKENS_COMPLETION, TOKENS_PROMPT, USAGE_MISSING,
         },
-        peer_service::test_support::{DEPLOYMENT, Script, WORKER_NODE_ID},
+        peer_service::test_support::{DEPLOYMENT, GENERATION, Script, WORKER_NODE_ID},
         selection::TargetSelectionError,
     },
     serving_state::{
@@ -589,6 +589,7 @@ async fn a_second_responses_choice_fails_the_stream_before_or_after_commit() {
                 failure_stage: "unexpected_choice",
                 committed,
                 status: if committed { 200 } else { 502 },
+                memory_refusal: false,
             }
         );
         let expected_status: &[u8] = if committed {
@@ -1460,6 +1461,163 @@ async fn a_streamed_attempt_records_its_tokens_and_decode_and_prefill_speeds() {
 }
 
 #[tokio::test]
+async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_start() {
+    use dotcore_proto::dotcore::{
+        inference::v1::{ChatFinishReason, ChatStreamFinished},
+        telemetry::record::v1::{
+            LaunchKey, RecordLine, RequestBatch, RequestLoad, RequestOutcome as RecordedOutcome,
+            RequestSample, TimingSource, record_line::Line,
+        },
+    };
+
+    let (events, stream) = mpsc::channel(8);
+    let router = MeteredRouter::start_with(Script::Driven(Arc::new(std::sync::Mutex::new(Some(
+        stream,
+    )))))
+    .await;
+    let send = |event| {
+        events
+            .try_send(Ok(ChatStreamEvent { event: Some(event) }))
+            .expect("engine event")
+    };
+    let mut client = router.send("fallback", true).await;
+    router.node.invoker.invoked.notified().await;
+
+    router.clock.advance(Duration::from_secs(2));
+    send(Event::Started(ChatStreamStarted {
+        completion_id: "completion-a".to_owned(),
+        model_id: "fallback".to_owned(),
+        created_at_unix_seconds: 7,
+    }));
+    send(Event::TextDelta(ChatTextDelta {
+        choice_index: 0,
+        role: None,
+        content: Some(chat_text_delta::Content::TextContent("Hi".to_owned())),
+    }));
+    client.read_until("Hi").await;
+    router.clock.advance(Duration::from_secs(3));
+    send(Event::Finished(ChatStreamFinished {
+        choice_index: 0,
+        finish_reason: ChatFinishReason::Stop as i32,
+    }));
+    send(Event::Usage(TokenUsage {
+        prompt_tokens: 12,
+        completion_tokens: 13,
+        total_tokens: 25,
+        cached_prompt_tokens: Some(4),
+        reasoning_tokens: None,
+        draft_tokens: None,
+        accepted_draft_tokens: None,
+    }));
+    send(Event::Completed(Default::default()));
+    drop(events);
+    client.read_to_end().await;
+    router.finish(client).await;
+
+    assert_eq!(
+        router.request_batches().await,
+        vec![RecordLine {
+            record_id: String::new(),
+            key: Some(LaunchKey {
+                deployment_id: DEPLOYMENT.to_owned(),
+                lifecycle_generation: GENERATION,
+                engine_start: 1,
+            }),
+            line: Some(Line::Requests(RequestBatch {
+                start_since_ready_ms: 60_000,
+                timing_source: TimingSource::Router as i32,
+                via_peer: false,
+                load: Some(RequestLoad {
+                    started: 1,
+                    succeeded: 1,
+                    most_at_once: 1,
+                    largest_context_tokens: 25,
+                    prompt_tokens: 12,
+                    completion_tokens: 13,
+                    ..RequestLoad::default()
+                }),
+                dropped_samples: 0,
+                samples: vec![RequestSample {
+                    offset_ms: 0,
+                    prompt_tokens: Some(12),
+                    cached_tokens: Some(4),
+                    completion_tokens: Some(13),
+                    images: 0,
+                    prefill_ms: Some(2_000),
+                    decode_ms: Some(3_000),
+                    most_at_once: 1,
+                    outcome: RecordedOutcome::Success as i32,
+                }],
+            })),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_memory_refusal_answers_the_client_as_any_engine_error_and_is_recorded_as_one() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        RequestOutcome as RecordedOutcome, record_line::Line,
+    };
+
+    let refusal = r#"{"error":{"code":null,"message":"Context size has been exceeded.","param":null,"type":"upstream_error"}}"#;
+    let started = Event::Started(ChatStreamStarted {
+        completion_id: "completion-a".to_owned(),
+        model_id: "fallback".to_owned(),
+        created_at_unix_seconds: 7,
+    });
+    for (case, script, stream, status_line, ending) in [
+        (
+            "answered",
+            Script::MemoryRefusal,
+            false,
+            "HTTP/1.1 502 ",
+            refusal.to_owned(),
+        ),
+        (
+            "mid-stream",
+            Script::StreamThenRefuseForMemory(vec![started]),
+            true,
+            "HTTP/1.1 200 ",
+            format!("data: {refusal}\n\n"),
+        ),
+    ] {
+        let router = MeteredRouter::start_with(script).await;
+        let mut client = router.send("fallback", stream).await;
+        client.read_to_end().await;
+        let received = String::from_utf8(std::mem::take(&mut client.received)).expect("UTF-8");
+        router.finish(client).await;
+
+        // The engine's own message reaches the client, as for any engine error it names, and
+        // the route doesn't fall back.
+        assert!(received.starts_with(status_line), "{case}: {received}");
+        assert!(received.ends_with(&ending), "{case}: {received}");
+        assert_eq!(router.node.invoker.invoked_models(), ["fallback"], "{case}");
+        let [line] = router
+            .request_batches()
+            .await
+            .try_into()
+            .expect("one batch");
+        let Some(Line::Requests(batch)) = line.line else {
+            panic!("{case}: a request batch");
+        };
+        assert_eq!(
+            (
+                batch
+                    .load
+                    .map(|load| (load.memory_refused, load.other_errors)),
+                batch
+                    .samples
+                    .iter()
+                    .map(|sample| sample.outcome)
+                    .collect::<Vec<_>>()
+            ),
+            (Some((1, 0)), vec![RecordedOutcome::MemoryRefusal as i32]),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_non_streamed_attempt_records_its_duration_and_tokens_without_speeds() {
     let router = MeteredRouter::start().await;
     let mut client = router.send("chat", false).await;
@@ -1592,6 +1750,7 @@ fn a_failed_client_write_cancels_the_attempt_rather_than_failing_its_deployment(
                 failure_stage: "sse_decoding",
                 committed: true,
                 status: 200,
+                memory_refusal: false,
             }),
             (RequestOutcome::Failed, Some("sse_decoding")),
         ),
@@ -1620,6 +1779,7 @@ fn a_target_refusing_a_request_mid_stream_rejects_the_attempt_as_without_a_strea
             failure_stage: stage,
             committed: true,
             status: 200,
+            memory_refusal: false,
         });
 
         assert_eq!(
@@ -1878,6 +2038,8 @@ async fn a_stream_failing_midway_fails_its_attempt_and_keeps_the_usage_that_arri
             total_tokens: 12,
             cached_prompt_tokens: Some(2),
             reasoning_tokens: None,
+            draft_tokens: None,
+            accepted_draft_tokens: None,
         }),
     ]))
     .await;
@@ -2567,6 +2729,7 @@ struct MeteredRouter {
     activity: ActivityTracker,
     recorder: Arc<CapturingRecorder>,
     history: RecentRequestHistory,
+    batches: Arc<BatchSink>,
 
     /// Every row update the router published, in order.
     published: Arc<CapturingRequestRecorder>,
@@ -2599,10 +2762,7 @@ impl MeteredRouter {
         };
 
         use crate::{
-            router::{
-                adapters::peer::PeerInferenceClient,
-                peer_service::test_support::{Fixture, GENERATION},
-            },
+            router::{adapters::peer::PeerInferenceClient, peer_service::test_support::Fixture},
             serving_state::{
                 NodeDispatch, NodeServingTarget, NodeTransport, ServingTarget,
                 ServingTargetsPublisher, upstream_target_for_test_with_dispatch,
@@ -2709,6 +2869,20 @@ impl MeteredRouter {
         });
 
         let clock = FrozenClock::new();
+        // The node reports the in-process deployment's first engine start, ready a minute
+        // before the clock starts.
+        publisher.replace_launches(
+            [(
+                DEPLOYMENT.to_owned(),
+                crate::serving_state::ServedLaunch {
+                    lifecycle_generation: GENERATION,
+                    engine_start: 1,
+                    ready_at: Some(FrozenClock::wall_start() - Duration::from_secs(60)),
+                },
+            )]
+            .into(),
+        );
+        let batches = Arc::new(BatchSink::default());
         let recorder = Arc::new(CapturingRecorder::default());
         let history = RecentRequestHistory::start(
             RecentRequestHistoryConfig::default(),
@@ -2732,6 +2906,10 @@ impl MeteredRouter {
                 captured: Arc::clone(&published),
             }),
             clock: Arc::new(clock.clone()),
+            request_records: Some(crate::telemetry::RequestRecords::for_test(
+                Arc::clone(&batches) as Arc<dyn crate::telemetry::TelemetrySink>,
+                Arc::new(clock.clone()),
+            )),
             ..crate::router::RouterDependencies::for_test(targets, routes, activity.clone())
         });
         Self {
@@ -2740,6 +2918,7 @@ impl MeteredRouter {
             activity,
             recorder,
             history,
+            batches,
             published,
             node,
             release_refusal,
@@ -2854,6 +3033,29 @@ impl MeteredRouter {
             .expect("connection deadline")
             .expect("connection task")
             .expect("connection");
+    }
+
+    /// Writes the open request batches and returns every batch written, record identities
+    /// cleared.
+    async fn request_batches(
+        &self,
+    ) -> Vec<dotcore_proto::dotcore::telemetry::record::v1::RecordLine> {
+        self.router
+            .request_records()
+            .expect("request records")
+            .close()
+            .await;
+        self.batches
+            .0
+            .lock()
+            .expect("batches")
+            .iter()
+            .cloned()
+            .map(|mut line| {
+                line.record_id.clear();
+                line
+            })
+            .collect()
     }
 
     /// Request records other than in-flight samples, in recording order.
@@ -3237,4 +3439,22 @@ async fn client_received(router: &MeteredRouter, body: &str) -> Vec<u8> {
     let received = std::mem::take(&mut client.received);
     router.finish(client).await;
     received
+}
+
+/// A telemetry sink keeping every request batch it is handed.
+#[derive(Default)]
+struct BatchSink(std::sync::Mutex<Vec<dotcore_proto::dotcore::telemetry::record::v1::RecordLine>>);
+
+impl crate::telemetry::TelemetrySink for BatchSink {
+    fn record_line(
+        &self,
+        line: &dotcore_proto::dotcore::telemetry::record::v1::RecordLine,
+        _day: &str,
+    ) {
+        self.0.lock().expect("batches").push(line.clone());
+    }
+
+    fn recorded_launches_and_memory(&self) -> crate::telemetry::ReadBackLines {
+        crate::telemetry::ReadBackLines::default()
+    }
 }

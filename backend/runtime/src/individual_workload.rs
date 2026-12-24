@@ -62,11 +62,12 @@ pub trait RuntimeBackend: Send + Sync {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    /// Measures the memory one workload's processes use right now, for resource attribution.
+    /// Measures the memory one workload's processes use right now, for resource attribution: the
+    /// process memory the runtime attributes and the host memory it holds, read together.
     ///
     /// The cost grows with the number of processes the workload runs, so callers sample it on
     /// their own interval instead of with every inspection. Runtimes that cannot attribute
-    /// process memory report it as not reported.
+    /// process memory report it as not reported, and those that measure no host memory say so.
     fn observe_process_memory<'a>(
         &'a self,
         _: &'a WorkloadId,
@@ -74,6 +75,7 @@ pub trait RuntimeBackend: Send + Sync {
         Box::pin(std::future::ready(Ok(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: ProcessMemory::NotReported,
+            host: HostMemory::NotMeasured,
             process: None,
         })))
     }
@@ -86,10 +88,34 @@ pub trait RuntimeBackend: Send + Sync {
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation>;
 
+    /// Creates a workload and reports evidence already available during the operation.
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        if let Some(observer) = observer {
+            observer.before_start();
+        }
+        self.create_workload(workload)
+    }
+
     fn start_workload<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation>;
+
+    /// Starts a retained workload and reports evidence already available during the operation.
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        if let Some(observer) = observer {
+            observer.before_start();
+        }
+        self.start_workload(workload_id)
+    }
 
     fn inspect_workload<'a>(
         &'a self,
@@ -99,6 +125,12 @@ pub trait RuntimeBackend: Send + Sync {
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()>;
 
     fn remove_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()>;
+
+    /// Reports whether storage already exists under one owner key. A backend that refuses storage
+    /// at launch holds none.
+    fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
 
     /// Removes every storage folder under one owner key and confirms it is absent; absent storage
     /// is already removed. A backend that refuses storage at launch has nothing to remove.
@@ -149,11 +181,26 @@ pub trait RuntimeBackend: Send + Sync {
     }
 }
 
+/// Receives observations made by a workload's create or start operation. The callbacks only
+/// accept evidence already available and never wait or do I/O.
+pub trait WorkloadStartObserver: Send {
+    /// Reports whether one storage key existed before this operation materializes it.
+    fn storage_checked(&mut self, key: WorkloadStorageKey, existed: bool);
+
+    /// Marks the cutoff before a workload can begin running. Nothing observed afterward belongs
+    /// to this start's pre-start evidence.
+    fn before_start(&mut self);
+}
+
 /// Memory one workload's processes used at one instant.
 #[derive(Debug)]
 pub struct ProcessMemoryObservation {
     pub observed_at: SystemTime,
     pub memory: ProcessMemory,
+
+    /// Host memory the workload holds at the same instant.
+    pub host: HostMemory,
+
     /// The main process measured, when the runtime identifies it, so a caller can tell a
     /// relaunched process from the one it expects.
     pub process: Option<dotcore_domain::host_process::HostProcessIdentity>,
@@ -171,6 +218,24 @@ pub enum ProcessMemory {
 
     /// The runtime does not attribute memory to workload processes.
     NotReported,
+}
+
+/// Host memory a workload holds that the host can't take back, named by how it was measured, or
+/// why it has no figure. Clean file cache never counts; shared memory does.
+#[derive(Debug)]
+pub enum HostMemory {
+    /// The workload's control group charge less its page cache, shared memory kept.
+    ControlGroup { bytes: u64 },
+
+    /// A simulated workload's host estimate, which it takes on its declared machine.
+    Estimate { bytes: u64 },
+
+    /// The runtime measures host memory but could not read a complete figure; a partial figure
+    /// is never reported.
+    Unavailable(ProcessMemoryUnavailable),
+
+    /// The runtime measures no host memory for its workloads.
+    NotMeasured,
 }
 
 /// Why a runtime that attributes process memory has no figure for a workload.
@@ -708,6 +773,9 @@ pub enum WorkloadObservation {
     Stopped {
         workload: ObservedWorkload,
         exit_status: Option<i64>,
+
+        /// Whether an out-of-memory killer ended its last run; false when the runtime can't tell.
+        out_of_memory_killed: bool,
     },
 
     /// A known workload is observed but cannot currently serve.
@@ -729,6 +797,7 @@ impl WorkloadObservation {
         Self::Stopped {
             workload,
             exit_status: None,
+            out_of_memory_killed: false,
         }
     }
 }
@@ -842,6 +911,7 @@ mod tests {
             .expect("default observation");
 
         assert!(matches!(observation.memory, ProcessMemory::NotReported));
+        assert!(matches!(observation.host, HostMemory::NotMeasured));
     }
 
     #[test]

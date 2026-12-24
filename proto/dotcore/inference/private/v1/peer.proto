@@ -126,6 +126,9 @@ message PassthroughResponse {
 
   // Unchanged response body.
   bytes body = 3;
+
+  // Whether the engine refused the request for lack of memory, as its answer names it.
+  bool memory_refused = 4;
 }
 
 // One response header of a passthrough response.
@@ -148,6 +151,9 @@ message ExactTargetFailure {
 
   // Category of an invalid request.
   optional RequestErrorCategory request_error_category = 4;
+
+  // Whether the engine refused or failed the request for lack of memory, as its answer names it.
+  bool memory_refused = 5;
 }
 
 // Safe category of a failed exact-target attempt.

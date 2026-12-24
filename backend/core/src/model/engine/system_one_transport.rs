@@ -69,6 +69,7 @@ async fn invoke_system_one(
                 status,
                 headers,
                 body,
+                memory_refusal: false,
             },
         ));
     }

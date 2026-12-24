@@ -3,7 +3,8 @@
 //! The binding performs exactly one transport attempt through the shared OpenAI-compatible
 //! loopback transport and preserves cancellation, fallback disposition, streaming, and
 //! passthrough response evidence for the router.
-//! Basalt's refusals pass through unchanged; none is classified as an invalid request.
+//! Basalt's refusals pass through unchanged; none is classified as an invalid request or a memory
+//! refusal, since Basalt moves context to host memory when its pool fills rather than refusing.
 
 use std::sync::Arc;
 

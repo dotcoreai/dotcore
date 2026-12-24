@@ -21,6 +21,12 @@
 - Group fields by meaning, keep field numbers stable, and put one empty line between fields.
 - Dotcore has no deployments to stay compatible with: don't keep compatibility aliases or
   `reserved` names, numbers or ranges.
+  - Exception: telemetry records (`dotcore.telemetry.record.v1`) outlive the build that wrote
+    them and may leave the machine. From their first upload on, a removed field's name and number
+    stay `reserved`, since lines already sent still carry them; until then, delete fields as
+    anywhere else. Readers skip fields they don't know, so local lines stay readable.
+  - Keep `proto/testdata/telemetry-records.jsonl` covering every line kind: its contract test
+    reads each line back and requires the same bytes.
 - Keep fast API calls separate from slow or expensive detail. Give an expensive call its own clear
   cost and owner, and state freshness and unavailability explicitly. When a call can partly succeed
   or streams, define what that means in the contract.

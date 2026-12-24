@@ -842,28 +842,130 @@ fn dev_commands_without_a_master_catalog_name_the_option_and_variable() {
         }
     }
 
-    let telemetry = dotc()
+    assert_telemetry_failure(
+        telemetry_analysis("fit")
+            .env_remove("DOTCORE_CATALOG_DIR")
+            .env("DOTCORE_TELEMETRY_DIR", "/tmp/no-telemetry"),
+        missing,
+    );
+}
+
+#[test]
+fn telemetry_distinguishes_unconfigured_and_missing_directories() {
+    let root = support::canonical_tempdir().expect("temporary site paths");
+    assert_telemetry_failure(
+        telemetry_analysis("fit")
+            .env("HOME", root.path())
+            .env_remove("DOTCORE_CATALOG_DIR"),
+        "no telemetry directory: pass --telemetry-dir, set DOTCORE_TELEMETRY_DIR, or configure a site with --site-dir or DOTCORE_SITE_DIR",
+    );
+    assert_telemetry_failure(
+        telemetry_analysis("check")
+            .env("DOTCORE_SITE_DIR", root.path().join("env-site"))
+            .arg("--site-dir")
+            .arg(root.path()),
+        &format!(
+            "read telemetry records: telemetry directory {} does not exist",
+            root.path().join("telemetry").display()
+        ),
+    );
+}
+
+#[tokio::test]
+async fn telemetry_fit_and_check_read_standalone_workload_evidence() {
+    use dotcore::{development::append_development_telemetry, telemetry::RecordLines};
+    use dotcore_proto::dotcore::telemetry::record::v1::record_line::Line;
+
+    const RECORD_ID: &str = "q4-k-m-f16-8192-p1";
+    const TOTAL_BYTES: u64 = 22_810_181_632;
+
+    let root = support::canonical_tempdir().expect("temporary site paths");
+    let site = root.path().join("site");
+    let telemetry = site.join("telemetry");
+    let source = sizing_fit_fixture().join("telemetry");
+    let mut record = RecordLines::read_launches_and_memory(&[source])
+        .expect("read fixture records")
+        .lines
+        .into_iter()
+        .find(|record| record.line.record_id == RECORD_ID)
+        .expect("fixture workload observation")
+        .line;
+    let Some(Line::Launch(launch)) = &mut record.line else {
+        panic!("expected a launch line");
+    };
+    let peak = launch
+        .development
+        .as_mut()
+        .and_then(|run| run.peak.as_mut())
+        .and_then(|peak| peak.highest.as_mut())
+        .expect("fixture peak");
+    // The synthetic total includes the fixture's GPU bytes and 128 MiB of host allocations.
+    peak.host_bytes = Some(128 * 1024 * 1024);
+    peak.total_bytes = Some(TOTAL_BYTES);
+
+    let path = append_development_telemetry("cli-contract-telemetry", telemetry.clone(), record)
+        .await
+        .expect("write standalone workload evidence")
+        .expect("record file");
+    assert_eq!(path.parent(), Some(telemetry.join("records").as_path()));
+    assert!(!site.join("site.yaml").exists());
+    assert!(!site.join("node.yaml").exists());
+
+    assert_telemetry_failure(
+        telemetry_analysis("fit").env("DOTCORE_SITE_DIR", &site),
+        "fit sizing constants: every matching record was left out of the fit: legacy measurement has no verified scenario; use it to check the estimate",
+    );
+    let check = telemetry_analysis("check")
+        .env("DOTCORE_SITE_DIR", "relative")
+        .env("DOTCORE_TELEMETRY_DIR", &telemetry)
+        .output()
+        .expect("check written telemetry");
+    assert_eq!(check.status.code(), Some(0), "{}", text(&check.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).expect("check report");
+    assert_eq!(report["payload"]["record_count"], 1);
+    let point = &report["payload"]["check"]["points"][0];
+    assert_eq!(point["record_id"], RECORD_ID);
+    assert_eq!(point["reading"], "total-memory-use");
+    assert_eq!(point["observed"], TOTAL_BYTES);
+
+    assert_telemetry_failure(
+        telemetry_analysis("check")
+            .env("DOTCORE_SITE_DIR", &site)
+            .env("DOTCORE_TELEMETRY_DIR", &telemetry)
+            .arg("--telemetry-dir")
+            .arg(root.path())
+            .arg("--telemetry-dir")
+            .arg(&site),
+        "check stored sizing constants: no telemetry record matches the series []; refusing to fit a different series (0 matching records with custom arguments were skipped)",
+    );
+}
+
+fn telemetry_analysis(action: &str) -> Command {
+    let mut command = isolated_dotc();
+    command
         .args([
             "dev",
             "telemetry",
-            "fit",
-            "--telemetry-dir",
-            "/tmp/no-telemetry",
-            "--model-id",
-            "model",
-            "--configuration-id",
-            "configuration",
-            "--hardware-class-id",
-            "class",
-            "--binding-id",
-            "binding",
+            action,
+            "--model-id=nanbeige-4-3-33b",
+            "--configuration-id=llama-cpp",
+            "--hardware-class-id=nvidia-unified",
+            "--binding-id=q4-k-m",
         ])
-        .clear_test_environment()
-        .output()
-        .expect("telemetry fit");
-    assert_eq!(telemetry.status.code(), Some(1));
-    assert!(telemetry.stdout.is_empty());
-    assert_eq!(text(&telemetry.stderr), format!("{missing}\n"));
+        .env("DOTCORE_CATALOG_DIR", sizing_fit_fixture().join("catalog"));
+    command
+}
+
+fn sizing_fit_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit")
+}
+
+fn assert_telemetry_failure(command: &mut Command, expected: &str) {
+    let output = command.output().expect("run telemetry analysis");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+    assert!(output.stdout.is_empty(), "{command:?}");
+    assert_eq!(stderr, format!("{expected}\n"), "{command:?}");
 }
 
 #[test]
@@ -1181,7 +1283,7 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert!(capacity.expect("GPU memory capacity") > observed_max);
 
     assert_eq!(payload["telemetry"]["status"], "recorded");
-    assert_eq!(payload["telemetry"]["engine_facts"], "unsupported");
+    assert_eq!(payload["telemetry"]["engine_facts"], "extracted");
     let record_path = payload["telemetry"]["path"].as_str().expect("record path");
     assert!(record_path.starts_with(telemetry.path().to_str().expect("UTF-8 telemetry path")));
     let records = std::fs::read_to_string(record_path).expect("telemetry records");
@@ -1189,23 +1291,43 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert_eq!(lines.len(), 1);
     let record: serde_json::Value = serde_json::from_str(lines[0]).expect("record JSON");
     assert_eq!(record["recordId"], payload["telemetry"]["record_id"]);
-    assert_eq!(record["source"], "WORKLOAD_RESOURCE_SOURCE_DEVELOPMENT");
-    assert_eq!(record["inputs"]["modelId"], "gemma-4-e2b");
-    assert_eq!(record["inputs"]["profileId"], "fast-start");
-    assert!(
-        !launch_payload["engine_parameter_values"]["values"]
-            .as_array()
-            .expect("launch parameter values")
-            .is_empty()
+    // The first measurement of a launch is its launch line.
+    let launch = &record["launch"];
+    assert_eq!(launch["eligibility"]["source"], "LAUNCH_SOURCE_DEVELOPMENT");
+    assert_eq!(launch["inputs"]["modelId"], "gemma-4-e2b");
+    // Integer and boolean engine values are recorded as launched; free text never is.
+    let launched = launch_payload["engine_parameter_values"]["values"]
+        .as_array()
+        .expect("launch parameter values")
+        .iter()
+        .filter(|value| value.get("unsignedInteger").is_some() || value.get("boolean").is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!launched.is_empty());
+    assert_eq!(
+        launch["inputs"]["engineParameterValues"],
+        serde_json::Value::Array(launched)
     );
     assert_eq!(
-        record["inputs"]["engineParameterValues"],
-        launch_payload["engine_parameter_values"]
+        launch["development"]["observation"],
+        "DEVELOPMENT_OBSERVATION_PEAK_UNDER_LOAD"
     );
+    // The record reads memory as a deployment does, at each of the sampler's instants, so an idle
+    // engine on its own device reads the same bytes.
+    let peak = &launch["development"]["peak"];
     assert_eq!(
-        record["observation"]["attributedMemoryBytes"].as_str(),
+        peak["highest"]["gpus"][0]["bytes"].as_str(),
         Some(observed_max.to_string().as_str())
     );
+    assert_eq!(peak["highest"]["gpus"][0]["othersBytes"], "0");
+    assert_eq!(peak["readingCount"], samples.len());
+    assert_eq!(peak["intervalMs"], 25);
+    // The launch read the memory free before its engine started.
+    let free = &launch["inputs"]["freeBeforeStart"];
+    assert!(free["hostBytes"].as_str().is_some_and(|bytes| bytes != "0"));
+    if memory["architecture"] == "dedicated" {
+        assert_eq!(free["gpuBytes"].as_array().map(Vec::len), Some(1));
+    }
 }
 
 #[test]

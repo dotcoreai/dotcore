@@ -242,10 +242,14 @@ async fn manager_controls_a_worker_hosted_application_across_restarts_and_discon
     .await;
     assert_ready(&after_manager_restart, &placement, &health);
 
-    // A restarted worker recovers the deployment from the manager's view and its own evidence.
-    // The manager admits the new process once the killed one's control stream closed, and the
-    // simulated runtime lost the group with the killed process, so the new process creates it.
+    // Wait for the old process to disconnect, then for its replacement to register. The manager
+    // can still project the old process's Ready status after its control stream closes.
+    harness.worker_mut().stop();
+    support::wait_for_worker_observation(manager_address, NodeObservationState::Disconnected).await;
     harness.worker_mut().restart();
+    support::wait_for_worker_connection(manager_address).await;
+
+    // The simulated runtime loses the group with the process, so the replacement must create it.
     wait_for_worker_runtime_events(&harness, &deployment_id, "application_runtime_create", 2).await;
     let after_worker_restart = wait_for_current(
         &mut applications,

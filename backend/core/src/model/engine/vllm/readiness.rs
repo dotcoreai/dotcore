@@ -102,6 +102,7 @@ pub(super) async fn started_context(
         (total, per_request) => Ok(ReportedContext {
             total_context_tokens: total.ok(),
             context_tokens_per_request: per_request.ok(),
+            engine_figures: None,
         }),
     }
 }
@@ -504,6 +505,7 @@ vllm:num_requests_running{engine=\"0\",model_name=\"fixture-serving-id\"} 0.0
             ReportedContext {
                 total_context_tokens: Some(48_000),
                 context_tokens_per_request: Some(32_768),
+                engine_figures: None,
             }
         );
     }
@@ -527,6 +529,7 @@ vllm:num_requests_running{engine=\"0\",model_name=\"fixture-serving-id\"} 0.0
             ReportedContext {
                 total_context_tokens: Some(172_480),
                 context_tokens_per_request: None,
+                engine_figures: None,
             }
         );
     }

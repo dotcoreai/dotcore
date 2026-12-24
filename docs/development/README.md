@@ -38,6 +38,45 @@ just dev::up
 
 Models and apps are added with the `add-model` and `add-app` skills in `.agents/skills/`. Coding agents find them on their own. They're plain Markdown, so you can also follow them by hand.
 
+## Controlled development measurements
+
+`dotc dev workload measure` launches one transient model workload, measures startup and caller-driven
+load, then attempts to remove it. It doesn't create a deployment or generate requests. Run
+`dotc dev workload measure --help` for launch inputs and the JSON line control protocol. Choose a
+model, profile, devices and runtime for that machine. Give the launch an ownership handle path you
+can use for recovery. Check free memory and leave room for the OS and other workloads.
+
+Deployments and development workloads record measurements in the recording node's
+`$DOTCORE_SITE_DIR/telemetry/`. You can measure before initializing the site. Initialization
+keeps those measurements. Copy what you need before resetting or deleting an initialized site.
+
+`dotc dev telemetry fit` and `check` read the same directory by default. To analyze only copied
+records, pass `--telemetry-dir` once per input directory. For an isolated test, set
+`DOTCORE_TELEMETRY_DIR` for both recording and analysis.
+
+Use a caller that keeps the command's standard input and output open and reads each event before
+sending the next control:
+
+1. Wait for the ready event. Use its loopback endpoint for requests to this launch.
+2. Begin a scenario with its target context and concurrency. Number scenarios consecutively from one.
+   Wait for the began event before sending requests. Supply your own traffic; the command sends none.
+3. Once requests end, send the end control with actual counts, peak concurrent requests and largest
+   achieved context. Include prompt and completion token counts consistent with that context. Wait
+   for the ended event before beginning another scenario. For fitting, all started requests must
+   succeed, and achieved context and concurrency must be nonzero.
+4. Send finish after the last scenario. Read the terminal event for the outcome, record location and
+   cleanup confirmation. Startup or interrupted sessions may have no record. If the command ends
+   abruptly or cleanup isn't confirmed, use `dotc dev workload inspect --help` and
+   `dotc dev workload teardown --help` with the same runtime scope and ownership handle to inspect
+   and recover the exact workload.
+
+Records contain startup and separate scenario peaks, sampling coverage and caller-supplied load
+summaries, never request content. Use `dotc dev telemetry fit --help` and
+`dotc dev telemetry check --help` to read the records. The fit uses at most one usable scenario per
+launch; inspect the report for skipped evidence and compare achieved load to your intended scenario.
+Missing or late samples and incomplete attribution can make a measurement unusable. On unified
+memory, choose the observed quantity described in telemetry help for the memory method used.
+
 ## Workspaces
 
 Each checkout, jj workspace or Git worktree is its own workspace. Each one gets its own ports, site and stack, so several can run side by side.

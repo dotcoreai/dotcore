@@ -3,7 +3,8 @@
 //! The binding performs exactly one transport attempt through the shared OpenAI-compatible
 //! loopback transport and preserves cancellation, fallback disposition, streaming, and
 //! passthrough response evidence for the router.
-//! Strata's refusals pass through unchanged; none is classified as an invalid request.
+//! Strata's refusals pass through unchanged; none is classified as an invalid request or a memory
+//! refusal, since Strata reports an engine that ran out of memory only as a generic failure.
 
 use std::sync::Arc;
 

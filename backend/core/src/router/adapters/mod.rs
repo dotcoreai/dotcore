@@ -724,6 +724,7 @@ mod tests {
                     status: 503,
                     headers: Vec::new(),
                     body: Vec::new(),
+                    memory_refusal: false,
                 },
             )));
             for result in [complete, streaming, upstream] {

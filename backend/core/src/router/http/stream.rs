@@ -18,12 +18,14 @@ pub(super) enum StreamWriteOutcome {
     Cancelled(crate::router::cancellation::RequestCancellationReason),
 
     /// The stream failed with a safe kind and stage, before or after its response was committed;
-    /// `status` is the HTTP status the client received.
+    /// `status` is the HTTP status the client received. `memory_refusal` says whether the engine
+    /// refused or failed it for lack of memory, which changes nothing the client receives.
     Failed {
         error_kind: &'static str,
         failure_stage: &'static str,
         committed: bool,
         status: u16,
+        memory_refusal: bool,
     },
 }
 
@@ -149,6 +151,7 @@ struct StreamFailure {
     failure_stage: &'static str,
     response: crate::router::openai::OpenAiResponse,
     frame: Vec<u8>,
+    memory_refusal: bool,
 }
 
 impl StreamFailure {
@@ -160,26 +163,33 @@ impl StreamFailure {
                 failure_stage,
                 response: crate::router::openai::request_error(*invalid),
                 frame,
+                memory_refusal: false,
             },
             crate::inference::InferenceError::UnsupportedCapability => Self {
                 error_kind: "unsupported_capability",
                 failure_stage,
                 response: crate::router::openai::image_unsupported_capability(),
                 frame,
+                memory_refusal: false,
             },
-            _ => match engine_stream_error(error) {
-                Some(engine) => Self {
-                    error_kind: "upstream",
-                    failure_stage,
-                    response: crate::router::openai::upstream(
-                        engine.status,
-                        Vec::new(),
-                        engine.body.clone(),
-                    ),
-                    frame,
-                },
-                None => Self::invalid_engine_response(failure_stage, frame),
-            },
+            _ => {
+                let mut failure = match engine_stream_error(error) {
+                    Some(engine) => Self {
+                        error_kind: "upstream",
+                        failure_stage,
+                        response: crate::router::openai::upstream(
+                            engine.status,
+                            Vec::new(),
+                            engine.body.clone(),
+                        ),
+                        frame,
+                        memory_refusal: false,
+                    },
+                    None => Self::invalid_engine_response(failure_stage, frame),
+                };
+                failure.memory_refusal = error.is_memory_refusal();
+                failure
+            }
         }
     }
 
@@ -195,6 +205,7 @@ impl StreamFailure {
                     failure_stage: error.stage(),
                     response: crate::router::openai::responses::context_length_stream_response(),
                     frame: crate::router::openai::responses::context_length_stream_frame(),
+                    memory_refusal: false,
                 }
             }
             _ => Self::from_error(error, frame),
@@ -207,6 +218,7 @@ impl StreamFailure {
             failure_stage,
             response: engine_failure_response(failure_stage),
             frame,
+            memory_refusal: false,
         }
     }
 }
@@ -273,6 +285,7 @@ async fn write_stream_failure<W: AsyncWrite + Unpin>(
         } else {
             failure.response.status
         },
+        memory_refusal: failure.memory_refusal,
     };
     if committed {
         return match write_bytes_cancellable(writer, &failure.frame, cancellation).await? {
@@ -387,6 +400,7 @@ mod tests {
                 failure_stage: "upstream",
                 committed: false,
                 status: 502,
+                memory_refusal: false,
             }
         );
         assert_eq!(
@@ -430,6 +444,7 @@ mod tests {
                 failure_stage: "upstream",
                 committed: false,
                 status: 502,
+                memory_refusal: false,
             }
         );
         assert_eq!(
@@ -472,6 +487,7 @@ mod tests {
                 failure_stage: "invalid_request",
                 committed: false,
                 status: 200,
+                memory_refusal: false,
             }
         );
         let (head, events) = body.split_once("\r\n\r\n").expect("HTTP response");
@@ -494,6 +510,7 @@ mod tests {
                     failure_stage: "invalid_request",
                     committed: false,
                     status: 400,
+                    memory_refusal: false,
                 },
                 "HTTP/1.1 400 Bad Request\r\n",
                 json!({"error":{"message":"The request is larger than the deployment's context.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}}),
@@ -505,6 +522,7 @@ mod tests {
                     failure_stage: "engine_error",
                     committed: false,
                     status: 400,
+                    memory_refusal: false,
                 },
                 "HTTP/1.1 400 Bad Request\r\n",
                 json!({"error":{"message":"prompt is too long","type":"upstream_error","param":null,"code":null}}),
@@ -521,6 +539,7 @@ mod tests {
                     failure_stage: "engine_error",
                     committed: false,
                     status: 502,
+                    memory_refusal: false,
                 },
                 "HTTP/1.1 502 Bad Gateway\r\n",
                 json!({"error":{"message":"The inference engine rejected the request.","type":"upstream_error","param":null,"code":null}}),
@@ -597,6 +616,7 @@ mod tests {
                 failure_stage: "engine_error",
                 committed: true,
                 status: 200,
+                memory_refusal: false,
             }
         );
         let (head, frames) = body.split_once("\r\n\r\n").expect("HTTP response");

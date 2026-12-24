@@ -2,20 +2,11 @@ use dotcore_catalog::test_support::{
     SIZING_ENGINE_CACHE_DEFAULT, create_empty_catalog_source, temporary_catalog_root,
     write_sizing_engine, write_sizing_model, write_sizing_model_with,
 };
-use dotcore_proto::{
-    dotcore::{
-        catalog::v1::{
-            ModelOptionParameterValue, ModelOptionValues, ParameterValue,
-            model_option_parameter_value,
-        },
-        model::v1::{ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode, StartedContext},
-        observation::v1::AcceleratorMemoryArchitecture,
-        telemetry::v1::{
-            WorkloadRealizationKey, WorkloadResourceDevice, WorkloadResourceInputs,
-            WorkloadResourceNode, WorkloadResourceObservation,
-        },
-    },
-    google::protobuf::Timestamp,
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    DevelopmentObservation, DevelopmentRun, Eligibility, Gpu, GpuReading, LaunchInputs, LaunchKey,
+    LaunchLine, LaunchSource, LlamaCppFigures, Machine, MemoryArchitecture, MemoryLine, MemoryMode,
+    MemoryPeak, MemoryReading, OptionValues, StartedContext, Startup, StartupOutcome, VllmFigures,
+    record_line::Line, startup::EngineFigures,
 };
 
 use super::*;
@@ -53,7 +44,7 @@ fn recovers_known_constants_from_synthetic_records() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -78,6 +69,1275 @@ fn recovers_known_constants_from_synthetic_records() {
     );
 }
 
+#[test]
+fn controlled_check_keeps_startup_readiness_and_two_scenarios_distinct() {
+    let catalog = catalog("${base} + ${perToken} * ${total-context}", None);
+    let first_context = 8_192;
+    let next_context = 16_384;
+    let first_bytes = BASE + PER_TOKEN * first_context;
+    let records = controlled_records(first_context, first_bytes);
+    let mut lines = records.clone();
+    lines.extend(records);
+    lines.push(record(
+        "legacy",
+        "legacy-owner",
+        Kind::Measurement,
+        next_context,
+        BASE + PER_TOKEN * next_context,
+    ));
+    lines.push(record(
+        "hourly",
+        "controlled-owner",
+        Kind::Peak,
+        0,
+        9_000_000_000,
+    ));
+
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check");
+    assert_eq!(checked.start_peaks[0].observed, first_bytes + 40);
+    assert_eq!(
+        checked
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.observed,
+                point.total_context,
+                point.scenario.as_ref().map(|scenario| {
+                    let requested = scenario.requested.as_ref().unwrap();
+                    let observed = scenario.observed.as_ref().unwrap();
+                    (
+                        scenario.number,
+                        requested.context_tokens,
+                        requested.parallel_requests,
+                        observed.largest_context_tokens,
+                        observed.most_at_once,
+                        observed.succeeded,
+                    )
+                }),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "controlled",
+                "ready",
+                first_bytes - 20,
+                Some(first_context),
+                None
+            ),
+            (
+                "scenario-1",
+                "scenario",
+                first_bytes,
+                Some(first_context),
+                Some((1, 4096, 1, 4100, 1, 2))
+            ),
+            (
+                "scenario-2",
+                "scenario",
+                first_bytes + 100,
+                Some(first_context),
+                Some((2, 4096, 1, 4200, 1, 2))
+            ),
+            (
+                "legacy",
+                "measurement",
+                BASE + PER_TOKEN * next_context,
+                Some(next_context),
+                None
+            ),
+        ],
+    );
+    assert_eq!(
+        checked.skipped,
+        [SkippedRecord {
+            record_id: "hourly".to_owned(),
+            reason: "unsupported: hourly memory cannot describe controlled load".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn mixed_fit_uses_only_the_comparable_controlled_launches() {
+    let catalog = unified_catalog(HOST_BASE);
+    let first = 8192;
+    let second = 16384;
+    let memory = |context| BASE + PER_TOKEN * context;
+    let mut lines = controlled_trial("first", first, memory(first));
+    lines.extend(controlled_trial("second", second, memory(second)));
+    lines.extend([
+        record(
+            "ordinary",
+            "ordinary",
+            Kind::Startup,
+            first,
+            memory(first) + 80,
+        ),
+        record("hourly", "ordinary", Kind::Peak, first, memory(first) + 100),
+        record(
+            "legacy",
+            "legacy",
+            Kind::Measurement,
+            second,
+            memory(second) + 120,
+        ),
+    ]);
+    lines.extend_from_within(0..2);
+
+    for lines in [lines.clone(), lines.iter().rev().cloned().collect()] {
+        let fitted = fit(&catalog, &estimate_request(), &lines).expect("two independent launches");
+        assert_eq!(
+            fitted_record_ids(&fitted.joint.points),
+            ["first-scenario-1", "second-scenario-1"]
+        );
+        assert_eq!(
+            fitted
+                .joint
+                .points
+                .iter()
+                .filter(|point| point.fitted)
+                .map(|point| point.residual)
+                .collect::<Vec<_>>(),
+            [0, 0]
+        );
+        assert_eq!(
+            fitted.joint.parameters,
+            BTreeMap::from([
+                ("base".to_owned(), BASE),
+                ("perToken".to_owned(), PER_TOKEN)
+            ])
+        );
+        let checks = check(&catalog, &estimate_request(), &lines).expect("check all observations");
+        assert_eq!(
+            checks
+                .under_predictions
+                .iter()
+                .map(|point| (point.record_id.as_str(), point.residual, point.headroom))
+                .collect::<Vec<_>>(),
+            [
+                ("legacy", 120, -120),
+                ("hourly", 100, -100),
+                ("ordinary", 80, -80)
+            ],
+        );
+    }
+}
+
+#[test]
+fn underfilled_concurrent_and_incomplete_scenarios_can_only_challenge_the_estimate() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    for (case, reason) in [
+        (
+            "underfilled",
+            "scenario: achieved load did not reach the requested context",
+        ),
+        (
+            "concurrent",
+            "scenario: separate context and concurrency maxima do not verify joint load",
+        ),
+        (
+            "incomplete",
+            "scenario: partial sampling coverage (the window did not complete or readings were missed or late)",
+        ),
+        (
+            "late",
+            "scenario: partial sampling coverage (the window did not complete or readings were missed or late)",
+        ),
+        (
+            "unknown-placement",
+            "llama.cpp start has no verified full GPU layer placement",
+        ),
+    ] {
+        let mut lines = controlled_trial(case, context, bytes + 123);
+        let startup = launch_mut(&mut lines[0]).startup.as_mut().unwrap();
+        startup.ready.as_mut().unwrap().gpus[0].bytes = bytes;
+        if case == "unknown-placement" {
+            startup.engine_figures = None;
+        }
+        let memory = scenario_line_mut(&mut lines[1]);
+        let scenario = memory.scenario.as_mut().unwrap();
+        let requested = scenario.requested.as_mut().unwrap();
+        let observed = scenario.observed.as_mut().unwrap();
+        match case {
+            "underfilled" => observed.largest_context_tokens = requested.context_tokens - 1,
+            "concurrent" => {
+                requested.parallel_requests = 2;
+                observed.most_at_once = 2;
+            }
+            "incomplete" | "late" => {
+                let peak = memory.peak.as_mut().unwrap();
+                peak.reading_count = 1;
+                let coverage = peak.coverage.as_mut().unwrap();
+                coverage.complete = false;
+                coverage.missing_samples = 1;
+                coverage.late_samples = u32::from(case == "late");
+                coverage.first_sample_since_launch_ms = Some(300);
+                coverage.longest_gap_ms = Some(150);
+            }
+            "unknown-placement" => {}
+            _ => unreachable!(),
+        }
+        let request = FitRequest {
+            parameters: vec!["base".to_owned()],
+            ..estimate_request()
+        };
+        lines.push(record(
+            "ready-only",
+            "ready-only",
+            Kind::Startup,
+            context,
+            bytes,
+        ));
+        let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &lines) else {
+            panic!("{case}: not evidence, and ready cannot replace it");
+        };
+        let scenario_id = format!("{case}-scenario-1");
+        assert!(
+            skipped
+                .iter()
+                .any(|line| line.record_id == scenario_id && line.reason == reason),
+            "{skipped:?}"
+        );
+        let checked = check(&catalog, &estimate_request(), &lines).expect("checked lower bound");
+        let [overrun] = checked.under_predictions.as_slice() else {
+            panic!("{checked:?}")
+        };
+        assert_eq!(
+            (
+                overrun.record_id.as_str(),
+                overrun.residual,
+                overrun.headroom
+            ),
+            (scenario_id.as_str(), 123, -123)
+        );
+        assert!(
+            !checked
+                .points
+                .iter()
+                .any(|point| point.record_id == scenario_id)
+        );
+
+        reading_mut(&mut lines[1]).gpus[0].bytes = bytes - 1;
+        let checked =
+            check(&catalog, &estimate_request(), &lines[..2]).expect("checked lower bound");
+        assert_eq!(checked.failure().as_deref(), Some("no record was checked"));
+        assert_eq!(
+            checked_record_ids(&checked.points),
+            [format!("{case}-controlled")]
+        );
+    }
+}
+
+#[test]
+fn controlled_fit_requires_matching_recorded_provenance_and_hardware() {
+    let catalog = unified_catalog(HOST_BASE);
+    let measured = |id, context| controlled_trial(id, context, BASE + PER_TOKEN * context);
+    let first = measured("first", 8192);
+    let second = measured("second", 16384);
+    let request = estimate_request();
+
+    let fit_pair = |mut first: Vec<RecordLine>, second: Vec<RecordLine>| {
+        first.extend(second);
+        fit(&catalog, &request, &first)
+    };
+    assert_eq!(
+        fit_pair(first.clone(), second.clone()).unwrap().point_count,
+        2
+    );
+
+    type ChangeLaunch = fn(&mut LaunchLine);
+    let cases: [(&str, ChangeLaunch); 5] = [
+        ("recorded build revisions differ", |launch| {
+            launch.build.as_mut().unwrap().node_revision = "new-code".to_owned()
+        }),
+        ("recorded catalog revisions differ", |launch| {
+            launch.build.as_mut().unwrap().catalog_revision = "new-catalog".to_owned()
+        }),
+        ("recorded hardware or memory methods differ", |launch| {
+            launch.machine.as_mut().unwrap().gpus[0].model = "different GPU".to_owned()
+        }),
+        ("recorded engine cache conditions differ", |launch| {
+            launch
+                .inputs
+                .as_mut()
+                .unwrap()
+                .set_engine_cache(record::EngineCacheState::Cold)
+        }),
+        ("recorded engine artifacts differ", |launch| {
+            launch.inputs.as_mut().unwrap().engine_artifact_id = "other-artifact".to_owned()
+        }),
+    ];
+    for (reason, change) in cases {
+        let mut different = second.clone();
+        change(launch_mut(&mut different[0]));
+        for (a, b) in [
+            (first.clone(), different.clone()),
+            (different, first.clone()),
+        ] {
+            let Err(FitError::NoUsableRecords { mut skipped }) = fit_pair(a, b) else {
+                panic!("{reason}")
+            };
+            skipped.sort_by(|a, b| a.record_id.cmp(&b.record_id));
+            assert_eq!(
+                skipped,
+                ["first-scenario-1", "second-scenario-1"].map(|record_id| SkippedRecord {
+                    record_id: record_id.to_owned(),
+                    reason: reason.to_owned(),
+                })
+            );
+        }
+    }
+
+    for missing_build in [true, false] {
+        let mut missing = [first.clone(), second.clone()];
+        for trial in &mut missing {
+            let build = launch_mut(&mut trial[0]).build.as_mut().unwrap();
+            if missing_build {
+                build.node_revision.clear();
+            } else {
+                build.catalog_revision.clear();
+            }
+        }
+        let [a, b] = missing;
+        let Err(FitError::NoUsableRecords { skipped }) = fit_pair(a, b) else {
+            panic!("missing provenance")
+        };
+        let reason = if missing_build {
+            "record has no build revision"
+        } else {
+            "record has no catalog revision"
+        };
+        assert_eq!(
+            skipped,
+            ["first-scenario-1", "second-scenario-1"].map(|record_id| SkippedRecord {
+                record_id: record_id.to_owned(),
+                reason: reason.to_owned(),
+            })
+        );
+    }
+}
+
+#[test]
+fn multiple_scenario_windows_are_ambiguous_in_either_order() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let lines = controlled_records(context, bytes);
+    let request = FitRequest {
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    for lines in [lines.clone(), lines.iter().rev().cloned().collect()] {
+        let Err(FitError::NoUsableRecords { mut skipped }) = fit(&catalog, &request, &lines) else {
+            panic!("multiple windows do not name one fit reading");
+        };
+        skipped.sort_by(|a, b| a.record_id.cmp(&b.record_id));
+        assert_eq!(
+            skipped,
+            ["scenario-1", "scenario-2"].map(|record_id| SkippedRecord {
+                record_id: record_id.to_owned(),
+                reason:
+                    "multiple scenario windows for this launch; no single fit reading is identified"
+                        .to_owned(),
+            })
+        );
+    }
+}
+
+#[test]
+fn partial_conflicting_and_unpaired_scenarios_never_count_as_load() {
+    use record::MeasurementOutcome;
+
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let partial = "scenario: partial sampling coverage (the window did not complete or readings were missed or late)";
+    type DamageRecord = fn(&mut [RecordLine]);
+    let cases: [(&str, DamageRecord); 18] = [
+        (
+            "scenario: controlled launch did not finish: interrupted",
+            |lines| {
+                launch_mut(&mut lines[0])
+                    .development
+                    .as_mut()
+                    .unwrap()
+                    .controlled
+                    .as_mut()
+                    .unwrap()
+                    .outcome = MeasurementOutcome::Interrupted.into();
+            },
+        ),
+        (
+            "scenario: controlled launch end was not observed",
+            |lines| {
+                launch_mut(&mut lines[0])
+                    .development
+                    .as_mut()
+                    .unwrap()
+                    .controlled
+                    .as_mut()
+                    .unwrap()
+                    .outcome = MeasurementOutcome::Unknown.into();
+            },
+        ),
+        ("scenario: controlled launch end is missing", |lines| {
+            launch_mut(&mut lines[0])
+                .development
+                .as_mut()
+                .unwrap()
+                .controlled
+                .as_mut()
+                .unwrap()
+                .end_since_launch_ms = None;
+        }),
+        ("scenario: missing sampling coverage", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage = None;
+        }),
+        (partial, |lines| {
+            let coverage = scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage
+                .as_mut()
+                .unwrap();
+            coverage.missing_samples = 1;
+        }),
+        (
+            "scenario: sampling coverage: reading count does not cover the scheduled window with its missing slots",
+            |lines| {
+                scenario_line_mut(&mut lines[1])
+                    .peak
+                    .as_mut()
+                    .unwrap()
+                    .reading_count = 1;
+            },
+        ),
+        (partial, |lines| {
+            scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage
+                .as_mut()
+                .unwrap()
+                .late_samples = 1;
+        }),
+        (
+            "scenario: invalid sampling coverage bounds, reading count or interval",
+            |lines| {
+                let coverage = scenario_line_mut(&mut lines[1])
+                    .peak
+                    .as_mut()
+                    .unwrap()
+                    .coverage
+                    .as_mut()
+                    .unwrap();
+                coverage.last_sample_since_launch_ms = Some(coverage.end_since_launch_ms);
+            },
+        ),
+        ("scenario: scenario sampling windows overlap", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .peak
+                .as_mut()
+                .unwrap()
+                .coverage = Some(controlled_coverage(350, 550));
+        }),
+        (
+            "scenario: duplicate scenario number for this controlled launch",
+            |lines| {
+                scenario_line_mut(&mut lines[2])
+                    .scenario
+                    .as_mut()
+                    .unwrap()
+                    .number = 1;
+            },
+        ),
+        ("scenario: scenario did not finish: interrupted", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Interrupted.into();
+        }),
+        ("scenario: scenario end was not observed", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .outcome = MeasurementOutcome::Unknown.into();
+        }),
+        (
+            "scenario: achieved load did not reach the requested context",
+            |lines| {
+                scenario_line_mut(&mut lines[1])
+                    .scenario
+                    .as_mut()
+                    .unwrap()
+                    .observed
+                    .as_mut()
+                    .unwrap()
+                    .largest_context_tokens = 4095;
+            },
+        ),
+        (
+            "scenario: achieved load did not reach the requested concurrency",
+            |lines| {
+                scenario_line_mut(&mut lines[1])
+                    .scenario
+                    .as_mut()
+                    .unwrap()
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .parallel_requests = 2;
+            },
+        ),
+        (
+            "scenario: achieved context or concurrency is missing or invalid",
+            |lines| {
+                scenario_line_mut(&mut lines[1])
+                    .scenario
+                    .as_mut()
+                    .unwrap()
+                    .observed
+                    .as_mut()
+                    .unwrap()
+                    .largest_context_tokens = 0;
+            },
+        ),
+        ("scenario: not all started requests succeeded", |lines| {
+            let observed = scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .observed
+                .as_mut()
+                .unwrap();
+            observed.succeeded = 1;
+            observed.other_errors = 1;
+        }),
+        (
+            "scenario: window has no valid per-GPU memory for the launch's devices",
+            |lines| {
+                reading_mut(&mut lines[1]).gpus.clear();
+            },
+        ),
+        ("scenario has no matching controlled launch", |lines| {
+            lines[1].key.as_mut().unwrap().engine_start = 2;
+        }),
+    ];
+    let catalog = catalog(LINEAR_EQUATION, None);
+    for (reason, damage) in cases {
+        let mut lines = controlled_records(context, bytes);
+        damage(&mut lines);
+        for (id, actual_context) in [("legacy-a", 16_384), ("legacy-b", 32_768)] {
+            lines.push(record(
+                id,
+                id,
+                Kind::Measurement,
+                actual_context,
+                BASE + PER_TOKEN * actual_context,
+            ));
+        }
+        let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &estimate_request(), &lines)
+        else {
+            panic!("{reason}: legacy or later scenarios must not replace a rejected scenario");
+        };
+        let check = check(&catalog, &estimate_request(), &lines).expect("check observations");
+        for skipped in [&skipped, &check.skipped] {
+            let skipped = skipped
+                .iter()
+                .find(|line| line.record_id == "scenario-1")
+                .unwrap();
+            assert_eq!(skipped.reason, reason);
+        }
+    }
+}
+
+#[test]
+fn a_later_scenario_cannot_prove_disjointness_when_an_earlier_number_is_missing() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let mut lines = controlled_records(context, BASE + PER_TOKEN * context);
+    lines.remove(1);
+    let request = estimate_request();
+
+    let check = check(&catalog, &request, &lines).expect("startup and readiness still diagnose");
+    assert_eq!(check.start_peaks[0].record_id, "controlled");
+    assert_eq!(
+        check
+            .points
+            .iter()
+            .map(|point| point.kind)
+            .collect::<Vec<_>>(),
+        ["ready"]
+    );
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &lines) else {
+        panic!("no scenario can fit when a numbered window is missing");
+    };
+    assert_eq!(skipped, check.skipped);
+    assert_eq!(
+        skipped,
+        [SkippedRecord {
+            record_id: "scenario-2".to_owned(),
+            reason: "scenario: controlled launch is missing an earlier scenario number".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn short_scenarios_need_a_usable_sample_in_their_scheduled_window() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let first = scenario_line_mut(&mut lines[1])
+        .peak
+        .as_mut()
+        .expect("scenario peak");
+    first.reading_count = 1;
+    first.coverage = Some(record::SamplingCoverage {
+        start_since_launch_ms: 190,
+        end_since_launch_ms: 215,
+        first_sample_since_launch_ms: Some(204),
+        last_sample_since_launch_ms: Some(204),
+        longest_gap_ms: Some(14),
+        complete: true,
+        ..record::SamplingCoverage::default()
+    });
+    let second = scenario_line_mut(&mut lines[2]);
+    second.peak = Some(MemoryPeak {
+        interval_ms: 100,
+        coverage: Some(record::SamplingCoverage {
+            start_since_launch_ms: 401,
+            end_since_launch_ms: 450,
+            ..record::SamplingCoverage::default()
+        }),
+        ..MemoryPeak::default()
+    });
+
+    let report = check(&catalog, &estimate_request(), &lines).expect("one qualifying scenario");
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.kind, point.observed))
+            .collect::<Vec<_>>(),
+        [("ready", bytes - 20), ("scenario", bytes)]
+    );
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].record_id, "scenario-2");
+    assert!(
+        report.skipped[0]
+            .reason
+            .contains("partial sampling coverage")
+    );
+}
+
+#[test]
+fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let launch = launch_mut(&mut lines[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    launch.memory_method = Some(record::MemoryMethod {
+        host: record::HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: record::AttributedScope::Accelerator.into(),
+    });
+    let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
+    ready.host_bytes = Some(0);
+    ready.total_bytes = Some(ready.gpus[0].bytes);
+    let coverage = record::SamplingCoverage {
+        start_since_launch_ms: 0,
+        end_since_launch_ms: 100,
+        first_sample_since_launch_ms: Some(51),
+        last_sample_since_launch_ms: Some(76),
+        longest_gap_ms: Some(51),
+        missing_samples: 2,
+        late_samples: 0,
+        complete: false,
+    };
+    let incomplete = MemoryPeak {
+        highest: Some(MemoryReading {
+            host_bytes: Some(1),
+            total_bytes: Some(bytes + 1),
+            host_used_increase_bytes: Some(bytes + HOST_BASE + 5_000),
+            ..controlled_memory(bytes)
+        }),
+        highest_total_offset_ms: 51,
+        interval_ms: 25,
+        reading_count: 2,
+        coverage: Some(coverage),
+    };
+    launch.startup.as_mut().unwrap().start_peak = Some(incomplete.clone());
+    for line in &mut lines[1..] {
+        let reading = reading_mut(line);
+        reading.host_bytes = Some(0);
+        reading.total_bytes = Some(reading.gpus[0].bytes);
+    }
+
+    let request = FitRequest {
+        parameters: vec!["base".to_owned()],
+        observed: ObservedQuantity::TotalMemoryUse,
+        ..estimate_request()
+    };
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check scenarios");
+    assert_eq!(checked.failure(), None);
+    assert!(checked.start_peaks.is_empty());
+    assert_eq!(checked.incomplete_start_peaks[0].sampled_peak, incomplete);
+    assert_eq!(
+        checked.incomplete_start_peaks[0].above_unified_estimate_by_bytes,
+        None
+    );
+    assert_eq!(
+        checked_record_ids(&checked.points),
+        ["controlled", "scenario-1", "scenario-2"]
+    );
+
+    let mut high = incomplete.clone();
+    let attributed = high.highest.as_mut().unwrap();
+    attributed.host_bytes = Some(HOST_BASE + 123);
+    attributed.total_bytes = Some(bytes + HOST_BASE + 123);
+    launch_mut(&mut lines[0])
+        .startup
+        .as_mut()
+        .unwrap()
+        .start_peak = Some(high.clone());
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check lower bound");
+    assert_eq!(
+        checked.incomplete_start_peaks[0].above_unified_estimate_by_bytes,
+        Some(123)
+    );
+    assert!(
+        checked
+            .failure()
+            .unwrap()
+            .contains("incomplete unified startup")
+    );
+    let fitted = fit(&catalog, &request, &lines[..2]).expect("fit complete scenarios only");
+    assert_eq!(fitted.incomplete_start_peaks[0].sampled_peak, high);
+    assert_eq!(fitted_record_ids(&fitted.joint.points), ["scenario-1"]);
+    assert_eq!(fitted.proposal.margin, Some(0));
+
+    let host_only = MemoryPeak {
+        highest: Some(MemoryReading {
+            host_bytes: Some(bytes + HOST_BASE + 123),
+            ..MemoryReading::default()
+        }),
+        interval_ms: 25,
+        coverage: Some(record::SamplingCoverage {
+            end_since_launch_ms: 100,
+            missing_samples: 4,
+            ..record::SamplingCoverage::default()
+        }),
+        ..MemoryPeak::default()
+    };
+    for invalid in [
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                complete: true,
+                ..host_only.coverage.unwrap()
+            }),
+            ..host_only.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                missing_samples: 3,
+                ..host_only.coverage.unwrap()
+            }),
+            ..host_only.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                first_sample_since_launch_ms: Some(0),
+                ..host_only.coverage.unwrap()
+            }),
+            ..host_only.clone()
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading {
+                total_bytes: Some(bytes),
+                ..host_only.highest.clone().unwrap()
+            }),
+            ..host_only
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading {
+                total_bytes: Some(bytes - 1),
+                ..incomplete.highest.clone().unwrap()
+            }),
+            highest_total_offset_ms: 50,
+            reading_count: 4,
+            coverage: Some(record::SamplingCoverage {
+                first_sample_since_launch_ms: Some(0),
+                last_sample_since_launch_ms: Some(75),
+                longest_gap_ms: Some(25),
+                missing_samples: 0,
+                complete: true,
+                ..coverage
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            coverage: None,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: None,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest_total_offset_ms: 25,
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                missing_samples: 1,
+                ..coverage
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            coverage: Some(record::SamplingCoverage {
+                complete: true,
+                ..coverage
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading {
+                total_bytes: Some(bytes + 2),
+                ..incomplete.highest.clone().unwrap()
+            }),
+            ..incomplete.clone()
+        },
+        MemoryPeak {
+            highest: Some(MemoryReading::default()),
+            ..incomplete
+        },
+    ] {
+        launch_mut(&mut lines[0])
+            .startup
+            .as_mut()
+            .unwrap()
+            .start_peak = Some(invalid);
+        let checked =
+            check(&catalog, &estimate_request(), &lines).expect("check complete scenarios");
+        assert!(checked.start_peaks.is_empty());
+        assert!(checked.incomplete_start_peaks.is_empty());
+        assert!(checked.skipped.iter().any(
+            |point| point.record_id == "controlled" && point.reason.starts_with("start-peak:")
+        ));
+        let fitted = fit(&catalog, &request, &lines[..2]).expect("fit complete scenarios");
+        assert!(fitted.incomplete_start_peaks.is_empty());
+        assert_eq!(fitted_record_ids(&fitted.joint.points), ["scenario-1"]);
+    }
+}
+
+#[test]
+fn host_only_unified_scenarios_can_disprove_an_estimate_but_are_not_points() {
+    use record::{AttributedScope, HostMemoryMethod, MemoryMethod, SamplingCoverage};
+
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let launch = launch_mut(&mut lines[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    launch.memory_method = Some(MemoryMethod {
+        host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: AttributedScope::Accelerator.into(),
+    });
+    let startup = launch.startup.as_mut().unwrap();
+    for reading in [
+        startup.ready.as_mut().unwrap(),
+        startup
+            .start_peak
+            .as_mut()
+            .unwrap()
+            .highest
+            .as_mut()
+            .unwrap(),
+    ] {
+        reading.host_bytes = Some(0);
+        reading.total_bytes = Some(reading.gpus[0].bytes);
+    }
+    for (line, host) in lines[1..].iter_mut().zip([bytes + HOST_BASE + 123, bytes]) {
+        let peak = scenario_line_mut(line).peak.as_mut().unwrap();
+        let coverage = peak.coverage.as_mut().unwrap();
+        *coverage = SamplingCoverage {
+            start_since_launch_ms: coverage.start_since_launch_ms,
+            end_since_launch_ms: coverage.end_since_launch_ms,
+            missing_samples: peak.reading_count + coverage.missing_samples,
+            ..SamplingCoverage::default()
+        };
+        peak.reading_count = 0;
+        peak.highest_total_offset_ms = 0;
+        peak.highest = Some(MemoryReading {
+            host_bytes: Some(host),
+            ..MemoryReading::default()
+        });
+    }
+
+    let checked = check(&catalog, &estimate_request(), &lines).expect("check host lower bounds");
+    assert_eq!(checked_record_ids(&checked.points), ["controlled"]);
+    let [overrun] = checked.under_predictions.as_slice() else {
+        panic!(
+            "expected one observed overrun: {:?}",
+            checked.under_predictions
+        );
+    };
+    assert_eq!(overrun.record_id, "scenario-1");
+    assert_eq!(overrun.reading, "host-bytes");
+    assert_eq!(overrun.observed, bytes + HOST_BASE + 123);
+    assert_eq!(overrun.headroom, -123);
+    assert!(checked.unread_total_memory_use.is_empty());
+    let request = FitRequest {
+        observed: ObservedQuantity::TotalMemoryUse,
+        equation: FitEquation::Inline("${base}".to_owned()),
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &lines) else {
+        panic!("partial scenarios must not fit");
+    };
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+            .collect::<Vec<_>>(),
+        ["scenario-1", "scenario-2"].map(|id| (id, "scenario: partial sampling coverage (the window did not complete or readings were missed or late)"))
+    );
+}
+
+#[test]
+fn conflicting_controlled_record_ids_cannot_take_the_first_copy() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let mut lines = controlled_records(context, BASE + PER_TOKEN * context);
+    let mut copy = lines[0].clone();
+    launch_mut(&mut copy)
+        .development
+        .as_mut()
+        .unwrap()
+        .controlled = None;
+    lines.extend([copy.clone(), copy]);
+    for lines in [lines.clone(), lines.into_iter().rev().collect()] {
+        let error = fit(&catalog, &estimate_request(), &lines).expect_err("ambiguous launch");
+        let FitError::NoUsableRecords { skipped } = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|line| line.record_id == "scenario-1")
+                .map(|line| line.reason.as_str())
+                .collect::<Vec<_>>(),
+            ["scenario: conflicting launch records for this controlled session"]
+        );
+    }
+}
+
+#[test]
+fn a_conflicting_controlled_id_cannot_become_legacy_evidence_under_another_key() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    lines.push(record(
+        "controlled",
+        "other-key",
+        Kind::Startup,
+        context,
+        bytes,
+    ));
+    lines.push(record(
+        "other-key-peak",
+        "other-key",
+        Kind::Peak,
+        context,
+        bytes,
+    ));
+    lines.push(record(
+        "unrelated",
+        "unrelated",
+        Kind::Startup,
+        context,
+        bytes,
+    ));
+
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("unrelated evidence still checks");
+    assert_eq!(checked_record_ids(&report.points), ["unrelated"]);
+    let skipped = report
+        .skipped
+        .iter()
+        .find(|line| line.record_id == "other-key-peak")
+        .expect("peak rejected with its ambiguous launch");
+    assert_eq!(
+        skipped.reason,
+        "conflicting copies of a controlled telemetry record share this reading's identity or launch"
+    );
+}
+
+#[test]
+fn an_unknown_controlled_run_never_falls_back_to_its_legacy_peak() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let mut launch = record("mixed", "controlled-owner", Kind::Measurement, 8192, 1000);
+    let run = launch_mut(&mut launch).development.as_mut().unwrap();
+    run.controlled = Some(record::ControlledDevelopmentRun::default());
+    let request = FitRequest {
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &[launch]) else {
+        panic!("legacy peak must not replace a controlled session");
+    };
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|line| line.reason.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "start-peak: controlled launch outcome is missing",
+            "ready: controlled launch outcome is missing",
+            "scenario: controlled launch has no scenario lines",
+        ]
+    );
+}
+#[test]
+fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_alone() {
+    use record::{AttributedScope, HostMemoryMethod, MemoryMethod};
+
+    let catalog = unified_catalog(HOST_BASE);
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let mut lines = controlled_records(context, bytes);
+    let launch = launch_mut(&mut lines[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    launch.memory_method = Some(MemoryMethod {
+        host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: AttributedScope::Accelerator.into(),
+    });
+    let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
+    ready.host_bytes = Some(200);
+    ready.total_bytes = Some(bytes + 180);
+    let first = reading_mut(&mut lines[1]);
+    first.host_bytes = Some(300);
+    first.total_bytes = Some(bytes + 300);
+    first.host_used_increase_bytes = Some(bytes + 310);
+    reading_mut(&mut lines[2]).host_used_increase_bytes = Some(bytes + 1000);
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("check attributed unified memory");
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (
+                point.kind,
+                point.reading.as_str(),
+                point.observed,
+                point.host_estimate,
+                point.headroom,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "ready",
+                "total-memory-use",
+                bytes + 180,
+                Some(HOST_BASE),
+                HOST_BASE as i64 - 180
+            ),
+            (
+                "scenario",
+                "host-used-increase",
+                bytes + 310,
+                Some(HOST_BASE),
+                HOST_BASE as i64 - 310
+            ),
+        ]
+    );
+    assert_eq!(
+        report
+            .skipped
+            .iter()
+            .map(|line| line.record_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["controlled", "scenario-2"]
+    );
+    assert!(report.skipped.iter().all(|line| {
+        line.reason
+            .contains("unified memory requires valid total memory")
+    }));
+    assert_eq!(report.failure(), None);
+    let request = FitRequest {
+        observed: ObservedQuantity::TotalMemoryUse,
+        equation: FitEquation::Inline("${base}".to_owned()),
+        parameters: vec!["base".to_owned()],
+        ..estimate_request()
+    };
+    let total = fit(&catalog, &request, &lines[..2]).expect("fit controlled unified memory");
+    assert_eq!(
+        total.joint.parameters,
+        BTreeMap::from([("base".to_owned(), bytes + 310)])
+    );
+    let attributed = FitRequest {
+        observed: ObservedQuantity::AttributedBytes,
+        ..request
+    };
+    let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &attributed, &lines) else {
+        panic!("accelerator-only bytes must not fit controlled unified memory");
+    };
+    assert!(skipped.iter().any(|line| {
+        line.record_id == "scenario-1"
+            && line
+                .reason
+                .contains("accelerator-only bytes do not measure controlled unified memory")
+    }));
+
+    let launch = launch_mut(&mut lines[0]);
+    launch.memory_method = Some(MemoryMethod {
+        host: HostMemoryMethod::NotApplicable.into(),
+        gpu_scope: AttributedScope::ProcessTree.into(),
+    });
+    // An unrelated host-wide delta must not replace the measured process-tree footprint.
+    let report =
+        check(&catalog, &estimate_request(), &lines).expect("check process-tree footprint");
+    assert_eq!(report.start_peaks[0].observed, bytes + 40);
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.kind, point.reading.as_str(), point.observed,))
+            .collect::<Vec<_>>(),
+        vec![
+            ("ready", "process-tree-footprint", bytes - 20),
+            ("scenario", "process-tree-footprint", bytes),
+            ("scenario", "process-tree-footprint", bytes + 100),
+        ]
+    );
+    assert_eq!(report.skipped, vec![]);
+}
+
+#[test]
+fn a_controlled_scenario_cannot_substitute_another_release_or_hardware_class() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let context = 8192;
+    let request = estimate_request();
+    for (change_release, reason) in [
+        (true, "engine release \"other-release\" shares no sizing"),
+        (false, "hardware class \"other-hardware\" does not match"),
+    ] {
+        let mut records = controlled_records(context, BASE + PER_TOKEN * context);
+        let inputs = inputs_mut(&mut records[0]);
+        if change_release {
+            inputs.engine_release_id = "other-release".to_owned();
+        } else {
+            inputs.hardware_class_id = "other-hardware".to_owned();
+        }
+        for result in [
+            fit(&catalog, &request, &records).map(|_| ()),
+            check(&catalog, &request, &records).map(|_| ()),
+        ] {
+            let Err(FitError::NoUsableRecords { skipped }) = result else {
+                panic!("{result:?}")
+            };
+            assert_eq!(
+                skipped
+                    .iter()
+                    .map(|line| line.record_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["controlled", "controlled", "scenario-1", "scenario-2"]
+            );
+            assert!(skipped.iter().all(|line| line.reason.contains(reason)));
+        }
+    }
+}
+
+#[test]
+fn a_controlled_scenario_does_not_make_a_growing_engine_sizable() {
+    use crate::model::engine::test_support::strata::{CATALOG_ENGINE, load_catalog};
+
+    let context = 8192;
+    let bytes = BASE + PER_TOKEN * context;
+    let sized = INKLING_MODEL.replace(
+        "    hardwareSupport:\n      - hardwareClassId: \"nvidia\"",
+        &format!(
+            r#"    sizing:
+      estimates:
+        acceleratorMemory: {{ unit: bytes, equation: "{}" }}
+    hardwareSupport:
+      - hardwareClassId: "nvidia"
+        evidence: {{ level: ROUGH, engineReleaseId: "fixture-strata", date: 2026-11-01 }}
+        bindingSizing: [{{ bindingId: "fixture-inkling-pack" }}]"#,
+            bytes + 10
+        ),
+    );
+    let catalog = load_catalog(CATALOG_ENGINE, &sized).expect("Inkling catalog");
+    let mut records = controlled_records(context, bytes);
+    let inputs = inputs_mut(&mut records[0]);
+    inputs.model_id = "fixture-strata-model".to_owned();
+    inputs.configuration_id = "strata-inkling".to_owned();
+    inputs.model_artifact_id = "fixture-inkling-pack".to_owned();
+    inputs.auxiliary_artifact_ids = vec!["fixture-tokenizer".to_owned()];
+    inputs.engine_release_id = "fixture-strata".to_owned();
+    inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+    let request = FitRequest {
+        model_id: inputs.model_id.clone(),
+        configuration_id: inputs.configuration_id.clone(),
+        binding_id: inputs.model_artifact_id.clone(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+    let error = fit(&catalog, &request, &records)
+        .expect_err("memory that grows after ready is unsupported");
+    let FitError::NoUsableRecords { skipped } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|line| line.record_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["controlled", "controlled", "scenario-1", "scenario-2"]
+    );
+    assert!(
+        skipped
+            .iter()
+            .all(|line| line.reason.contains("takes more memory after it is ready"))
+    );
+    let checked = check(
+        &catalog,
+        &FitRequest {
+            equation: estimate_request().equation,
+            parameters: Vec::new(),
+            ..request
+        },
+        &records,
+    )
+    .expect("growing engine still checks measured overruns");
+    assert!(checked.points.is_empty());
+    assert_eq!(checked.start_peaks[0].headroom, -30);
+    assert_eq!(
+        checked
+            .under_predictions
+            .iter()
+            .map(|point| (point.record_id.as_str(), point.residual, point.headroom))
+            .collect::<Vec<_>>(),
+        [("scenario-2", 90, -90)]
+    );
+}
 #[test]
 fn recovers_one_slope_per_kv_cache_precision_from_mixed_records() {
     let catalog = catalog_with_kv_cache_option();
@@ -151,7 +1411,7 @@ fn fits_each_kv_cache_precision_group_with_its_own_intercept() {
     records.push(kv_record(
         "f16-8192-peak",
         "f16-8192",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         "f16",
         8_192,
         BASE + PER_TOKEN * 8_192 + 500,
@@ -454,7 +1714,7 @@ fn unsolvable_fits_name_their_cause_and_a_solvable_parameter_set() {
             record(
                 &format!("r{context}"),
                 &format!("r{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -521,7 +1781,7 @@ fn check_reports_residuals_against_the_equation_and_headroom_against_the_estimat
         kv_record(
             "f16-8192",
             "f16-8192",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             "f16",
             8_192,
             BASE + PER_TOKEN * 8_192 + 300,
@@ -529,7 +1789,7 @@ fn check_reports_residuals_against_the_equation_and_headroom_against_the_estimat
         kv_record(
             "q8_0-16384",
             "q8_0-16384",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             "q8_0",
             16_384,
             BASE + PER_TOKEN_Q8 * 16_384 + 1_500,
@@ -607,13 +1867,7 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
     let accelerator = |context| BASE + PER_TOKEN * context;
     let records = [
         on_unified(
-            record(
-                "total",
-                "d0",
-                WorkloadResourceObservationKind::Startup,
-                8_192,
-                accelerator(8_192),
-            ),
+            record("total", "d0", Kind::Startup, 8_192, accelerator(8_192)),
             Some(accelerator(8_192) + HOST_BASE - 400),
             None,
         ),
@@ -621,7 +1875,7 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
             record(
                 "increase",
                 "d1",
-                WorkloadResourceObservationKind::Startup,
+                Kind::Measurement,
                 16_384,
                 accelerator(16_384),
             ),
@@ -629,15 +1883,15 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
             Some(accelerator(16_384) + HOST_BASE + 700),
         ),
         on_unified(
-            record(
-                "unread",
-                "d2",
-                WorkloadResourceObservationKind::Startup,
-                32_768,
-                accelerator(32_768),
-            ),
+            record("unread", "d2", Kind::Startup, 32_768, accelerator(32_768)),
             None,
             None,
+        ),
+        // A deployment's increase also holds what other workloads started, so it never counts.
+        on_unified(
+            record("deployment", "d3", Kind::Startup, 8_192, accelerator(8_192)),
+            Some(accelerator(8_192) + HOST_BASE - 300),
+            Some(accelerator(8_192) + HOST_BASE + 900),
         ),
     ];
 
@@ -658,6 +1912,7 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         [
             ("total", "total-memory-use", Some(HOST_BASE), -400, 400),
             ("increase", "host-used-increase", Some(HOST_BASE), 700, -700),
+            ("deployment", "total-memory-use", Some(HOST_BASE), -300, 300),
         ]
     );
     assert_eq!(report.unread_total_memory_use, ["unread"]);
@@ -669,14 +1924,16 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
         .parse::<ObservedQuantity>()
         .expect("quantity");
     assert_eq!(
-        records
+        readings::launch_readings(&records)
+            .0
             .iter()
-            .map(|record| total_memory_use.value(record))
+            .map(|reading| total_memory_use.value(reading))
             .collect::<Vec<_>>(),
         [
             Some(accelerator(8_192) + HOST_BASE - 400),
             Some(accelerator(16_384) + HOST_BASE + 700),
-            None
+            None,
+            Some(accelerator(8_192) + HOST_BASE - 300),
         ]
     );
 }
@@ -688,21 +1945,18 @@ fn unified_records_are_judged_by_their_total_memory_use_against_both_estimates()
 fn recorded_gb10_records_are_judged_by_their_larger_host_reading() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit-unified");
-    let read = crate::telemetry::WorkloadResourceRecords::read(&[fixture])
-        .expect("unified fixture records");
+    let read = crate::telemetry::RecordLines::read(&[fixture]).expect("unified fixture records");
     assert_eq!(read.malformed.len(), 0);
     // The fixture catalog stands in for the record's own configuration; the readings stay as
     // recorded.
     let records = read
-        .records
+        .lines
         .into_iter()
-        .map(|mut record| {
-            let inputs = record.inputs.as_mut().expect("inputs");
+        .map(|recorded| {
+            let mut record = recorded.line;
+            let inputs = inputs_mut(&mut record);
             let total = inputs
                 .engine_parameter_values
-                .as_ref()
-                .expect("values")
-                .values
                 .iter()
                 .find(|value| value.parameter_id == "total-context")
                 .cloned()
@@ -751,7 +2005,7 @@ fn a_lowered_host_constant_fails_the_unified_check() {
         record(
             "total",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
@@ -789,7 +2043,7 @@ fn a_check_that_judges_no_record_fails() {
         record(
             "unread",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
@@ -807,7 +2061,7 @@ fn a_check_that_judges_no_record_fails() {
 }
 
 #[test]
-fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
+fn recorded_gb10_sweep_still_checks_but_cannot_fit() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit");
     let catalog = Catalog::load_with_policy(
         &fixture.join("catalog"),
@@ -815,27 +2069,18 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
         crate::model::engine::declaration_validator(),
     )
     .expect("sizing fit fixture catalog");
-    let records = crate::telemetry::WorkloadResourceRecords::read(&[fixture.join("telemetry")])
+    let read = crate::telemetry::RecordLines::read(&[fixture.join("telemetry")])
         .expect("sizing fit fixture records");
-    assert_eq!((records.records.len(), records.malformed.len()), (42, 0));
+    assert_eq!((read.lines.len(), read.malformed.len()), (42, 0));
+    let records = read
+        .lines
+        .into_iter()
+        .map(|recorded| recorded.line)
+        .collect::<Vec<_>>();
 
-    // The q4-k-m sweep repeats one context of each precision at 2 parallel requests, which weights
-    // that context twice in the q8_0 slope.
-    for (binding_id, base, slope_q8, residuals_q8, minimum_headroom) in [
-        (
-            "q3-iq3-s",
-            16_833_888_256,
-            118_008,
-            (-35_274_752, 36_618_240),
-            (2_247_483_648, 2_278_285_568),
-        ),
-        (
-            "q4-k-m",
-            20_922_744_832,
-            118_046,
-            (-26_663_322, 47_408_742),
-            (2_247_483_648, 2_278_596_864),
-        ),
+    for (binding_id, minimum_headroom) in [
+        ("q3-iq3-s", (2_247_483_648, 2_278_285_568)),
+        ("q4-k-m", (2_247_483_648, 2_278_596_864)),
     ] {
         let request = FitRequest {
             model_id: "nanbeige-4-3-33b".to_owned(),
@@ -845,18 +2090,22 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
             ..estimate_request()
         };
 
-        let report = fit(&catalog, &request, &records.records).expect("fit");
+        let Err(FitError::NoUsableRecords { skipped }) = fit(&catalog, &request, &records) else {
+            panic!("legacy measurements are diagnostic only");
+        };
+        assert!(!skipped.is_empty());
+        assert!(skipped.iter().all(|record| record.reason
+            == "legacy measurement has no verified scenario; use it to check the estimate"));
         // The sweep predates total memory use readings, so its unified records can't be judged as they
         // are; read with a total memory use equal to their accelerator memory, as the fixture's catalog
         // declares no host estimate, they check as the accelerator estimate alone.
-        let unread = check(&catalog, &request, &records.records).expect("check unread");
+        let unread = check(&catalog, &request, &records).expect("check unread");
         let with_draw = records
-            .records
             .iter()
             .cloned()
             .map(|mut record| {
-                let observation = record.observation.as_mut().expect("observation");
-                observation.total_memory_use_bytes = Some(observation.attributed_memory_bytes);
+                let reading = reading_mut(&mut record);
+                reading.total_bytes = Some(reading.gpus.iter().map(|gpu| gpu.bytes).sum());
                 record
             })
             .collect::<Vec<_>>();
@@ -885,48 +2134,6 @@ fn recorded_gb10_sweep_reproduces_its_constants_and_checks_clean() {
             ),
             "{binding_id}"
         );
-        // The same sweep launched in full GPU, each engine reporting the total it started with.
-        let full_gpu_records = records
-            .records
-            .iter()
-            .cloned()
-            .map(started_at_its_total)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            fit(&catalog, &request, &full_gpu_records)
-                .expect("full GPU fit")
-                .proposal,
-            report.proposal,
-            "{binding_id}"
-        );
-
-        assert_eq!(
-            (
-                report
-                    .proposal
-                    .constants
-                    .iter()
-                    .map(|(name, constant)| (name.as_str(), constant.value))
-                    .collect::<Vec<_>>(),
-                report
-                    .groups
-                    .iter()
-                    .map(|group| group
-                        .residuals
-                        .as_ref()
-                        .map(|residuals| (residuals.minimum, residuals.maximum)))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                vec![
-                    ("accelBytesPerContextToken", 214_016),
-                    ("accelBytesPerContextTokenQ8", slope_q8),
-                    ("baseAccelBytes", base),
-                ],
-                vec![Some((0, 0)), Some(residuals_q8)],
-            ),
-            "{binding_id}"
-        );
         assert_eq!(
             (
                 check.under_predictions.len(),
@@ -949,14 +2156,14 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
         record(
             "by-context",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         ),
         by_context(record(
             "by-context-mode",
             "d1",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             16_384,
             BASE + PER_TOKEN * 16_384,
         )),
@@ -967,7 +2174,7 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
             record(
                 &format!("full-gpu-{started}"),
                 &format!("f{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 1_024,
                 BASE + PER_TOKEN * started,
             ),
@@ -975,13 +2182,7 @@ fn a_not_sized_configuration_fits_by_context_and_full_gpu_records_at_the_total_t
         ));
     }
     records.push(full_gpu(
-        record(
-            "full-gpu-unreported",
-            "f2",
-            WorkloadResourceObservationKind::Startup,
-            1_024,
-            1,
-        ),
+        record("full-gpu-unreported", "f2", Kind::Startup, 1_024, 1),
         None,
     ));
     let request = FitRequest {
@@ -1022,25 +2223,10 @@ fn check_reads_a_full_gpu_record_at_its_started_total_and_names_one_without() {
     let catalog = catalog(LINEAR_EQUATION, None);
     let records = [
         full_gpu(
-            record(
-                "started",
-                "f0",
-                WorkloadResourceObservationKind::Startup,
-                1_024,
-                1 + 32_768,
-            ),
+            record("started", "f0", Kind::Startup, 1_024, 1 + 32_768),
             Some(32_768),
         ),
-        full_gpu(
-            record(
-                "unreported",
-                "f1",
-                WorkloadResourceObservationKind::Startup,
-                1_024,
-                1,
-            ),
-            None,
-        ),
+        full_gpu(record("unreported", "f1", Kind::Startup, 1_024, 1), None),
     ];
 
     let report = check(&catalog, &estimate_request(), &records).expect("check");
@@ -1074,8 +2260,8 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
     use crate::model::engine::test_support::strata::{CATALOG_ENGINE, load_catalog};
 
     let catalog = load_catalog(CATALOG_ENGINE, INKLING_MODEL).expect("Inkling catalog");
-    let inkling = |mut record: WorkloadResourceRecord| {
-        let inputs = record.inputs.as_mut().expect("inputs");
+    let inkling = |mut record: RecordLine| {
+        let inputs = inputs_mut(&mut record);
         inputs.model_id = "fixture-strata-model".to_owned();
         inputs.configuration_id = "strata-inkling".to_owned();
         inputs.model_artifact_id = "fixture-inkling-pack".to_owned();
@@ -1088,14 +2274,14 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
         inkling(record(
             "by-context-8192",
             "d0",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             8_192,
             BASE + PER_TOKEN * 8_192,
         )),
         inkling(record(
             "by-context-16384",
             "d1",
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             16_384,
             BASE + PER_TOKEN * 16_384,
         )),
@@ -1103,7 +2289,7 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
             record(
                 "full-gpu",
                 "f0",
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 1_024,
                 BASE + PER_TOKEN * 32_768,
             ),
@@ -1137,12 +2323,722 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
             })
             .to_vec()
     );
-    // The same by-context record of an engine path that holds its memory is admitted.
-    assert_eq!(admit(&records[0], false), Ok(()));
 }
 
 #[test]
-fn records_with_custom_arguments_are_skipped_and_listed_unless_included() {
+fn a_full_gpu_basalt_launch_is_left_out_since_its_pool_grows_after_ready() {
+    use crate::model::engine::test_support::basalt::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
+
+    let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
+    let basalt = |mut record: RecordLine| {
+        let inputs = inputs_mut(&mut record);
+        inputs.model_id = "fixture-basalt-model".to_owned();
+        inputs.configuration_id = "basalt-nvidia".to_owned();
+        inputs.model_artifact_id = "fixture-basalt-pack".to_owned();
+        inputs.engine_release_id = "fixture-basalt".to_owned();
+        inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+        record
+    };
+    let records = [8_192, 16_384]
+        .into_iter()
+        .map(|context| {
+            basalt(by_context(record(
+                &format!("by-context-{context}"),
+                &format!("d{context}"),
+                Kind::Startup,
+                context,
+                BASE + PER_TOKEN * context,
+            )))
+        })
+        .chain([basalt(full_gpu(
+            record("full-gpu", "f0", Kind::Startup, 1_024, BASE),
+            Some(32_768),
+        ))])
+        .collect::<Vec<_>>();
+    let request = FitRequest {
+        model_id: "fixture-basalt-model".to_owned(),
+        configuration_id: "basalt-nvidia".to_owned(),
+        binding_id: "fixture-basalt-pack".to_owned(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let report = fit(&catalog, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            report.joint.parameters,
+            fitted_record_ids(&report.joint.points),
+            report.skipped,
+        ),
+        (
+            BTreeMap::from([
+                ("base".to_owned(), BASE),
+                ("perToken".to_owned(), PER_TOKEN)
+            ]),
+            vec!["by-context-16384", "by-context-8192"],
+            vec![SkippedRecord {
+                record_id: "full-gpu".to_owned(),
+                reason: "full GPU record of an engine whose context pool grows into free memory after it is ready, so its memory at ready is not what its context needs".to_owned(),
+            }],
+        )
+    );
+}
+
+#[test]
+fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_point() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let mut restart = record(
+        "restart",
+        "d0",
+        Kind::Startup,
+        8_192,
+        BASE + PER_TOKEN * 8_192 + 300,
+    );
+    restart.key.as_mut().expect("key").engine_start = 2;
+    let mut requests = record("requests", "d0", Kind::Peak, 8_192, 0);
+    requests.line = Some(Line::Requests(Default::default()));
+    let mut warm_launch = record(
+        "warm-launch",
+        "m0",
+        Kind::Startup,
+        16_384,
+        BASE + PER_TOKEN * 16_384,
+    );
+    warm_launch.key.as_mut().expect("key").lifecycle_generation = 2;
+    let records = vec![
+        record(
+            "peak",
+            "d0",
+            Kind::Peak,
+            8_192,
+            BASE + PER_TOKEN * 8_192 + 500,
+        ),
+        record(
+            "startup",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        restart,
+        requests,
+        record(
+            "measurement",
+            "m0",
+            Kind::Measurement,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        ),
+        record(
+            "later-measurement",
+            "m0",
+            Kind::Peak,
+            16_384,
+            BASE + PER_TOKEN * 16_384 + 200,
+        ),
+        warm_launch,
+        record("no-launch", "x0", Kind::Peak, 8_192, 1),
+        record("no-launch", "x0", Kind::Peak, 8_192, 1),
+    ];
+
+    let report = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    assert_eq!(
+        report
+            .joint
+            .points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.fitted,
+                point.residual
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("peak", "peak", false, 500),
+            ("startup", "startup", true, 0),
+            ("restart", "startup", false, 300),
+            ("measurement", "measurement", false, 0),
+            ("later-measurement", "measurement", false, 200),
+            ("warm-launch", "startup", true, 0),
+        ]
+    );
+    assert_eq!(
+        report.skipped,
+        [
+            SkippedRecord {
+                record_id: "restart".to_owned(),
+                reason: "later engine start of this deployment generation".to_owned(),
+            },
+            SkippedRecord {
+                record_id: "measurement".to_owned(),
+                reason: "legacy measurement has no verified scenario; use it to check the estimate"
+                    .to_owned(),
+            },
+        ]
+    );
+    assert_eq!(
+        (
+            report.warm_growth.maximum_growth_bytes,
+            report.warm_growth.realizations.len()
+        ),
+        (500, 2)
+    );
+    assert_eq!(memory_lines_without_launch(&records), 1);
+}
+
+#[test]
+fn lines_without_a_usable_reading_are_named_with_the_reason() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let ready = |record_id: &str, owner_id: &str, context: u64| {
+        record(
+            record_id,
+            owner_id,
+            Kind::Startup,
+            context,
+            BASE + PER_TOKEN * context,
+        )
+    };
+    let ended = |record_id: &str, outcome: StartupOutcome| {
+        let mut record = ready(record_id, record_id, 8_192);
+        let startup = launch_mut(&mut record).startup.as_mut().expect("startup");
+        startup.outcome = outcome.into();
+        startup.ready = None;
+        record
+    };
+    let mut stop_without_peak = record("stop", "d0", Kind::Peak, 8_192, 0);
+    let Some(Line::Memory(memory)) = stop_without_peak.line.as_mut() else {
+        panic!("memory line");
+    };
+    memory.peak = None;
+    let mut unread_gpu = ready("unread-gpu", "u0", 8_192);
+    reading_mut(&mut unread_gpu).gpus.clear();
+    // Two launch lines of one engine start, the second written by a racing writer.
+    let first = ready("twin-a", "t0", 16_384);
+    let mut second = ready("twin-b", "t0", 16_384);
+    reading_mut(&mut second).gpus[0].bytes += 1;
+    let twin_peak = record("twin-peak", "t0", Kind::Peak, 16_384, 1);
+    // Others' use and an unknown engine start change nothing a fit reads.
+    let mut busy = ready("busy", "b0", 32_768);
+    reading_mut(&mut busy).gpus[0].others_bytes = Some(9_000_000);
+    reading_mut(&mut busy).others_host_bytes = Some(9_000_000);
+    launch_mut(&mut busy).started_at_unix_ms = None;
+    let records = vec![
+        ready("startup", "d0", 8_192),
+        stop_without_peak,
+        ended("failed", StartupOutcome::Failed),
+        ended("stopped", StartupOutcome::Stopped),
+        ended("no-ready-reading", StartupOutcome::Ready),
+        unread_gpu,
+        first,
+        second,
+        twin_peak,
+        busy,
+    ];
+
+    let report = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    let twins = "2 launch lines share the launch key of deployment \"t0\", generation 1, engine start 1, so their readings can't be told apart";
+    assert_eq!(
+        (
+            fitted_record_ids(&report.joint.points),
+            report
+                .skipped
+                .iter()
+                .map(|skipped| (skipped.record_id.as_str(), skipped.reason.as_str()))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            vec!["busy", "startup"],
+            vec![
+                ("stop", "stop line has no reading of its last hour"),
+                (
+                    "failed",
+                    "launch failed to start, so it has no reading at ready"
+                ),
+                (
+                    "stopped",
+                    "launch was stopped before it was ready, so it has no reading at ready"
+                ),
+                (
+                    "no-ready-reading",
+                    "launch became ready with no reading at ready"
+                ),
+                ("unread-gpu", "record has no attributed-bytes"),
+                ("twin-a", twins),
+                ("twin-b", twins),
+                ("twin-peak", twins),
+            ],
+        )
+    );
+    assert_eq!(
+        report
+            .joint
+            .points
+            .iter()
+            .map(|point| point.residual)
+            .collect::<Vec<_>>(),
+        [0, 0]
+    );
+}
+
+#[test]
+fn a_unified_launch_without_a_total_reading_is_unread_never_zero() {
+    let records = [
+        on_unified(
+            record(
+                "no-total",
+                "d0",
+                Kind::Startup,
+                8_192,
+                BASE + PER_TOKEN * 8_192,
+            ),
+            None,
+            None,
+        ),
+        // A dedicated launch's total sums its GPU and host memory, not a unified pool's use.
+        record(
+            "dedicated",
+            "d1",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+    ];
+    let mut dedicated_total = records[1].clone();
+    reading_mut(&mut dedicated_total).total_bytes = Some(1);
+
+    let report = check(&unified_catalog(HOST_BASE), &estimate_request(), &records).expect("check");
+    let total_memory_use = "total-memory-use"
+        .parse::<ObservedQuantity>()
+        .expect("quantity");
+
+    assert_eq!(report.unread_total_memory_use, ["no-total"]);
+    assert_eq!(
+        report
+            .points
+            .iter()
+            .map(|point| (point.record_id.as_str(), point.reading.as_str()))
+            .collect::<Vec<_>>(),
+        [("dedicated", "attributed-bytes")]
+    );
+    assert_eq!(
+        readings::launch_readings(&[records[0].clone(), dedicated_total])
+            .0
+            .iter()
+            .map(|reading| total_memory_use.value(reading))
+            .collect::<Vec<_>>(),
+        [None, None]
+    );
+}
+
+#[test]
+fn simulated_launches_are_left_out_with_the_reason_unless_a_test_reads_them() {
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let records = [
+        record(
+            "measured",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        simulated(record(
+            "simulated",
+            "d1",
+            Kind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        )),
+    ];
+    let reason = "simulated launch, whose readings are its own estimate rather than a measurement";
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+    let included = check(
+        &catalog,
+        &FitRequest {
+            include_simulated_records: true,
+            ..estimate_request()
+        },
+        &records,
+    )
+    .expect("check");
+
+    assert_eq!(
+        (checked_record_ids(&report.points), report.skipped),
+        (
+            vec!["measured"],
+            vec![SkippedRecord {
+                record_id: "simulated".to_owned(),
+                reason: reason.to_owned(),
+            }]
+        )
+    );
+    assert_eq!(
+        (checked_record_ids(&included.points), included.skipped),
+        (vec!["measured", "simulated"], Vec::new())
+    );
+    let Err(FitError::NoUsableRecords { skipped }) =
+        fit(&catalog, &estimate_request(), &records[1..])
+    else {
+        panic!("a fit of simulated launches alone must refuse them");
+    };
+    assert_eq!(
+        skipped,
+        [SkippedRecord {
+            record_id: "simulated".to_owned(),
+            reason: reason.to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_start_capped_at_the_maximum_context_is_named_and_never_a_fit_point() {
+    let not_sized = unsized_catalog();
+    let capped_at = |mut record: RecordLine, maximum: Option<u64>| {
+        inputs_mut(&mut record).maximum_context_tokens = maximum;
+        record
+    };
+    let records = [
+        record(
+            "by-context",
+            "d0",
+            Kind::Startup,
+            8_192,
+            BASE + PER_TOKEN * 8_192,
+        ),
+        record(
+            "by-context-2",
+            "d1",
+            Kind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        ),
+        // A by-context launch at the maximum chose that context; it is not capped.
+        capped_at(
+            record(
+                "by-context-max",
+                "d2",
+                Kind::Startup,
+                24_576,
+                BASE + PER_TOKEN * 24_576,
+            ),
+            Some(24_576),
+        ),
+        capped_at(
+            full_gpu(
+                record(
+                    "capped",
+                    "f0",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 32_768,
+                ),
+                Some(32_768),
+            ),
+            Some(32_768),
+        ),
+        capped_at(
+            full_gpu(
+                record(
+                    "below",
+                    "f1",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 49_152,
+                ),
+                Some(49_152),
+            ),
+            Some(65_536),
+        ),
+        // Without a recorded maximum a start can't be told capped.
+        capped_at(
+            full_gpu(
+                record(
+                    "no-maximum",
+                    "f2",
+                    Kind::Startup,
+                    1_024,
+                    BASE + PER_TOKEN * 65_536,
+                ),
+                Some(65_536),
+            ),
+            None,
+        ),
+    ];
+    let request = FitRequest {
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        ..estimate_request()
+    };
+
+    let report = fit(&not_sized, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            fitted_record_ids(&report.joint.points),
+            report.capped_at_maximum_context,
+            report.skipped,
+        ),
+        (
+            vec![
+                "below",
+                "by-context",
+                "by-context-2",
+                "by-context-max",
+                "no-maximum"
+            ],
+            vec!["capped".to_owned()],
+            vec![SkippedRecord {
+                record_id: "capped".to_owned(),
+                reason: "full GPU launch stopped at the model's maximum context".to_owned(),
+            }],
+        )
+    );
+    let checked = check(
+        &catalog(LINEAR_EQUATION, None),
+        &estimate_request(),
+        &records,
+    )
+    .expect("check");
+    assert_eq!(
+        (
+            checked_record_ids(&checked.points).len(),
+            checked.capped_at_maximum_context
+        ),
+        (6, vec!["capped".to_owned()])
+    );
+}
+
+#[test]
+fn a_llama_cpp_start_that_left_layers_off_the_gpu_is_left_out_with_the_reason() {
+    let catalog = unified_catalog(HOST_BASE);
+    let with_layers =
+        |mut record: RecordLine, layers_on_gpu: Option<u32>, layer_count: Option<u32>| {
+            launch_mut(&mut record)
+                .startup
+                .get_or_insert_default()
+                .engine_figures = Some(EngineFigures::LlamaCpp(LlamaCppFigures {
+                extractor_version: 1,
+                layers_on_gpu,
+                layer_count,
+            }));
+            record
+        };
+    let mut records = [
+        with_layers(
+            record("partial", "d0", Kind::Startup, 8_192, BASE),
+            Some(40),
+            Some(43),
+        ),
+        with_layers(
+            record("full", "d1", Kind::Startup, 8_192, BASE + PER_TOKEN * 8_192),
+            Some(49),
+            Some(49),
+        ),
+        with_layers(
+            record(
+                "unreported",
+                "d2",
+                Kind::Startup,
+                16_384,
+                BASE + PER_TOKEN * 16_384 + 123,
+            ),
+            Some(40),
+            None,
+        ),
+        record(
+            "full-large",
+            "d3",
+            Kind::Startup,
+            16_384,
+            BASE + PER_TOKEN * 16_384,
+        ),
+    ];
+    inputs_mut(&mut records[0]).launch_argument_tokens =
+        ["--n-gpu-layers", "40"].map(str::to_owned).to_vec();
+    let partial = SkippedRecord {
+        record_id: "partial".to_owned(),
+        reason: "llama.cpp start left 3 of 43 layers off the GPU, so its GPU memory is not what its context needs there".to_owned(),
+    };
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+    let fitted = fit(&catalog, &estimate_request(), &records).expect("fit");
+
+    assert_eq!(
+        (checked_record_ids(&report.points), report.skipped),
+        (
+            vec!["full", "unreported", "full-large"],
+            vec![partial.clone()]
+        )
+    );
+    assert_eq!(
+        (fitted_record_ids(&fitted.joint.points), fitted.skipped),
+        (
+            vec!["full", "full-large"],
+            vec![
+                partial,
+                SkippedRecord {
+                    record_id: "unreported".to_owned(),
+                    reason: "llama.cpp start has no verified full GPU layer placement".to_owned(),
+                }
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_dedicated_start_peak_above_the_estimate_is_reported_apart_and_never_fails_the_check() {
+    // The fixture catalog stores a base and per-token cost of one.
+    let catalog = catalog(LINEAR_EQUATION, None);
+    let ready = 1 + 8_192;
+    let records = [
+        with_start_peak(
+            record("warm", "d0", Kind::Startup, 8_192, ready),
+            ready + 500,
+        ),
+        record("no-peak", "d1", Kind::Startup, 16_384, 1 + 16_384),
+        // A development measurement has no start peak of its own.
+        record("measured", "d2", Kind::Measurement, 8_192, ready),
+    ];
+
+    let report = check(&catalog, &estimate_request(), &records).expect("check");
+
+    assert_eq!(
+        report
+            .start_peaks
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.kind,
+                point.observed,
+                point.host_estimate,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [("warm", "start-peak", ready + 500, None, -500)]
+    );
+    assert_eq!(
+        checked_record_ids(&report.points),
+        ["warm", "no-peak", "measured"]
+    );
+    assert_eq!(report.failure(), None);
+}
+
+#[test]
+fn a_unified_start_peak_above_the_estimate_fails_the_check() {
+    let accelerator = BASE + PER_TOKEN * 8_192;
+    let total = accelerator + HOST_BASE;
+    let peak = |start_peak_total: u64| {
+        let mut record = on_unified(
+            record("warm", "d0", Kind::Startup, 8_192, accelerator),
+            Some(total),
+            None,
+        );
+        let start_peak = launch_mut(&mut record)
+            .startup
+            .get_or_insert_default()
+            .start_peak
+            .get_or_insert_default();
+        start_peak.highest = Some(MemoryReading {
+            total_bytes: Some(start_peak_total),
+            ..MemoryReading::default()
+        });
+        [record]
+    };
+
+    let within = check(
+        &unified_catalog(HOST_BASE),
+        &estimate_request(),
+        &peak(total),
+    )
+    .expect("check");
+    let above = check(
+        &unified_catalog(HOST_BASE),
+        &estimate_request(),
+        &peak(total + 1),
+    )
+    .expect("check");
+
+    assert_eq!(
+        within
+            .start_peaks
+            .iter()
+            .map(|point| (point.reading.as_str(), point.host_estimate, point.headroom))
+            .collect::<Vec<_>>(),
+        [("total-memory-use", Some(HOST_BASE), 0)]
+    );
+    assert_eq!(within.failure(), None);
+    assert_eq!(
+        above
+            .start_peaks
+            .iter()
+            .map(|point| point.headroom)
+            .collect::<Vec<_>>(),
+        [-1]
+    );
+    assert_eq!(
+        above.failure(),
+        Some("1 unified start peak(s) read above the estimate".to_owned())
+    );
+}
+
+#[test]
+fn dedicated_host_memory_is_compared_with_the_host_estimate_where_read() {
+    let unified = unified_catalog(HOST_BASE);
+    let accelerator = BASE + PER_TOKEN * 8_192;
+    let with_host = |mut record: RecordLine, host_bytes: u64| {
+        reading_mut(&mut record).host_bytes = Some(host_bytes);
+        record
+    };
+    let records = [
+        with_host(
+            record("host", "d0", Kind::Startup, 8_192, accelerator),
+            HOST_BASE + 300,
+        ),
+        record("unread", "d1", Kind::Startup, 8_192, accelerator),
+        // On unified memory host memory is part of the total memory use already judged.
+        with_host(
+            on_unified(
+                record("unified", "d2", Kind::Startup, 8_192, accelerator),
+                Some(accelerator + HOST_BASE),
+                None,
+            ),
+            HOST_BASE,
+        ),
+    ];
+
+    let report = check(&unified, &estimate_request(), &records).expect("check");
+    let without_host_estimate = check(
+        &catalog(LINEAR_EQUATION, None),
+        &estimate_request(),
+        &records[..2],
+    )
+    .expect("check");
+
+    assert_eq!(
+        report
+            .host_points
+            .iter()
+            .map(|point| (
+                point.record_id.as_str(),
+                point.reading.as_str(),
+                point.equation,
+                point.residual,
+                point.headroom
+            ))
+            .collect::<Vec<_>>(),
+        [("host", "host-bytes", HOST_BASE, 300, -300)]
+    );
+    assert_eq!(report.failure(), None);
+    assert_eq!(without_host_estimate.host_points, Vec::new());
+}
+
+#[test]
+fn unverifiable_custom_arguments_are_masked_and_require_opt_in_for_checks() {
     let catalog = catalog(LINEAR_EQUATION, None);
     let mut records = [8_192, 16_384, 32_768]
         .into_iter()
@@ -1150,42 +3046,91 @@ fn records_with_custom_arguments_are_skipped_and_listed_unless_included() {
             record(
                 &format!("r{context}"),
                 &format!("d{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    records[2]
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .custom_argument_tokens = ["--cache-type-k", "q8_0"].map(str::to_owned).to_vec();
+    inputs_mut(&mut records[2]).custom_argument_tokens =
+        ["--cache-type-k", "q8_0"].map(str::to_owned).to_vec();
+    reading_mut(&mut records[2]).gpus[0].bytes += 500;
 
-    let skipped = fit(&catalog, &estimate_request(), &records).expect("fit");
-
+    let default = estimate_request();
+    let skipped = fit(&catalog, &default, &records).expect("fit without overrides");
     assert_eq!(skipped.point_count, 2);
+    assert_eq!(
+        fitted_record_ids(&skipped.joint.points),
+        ["r16384", "r8192"]
+    );
     assert_eq!(
         skipped.custom_argument_records,
         [CustomArgumentRecord {
             record_id: "r32768".to_owned(),
-            custom_argument_tokens: vec!["--cache-type-k".to_owned(), "q8_0".to_owned()],
+            custom_argument_tokens: vec!["<omitted>".to_owned()],
         }]
     );
     assert_eq!(skipped.series.read[0].record_count, 2);
+    let diagnostic = check(&catalog, &default, &records).expect("check without overrides");
+    assert_eq!(
+        diagnostic.custom_argument_records,
+        skipped.custom_argument_records
+    );
+    // The catalog fixture stores unit constants, so both unmodified launches are already overruns.
+    let baseline = [
+        ("r16384", 604_963_391, -604_963_391),
+        ("r8192", 302_981_695, -302_981_695),
+    ];
+    assert_eq!(overruns(&diagnostic), baseline);
 
-    let included = fit(
-        &catalog,
-        &FitRequest {
-            include_custom_argument_records: true,
-            ..estimate_request()
-        },
-        &records,
-    )
-    .expect("fit");
-
-    assert_eq!(included.point_count, 3);
+    let opted_in = FitRequest {
+        include_custom_argument_records: true,
+        ..default
+    };
+    let included = fit(&catalog, &opted_in, &records).expect("fit with override diagnostics");
+    assert_eq!(included.point_count, 2);
+    assert_eq!(
+        fitted_record_ids(&included.joint.points),
+        ["r16384", "r8192"]
+    );
+    assert_eq!(included.joint.parameters, skipped.joint.parameters);
+    assert_eq!(included.proposal.margin, skipped.proposal.margin);
+    assert_eq!(
+        included
+            .joint
+            .largest_under_prediction
+            .as_ref()
+            .map(|point| (point.record_id.as_str(), point.residual)),
+        Some(("r32768", 500))
+    );
+    assert_eq!(included.series.read[0].record_count, 3);
     assert_eq!(included.custom_argument_records, []);
+    assert_eq!(
+        included.skipped,
+        [SkippedRecord {
+            record_id: "r32768".to_owned(),
+            reason: "record has unverifiable custom arguments".to_owned(),
+        }]
+    );
+
+    let diagnostic = check(&catalog, &opted_in, &records).expect("check with override diagnostics");
+    assert_eq!(diagnostic.custom_argument_records, []);
+    assert_eq!(
+        overruns(&diagnostic),
+        [
+            ("r32768", 1_208_927_283, -1_208_927_283),
+            baseline[0],
+            baseline[1]
+        ]
+    );
+
+    fn overruns(report: &CheckReport) -> Vec<(&str, i64, i64)> {
+        report
+            .under_predictions
+            .iter()
+            .map(|point| (point.record_id.as_str(), point.residual, point.headroom))
+            .collect()
+    }
 }
 
 #[test]
@@ -1198,7 +3143,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
@@ -1207,14 +3152,22 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
     records.push(record(
         "peak",
         "d0",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         8_192,
         BASE + PER_TOKEN * 8_192 + 500,
     ));
+    // A launch the backend found running again, with no reading at ready, only its later peak.
+    let mut found_running = record("found-running", "d9", Kind::Startup, 8_192, 0);
+    launch_mut(&mut found_running)
+        .startup
+        .as_mut()
+        .expect("startup")
+        .ready = None;
+    records.push(found_running);
     records.push(record(
         "restarted",
         "d9",
-        WorkloadResourceObservationKind::Peak,
+        Kind::Peak,
         8_192,
         BASE + PER_TOKEN * 8_192 + 900,
     ));
@@ -1223,7 +3176,7 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
 
     assert_eq!(report.joint.parameters["perToken"], PER_TOKEN);
     assert_eq!(report.point_count, 2);
-    assert_eq!(report.proposal.margin, Some(900));
+    assert_eq!(report.proposal.margin, Some(500));
     assert_eq!(
         report
             .joint
@@ -1249,43 +3202,17 @@ fn ignores_other_bindings_engine_releases_and_unavailable_points() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    let mut other_binding = record(
-        "other-binding",
-        "x1",
-        WorkloadResourceObservationKind::Startup,
-        4_096,
-        1,
-    );
-    other_binding
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .model_artifact_id = "second-weights".to_owned();
-    let mut other_engine = record(
-        "other-engine",
-        "x2",
-        WorkloadResourceObservationKind::Startup,
-        4_096,
-        1,
-    );
-    other_engine
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .engine_release_id = "other-engine".to_owned();
-    let unavailable = record(
-        "unavailable",
-        "x3",
-        WorkloadResourceObservationKind::Startup,
-        512,
-        1,
-    );
+    let mut other_binding = record("other-binding", "x1", Kind::Startup, 4_096, 1);
+    inputs_mut(&mut other_binding).model_artifact_id = "second-weights".to_owned();
+    let mut other_engine = record("other-engine", "x2", Kind::Startup, 4_096, 1);
+    inputs_mut(&mut other_engine).engine_release_id = "other-engine".to_owned();
+    let unavailable = record("unavailable", "x3", Kind::Startup, 512, 1);
     records.extend([other_binding, other_engine, unavailable]);
 
     let report = fit(&catalog, &estimate_request(), &records).expect("fit");
@@ -1319,11 +3246,11 @@ fn admits_records_of_a_release_its_line_says_holds_memory_the_same_way() {
         let mut record = record(
             record_id,
             record_id,
-            WorkloadResourceObservationKind::Startup,
+            Kind::Startup,
             context,
             BASE + PER_TOKEN * context,
         );
-        record.inputs.as_mut().expect("inputs").engine_release_id = release_id.to_owned();
+        inputs_mut(&mut record).engine_release_id = release_id.to_owned();
         record
     })
     .collect::<Vec<_>>();
@@ -1407,11 +3334,11 @@ fn fits_each_hardware_class_of_one_configuration_separately() {
             let mut record = record(
                 &format!("{class}-{context}"),
                 &format!("{class}-{context}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 base + per_token * context,
             );
-            record.inputs.as_mut().expect("inputs").hardware_class_id = class.to_owned();
+            inputs_mut(&mut record).hardware_class_id = class.to_owned();
             records.push(record);
         }
     }
@@ -1465,24 +3392,14 @@ fn excludes_records_without_a_hardware_class() {
             record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 context,
                 BASE + PER_TOKEN * context,
             )
         })
         .collect::<Vec<_>>();
-    let mut unclassified = record(
-        "unclassified",
-        "u0",
-        WorkloadResourceObservationKind::Startup,
-        32_768,
-        1,
-    );
-    unclassified
-        .inputs
-        .as_mut()
-        .expect("inputs")
-        .hardware_class_id = String::new();
+    let mut unclassified = record("unclassified", "u0", Kind::Startup, 32_768, 1);
+    inputs_mut(&mut unclassified).hardware_class_id = String::new();
     records.push(unclassified);
 
     let report = fit(&catalog, &estimate_request(), &records).expect("fit");
@@ -1528,7 +3445,7 @@ fn rejects_a_hardware_class_the_configuration_does_not_support() {
 
 #[test]
 fn inline_equation_fits_engine_parameters_against_vllm_facts() {
-    let catalog = catalog("${base}", None);
+    let catalog = vllm_fit_catalog();
     let records = [
         (50_176, 2_000_000_000),
         (111_328, 4_000_000_000),
@@ -1540,18 +3457,17 @@ fn inline_equation_fits_engine_parameters_against_vllm_facts() {
         let mut record = record(
             &format!("r{index}"),
             &format!("d{index}"),
-            WorkloadResourceObservationKind::Measurement,
+            Kind::Startup,
             kv_bytes,
             1,
         );
-        record
-            .observation
-            .as_mut()
-            .expect("observation")
-            .engine_facts = Some(EngineFacts::Vllm(VllmStartupFacts {
-            kv_cache_token_capacity: Some(tokens),
-            ..VllmStartupFacts::default()
-        }));
+        with_vllm_figures(
+            &mut record,
+            VllmFigures {
+                kv_cache_token_capacity: Some(tokens),
+                ..VllmFigures::default()
+            },
+        );
         record
     })
     .collect::<Vec<_>>();
@@ -1561,7 +3477,7 @@ fn inline_equation_fits_engine_parameters_against_vllm_facts() {
         ),
         parameters: vec!["kvBase".to_owned(), "kvPerToken".to_owned()],
         observed: "engine.total-context".parse().expect("quantity"),
-        ..estimate_request()
+        ..vllm_fit_request()
     };
 
     let report = fit(&catalog, &request, &records).expect("fit");
@@ -1575,8 +3491,130 @@ fn inline_equation_fits_engine_parameters_against_vllm_facts() {
 }
 
 #[test]
+fn controlled_vllm_fit_joins_facts_only_from_its_independent_launches() {
+    let catalog = vllm_fit_catalog();
+    let request = FitRequest {
+        equation: FitEquation::Inline("${base} + ${block} * ${maximum-batched-tokens} + ${perToken} * ${vllm.kv-token-capacity}".to_owned()),
+        parameters: ["base", "block", "perToken"].map(str::to_owned).to_vec(),
+        observed: "vllm.kv-cache-reserved-bytes".parse().expect("quantity"),
+        ..vllm_fit_request()
+    };
+    let trial = |id, batched, capacity: u64, start| {
+        let mut lines = controlled_trial(id, 8192, BASE);
+        for line in &mut lines {
+            line.key.as_mut().unwrap().engine_start = start;
+        }
+        let inputs = inputs_mut(&mut lines[0]);
+        inputs
+            .engine_parameter_values
+            .push(unsigned("maximum-batched-tokens", batched));
+        with_vllm_figures(
+            &mut lines[0],
+            VllmFigures {
+                extractor_version: 1,
+                kv_cache_token_capacity: Some(capacity),
+                kv_cache_reserved_bytes: Some(BASE + 16 * batched + PER_TOKEN * capacity),
+                ..VllmFigures::default()
+            },
+        );
+        lines
+    };
+    let mut lines = trial("a", 1024, 8192, 1);
+    lines.extend(trial("b", 2048, 8192, 1));
+    lines.extend(trial("c", 1024, 16384, 1));
+    lines.extend_from_within(0..2);
+    let mut restart = trial("restart", 16384, 65536, 2);
+    for line in &mut restart {
+        line.key.as_mut().unwrap().deployment_id = "a".to_owned();
+    }
+    lines.extend(restart.clone());
+
+    let mut missing = trial("missing", 4096, 32768, 1);
+    for line in &mut missing {
+        line.key.as_mut().unwrap().deployment_id = "a".to_owned();
+        line.key.as_mut().unwrap().lifecycle_generation = 2;
+    }
+    launch_mut(&mut missing[0])
+        .startup
+        .as_mut()
+        .unwrap()
+        .engine_figures = None;
+    lines.extend(missing);
+    let mut failed = trial("failed", 4096, 32768, 1);
+    let load = scenario_line_mut(&mut failed[1])
+        .scenario
+        .as_mut()
+        .unwrap()
+        .observed
+        .as_mut()
+        .unwrap();
+    load.succeeded -= 1;
+    load.other_errors = 1;
+    lines.extend(failed);
+
+    let report = fit(&catalog, &request, &lines).expect("three independent settings");
+    assert_eq!(
+        fitted_record_ids(&report.joint.points),
+        ["a-scenario-1", "b-scenario-1", "c-scenario-1"]
+    );
+    assert_eq!(
+        report.joint.parameters,
+        BTreeMap::from([
+            ("base".to_owned(), BASE),
+            ("block".to_owned(), 16),
+            ("perToken".to_owned(), PER_TOKEN)
+        ])
+    );
+    assert!(
+        report
+            .joint
+            .points
+            .iter()
+            .filter(|point| point.fitted)
+            .all(|point| point.residual == 0)
+    );
+    for (record_id, reason) in [
+        (
+            "missing-scenario-1",
+            "record has no vllm.kv-cache-reserved-bytes",
+        ),
+        (
+            "failed-scenario-1",
+            "scenario: not all started requests succeeded",
+        ),
+        (
+            "restart-scenario-1",
+            "later engine start of this deployment generation",
+        ),
+    ] {
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|line| line.record_id == record_id && line.reason == reason),
+            "{:?}",
+            report.skipped
+        );
+    }
+    // These launch settings exercise only one coefficient vector, regardless of repeated starts.
+    let mut repeated = trial("a", 1024, 8192, 1);
+    repeated.extend(trial("same-settings", 1024, 8192, 1));
+    repeated.extend(restart);
+    assert!(matches!(
+        fit(&catalog, &request, &repeated),
+        Err(FitError::Unsolvable {
+            cause: UnsolvableCause::TooFewPoints {
+                points: 1,
+                parameters: 3
+            },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn fact_equations_still_report_growth_from_peaks_without_facts() {
-    let catalog = catalog("${base}", None);
+    let catalog = vllm_fit_catalog();
     let mut records = [(50_176, 2_000_000_000_u64), (111_328, 4_000_000_000)]
         .into_iter()
         .enumerate()
@@ -1584,34 +3622,27 @@ fn fact_equations_still_report_growth_from_peaks_without_facts() {
             let mut record = record(
                 &format!("r{index}"),
                 &format!("d{index}"),
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 8_192,
                 bytes,
             );
-            record
-                .observation
-                .as_mut()
-                .expect("observation")
-                .engine_facts = Some(EngineFacts::Vllm(VllmStartupFacts {
-                kv_cache_token_capacity: Some(tokens),
-                ..VllmStartupFacts::default()
-            }));
+            with_vllm_figures(
+                &mut record,
+                VllmFigures {
+                    kv_cache_token_capacity: Some(tokens),
+                    ..VllmFigures::default()
+                },
+            );
             record
         })
         .collect::<Vec<_>>();
-    records.push(record(
-        "peak",
-        "d0",
-        WorkloadResourceObservationKind::Peak,
-        8_192,
-        2_000_000_700,
-    ));
+    records.push(record("peak", "d0", Kind::Peak, 8_192, 2_000_000_700));
     let request = FitRequest {
         equation: FitEquation::Inline(
             "${kvBase} + ${kvPerToken} * ${vllm.kv-token-capacity}".to_owned(),
         ),
         parameters: vec!["kvBase".to_owned(), "kvPerToken".to_owned()],
-        ..estimate_request()
+        ..vllm_fit_request()
     };
 
     let report = fit(&catalog, &request, &records).expect("fit");
@@ -1647,8 +3678,8 @@ fn rejects_parameters_absent_from_the_equation() {
             &catalog,
             &estimate_request(),
             &[
-                record("r0", "d0", WorkloadResourceObservationKind::Startup, 1, 5),
-                record("r1", "d1", WorkloadResourceObservationKind::Startup, 2, 5),
+                record("r0", "d0", Kind::Startup, 1, 5),
+                record("r1", "d1", Kind::Startup, 2, 5),
             ]
         )
         .expect("estimate fits only the parameters its equation uses")
@@ -1683,13 +3714,7 @@ fn rejects_nonlinear_underdetermined_and_negative_fits() {
     );
 
     let linear = catalog("${base} + ${perToken} * ${total-context}", None);
-    let one_point = [record(
-        "r0",
-        "d0",
-        WorkloadResourceObservationKind::Startup,
-        8_192,
-        5,
-    )];
+    let one_point = [record("r0", "d0", Kind::Startup, 8_192, 5)];
     assert!(matches!(
         fit(&linear, &estimate_request(), &one_point),
         Err(FitError::Unsolvable {
@@ -1702,20 +3727,8 @@ fn rejects_nonlinear_underdetermined_and_negative_fits() {
     ));
 
     let decreasing = [
-        record(
-            "r0",
-            "d0",
-            WorkloadResourceObservationKind::Startup,
-            8_192,
-            10_000_000,
-        ),
-        record(
-            "r1",
-            "d1",
-            WorkloadResourceObservationKind::Startup,
-            16_384,
-            5_000_000,
-        ),
+        record("r0", "d0", Kind::Startup, 8_192, 10_000_000),
+        record("r1", "d1", Kind::Startup, 16_384, 5_000_000),
     ];
     assert!(matches!(
         fit(&linear, &estimate_request(), &decreasing),
@@ -1889,6 +3902,100 @@ fn parses_series_arguments() {
         SeriesSelection::from_values(&[format!("{VISION_PROJECTOR},")]),
         Err(FitError::InvalidSeries(value)) if value == format!("{VISION_PROJECTOR},")
     ));
+}
+
+fn vllm_fit_request() -> FitRequest {
+    FitRequest {
+        model_id: "fixture-vllm-model".to_owned(),
+        configuration_id: "vllm".to_owned(),
+        binding_id: "snapshot".to_owned(),
+        ..estimate_request()
+    }
+}
+
+fn vllm_fit_catalog() -> Catalog {
+    crate::model::engine::test_support::catalog_with_files(&[
+        (
+            "engines/vllm.yaml",
+            r#"
+engineReleaseId: "fixture-vllm"
+engineKind: "ENGINE_KIND_VLLM"
+version: "1"
+releasedOn: "2026-11-01"
+parameterSchema:
+  engineSizedParameterIds: ["kv-cache-memory-bytes"]
+  contextBehavior:
+    shared: { aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES", whenFull: "CONTEXT_POOL_FULL_REQUESTS_RECOMPUTE" }
+  parameters:
+    - { parameterId: "total-context", displayName: "Total context", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "16777216", unit: "tokens" } }
+    - { parameterId: "context-per-request", displayName: "Context per request", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "512", maximum: "1048576", unit: "tokens", defaultValue: "8192" } }
+    - { parameterId: "parallel-requests", displayName: "Parallel requests", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_BASIC", unsignedInteger: { minimum: "1", maximum: "1024", unit: "requests", defaultValue: "1" } }
+    - { parameterId: "maximum-batched-tokens", displayName: "Batched tokens", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1048576", unit: "tokens" } }
+    - { parameterId: "maximum-cudagraph-capture-size", displayName: "Capture size", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1024", unit: "sequences" } }
+    - { parameterId: "kv-cache-memory-bytes", displayName: "KV cache memory", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_HIDDEN", unsignedInteger: { minimum: "1", maximum: "1099511627776", unit: "bytes" } }
+artifacts:
+  - artifactId: "linux-amd64"
+    oci:
+      repository: { registry: { host: "registry.dotcore.test" }, name: "vllm" }
+      digest: { algorithm: "sha256", encoded: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+    selectors:
+      - { platform: { operatingSystem: "linux", architecture: "amd64" }, accelerators: ["nvidia"], minimumNvidiaDriverMajorVersion: 580 }
+"#,
+        ),
+        (
+            "models/vllm.yaml",
+            r#"
+modelId: "fixture-vllm-model"
+displayName: "Fixture vLLM model"
+version: "1"
+maximumContextTokens: 262144
+artifacts:
+  - artifactId: "snapshot"
+    source:
+      repository: "dotcore/fixture-vllm"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      snapshot:
+        files:
+          - { path: "config.json", provenanceDigest: "1111111111111111111111111111111111111111111111111111111111111111" }
+          - { path: "model.safetensors", provenanceDigest: "2222222222222222222222222222222222222222222222222222222222222222" }
+configurations:
+  - configurationId: "vllm"
+    engineLineId: "fixture-vllm"
+    artifactBindings: [{ bindingId: "snapshot", modelArtifactId: "snapshot" }]
+    sizing:
+      derivedParameters: { kv-cache-memory-bytes: "32768 * ${total-context}" }
+      estimates:
+        acceleratorMemory: { unit: "bytes", equation: "1000000 + ${kv-cache-memory-bytes}" }
+    hardwareSupport:
+      - hardwareClassId: "nvidia"
+        evidence: { level: FITTED, engineReleaseId: "fixture-vllm", date: 2026-11-01 }
+        bindingSizing: [{ bindingId: "snapshot" }]
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_VLLM"
+      vllm:
+        fixedSettings:
+          kvCacheDataType: "VLLM_KV_CACHE_DATA_TYPE_FP8"
+          kvCacheMemoryBytesParameterId: "kv-cache-memory-bytes"
+          maximumBatchedTokensParameterId: "maximum-batched-tokens"
+          maximumCudaGraphCaptureSizeParameterId: "maximum-cudagraph-capture-size"
+          kvOffloadingBackend: "VLLM_KV_OFFLOADING_BACKEND_NATIVE"
+          containerPort: 15000
+          readinessPolicy: { mode: "VLLM_READINESS_MODE_MODELS" }
+    executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities: { supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"] }
+profiles:
+  - profileId: "text"
+    displayName: "Text"
+    configurationIds: ["vllm"]
+    defaultModelArtifactBindingId: "snapshot"
+    engineParameterDefaults:
+      values:
+        - { parameterId: "maximum-batched-tokens", unsignedInteger: "4096" }
+        - { parameterId: "maximum-cudagraph-capture-size", unsignedInteger: "32" }
+"#,
+        ),
+    ])
 }
 
 /// The linear fixture with a host estimate of `host_base` bytes beside its accelerator estimate.
@@ -2066,6 +4173,13 @@ fn two_class_catalog() -> Catalog {
     catalog
 }
 
+fn checked_record_ids(points: &[CheckPointReport]) -> Vec<&str> {
+    points
+        .iter()
+        .map(|point| point.record_id.as_str())
+        .collect()
+}
+
 fn fitted_record_ids(points: &[FitPointReport]) -> Vec<&str> {
     let mut ids = points
         .iter()
@@ -2087,139 +4201,380 @@ fn estimate_request() -> FitRequest {
         observed: ObservedQuantity::AttributedBytes,
         series: SeriesSelection::Declared,
         include_custom_argument_records: false,
+        include_simulated_records: false,
     }
 }
 
+/// What a test record line observed: a deployment's engine start at ready, an hour's peak of an
+/// engine start recorded before it, or a development measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Startup,
+    Peak,
+    Measurement,
+}
+
+/// A record line of the realization `owner_id` at one total context and one attributed reading:
+/// a launch line for a startup or measurement, a memory line for a peak.
 fn record(
     record_id: &str,
     owner_id: &str,
-    kind: WorkloadResourceObservationKind,
+    kind: Kind,
     context_size: u64,
     attributed_bytes: u64,
-) -> WorkloadResourceRecord {
-    WorkloadResourceRecord {
+) -> RecordLine {
+    let reading = MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: attributed_bytes,
+            ..GpuReading::default()
+        }],
+        ..MemoryReading::default()
+    };
+    let line = match kind {
+        Kind::Peak => Line::Memory(MemoryLine {
+            peak: Some(MemoryPeak {
+                highest: Some(reading),
+                ..MemoryPeak::default()
+            }),
+            ..MemoryLine::default()
+        }),
+        Kind::Startup => Line::Launch(LaunchLine {
+            startup: Some(Startup {
+                outcome: StartupOutcome::Ready.into(),
+                ready: Some(reading),
+                engine_figures: Some(EngineFigures::LlamaCpp(LlamaCppFigures {
+                    extractor_version: 1,
+                    layers_on_gpu: Some(43),
+                    layer_count: Some(43),
+                })),
+                ..Startup::default()
+            }),
+            ..launch_template(LaunchSource::Deployment, context_size)
+        }),
+        Kind::Measurement => Line::Launch(LaunchLine {
+            development: Some(DevelopmentRun {
+                observation: DevelopmentObservation::PeakUnderLoad.into(),
+                peak: Some(MemoryPeak {
+                    highest: Some(reading),
+                    ..MemoryPeak::default()
+                }),
+                load: None,
+                controlled: None,
+            }),
+            ..launch_template(LaunchSource::Development, context_size)
+        }),
+    };
+    RecordLine {
         record_id: record_id.to_owned(),
-        recorded_at: Some(Timestamp {
-            seconds: 1_790_298_000,
-            nanos: 0,
+        key: Some(LaunchKey {
+            deployment_id: owner_id.to_owned(),
+            lifecycle_generation: 1,
+            engine_start: 1,
         }),
-        realization: Some(WorkloadRealizationKey {
-            owner_id: owner_id.to_owned(),
-            generation: 1,
+        line: Some(line),
+    }
+}
+
+fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
+    use record::{
+        AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentScenario,
+        MeasurementOutcome, MemoryMethod, RequestLoad,
+    };
+
+    let mut launch = by_context(record(
+        "controlled",
+        "controlled-owner",
+        Kind::Startup,
+        context,
+        bytes - 20,
+    ));
+    let launch_id = launch_mut(&mut launch);
+    launch_id
+        .eligibility
+        .as_mut()
+        .unwrap()
+        .set_source(LaunchSource::Development);
+    launch_id.memory_method = Some(MemoryMethod {
+        gpu_scope: AttributedScope::Accelerator.into(),
+        ..MemoryMethod::default()
+    });
+    launch_id.development = Some(DevelopmentRun {
+        controlled: Some(ControlledDevelopmentRun {
+            outcome: MeasurementOutcome::Finished.into(),
+            end_since_launch_ms: Some(700),
         }),
-        inputs: Some(WorkloadResourceInputs {
+        ..DevelopmentRun::default()
+    });
+    let startup = launch_id.startup.as_mut().unwrap();
+    startup.duration_ms = 100;
+    startup.start_peak = Some(MemoryPeak {
+        highest: Some(controlled_memory(bytes + 40)),
+        interval_ms: 100,
+        reading_count: 1,
+        coverage: Some(controlled_coverage(0, 100)),
+        ..MemoryPeak::default()
+    });
+
+    let scenario = |number: u32, start, largest_context_tokens, most_at_once, memory| {
+        let mut line = record(
+            &format!("scenario-{number}"),
+            "controlled-owner",
+            Kind::Peak,
+            0,
+            memory,
+        );
+        let peak = scenario_line_mut(&mut line).peak.as_mut().unwrap();
+        peak.reading_count = 2;
+        peak.interval_ms = 100;
+        peak.coverage = Some(controlled_coverage(start, start + 200));
+        peak.highest_total_offset_ms = start.next_multiple_of(100) - start;
+        scenario_line_mut(&mut line).scenario = Some(DevelopmentScenario {
+            number,
+            requested: Some(DevelopmentLoad {
+                context_tokens: 4096,
+                parallel_requests: 1,
+            }),
+            observed: Some(RequestLoad {
+                started: 2,
+                succeeded: 2,
+                largest_context_tokens,
+                most_at_once,
+                ..RequestLoad::default()
+            }),
+            outcome: MeasurementOutcome::Finished.into(),
+        });
+        line
+    };
+    vec![
+        launch,
+        scenario(1, 150, 4100, 1, bytes),
+        scenario(2, 400, 4200, 1, bytes + 100),
+    ]
+}
+
+fn controlled_trial(id: &str, context: u64, bytes: u64) -> Vec<RecordLine> {
+    let mut lines = controlled_records(context, bytes);
+    lines.truncate(2);
+    for line in &mut lines {
+        line.record_id = format!("{id}-{}", line.record_id);
+        line.key.as_mut().unwrap().deployment_id = id.to_owned();
+    }
+    lines
+}
+
+fn controlled_memory(bytes: u64) -> MemoryReading {
+    MemoryReading {
+        gpus: vec![GpuReading {
+            bytes,
+            ..GpuReading::default()
+        }],
+        ..MemoryReading::default()
+    }
+}
+
+fn controlled_coverage(start: u64, end: u64) -> record::SamplingCoverage {
+    record::SamplingCoverage {
+        start_since_launch_ms: start,
+        end_since_launch_ms: end,
+        first_sample_since_launch_ms: Some(start.next_multiple_of(100)),
+        last_sample_since_launch_ms: Some((end - 1) / 100 * 100),
+        longest_gap_ms: Some(100),
+        complete: true,
+        ..record::SamplingCoverage::default()
+    }
+}
+
+fn scenario_line_mut(record: &mut RecordLine) -> &mut MemoryLine {
+    match record.line.as_mut() {
+        Some(Line::Memory(memory)) => memory,
+        other => panic!("expected a memory line, got {other:?}"),
+    }
+}
+
+/// The fixture launch's line at the given total context, without its readings.
+fn launch_template(source: LaunchSource, context_size: u64) -> LaunchLine {
+    LaunchLine {
+        build: Some(record::Build {
+            node_revision: "fixture-build".to_owned(),
+            catalog_revision: "fixture-catalog".to_owned(),
+            development_build: true,
+        }),
+        eligibility: Some(Eligibility {
+            source: source.into(),
+            ..Eligibility::default()
+        }),
+        inputs: Some(LaunchInputs {
             model_id: "fixture-model".to_owned(),
             configuration_id: "local".to_owned(),
             hardware_class_id: "nvidia".to_owned(),
-            profile_id: "balanced".to_owned(),
             model_artifact_id: "sized-weights".to_owned(),
             engine_release_id: "fixture-engine".to_owned(),
             engine_artifact_id: "linux-amd64".to_owned(),
-            engine_parameter_values: Some(ParameterValues {
-                values: vec![ParameterValue {
-                    parameter_id: "total-context".to_owned(),
-                    value: Some(parameter_value::Value::UnsignedInteger(context_size)),
-                }],
-            }),
-            ..WorkloadResourceInputs::default()
+            engine_cache: record::EngineCacheState::None.into(),
+            engine_parameter_values: vec![unsigned(TOTAL_CONTEXT_PARAMETER_ID, context_size)],
+            ..LaunchInputs::default()
         }),
-        node: Some(WorkloadResourceNode {
+        machine: Some(Machine {
             node_id: "gpu1".to_owned(),
-            devices: vec![WorkloadResourceDevice {
+            gpus: vec![Gpu {
                 model: "NVIDIA GeForce RTX 5090".to_owned(),
-                ..WorkloadResourceDevice::default()
+                memory_architecture: MemoryArchitecture::Dedicated.into(),
+                ..Gpu::default()
             }],
-            ..WorkloadResourceNode::default()
+            ..Machine::default()
         }),
-        observation: Some(WorkloadResourceObservation {
-            kind: kind.into(),
-            attributed_memory_bytes: attributed_bytes,
-            ..WorkloadResourceObservation::default()
-        }),
-        ..WorkloadResourceRecord::default()
+        ..LaunchLine::default()
     }
 }
-/// A fixture record whose inputs a recorded record takes.
-fn record_template() -> WorkloadResourceRecord {
-    record(
-        "template",
-        "d0",
-        WorkloadResourceObservationKind::Measurement,
-        0,
-        0,
-    )
+
+/// A recorded unsigned integer engine value.
+fn unsigned(parameter_id: &str, value: u64) -> record::ParameterValue {
+    record::ParameterValue {
+        parameter_id: parameter_id.to_owned(),
+        value: Some(record::parameter_value::Value::UnsignedInteger(value)),
+    }
 }
 
-/// The template's inputs at the given total context value.
-fn record_inputs_of(
-    template: WorkloadResourceRecord,
-    total: ParameterValue,
-) -> WorkloadResourceInputs {
-    let mut inputs = template.inputs.expect("inputs");
-    inputs.engine_parameter_values = Some(ParameterValues {
-        values: vec![total],
+/// One recorded option value.
+fn option(
+    option_id: &str,
+    parameter_id: &str,
+    value: record::parameter_value::Value,
+) -> OptionValues {
+    OptionValues {
+        option_id: option_id.to_owned(),
+        values: vec![record::ParameterValue {
+            parameter_id: parameter_id.to_owned(),
+            value: Some(value),
+        }],
+    }
+}
+
+/// The line's launch, which a test changes.
+fn launch_mut(record: &mut RecordLine) -> &mut LaunchLine {
+    match record.line.as_mut() {
+        Some(Line::Launch(launch)) => launch,
+        other => panic!("expected a launch line, got {other:?}"),
+    }
+}
+
+/// The launch's inputs, which a test changes.
+fn inputs_mut(record: &mut RecordLine) -> &mut LaunchInputs {
+    launch_mut(record).inputs.get_or_insert_default()
+}
+
+/// The line's reading, which a test changes.
+fn reading_mut(record: &mut RecordLine) -> &mut MemoryReading {
+    let reading = match record.line.as_mut() {
+        Some(Line::Launch(launch)) => match launch.development.as_mut() {
+            Some(run) => run.peak.as_mut().and_then(|peak| peak.highest.as_mut()),
+            None => launch
+                .startup
+                .as_mut()
+                .and_then(|startup| startup.ready.as_mut()),
+        },
+        Some(Line::Memory(memory)) => memory.peak.as_mut().and_then(|peak| peak.highest.as_mut()),
+        _ => None,
+    };
+    reading.expect("line with a reading")
+}
+
+/// The launch with the vLLM figures its engine reported while starting.
+fn with_vllm_figures(record: &mut RecordLine, figures: VllmFigures) {
+    let inputs = inputs_mut(record);
+    inputs.model_id = "fixture-vllm-model".to_owned();
+    inputs.configuration_id = "vllm".to_owned();
+    inputs.model_artifact_id = "snapshot".to_owned();
+    inputs.engine_release_id = "fixture-vllm".to_owned();
+    inputs.engine_cache = record::EngineCacheState::Cold.into();
+    launch_mut(record)
+        .startup
+        .get_or_insert_default()
+        .engine_figures = Some(EngineFigures::Vllm(figures));
+}
+
+/// The line's launch in another realization's generation.
+fn in_generation(mut record: RecordLine, owner_id: &str, generation: u64) -> RecordLine {
+    record.key = Some(LaunchKey {
+        deployment_id: owner_id.to_owned(),
+        lifecycle_generation: generation,
+        engine_start: 1,
     });
+    record
+}
+
+/// A fixture launch line whose inputs a recorded line takes.
+fn record_template() -> RecordLine {
+    record("template", "d0", Kind::Measurement, 0, 0)
+}
+
+/// The template's inputs with the given total context value.
+fn record_inputs_of(mut template: RecordLine, total: record::ParameterValue) -> LaunchInputs {
+    let mut inputs = inputs_mut(&mut template).clone();
+    inputs.engine_parameter_values = vec![total];
     inputs
 }
 
-/// The record as a launch on a unified device with the given total memory use readings.
+/// The launch on a unified device with the given total memory use readings.
 fn on_unified(
-    mut record: WorkloadResourceRecord,
+    mut record: RecordLine,
     total_memory_use: Option<u64>,
     host_used_increase: Option<u64>,
-) -> WorkloadResourceRecord {
-    for device in &mut record.node.as_mut().expect("node").devices {
-        device.memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+) -> RecordLine {
+    for gpu in &mut launch_mut(&mut record).machine.get_or_insert_default().gpus {
+        gpu.memory_architecture = MemoryArchitecture::Unified.into();
     }
-    let observation = record.observation.as_mut().expect("observation");
-    observation.total_memory_use_bytes = total_memory_use;
-    observation.host_used_increase_bytes = host_used_increase;
+    let reading = reading_mut(&mut record);
+    reading.total_bytes = total_memory_use;
+    reading.host_used_increase_bytes = host_used_increase;
     record
 }
 
-/// The record as a by-context launch that names its mode.
-fn by_context(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
-    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
-        mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+/// The launch as a simulated realization.
+fn simulated(mut record: RecordLine) -> RecordLine {
+    launch_mut(&mut record)
+        .eligibility
+        .get_or_insert_default()
+        .simulated = true;
+    record
+}
+
+/// The launch with its highest attributed reading while its engine started.
+fn with_start_peak(mut record: RecordLine, attributed_bytes: u64) -> RecordLine {
+    launch_mut(&mut record)
+        .startup
+        .get_or_insert_default()
+        .start_peak = Some(MemoryPeak {
+        highest: Some(MemoryReading {
+            gpus: vec![GpuReading {
+                bytes: attributed_bytes,
+                ..GpuReading::default()
+            }],
+            ..MemoryReading::default()
+        }),
+        ..MemoryPeak::default()
     });
     record
 }
 
-/// The record as a full GPU launch whose engine started with `started_total` tokens of total
+/// The launch as a by-context launch that names its mode.
+fn by_context(mut record: RecordLine) -> RecordLine {
+    inputs_mut(&mut record).memory_mode = MemoryMode::ByContext.into();
+    record
+}
+
+/// The launch as a full GPU launch whose engine started with `started_total` tokens of total
 /// context, or reported none.
-fn full_gpu(
-    mut record: WorkloadResourceRecord,
-    started_total: Option<u64>,
-) -> WorkloadResourceRecord {
-    record.inputs.as_mut().expect("inputs").memory_mode = Some(DeploymentMemoryMode {
-        mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
-    });
-    record
-        .observation
-        .as_mut()
-        .expect("observation")
+fn full_gpu(mut record: RecordLine, started_total: Option<u64>) -> RecordLine {
+    inputs_mut(&mut record).memory_mode = MemoryMode::FullGpu.into();
+    launch_mut(&mut record)
+        .startup
+        .get_or_insert_default()
         .started_context = Some(StartedContext {
         total_context_tokens: started_total,
         context_tokens_per_request: started_total,
-        overcommit: None,
     });
     record
-}
-
-/// The record as a full GPU launch whose engine started with the total context it resolved, which
-/// its launch values no longer carry.
-fn started_at_its_total(mut record: WorkloadResourceRecord) -> WorkloadResourceRecord {
-    let total = total_context(&record);
-    if let Some(values) = record
-        .inputs
-        .as_mut()
-        .and_then(|inputs| inputs.engine_parameter_values.as_mut())
-    {
-        values
-            .values
-            .retain(|value| value.parameter_id != TOTAL_CONTEXT_PARAMETER_ID);
-    }
-    full_gpu(record, total)
 }
 
 /// The linear fixture's model with a configuration the catalog does not size.
@@ -2467,7 +4822,7 @@ fn kv_cache_catalog(binding_parameters: &str) -> Catalog {
 
 /// Startup records at three contexts per precision, the q8_0 ones `Q8_OFFSET` above the shared
 /// base.
-fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
+fn mixed_precision_records() -> Vec<RecordLine> {
     let mut records = Vec::new();
     for (precision, per_token, offset) in [("f16", PER_TOKEN, 0), ("q8_0", PER_TOKEN_Q8, Q8_OFFSET)]
     {
@@ -2476,7 +4831,7 @@ fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
             records.push(kv_record(
                 &record_id,
                 &record_id,
-                WorkloadResourceObservationKind::Startup,
+                Kind::Startup,
                 precision,
                 context,
                 BASE + offset + per_token * context,
@@ -2490,22 +4845,24 @@ fn mixed_precision_records() -> Vec<WorkloadResourceRecord> {
 fn kv_record(
     record_id: &str,
     owner_id: &str,
-    kind: WorkloadResourceObservationKind,
+    kind: Kind,
     precision: &str,
     context_size: u64,
     attributed_bytes: u64,
-) -> WorkloadResourceRecord {
+) -> RecordLine {
     let mut record = record(record_id, owner_id, kind, context_size, attributed_bytes);
-    record.inputs.as_mut().expect("inputs").option_values = vec![ModelOptionValues {
-        option_id: "kv-cache".to_owned(),
-        values: vec![ModelOptionParameterValue {
-            parameter_id: "precision".to_owned(),
-            value: Some(model_option_parameter_value::Value::String(
-                precision.to_owned(),
-            )),
-        }],
-    }];
+    if kind != Kind::Peak {
+        inputs_mut(&mut record).option_values = vec![precision_option(precision)];
+    }
     record
+}
+
+fn precision_option(precision: &str) -> OptionValues {
+    option(
+        "kv-cache",
+        "precision",
+        record::parameter_value::Value::Choice(precision.to_owned()),
+    )
 }
 
 fn precision_choice(precision: &str) -> BTreeMap<String, String> {
@@ -2514,11 +4871,7 @@ fn precision_choice(precision: &str) -> BTreeMap<String, String> {
 
 /// Startup record of its own realization at the given precision, or without the option value,
 /// observing the KV cache fixture's exact estimate; a record without a value ran at f16.
-fn kv_cache_record(
-    record_id: &str,
-    precision: Option<&str>,
-    context_size: u64,
-) -> WorkloadResourceRecord {
+fn kv_cache_record(record_id: &str, precision: Option<&str>, context_size: u64) -> RecordLine {
     let per_token = if precision == Some("q8_0") {
         PER_TOKEN_Q8
     } else {
@@ -2527,20 +4880,12 @@ fn kv_cache_record(
     let mut record = record(
         record_id,
         record_id,
-        WorkloadResourceObservationKind::Startup,
+        Kind::Startup,
         context_size,
         BASE + per_token * context_size,
     );
     if let Some(precision) = precision {
-        record.inputs.as_mut().expect("inputs").option_values = vec![ModelOptionValues {
-            option_id: "kv-cache".to_owned(),
-            values: vec![ModelOptionParameterValue {
-                parameter_id: "precision".to_owned(),
-                value: Some(model_option_parameter_value::Value::String(
-                    precision.to_owned(),
-                )),
-            }],
-        }];
+        inputs_mut(&mut record).option_values = vec![precision_option(precision)];
     }
     record
 }
@@ -2613,7 +4958,9 @@ fn linear_sizing() -> String {
     )
 }
 
-fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<WorkloadResourceRecord> {
+/// One development launch per context and vision setting, each with a later measurement of the
+/// same launch `VISION_GROWTH` above its first.
+fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<RecordLine> {
     let settings = settings.into_iter().collect::<Vec<_>>();
     let mut records = Vec::new();
     for context_size in [8_192_u64, 16_384] {
@@ -2622,18 +4969,18 @@ fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<Worklo
             let generation = context_size * 2 + u64::from(*vision);
             records.push(vision_record(
                 &format!("fit-{context_size}-{vision}"),
+                Kind::Startup,
                 context_size,
                 *vision,
                 observed,
-                1_790_298_000,
                 generation,
             ));
             records.push(vision_record(
                 &format!("peak-{context_size}-{vision}"),
+                Kind::Peak,
                 context_size,
                 *vision,
                 observed + VISION_GROWTH,
-                1_790_298_010,
                 generation,
             ));
         }
@@ -2643,34 +4990,28 @@ fn vision_series_records(settings: impl IntoIterator<Item = bool>) -> Vec<Worklo
 
 fn vision_record(
     record_id: &str,
+    kind: Kind,
     context_size: u64,
     vision: bool,
     attributed_bytes: u64,
-    seconds: i64,
     generation: u64,
-) -> WorkloadResourceRecord {
-    let mut record = record(
-        record_id,
-        record_id,
-        WorkloadResourceObservationKind::Measurement,
-        context_size,
-        attributed_bytes,
-    );
-    record.recorded_at = Some(Timestamp { seconds, nanos: 0 });
-    record.realization = Some(WorkloadRealizationKey {
-        owner_id: "series".to_owned(),
+) -> RecordLine {
+    let mut record = in_generation(
+        record(record_id, record_id, kind, context_size, attributed_bytes),
+        "series",
         generation,
-    });
-    let inputs = record.inputs.as_mut().expect("inputs");
+    );
+    if kind == Kind::Peak {
+        return record;
+    }
+    let inputs = inputs_mut(&mut record);
     if vision {
         inputs.auxiliary_artifact_ids = vec![VISION_PROJECTOR.to_owned()];
     }
-    inputs.option_values = vec![ModelOptionValues {
-        option_id: "vision".to_owned(),
-        values: vec![ModelOptionParameterValue {
-            parameter_id: "enabled".to_owned(),
-            value: Some(model_option_parameter_value::Value::Boolean(vision)),
-        }],
-    }];
+    inputs.option_values = vec![option(
+        "vision",
+        "enabled",
+        record::parameter_value::Value::Boolean(vision),
+    )];
     record
 }

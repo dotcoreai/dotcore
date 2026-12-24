@@ -39,7 +39,7 @@ flowchart TB
     AM["Artifact manager: artifacts, caches, Nix roots"]
     NS["Node store: realization state"]
     FW["Metric forwarder"]
-    TS["Workload resource records"]
+    TS["Telemetry records"]
     W["Workloads"]
   end
   SRC["Source components"] -.->|"copies"| BK["Backups manager"]
@@ -50,7 +50,8 @@ flowchart TB
   MS -->|"queries, live streams"| API
   RT -->|"request lifecycle updates"| RH
   RH -->|"scoped live reads"| API
-  IC["Inference controller on the hosting node, development tooling"] -->|"telemetry sink"| TS
+  IC["Hosting node's model realization, development tooling"] -->|"telemetry sink"| TS
+  R["Site manager's inference router"] -->|"request batches"| TS
 ```
 
 - The artifact manager verifies, stores and transfers artifacts, and keeps their caches and Nix
@@ -236,13 +237,48 @@ Operator-triggered cleanup of one machine's disk.
 - Storage shared by an app, which teardown keeps, is removed only by this cleanup
   ([storage placements](apps.md#app-storage)).
 
-### Workload resource records
+### Telemetry records
 
-- A node-local dataset of the records written through observability's telemetry sink: resolved
-  launch inputs, the hardware class, observed GPU memory and, on unified memory, the workload's
-  total memory use, never protected values. The inference controller records them on the hosting
-  node for its ready local deployments, and development tooling for its own workload measurements.
-- They have no query, export or console surface. They're read only to fit catalog sizing constants
+- A node-local dataset of record lines written through observability's telemetry sink, one file per
+  day. Lines carry identifiers, sizes, typed reasons and masked launch arguments, never log text,
+  paths, image references or protected values. An unknown value stays absent, never zero.
+- The hosting node writes its engine starts and their memory, development tooling writes its own
+  measurements, and the site manager's inference router writes request batches into the manager's
+  own records, beside its node's lines ([telemetry](telemetry.md)).
+- Development tooling can record in the configured node folder before a site exists or a server
+  starts. See [site configuration](sites.md#site-configuration) for when site cleanup can remove those records.
+- The hosting node writes one launch line per engine start of its local deployments: the resolved
+  launch inputs, the machine, the start peak of its memory readings from the start, and how the
+  start ended. A failed or stopped start is recorded with its figures, not only a ready one.
+- A start keeps its number and ready time across backend restarts: the node finds the running
+  engine's line on disk by its workload instance. A line still running is written again in each new
+  day's file with the same record ID, and readers count it once.
+- A node keeps its day files for a bounded age and total size, removing the oldest day first.
+  Only the node's own site folder is pruned; a folder that development measurements write to by
+  choice or that sizing reads is never pruned.
+- Development measurements recorded in the site folder are kept: a day file holding a development
+  launch line or any later measurement of it is never removed and doesn't count toward the size.
+  A file too damaged to tell is kept too.
+- The current day's file and the two newest files are never removed, even when they alone exceed
+  the size, so a running engine's repeated line always stays. Each engine start number is kept as
+  it is given out, and a removed launch's highest one too, so a later start never reuses a launch
+  key, even when its line was never written or its day file can't be read; if that record can't
+  be read, nothing is removed. A failed removal is retried later and never stops recording.
+- A request batch covers about a minute of one engine start's requests. Its load summary counts
+  every request by outcome, with the most running at once and the tokens. Each request's sizes,
+  timing on the router's clock and outcome are a sample: within an hourly budget per deployment
+  every request has one, past it a random share, and the batch says how many it dropped. Never
+  recorded: prompts, outputs, caller identity, keys, route names or anything per user.
+- Batches name their engine start by the start number and ready time the hosting node reports. A
+  request whose engine start can't be told, such as one running across a restart, is left out of
+  every batch and only counted, never attributed to another start.
+- Recording is best effort: a failed write or a slow reading never delays a launch, readiness, a
+  stop or a request. Request measurement does no disk work on the request path and holds bounded
+  memory; under pressure it drops samples, never counts. A clean shutdown writes the open batches,
+  and a crash loses at most them.
+- Controlled development sessions and their scenario measurements follow
+  [telemetry](telemetry.md#controlled-development-measurements).
+- Telemetry records have no query, export or console surface. They're read only to fit catalog sizing constants
   per hardware class. A configuration's fit uses the records of its own release and of releases its
   engine line says hold memory the same way, except for configurations it names.
 
@@ -325,7 +361,7 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Own the site-wide metric store, hosted with the site manager behind a backend-neutral boundary.
 - Own the recent request history, in the site manager's memory
   ([keeping recent requests](#keeping-recent-requests)).
-- Keep the node-local workload resource records.
+- Keep the node-local telemetry records, the site manager's request batches included.
 
 #### Boundaries
 
@@ -351,8 +387,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Where data is stored, or over which protocol, never changes who owns it.
 - Catalog declarations, artifact bytes and caches are distinct from each other, and from app and
   customer data and backups.
-- Recording metrics or recent requests never slows the work measured. Metric history and recent
-  requests are operational, never usage accounting.
+- Recording metrics, recent requests or telemetry records never slows the work measured.
+  All three are operational, never per-user usage accounting.
 
 ## Future direction
 
@@ -369,6 +405,6 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
   folders.
 - Supported storage backends and protection enforcement.
 - Backup coverage, app data protection, retention, recovery objectives and restore coordination.
-- Durable telemetry, audit and batch result retention, and how workload resource records are
-  retained and aggregated.
+- Audit and batch result retention, and how telemetry is aggregated and kept beyond a node's local
+  records.
 - Health thresholds, metrics export requirements and external time-series backends.

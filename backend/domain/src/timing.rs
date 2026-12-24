@@ -28,6 +28,7 @@ pub struct Timing {
     pub terminal: TerminalTiming,
     pub scheduling: SchedulingTiming,
     pub sharing: SharingTiming,
+    pub telemetry: TelemetryTiming,
 }
 
 impl Timing {
@@ -160,6 +161,15 @@ impl Timing {
                 tunnel_idle: Duration::from_secs(20 * 60),
                 revoked_share_grace: Duration::from_secs(3 * 60),
             },
+            telemetry: TelemetryTiming {
+                startup_reading_interval: Duration::from_millis(250),
+                ready_reading_interval: Duration::from_secs(1),
+                memory_line_interval: Duration::from_secs(60 * 60),
+                record_retention: Duration::from_secs(30 * 24 * 60 * 60),
+                record_prune_interval: Duration::from_secs(60 * 60),
+                request_batch_interval: Duration::from_secs(60),
+                sample_budget_window: Duration::from_secs(60 * 60),
+            },
         }
     }
 
@@ -287,6 +297,18 @@ impl Timing {
             < self.model.upstream_healthy_interval * 2 + self.model.upstream_retry.initial
         {
             return Err(TimingError::SharingRevokedGrace);
+        }
+
+        let telemetry = &self.telemetry;
+        if telemetry.startup_reading_interval.is_zero()
+            || telemetry.startup_reading_interval > telemetry.ready_reading_interval
+            || telemetry.ready_reading_interval > telemetry.memory_line_interval
+            || telemetry.record_retention < Duration::from_secs(24 * 60 * 60)
+            || telemetry.record_prune_interval.is_zero()
+            || telemetry.request_batch_interval.is_zero()
+            || telemetry.sample_budget_window < telemetry.request_batch_interval
+        {
+            return Err(TimingError::TelemetryReadings);
         }
         Ok(())
     }
@@ -420,6 +442,15 @@ impl Timing {
                 tunnel_ping_interval: Duration::from_millis(200),
                 ..production.sharing
             },
+            telemetry: TelemetryTiming {
+                startup_reading_interval: Duration::from_millis(10),
+                ready_reading_interval: Duration::from_millis(40),
+                memory_line_interval: Duration::from_secs(1),
+                record_retention: production.telemetry.record_retention,
+                record_prune_interval: Duration::from_millis(200),
+                request_batch_interval: Duration::from_millis(200),
+                sample_budget_window: Duration::from_secs(2),
+            },
         }
     }
 
@@ -519,6 +550,14 @@ pub enum TimingError {
          site's next health check, and its retry after one failed probe, has heard it"
     )]
     SharingRevokedGrace,
+
+    #[error(
+        "telemetry memory readings must be taken at a nonzero interval, no slower while an engine \
+         starts than once it is ready, and at least once per memory line; record retention must \
+         be at least a day and pruned at a nonzero interval; request batches need a nonzero \
+         interval no longer than the sample budget window"
+    )]
+    TelemetryReadings,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -866,6 +905,32 @@ pub struct SharingTiming {
     /// receiving site's next health check hears the revocation instead of finding the site
     /// offline.
     pub revoked_share_grace: Duration,
+}
+
+/// Timing of the telemetry records the hosting node writes for its engine starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryTiming {
+    /// Interval between memory readings of an engine from its start until it is ready, short
+    /// enough to catch the brief peaks engines reach while they load and profile.
+    pub startup_reading_interval: Duration,
+
+    /// Interval between memory readings of an engine once it is ready.
+    pub ready_reading_interval: Duration,
+
+    /// Stretch of time one memory line covers, counted from the moment the engine became ready.
+    pub memory_line_interval: Duration,
+
+    /// How long a node keeps its record day files, counted back from the end of each file's day.
+    pub record_retention: Duration,
+
+    /// Interval between passes that remove record day files over the retention limits.
+    pub record_prune_interval: Duration,
+
+    /// Stretch of requests one request batch covers before the router writes it.
+    pub request_batch_interval: Duration,
+
+    /// Stretch of time over which a deployment's request samples count against its sample budget.
+    pub sample_budget_window: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1260,6 +1325,43 @@ mod tests {
             production.sharing.connections * 2
                 <= production.scheduling.waiting_requests_per_deployment,
             "shared requests leave most places to wait for a waking deployment to others"
+        );
+    }
+
+    #[test]
+    fn telemetry_readings_need_an_interval_no_slower_while_starting_than_once_ready_nor_than_a_line()
+     {
+        let mut zero = Timing::test();
+        zero.telemetry.startup_reading_interval = Duration::ZERO;
+        let mut slower_start = Timing::test();
+        slower_start.telemetry.startup_reading_interval =
+            slower_start.telemetry.ready_reading_interval + Duration::from_millis(1);
+        let mut longer_than_a_line = Timing::test();
+        longer_than_a_line.telemetry.ready_reading_interval =
+            longer_than_a_line.telemetry.memory_line_interval + Duration::from_millis(1);
+
+        let mut short_retention = Timing::test();
+        short_retention.telemetry.record_retention = Duration::from_secs(60 * 60);
+        let mut no_pruning = Timing::test();
+        no_pruning.telemetry.record_prune_interval = Duration::ZERO;
+        let mut no_batches = Timing::test();
+        no_batches.telemetry.request_batch_interval = Duration::ZERO;
+        let mut batch_beyond_budget = Timing::test();
+        batch_beyond_budget.telemetry.request_batch_interval =
+            batch_beyond_budget.telemetry.sample_budget_window + Duration::from_millis(1);
+
+        assert_eq!(short_retention.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(no_pruning.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(no_batches.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(
+            batch_beyond_budget.check(),
+            Err(TimingError::TelemetryReadings)
+        );
+        assert_eq!(zero.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(slower_start.check(), Err(TimingError::TelemetryReadings));
+        assert_eq!(
+            longer_than_a_line.check(),
+            Err(TimingError::TelemetryReadings)
         );
     }
 

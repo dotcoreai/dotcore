@@ -4,12 +4,15 @@
 //!
 //! Each view carries one target kind, so the router can never dispatch a local runtime binding
 //! without the hosting node's exact-target admission. Every target holds a per-deployment lease
-//! that is revoked only when that deployment's exact target changes or disappears.
+//! that is revoked only when that deployment's exact target changes or disappears. Beside the
+//! node targets, the router's view holds the engine start each hosting node reports for them,
+//! which changes without revoking any lease.
 
 use std::fmt;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, RwLock},
+    time::SystemTime,
 };
 
 use dotcore_catalog::CatalogModelId;
@@ -50,6 +53,7 @@ pub(crate) trait PublishedServingTarget: Clone + PartialEq + Send + Sync + 'stat
 pub(crate) struct ServingTargetsSource<T: PublishedServingTarget = ServingTarget> {
     targets: Arc<RwLock<ServingTargets<T>>>,
     change_observers: Arc<ServingTargetChangeObservers>,
+    launches: Arc<RwLock<ServedLaunches>>,
 }
 
 /// Reader of the node's own local runtime targets, for its status and private serving.
@@ -106,6 +110,33 @@ impl<T: PublishedServingTarget> ServingTargetsSource<T> {
             .flatten()
     }
 }
+
+impl ServingTargetsSource<ServingTarget> {
+    /// The engine start the hosting node last reported for a published node target of
+    /// `deployment_id`; none while the deployment has no node target or its node reports no
+    /// start number.
+    pub(crate) fn launch(&self, deployment_id: &str) -> Option<ServedLaunch> {
+        self.launches
+            .read()
+            .unwrap_or_else(|value| value.into_inner())
+            .get(deployment_id)
+            .copied()
+    }
+}
+
+/// One engine start of a node-hosted deployment, as its hosting node reports it: with the
+/// deployment, the key of the launch that telemetry records name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ServedLaunch {
+    pub(crate) lifecycle_generation: u64,
+    pub(crate) engine_start: u64,
+
+    /// When the engine became ready, on the hosting node's clock; none until the node reports it.
+    pub(crate) ready_at: Option<SystemTime>,
+}
+
+/// Engine starts of the published node targets, by deployment.
+pub(crate) type ServedLaunches = BTreeMap<String, ServedLaunch>;
 
 /// One complete atomic private serving-target snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,9 +239,10 @@ pub(crate) struct LocalServingTarget {
 impl LocalServingTarget {
     /// Returns the opaque binding token reported as worker serving evidence.
     ///
-    /// The token is a domain-separated SHA-256 over the exact engine binding identity and the
-    /// lifecycle generation it serves, rendered as lowercase hex. It names one binding without
-    /// revealing an endpoint, so a replaced binding or a new generation always yields a new token.
+    /// The token is a domain-separated SHA-256 over the exact engine binding identity, which
+    /// binding of that identity serves it, and the lifecycle generation, rendered as lowercase
+    /// hex. It names one binding without revealing an endpoint, so a replaced binding, one issued
+    /// again after its engine restarted in place, or a new generation always yields a new token.
     pub(crate) fn binding_token(&self) -> String {
         let identity = &self.binding_identity;
         let mut hasher = Sha256::new();
@@ -224,6 +256,7 @@ impl LocalServingTarget {
             hasher.update(value.as_bytes());
         }
         hasher.update(identity.revision().to_be_bytes());
+        hasher.update(self.binding.instance().to_be_bytes());
         hasher.update(self.lifecycle_generation.to_be_bytes());
         hasher
             .finalize()
@@ -258,6 +291,7 @@ impl PartialEq for LocalServingTarget {
             && self.reconcile_generation == other.reconcile_generation
             && self.engine_kind == other.engine_kind
             && self.binding_identity == other.binding_identity
+            && self.binding.instance() == other.binding.instance()
             && self.image_capacity == other.image_capacity
             && self.request_kinds == other.request_kinds
             && self.started_context == other.started_context
@@ -472,6 +506,7 @@ impl ServingTargetsLease {
 pub(crate) struct ServingTargetsPublisher<T: PublishedServingTarget = ServingTarget> {
     targets: Arc<RwLock<ServingTargets<T>>>,
     change_observers: Arc<ServingTargetChangeObservers>,
+    launches: Arc<RwLock<ServedLaunches>>,
 }
 
 /// Writer of the node's own local runtime targets, owned by its model realizer.
@@ -482,6 +517,7 @@ impl<T: PublishedServingTarget> ServingTargetsPublisher<T> {
         let publisher = Self {
             targets: Arc::new(RwLock::new(ServingTargets::default())),
             change_observers: Arc::new(ServingTargetChangeObservers::default()),
+            launches: Arc::default(),
         };
         let source = publisher.source();
         (publisher, source)
@@ -492,6 +528,7 @@ impl<T: PublishedServingTarget> ServingTargetsPublisher<T> {
         ServingTargetsSource {
             targets: Arc::clone(&self.targets),
             change_observers: Arc::clone(&self.change_observers),
+            launches: Arc::clone(&self.launches),
         }
     }
 
@@ -560,6 +597,15 @@ impl ServingTargetsPublisher<ServingTarget> {
             published.extend(targets.into_iter().map(ServingTarget::Node));
             published
         });
+    }
+
+    /// Replaces the engine starts the hosting nodes report for the node targets. Neither leases
+    /// nor change observers notice: a launch is request telemetry, not routing evidence.
+    pub(crate) fn replace_launches(&self, launches: ServedLaunches) {
+        *self
+            .launches
+            .write()
+            .unwrap_or_else(|value| value.into_inner()) = launches;
     }
 }
 

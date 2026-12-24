@@ -15,8 +15,8 @@ use dotcore_site::{
     reset::{
         persistence::SitePersistenceReset,
         transaction::{
-            RemovedSite, SiteResetLockError, SiteResetSession, SiteResetTransaction,
-            SiteResetTransactionError,
+            RemovedSite, SiteResetIdentityError, SiteResetLockError, SiteResetSession,
+            SiteResetTransaction, SiteResetTransactionError,
         },
     },
 };
@@ -201,12 +201,24 @@ fn reset_transaction_failure(error: SiteResetTransactionError, site_dir: &Path) 
             "cannot reset the node folder at {}; stop the node server and retry",
             site_dir.display()
         ),
+        SiteResetTransactionError::ExistingSiteIdentity(
+            SiteResetIdentityError::UninitializedTelemetry
+            | SiteResetIdentityError::InitializationIncomplete,
+        ) => initialization_required(site_dir, "reset"),
         SiteResetTransactionError::NativeCleanup(_) => {
             crate::runtime_confirmation::native_cleanup_failure("reset", site_dir)
         }
         _ => format!("offline site reset failed at {}", site_dir.display()),
     };
     anyhow::Error::new(error).context(context)
+}
+
+pub(super) fn initialization_required(site_dir: &Path, verb: &str) -> String {
+    format!(
+        "site at {} has not finished initialization; run dotc site init --site-dir {} before trying to {verb} it",
+        site_dir.display(),
+        site_dir.display(),
+    )
 }
 
 #[cfg(test)]
@@ -462,6 +474,32 @@ mod tests {
         assert!(terminal.prompts().is_empty());
     }
 
+    #[test]
+    fn telemetry_without_site_identity_cannot_be_reset_even_when_runtime_cleanup_is_skipped() {
+        let fixture = ResetFixture::new(&["model-one"]);
+        for file in ["site.yaml", "state.pb"] {
+            fs::remove_file(fixture.site_dir.join(file)).expect("uninitialized site");
+        }
+        let telemetry = fixture.site_dir.join("telemetry");
+        fs::create_dir(&telemetry).expect("telemetry directory");
+        let day = telemetry.join("2026-12-23.jsonl");
+        fs::write(&day, b"measurement\n").expect("measurement");
+        let mut terminal = ScriptedTerminal::interactive([]);
+        for skip in [false, true] {
+            let error = fixture
+                .run(&mut terminal, true, false, skip)
+                .expect_err("no site identity");
+            assert!(
+                error.to_string().contains("run dotc site init --site-dir"),
+                "{error:#}"
+            );
+        }
+        assert_eq!(
+            fs::read(&day).expect("telemetry retained"),
+            b"measurement\n"
+        );
+        assert!(fixture.runtime.calls().is_empty());
+    }
     #[test]
     fn reset_without_resources_needs_no_prompt_or_yes() {
         let fixture = ResetFixture::new(&[]);

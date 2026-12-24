@@ -18,8 +18,9 @@ use bollard::{
     Docker,
     container::LogOutput,
     models::{
-        ContainerCreateBody, ContainerSummary, DeviceRequest, EndpointSettings, HostConfig,
-        HostConfigLogConfig, Mount, MountType, NetworkCreateRequest, NetworkingConfig, PortBinding,
+        ContainerCreateBody, ContainerState, ContainerSummary, DeviceRequest, EndpointSettings,
+        HostConfig, HostConfigLogConfig, Mount, MountType, NetworkCreateRequest, NetworkingConfig,
+        PortBinding,
     },
     query_parameters::{
         CreateContainerOptionsBuilder, InspectImageOptions, InspectNetworkOptionsBuilder,
@@ -391,6 +392,7 @@ impl DockerClient for LocalDockerClient {
         let exit_status = (!running)
             .then(|| response.state.as_ref().and_then(|state| state.exit_code))
             .flatten();
+        let out_of_memory_killed = out_of_memory_killed(running, response.state.as_ref());
         let bind_sources = response
             .mounts
             .iter()
@@ -408,6 +410,7 @@ impl DockerClient for LocalDockerClient {
             running,
             process_id,
             exit_status,
+            out_of_memory_killed,
             host_ports,
             bind_sources,
         })
@@ -787,6 +790,12 @@ impl DockerClient for LocalDockerClient {
 
 /// Maps one container listing entry without Docker Desktop annotations, so a listing matches an
 /// inspection of the same container.
+/// Whether an out-of-memory killer ended a stopped container's last run, as Docker records it; a
+/// running container's flag belongs to no run that ended.
+fn out_of_memory_killed(running: bool, state: Option<&ContainerState>) -> bool {
+    !running && state.and_then(|state| state.oom_killed) == Some(true)
+}
+
 fn listed_container(container: ContainerSummary) -> DockerContainer {
     let names = container.names.unwrap_or_default();
     DockerContainer {
@@ -920,6 +929,10 @@ pub(super) struct DockerContainer {
 pub(super) struct ContainerInspection {
     pub(super) running: bool,
     pub(super) exit_status: Option<i64>,
+
+    /// Whether an out-of-memory killer ended the stopped container's last run.
+    pub(super) out_of_memory_killed: bool,
+
     pub(super) process_id: Option<u32>,
     pub(super) host_ports: BTreeMap<u16, u16>,
     /// Host sources of the container's bind mounts.
@@ -1417,10 +1430,25 @@ mod tests {
         DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest, DockerLogFramer,
         DockerLogStreamKind, GroupContainerOwnership, LocalDockerClient, bounded_operation,
         group_container_create_body, individual_container_create_body, listed_container,
-        owned_network_inspection_options, strict_loopback_host_ports,
+        out_of_memory_killed, owned_network_inspection_options, strict_loopback_host_ports,
         without_docker_desktop_annotations,
     };
     use crate::docker::request::DockerIpcMode;
+
+    #[test]
+    fn only_a_stopped_container_reports_the_out_of_memory_kill_docker_recorded() {
+        let state = |oom_killed| bollard::models::ContainerState {
+            oom_killed,
+            exit_code: Some(137),
+            ..bollard::models::ContainerState::default()
+        };
+
+        assert!(out_of_memory_killed(false, Some(&state(Some(true)))));
+        assert!(!out_of_memory_killed(false, Some(&state(Some(false)))));
+        assert!(!out_of_memory_killed(false, Some(&state(None))));
+        assert!(!out_of_memory_killed(false, None));
+        assert!(!out_of_memory_killed(true, Some(&state(Some(true)))));
+    }
 
     #[test]
     fn listed_container_drops_docker_desktop_listing_annotations() {

@@ -403,6 +403,7 @@ fn apple_facts(device_id: &str) -> AcceleratorFacts {
         used_memory_bytes: None,
         working_set_limit_bytes: Some(28_991_029_248),
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }
 }
 
@@ -969,6 +970,7 @@ mod tests {
             used_memory_bytes: None,
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         }]
     }
 }

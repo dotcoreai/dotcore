@@ -20,7 +20,7 @@ use dotcore_domain::{
     hardware_observation::{
         AcceleratorProcessObservation, AcceleratorSample, AcceleratorVendorProcessObservation,
         AcceleratorVendorProcessResult, HardwareSample, HardwareSnapshotSource, HostMemorySample,
-        HostSample, NodeHardwareObservation, ObservedAcceleratorProcess,
+        HostSample, MemorySample, NodeHardwareObservation, ObservedAcceleratorProcess,
     },
 };
 use dotcore_host_process::{HostProcessTable, ProcessLifetime, ProcessTable, process_ancestors};
@@ -48,18 +48,22 @@ pub trait HostFactsAdapter {
     /// Returns the current host readings. Adapters without a cheaper path read memory from full
     /// host facts and report no CPU or filesystem readings.
     fn sample(&self) -> HostSample {
-        let memory = self
-            .collect_host_facts()
+        HostSample {
+            memory: self.memory(),
+            ..HostSample::default()
+        }
+    }
+
+    /// Returns the current host memory alone. Adapters without a cheaper path read it from full
+    /// host facts.
+    fn memory(&self) -> Option<HostMemorySample> {
+        self.collect_host_facts()
             .ok()
             .map(|facts| HostMemorySample {
                 total_bytes: facts.total_memory_bytes,
                 available_bytes: facts.available_memory_bytes,
                 cached_bytes: facts.cached_memory_bytes,
-            });
-        HostSample {
-            memory,
-            ..HostSample::default()
-        }
+            })
     }
 }
 
@@ -91,6 +95,29 @@ pub trait AcceleratorVendorPoller: Send {
     fn sampler(&self) -> Option<Arc<dyn AcceleratorSampler>> {
         None
     }
+
+    /// Returns a reader of the devices' memory and the processes on them, usable while a poll
+    /// runs; `None` for a vendor whose workloads' memory is read another way, such as Apple
+    /// Silicon GPUs, whose native workloads report their own footprint.
+    fn memory_reader(&self) -> Option<Arc<dyn AcceleratorMemoryReader>> {
+        None
+    }
+}
+
+/// Reads the current memory of one fixed discovered device set and the processes using each
+/// device, without facts or signals, independently of any full poll.
+pub trait AcceleratorMemoryReader: Send + Sync {
+    /// Returns every device's memory and the process rows on every device, or why the rows can't
+    /// be read; a device whose memory fails to read is left out of the memory only.
+    fn read(&self) -> Result<AcceleratorMemoryRead, UnavailableReason>;
+}
+
+/// One vendor's device memory and process rows from one light read.
+pub struct AcceleratorMemoryRead {
+    /// Each device's memory; other signals absent.
+    pub devices: Vec<AcceleratorSample>,
+
+    pub processes: Vec<ObservedAcceleratorProcess>,
 }
 
 /// Reads the current dedicated memory, utilization, temperature and power of one fixed discovered
@@ -316,6 +343,26 @@ where
             accelerators,
         }
     }
+
+    /// Reads host memory and each discovered vendor's devices and processes; a vendor not
+    /// discovered yet, or without a memory reader, reports its process rows unavailable.
+    fn sample_memory(&self) -> MemorySample {
+        let mut accelerators = Vec::new();
+        let mut processes = Vec::with_capacity(self.accelerators.len());
+        for registration in &self.accelerators {
+            let (devices, result) = registration.read_memory();
+            accelerators.extend(devices);
+            processes.push(AcceleratorVendorProcessObservation {
+                vendor: registration.vendor,
+                result,
+            });
+        }
+        MemorySample {
+            host: self.host.memory(),
+            accelerators,
+            accelerator_processes: AcceleratorProcessObservation::Observed(processes),
+        }
+    }
 }
 
 /// Stable causes for unavailable hardware observations.
@@ -339,6 +386,21 @@ struct AcceleratorRegistration {
     /// Signal reader of the discovered devices, kept apart from `state` so a sample never waits
     /// for a poll holding it.
     sampler: OnceLock<Arc<dyn AcceleratorSampler>>,
+
+    /// How the discovered devices' memory is read, kept apart from `state` like `sampler`; unset
+    /// until discovery succeeds.
+    memory: OnceLock<VendorMemory>,
+}
+
+/// How one discovered vendor's device memory and processes are read.
+enum VendorMemory {
+    Reader(Arc<dyn AcceleratorMemoryReader>),
+
+    /// The vendor has no device, so it has no rows.
+    Absent,
+
+    /// The vendor's workloads' memory is read another way.
+    Unsupported,
 }
 
 impl AcceleratorRegistration {
@@ -347,6 +409,7 @@ impl AcceleratorRegistration {
             vendor: discoverer.vendor(),
             state: Mutex::new(AcceleratorDiscoveryState::Pending(Some(discoverer))),
             sampler: OnceLock::new(),
+            memory: OnceLock::new(),
         }
     }
 
@@ -369,6 +432,21 @@ impl AcceleratorRegistration {
             {
                 let _ = self.sampler.set(sampler);
             }
+            let memory = match &*state {
+                AcceleratorDiscoveryState::Detected(poller) => {
+                    match catch_unwind(AssertUnwindSafe(|| poller.memory_reader())) {
+                        Ok(Some(reader)) => Some(VendorMemory::Reader(reader)),
+                        Ok(None) => Some(VendorMemory::Unsupported),
+                        Err(_) => None,
+                    }
+                }
+                AcceleratorDiscoveryState::Absent => Some(VendorMemory::Absent),
+                AcceleratorDiscoveryState::Pending(_)
+                | AcceleratorDiscoveryState::Unavailable(_) => None,
+            };
+            if let Some(memory) = memory {
+                let _ = self.memory.set(memory);
+            }
         }
         match &*state {
             AcceleratorDiscoveryState::Pending(_) => {
@@ -380,6 +458,43 @@ impl AcceleratorRegistration {
                 processes: Vec::new(),
             }),
             AcceleratorDiscoveryState::Unavailable(reason) => Err(*reason),
+        }
+    }
+
+    /// Reads the discovered devices' memory and process rows without waiting for a poll. Before
+    /// discovery, or when the reader fails or panics, the rows read as unavailable.
+    fn read_memory(&self) -> (Vec<AcceleratorSample>, AcceleratorVendorProcessResult) {
+        let source = vendor_source(self.vendor);
+        let unavailable_rows =
+            |reason| AcceleratorVendorProcessResult::Unavailable(unavailable(reason, source));
+        match self.memory.get() {
+            None => (
+                Vec::new(),
+                AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable {
+                    code: "PROCESS_OBSERVATION_PENDING".to_owned(),
+                    message: format!("{source} devices have not been discovered."),
+                }),
+            ),
+            Some(VendorMemory::Absent) => (
+                Vec::new(),
+                AcceleratorVendorProcessResult::Observed(Vec::new()),
+            ),
+            Some(VendorMemory::Unsupported) => {
+                (Vec::new(), unavailable_rows(UnavailableReason::Unsupported))
+            }
+            Some(VendorMemory::Reader(reader)) => {
+                match catch_unwind(AssertUnwindSafe(|| reader.read())) {
+                    Ok(Ok(read)) => (
+                        read.devices,
+                        AcceleratorVendorProcessResult::Observed(read.processes),
+                    ),
+                    Ok(Err(reason)) => (Vec::new(), unavailable_rows(reason)),
+                    Err(_) => (
+                        Vec::new(),
+                        unavailable_rows(UnavailableReason::CollectionFailed),
+                    ),
+                }
+            }
         }
     }
 
@@ -570,9 +685,11 @@ impl HostFactsAdapter for SystemHostFactsAdapter {
         )
         .map_err(|_| UnavailableReason::CollectionFailed)?;
         let host_name = System::host_name().map_err(|_| UnavailableReason::Unsupported)?;
-        let operating_system_or_kernel = System::long_os_version()
-            .or_else(|_| System::kernel_version())
-            .map_err(|_| UnavailableReason::Unsupported)?;
+        let (operating_system_or_kernel, kernel_version) = host_versions(
+            System::long_os_version().ok(),
+            System::kernel_version().ok(),
+        )
+        .ok_or(UnavailableReason::Unsupported)?;
         let cpu_count = u32::try_from(system.cpus().len())
             .ok()
             .filter(|count| *count > 0)
@@ -582,6 +699,7 @@ impl HostFactsAdapter for SystemHostFactsAdapter {
         Ok(HostFacts {
             host_name,
             operating_system_or_kernel,
+            kernel_version,
             cpu_count,
             total_memory_bytes: memory.total_bytes,
             available_memory_bytes: memory.available_bytes,
@@ -592,14 +710,18 @@ impl HostFactsAdapter for SystemHostFactsAdapter {
 
     fn sample(&self) -> HostSample {
         HostSample {
-            memory: HostMemory::read().map(|memory| HostMemorySample {
-                total_bytes: memory.total_bytes,
-                available_bytes: memory.available_bytes,
-                cached_bytes: memory.cached_bytes,
-            }),
+            memory: self.memory(),
             cpu_utilization: self.cpu.sample(),
             filesystems: self.filesystems.sample(),
         }
+    }
+
+    fn memory(&self) -> Option<HostMemorySample> {
+        HostMemory::read().map(|memory| HostMemorySample {
+            total_bytes: memory.total_bytes,
+            available_bytes: memory.available_bytes,
+            cached_bytes: memory.cached_bytes,
+        })
     }
 }
 
@@ -629,6 +751,7 @@ impl AcceleratorVendorAdapter for SystemNvidiaAcceleratorAdapter {
             return Err(AcceleratorUnavailable::stable(UnavailableReason::NoDevice));
         }
         let driver_version = inventory.driver_version()?;
+        let cuda_driver_version = cuda_driver_version(inventory.as_ref());
         (0..device_count)
             .map(|index| {
                 let memory = NvidiaMemoryFacts::from(inventory.device_memory(index)?);
@@ -638,6 +761,7 @@ impl AcceleratorVendorAdapter for SystemNvidiaAcceleratorAdapter {
                     memory_architecture: memory.architecture as i32,
                     total_memory_bytes: memory.total_bytes,
                     driver_or_runtime_version: driver_version.clone(),
+                    cuda_driver_version: cuda_driver_version.clone(),
                     device_id: inventory.device_uuid(index)?,
                     vendor_index: Some(index),
                     used_memory_bytes: memory.used_bytes,
@@ -664,19 +788,10 @@ struct NvidiaDevice {
     supported_signals: Vec<AcceleratorSignal>,
 }
 
-impl NvidiaAcceleratorPoller {
-    fn start_token(&self, process_id: u32) -> Option<u64> {
-        self.processes
-            .entry(process_id)
-            .ok()
-            .flatten()
-            .map(|entry| entry.start_token)
-    }
-}
-
 impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
     fn poll(&self) -> Result<AcceleratorVendorObservation, UnavailableReason> {
         let driver_version = self.inventory.driver_version()?;
+        let cuda_driver_version = cuda_driver_version(self.inventory.as_ref());
         let mut facts = Vec::with_capacity(self.devices.len());
         let mut processes = Vec::new();
         for device in &self.devices {
@@ -688,6 +803,7 @@ impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
                 memory_architecture: memory.architecture as i32,
                 total_memory_bytes: memory.total_bytes,
                 driver_or_runtime_version: driver_version.clone(),
+                cuda_driver_version: cuda_driver_version.clone(),
                 device_id: device_id.clone(),
                 vendor_index: Some(device.index),
                 used_memory_bytes: memory.used_bytes,
@@ -698,44 +814,25 @@ impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
                     .map(|signal| *signal as i32)
                     .collect(),
             });
-            let candidate_start_tokens = self
-                .inventory
-                .device_compute_processes_by_uuid(device_id)?
-                .into_iter()
-                .filter_map(|process| {
-                    self.start_token(process.process_id)
-                        .map(|start_token| (process.process_id, start_token))
-                })
-                .collect::<BTreeMap<_, _>>();
-            for process in self.inventory.device_compute_processes_by_uuid(device_id)? {
-                let Some(process_start_token) = candidate_start_tokens.get(&process.process_id)
-                else {
-                    continue;
-                };
-                let Some(validated_start_token) = self.start_token(process.process_id) else {
-                    continue;
-                };
-                if validated_start_token != *process_start_token {
-                    continue;
-                }
-                let leaf = ProcessLifetime {
-                    process_id: process.process_id,
-                    start_token: validated_start_token,
-                };
-                // Unreadable ancestry only prevents attribution to a parent workload; the row
-                // itself remains valid evidence.
-                let ancestors =
-                    process_ancestors(self.processes.as_ref(), leaf).unwrap_or_default();
-                processes.push(ObservedAcceleratorProcess {
-                    device_id: device_id.clone(),
-                    process_id: process.process_id,
-                    process_start_token: validated_start_token,
-                    ancestors,
-                    used_memory_bytes: process.used_memory_bytes,
-                });
-            }
+            processes.extend(nvidia_device_processes(
+                self.inventory.as_ref(),
+                self.processes.as_ref(),
+                device_id,
+            )?);
         }
         Ok(AcceleratorVendorObservation { facts, processes })
+    }
+
+    fn memory_reader(&self) -> Option<Arc<dyn AcceleratorMemoryReader>> {
+        Some(Arc::new(NvidiaMemoryReader {
+            inventory: Arc::clone(&self.inventory),
+            processes: Arc::clone(&self.processes),
+            device_ids: self
+                .devices
+                .iter()
+                .map(|device| device.uuid.clone())
+                .collect(),
+        }))
     }
 
     fn sampler(&self) -> Option<Arc<dyn AcceleratorSampler>> {
@@ -748,6 +845,115 @@ impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
                 .collect(),
         }))
     }
+}
+
+/// Reads the memory of fixed NVIDIA devices by UUID and the processes on them; NVML calls are
+/// thread-safe, so it runs alongside a poll.
+struct NvidiaMemoryReader {
+    inventory: Arc<dyn NvidiaObservationSource>,
+    processes: Arc<dyn ProcessTable>,
+    device_ids: Vec<String>,
+}
+
+impl AcceleratorMemoryReader for NvidiaMemoryReader {
+    fn read(&self) -> Result<AcceleratorMemoryRead, UnavailableReason> {
+        let mut devices = Vec::with_capacity(self.device_ids.len());
+        let mut processes = Vec::new();
+        for device_id in &self.device_ids {
+            match self.inventory.device_memory_by_uuid(device_id) {
+                Ok(memory) => {
+                    let memory = NvidiaMemoryFacts::from(memory);
+                    devices.push(AcceleratorSample {
+                        memory_total_bytes: memory.total_bytes,
+                        memory_used_bytes: memory.used_bytes,
+                        ..AcceleratorSample::new(device_id.clone())
+                    });
+                }
+                Err(error) => debug!(device_id, error = %error, "accelerator memory unavailable"),
+            }
+            processes.extend(nvidia_device_processes(
+                self.inventory.as_ref(),
+                self.processes.as_ref(),
+                device_id,
+            )?);
+        }
+        Ok(AcceleratorMemoryRead { devices, processes })
+    }
+}
+
+/// The host's operating system, or its kernel when the system names none, and its kernel release
+/// when the first doesn't already hold it; none when the host reports neither.
+fn host_versions(
+    operating_system: Option<String>,
+    kernel: Option<String>,
+) -> Option<(String, String)> {
+    let operating_system_or_kernel = operating_system.or_else(|| kernel.clone())?;
+    let kernel = kernel
+        .filter(|kernel| *kernel != operating_system_or_kernel)
+        .unwrap_or_default();
+    Some((operating_system_or_kernel, kernel))
+}
+
+/// The CUDA version the NVIDIA driver supports, as major and minor; empty when the driver reports
+/// none, so a driver that can't answer never fails an observation.
+fn cuda_driver_version(inventory: &dyn NvidiaObservationSource) -> String {
+    // NVML encodes it as 1000 times the major version plus 10 times the minor.
+    inventory
+        .cuda_driver_version()
+        .ok()
+        .filter(|version| *version > 0)
+        .map(|version| format!("{}.{}", version / 1000, version % 1000 / 10))
+        .unwrap_or_default()
+}
+
+/// Returns the compute process rows of one NVIDIA device whose process lifetime holds across the
+/// read: a process that exited or whose PID was reused meanwhile is left out.
+fn nvidia_device_processes(
+    inventory: &dyn NvidiaObservationSource,
+    processes: &dyn ProcessTable,
+    device_id: &str,
+) -> Result<Vec<ObservedAcceleratorProcess>, UnavailableReason> {
+    let start_token = |process_id: u32| {
+        processes
+            .entry(process_id)
+            .ok()
+            .flatten()
+            .map(|entry| entry.start_token)
+    };
+    let mut rows = Vec::new();
+    let candidate_start_tokens = inventory
+        .device_compute_processes_by_uuid(device_id)?
+        .into_iter()
+        .filter_map(|process| {
+            start_token(process.process_id).map(|start_token| (process.process_id, start_token))
+        })
+        .collect::<BTreeMap<_, _>>();
+    for process in inventory.device_compute_processes_by_uuid(device_id)? {
+        let Some(process_start_token) = candidate_start_tokens.get(&process.process_id) else {
+            continue;
+        };
+        let Some(validated_start_token) = start_token(process.process_id) else {
+            continue;
+        };
+        if validated_start_token != *process_start_token {
+            continue;
+        }
+        let leaf = ProcessLifetime {
+            process_id: process.process_id,
+            start_token: validated_start_token,
+        };
+        // Unreadable ancestry only prevents attribution to a parent workload; the row
+        // itself remains valid evidence.
+        let ancestors = process_ancestors(processes, leaf).unwrap_or_default();
+        rows.push(ObservedAcceleratorProcess {
+            device_id: device_id.to_owned(),
+            process_id: process.process_id,
+            process_start_token: validated_start_token,
+            ancestors,
+            used_memory_bytes: process.used_memory_bytes,
+        });
+    }
+    Ok(rows)
 }
 
 /// Reads the signals of fixed NVIDIA devices by UUID, one device lookup each; NVML calls are
@@ -878,6 +1084,7 @@ impl AcceleratorVendorAdapter for SystemAmdAcceleratorAdapter {
                     used_memory_bytes: None,
                     working_set_limit_bytes: None,
                     supported_signals: Vec::new(),
+                    cuda_driver_version: String::new(),
                 }
             })
             .collect();

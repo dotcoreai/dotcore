@@ -429,6 +429,8 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
             ),
         }),
         maximum_context_tokens: 32_768,
+        catalog_source: dotcore_proto::dotcore::model::v1::ModelCatalogSource::Master as i32,
+        catalog_revision: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
     };
     let response = PreviewLocalModelDeploymentResponse {
         resolved_snapshot: Some(resolved.clone()),
@@ -2091,6 +2093,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("selected_target", 19),
             ("memory_mode", 25),
             ("sizing", 20),
+            ("catalog_source", 28),
+            ("catalog_revision", 29),
         ]
     );
     assert_eq!(
@@ -2506,6 +2510,8 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("node_resolved_launch_identities", 9),
             ("started_context", 10),
             ("started_context_advisory", 11),
+            ("engine_start", 12),
+            ("engine_ready_at", 13),
         ]
     );
     assert_eq!(

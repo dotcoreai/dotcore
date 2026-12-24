@@ -1306,6 +1306,7 @@ mod tests {
                     available_memory_bytes: 512,
                     cached_memory_bytes: None,
                     filesystems,
+                    kernel_version: String::new(),
                 })),
             }),
             accelerators: Vec::new(),
@@ -1361,6 +1362,7 @@ mod tests {
             used_memory_bytes: Some(512),
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         };
         let nvidia = AcceleratorVendor::Nvidia;
         let rejection = |facts: Vec<AcceleratorFacts>| match validate_hardware_snapshot(&snapshot(
@@ -1525,6 +1527,7 @@ mod tests {
                                             used_memory_bytes: Some(0),
                                             working_set_limit_bytes: None,
                                             supported_signals: Vec::new(),
+                                            cuda_driver_version: String::new(),
                                         }],
                                     },
                                 )),

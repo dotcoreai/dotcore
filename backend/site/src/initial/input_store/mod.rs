@@ -28,6 +28,9 @@ use crate::{
     validation::decode_site,
 };
 
+mod telemetry_publication;
+
+const TELEMETRY_DIRECTORY: &str = "telemetry";
 static TRANSACTION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// How often a waiting acquisition retries the site input lock.
@@ -136,7 +139,7 @@ fn acquire_exclusive_site_lock(site_root: &Path) -> Result<SiteInputLock, Initia
 }
 
 fn ensure_existing_site_lock_available(site_root: &Path) -> Result<(), InitialSiteWriteError> {
-    let lock_path = PathBuf::from(format!("{}.lock", site_root.display()));
+    let lock_path = site_lock_path(site_root).map_err(InitialSiteWriteError::Storage)?;
     reject_symlink(&lock_path).map_err(InitialSiteWriteError::Storage)?;
     let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
         Ok(file) => file,
@@ -152,12 +155,21 @@ fn ensure_existing_site_lock_available(site_root: &Path) -> Result<(), InitialSi
         .map_err(|error| InitialSiteWriteError::Lock(lock_error(&lock_path, "release", error)))
 }
 
+fn site_lock_path(site_root: &Path) -> anyhow::Result<PathBuf> {
+    let mut name = site_root
+        .file_name()
+        .ok_or_else(|| anyhow!("site input lock target has no file name"))?
+        .to_os_string();
+    name.push(".lock");
+    Ok(site_root.with_file_name(name))
+}
+
 fn open_site_lock(
     site_root: &Path,
     create_missing_parent: bool,
 ) -> Result<(File, PathBuf), SiteInputLockError> {
     prepare_lock_parent(site_root, create_missing_parent).map_err(SiteInputLockError::Storage)?;
-    let lock_path = PathBuf::from(format!("{}.lock", site_root.display()));
+    let lock_path = site_lock_path(site_root).map_err(SiteInputLockError::Storage)?;
     reject_symlink(&lock_path).map_err(SiteInputLockError::Storage)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -174,6 +186,7 @@ trait DirectoryTransactionFileSystem: Send + Sync {
     fn write_all(&self, file: &mut File, contents: &[u8]) -> io::Result<()>;
     fn sync_file(&self, file: &File) -> io::Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_directory_all(&self, path: &Path) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_directory(&self, path: &Path) -> io::Result<()>;
@@ -203,6 +216,9 @@ impl DirectoryTransactionFileSystem for StdDirectoryTransactionFileSystem {
         fs::rename(from, to)
     }
 
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        crate::atomic::rename_noreplace(from, to)
+    }
     fn remove_directory_all(&self, path: &Path) -> io::Result<()> {
         fs::remove_dir_all(path)
     }
@@ -220,7 +236,7 @@ impl DirectoryTransactionFileSystem for StdDirectoryTransactionFileSystem {
     }
 }
 
-/// Guarded offline writer for the two initializer-owned site input files.
+/// Guarded offline writer for initial site inputs.
 ///
 /// Replacement is failure-safe but not atomic: it preserves a sibling backup
 /// when a completed swap cannot be confirmed or cleaned up.
@@ -253,7 +269,9 @@ impl InitialSiteInputWriter {
     ) -> Result<InitialSitePresence, InitialSiteWriteError> {
         self.reject_recoverable_backup(site_root)?;
         match inspect_site_target(site_root)? {
-            SiteTarget::Absent => Ok(InitialSitePresence::Missing),
+            SiteTarget::Absent | SiteTarget::TelemetryOnly | SiteTarget::IncompletePublication => {
+                Ok(InitialSitePresence::Missing)
+            }
             SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
                 ensure_existing_site_lock_available(site_root)?;
@@ -277,11 +295,19 @@ impl InitialSiteInputWriter {
     ) -> Result<InitialSiteWriteOutcome, InitialSiteWriteError> {
         let _lock = acquire_exclusive_site_lock(site_root)?;
         self.reject_recoverable_backup(site_root)?;
-        match inspect_site_target(site_root)? {
+        match self.recover_and_inspect(site_root)? {
             SiteTarget::Absent => {
                 self.create_locked(site_root, inputs)?;
+
                 Ok(InitialSiteWriteOutcome::Published)
             }
+            SiteTarget::TelemetryOnly => {
+                self.publish_with_telemetry(site_root, inputs)?;
+                Ok(InitialSiteWriteOutcome::Published)
+            }
+            SiteTarget::IncompletePublication => Err(InitialSiteWriteError::PublicationConflict {
+                path: site_root.to_owned(),
+            }),
             SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
                 let has_declarations = existing_runtime_declarations(site_root)?;
@@ -326,7 +352,7 @@ impl InitialSiteInputWriter {
         }
     }
 
-    /// Atomically creates a previously absent site input directory.
+    /// Publishes a new site where no site inputs exist. Existing telemetry stays in place.
     pub fn create(
         &self,
         site_root: &Path,
@@ -351,12 +377,27 @@ impl InitialSiteInputWriter {
         inputs: &InitialSiteInputs,
     ) -> Result<(), InitialSiteWriteError> {
         self.reject_recoverable_backup(site_root)?;
-        match inspect_site_target(site_root)? {
+        match self.recover_and_inspect(site_root)? {
             SiteTarget::Absent => self.create_locked(site_root, inputs),
-            SiteTarget::Occupied => Err(InitialSiteWriteError::TargetExists),
+            SiteTarget::TelemetryOnly => self.publish_with_telemetry(site_root, inputs),
+            SiteTarget::Occupied | SiteTarget::IncompletePublication => {
+                Err(InitialSiteWriteError::TargetExists)
+            }
         }
     }
 
+    fn recover_and_inspect(&self, site_root: &Path) -> Result<SiteTarget, InitialSiteWriteError> {
+        let target = inspect_site_target(site_root)?;
+        if matches!(
+            target,
+            SiteTarget::Occupied | SiteTarget::IncompletePublication
+        ) && fs::symlink_metadata(site_root).is_ok_and(|metadata| metadata.is_dir())
+        {
+            self.recover_telemetry_publication(site_root)?;
+            return inspect_site_target(site_root);
+        }
+        Ok(target)
+    }
     fn create_locked(
         &self,
         site_root: &Path,
@@ -472,11 +513,9 @@ impl InitialSiteInputWriter {
         inputs: &InitialSiteInputs,
         with_trust: bool,
     ) -> Result<PathBuf, InitialSiteWriteError> {
-        let staging = staging_path(site_root)?;
-        self.filesystem
-            .create_directory(&staging)
+        let staging = claim_staging_path(site_root, |path| self.filesystem.create_directory(path))
             .map_err(|error| {
-                storage_error("create initial site staging directory", &staging, error)
+                storage_error("create initial site staging directory", site_root, error)
             })?;
         let result = (|| {
             self.write_file(
@@ -797,6 +836,14 @@ pub enum InitialSiteWriteError {
     #[error("guarded site input replacement requires one filesystem")]
     CrossFilesystem,
 
+    /// A first initialization could not prove that a path belongs to its publication.
+    #[error(
+        "cannot recover the first site initialization without changing unexpected entry {path}"
+    )]
+    PublicationConflict {
+        /// Path that could not be identified as part of the publication.
+        path: PathBuf,
+    },
     /// A previous guarded replacement retained a backup requiring explicit recovery.
     #[error("guarded site input replacement requires backup recovery at {path}: {source}")]
     RecoverableBackup {
@@ -827,7 +874,7 @@ pub enum InitialSiteWriteError {
 /// Result of a read-only initialization-if-missing inspection.
 #[derive(Debug)]
 pub enum InitialSitePresence {
-    /// The site target is missing or an empty folder and can enter guided initialization.
+    /// The site has no committed inputs and can enter guided initialization.
     Missing,
 
     /// The site contains a complete valid operational input bundle.
@@ -916,17 +963,23 @@ fn prepare_lock_parent(site_root: &Path, create_missing: bool) -> anyhow::Result
     Ok(())
 }
 
-/// What a site target path holds: nothing to keep, or something that must be validated or kept.
-enum SiteTarget {
+/// What can be safely inferred about the root before reading any site configuration.
+pub(crate) enum SiteTarget {
     /// The path is missing or an empty folder, so a new site can be created there.
     Absent,
 
-    /// The path holds a file or a folder with at least one entry.
+    /// The root has a real telemetry directory and no other entries.
+    TelemetryOnly,
+
+    /// A first initialization has not published a site identity yet.
+    IncompletePublication,
+
+    /// The path holds content that must be validated or kept.
     Occupied,
 }
 
-/// Classifies the site target, refusing a symbolic link to it.
-fn inspect_site_target(site_root: &Path) -> Result<SiteTarget, InitialSiteWriteError> {
+/// Classifies the site target without following a symbolic link to it.
+pub(crate) fn inspect_site_target(site_root: &Path) -> Result<SiteTarget, InitialSiteWriteError> {
     let metadata = match fs::symlink_metadata(site_root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteTarget::Absent),
@@ -942,11 +995,26 @@ fn inspect_site_target(site_root: &Path) -> Result<SiteTarget, InitialSiteWriteE
     }
     let mut entries = fs::read_dir(site_root)
         .map_err(|error| storage_error("inspect site target", site_root, error))?;
-    Ok(if entries.next().is_none() {
-        SiteTarget::Absent
-    } else {
-        SiteTarget::Occupied
-    })
+    let Some(first) = entries
+        .next()
+        .transpose()
+        .map_err(|error| storage_error("inspect first site target entry", site_root, error))?
+    else {
+        return Ok(SiteTarget::Absent);
+    };
+    if first.file_name() == TELEMETRY_DIRECTORY
+        && first
+            .file_type()
+            .map_err(|error| storage_error("inspect telemetry directory", &first.path(), error))?
+            .is_dir()
+        && entries.next().is_none()
+    {
+        return Ok(SiteTarget::TelemetryOnly);
+    }
+    if telemetry_publication::publication_incomplete(site_root)? {
+        return Ok(SiteTarget::IncompletePublication);
+    }
+    Ok(SiteTarget::Occupied)
 }
 
 /// Reports whether a backend run left state beside the site inputs: owner state, the node store,
@@ -980,8 +1048,24 @@ fn reject_symlink(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn staging_path(site_root: &Path) -> Result<PathBuf, InitialSiteWriteError> {
-    transaction_path(site_root, "init-stage")
+fn claim_staging_path(
+    site_root: &Path,
+    claim: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    const ATTEMPTS: usize = 64;
+    let purpose = format!("init-stage-{}", std::process::id());
+    for _ in 0..ATTEMPTS {
+        let path = transaction_path(site_root, &purpose).map_err(io::Error::other)?;
+        match claim(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("could not claim a staging name after {ATTEMPTS} attempts"),
+    ))
 }
 
 #[cfg(test)]

@@ -156,6 +156,8 @@ fn generated_bindings_preserve_chat_payload_semantics() {
                 total_tokens: 14,
                 cached_prompt_tokens: Some(6),
                 reasoning_tokens: Some(0),
+                draft_tokens: Some(3),
+                accepted_draft_tokens: Some(2),
             })),
         },
         ChatStreamEvent {
@@ -248,6 +250,8 @@ fn chat_contract_keeps_wire_numbers_types_and_presence() {
             ("total_tokens", 3, Type::Uint64, false),
             ("cached_prompt_tokens", 4, Type::Uint64, true),
             ("reasoning_tokens", 5, Type::Uint64, true),
+            ("draft_tokens", 6, Type::Uint64, true),
+            ("accepted_draft_tokens", 7, Type::Uint64, true),
         ]
     );
 }
@@ -340,6 +344,16 @@ fn peer_contract_keeps_request_error_numbers_and_presence() {
             ("kind", 2, Type::Enum, false),
             ("safe_param", 3, Type::String, true),
             ("request_error_category", 4, Type::Enum, true),
+            ("memory_refused", 5, Type::Bool, false),
+        ]
+    );
+    assert_eq!(
+        fields(&message("dotcore.inference.private.v1.PassthroughResponse")),
+        [
+            ("status", 1, Type::Uint32, false),
+            ("headers", 2, Type::Message, false),
+            ("body", 3, Type::Bytes, false),
+            ("memory_refused", 4, Type::Bool, false),
         ]
     );
     assert_eq!(
@@ -412,6 +426,7 @@ fn generated_bindings_preserve_peer_request_error_details() {
         kind: ExactTargetFailureKind::InvalidRequest as i32,
         safe_param: None,
         request_error_category: Some(RequestErrorCategory::RequestLimit as i32),
+        memory_refused: false,
     };
 
     assert_eq!(

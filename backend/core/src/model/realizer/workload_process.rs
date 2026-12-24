@@ -104,6 +104,7 @@ mod tests {
                 WorkloadObservation::Stopped {
                     workload: workload.clone(),
                     exit_status: Some(1),
+                    out_of_memory_killed: false,
                 },
                 ModelWorkloadProcess::Absent,
             ),

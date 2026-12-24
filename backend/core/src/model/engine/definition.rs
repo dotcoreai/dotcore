@@ -19,6 +19,7 @@ use dotcore_proto::dotcore::{
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::startup::EngineFigures,
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -103,6 +104,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
     /// deployment's estimate counts for its whole life; glue for what the release's declaration
     /// can't express per configuration.
     fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
+        false
+    }
+
+    /// Whether the engine, left to size its own memory in full GPU, grows its context into free
+    /// memory after it is ready, so its memory at ready is not what its context needs.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
         false
     }
 
@@ -210,6 +217,17 @@ pub(crate) trait EngineDefinition: Send + Sync {
 
     /// Returns the parser for engine-reported startup memory facts, when the engine has one.
     fn startup_fact_extractor(&self) -> Option<&dyn StartupFactExtractor> {
+        None
+    }
+
+    /// Reads the figures a ready engine reports about its own start from its service on
+    /// `endpoint`, for its launch record; none for an engine that doesn't report them this way.
+    /// The read runs apart from readiness and never holds up serving.
+    fn reported_figures(
+        &self,
+        _endpoint: LoopbackEndpoint,
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
         None
     }
 

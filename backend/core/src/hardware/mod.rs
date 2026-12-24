@@ -6,6 +6,7 @@
 //! callers pass the facts they own.
 
 pub(crate) mod attribution;
+pub(crate) mod memory_reading;
 pub(crate) mod selection;
 
 /// Whether a workload's execution target hands it accelerator devices.
@@ -38,6 +39,7 @@ mod tests {
             ("mod.rs", include_str!("mod.rs")),
             ("selection.rs", include_str!("selection.rs")),
             ("attribution.rs", include_str!("attribution.rs")),
+            ("memory_reading.rs", include_str!("memory_reading.rs")),
         ] {
             let production = source
                 .split("#[cfg(test)]")

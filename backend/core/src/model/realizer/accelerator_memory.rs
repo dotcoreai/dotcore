@@ -39,7 +39,10 @@ use dotcore_site::node::{
 };
 use tracing::debug;
 
-use super::resource_telemetry::{ReadyRealization, WorkloadTelemetry};
+use super::launch_records::{
+    ChangeObserver, EngineFiguresFuture, EngineStartMark, LaunchEnd, LaunchIdentity,
+    LaunchRecording, LaunchRecords,
+};
 use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::{
@@ -49,17 +52,16 @@ use crate::{
             not_applicable, project_identities, unavailable,
         },
     },
-    telemetry::TelemetrySink,
 };
 
-/// Attributes accelerator memory to the deployments realized in this process and samples their
-/// resource telemetry. Clones share the same process identities, inventory, and runtime-reported
-/// readings, so the realizer that observes workloads, the collection that reads their memory, and
-/// the status reporter that projects them use one view.
+/// Attributes accelerator memory to the deployments realized in this process and records a
+/// telemetry launch line per engine start. Clones share the same process identities, inventory,
+/// runtime-reported readings and launches, so the realizer that observes workloads, the collection
+/// that reads their memory, and the status reporter that projects them use one view.
 #[derive(Clone)]
 pub(crate) struct AcceleratorAttribution {
     view: AttributionView,
-    telemetry: Option<Arc<WorkloadTelemetry>>,
+    launches: Option<Arc<LaunchRecords>>,
     memory_port: Option<Arc<dyn ProcessMemoryPort>>,
 }
 
@@ -71,7 +73,7 @@ impl AcceleratorAttribution {
                 processes: Arc::new(Mutex::new(BTreeMap::new())),
                 runtime_memory: Arc::new(Mutex::new(RuntimeMemory::default())),
             },
-            telemetry: None,
+            launches: None,
             memory_port: None,
         }
     }
@@ -82,9 +84,11 @@ impl AcceleratorAttribution {
         self
     }
 
-    /// Records workload resource telemetry for ready deployments through the sink.
-    pub(crate) fn with_telemetry(mut self, sink: Option<Arc<dyn TelemetrySink>>) -> Self {
-        self.telemetry = sink.map(|sink| Arc::new(WorkloadTelemetry::new(sink)));
+    /// Records a telemetry launch line per engine start of the realized deployments; set after
+    /// the process memory port, which its readings also read.
+    pub(crate) fn with_launch_recording(mut self, recording: Option<LaunchRecording>) -> Self {
+        self.launches = recording
+            .map(|recording| Arc::new(LaunchRecords::new(recording, self.memory_port.clone())));
         self
     }
 
@@ -105,22 +109,116 @@ impl AcceleratorAttribution {
         self.view.collection()
     }
 
-    /// Starts resource telemetry for a ready realization unless it is already sampled.
-    /// The realization is built only when telemetry is recorded and the generation is new.
-    pub(super) fn ready(
+    /// The identity of the deployment's current launch for `generation`, as reported in its
+    /// status; `None` when launches aren't recorded, before the launch's number is assigned and
+    /// once its engine ended.
+    pub(super) fn launch_identity(
         &self,
         deployment_id: &str,
         generation: u64,
-        realization: impl FnOnce() -> Option<ReadyRealization>,
-    ) {
-        let Some(telemetry) = &self.telemetry else {
-            return;
-        };
-        if telemetry.samples(deployment_id, generation) {
-            return;
+    ) -> Option<LaunchIdentity> {
+        self.launches.as_ref()?.identity(deployment_id, generation)
+    }
+
+    /// Registers `observer`, called after each change of a launch's identity.
+    pub(super) fn register_launch_observer(&self, observer: ChangeObserver) {
+        if let Some(launches) = &self.launches {
+            launches.register_change_observer(observer);
         }
-        if let Some(realization) = realization() {
-            telemetry.start(realization, self.view.clone());
+    }
+
+    /// Starts collecting best-effort evidence for the realizer's next engine start.
+    pub(super) fn observe_engine_start(
+        &self,
+        storage: &[dotcore_runtime::WorkloadStorageAttachment],
+    ) -> Option<super::launch_records::EngineStartObservation> {
+        self.launches
+            .as_ref()
+            .map(|launches| launches.observe_start(self.view.collection(), storage))
+    }
+
+    /// Begins recording the launch of an engine the realizer just started, as `observation`
+    /// shows it.
+    pub(super) fn engine_started(
+        &self,
+        mark: Option<EngineStartMark>,
+        desired: &ModelDeploymentDeclaration,
+        target: &ExecutionTarget,
+        observation: &WorkloadObservation,
+    ) {
+        if let (Some(launches), Some(mark), Some(workload)) =
+            (&self.launches, mark, observation_identity(observation))
+        {
+            launches.started(mark, desired, target, workload);
+        }
+    }
+
+    /// Follows the engine a reconciliation pass observed starting or running, so one this
+    /// process didn't start is recorded as rediscovered.
+    pub(super) fn engine_observed(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        target: &ExecutionTarget,
+        observation: &WorkloadObservation,
+    ) {
+        if let (
+            Some(launches),
+            WorkloadObservation::Starting(workload) | WorkloadObservation::Running(workload),
+        ) = (&self.launches, observation)
+        {
+            launches.observed(&self.view.collection(), desired, target, workload);
+        }
+    }
+
+    /// Tells the launches recorded on disk which workloads a reconciliation pass discovered, each
+    /// with its deployment and whether that deployment is declared, so the ones whose engine
+    /// ended while the backend was down get their stop line.
+    pub(super) fn engines_discovered<'a>(
+        &self,
+        workloads: impl IntoIterator<Item = (&'a str, bool, &'a WorkloadObservation)>,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.discovered(workloads);
+        }
+    }
+
+    /// Tells the deployment's launch its engine is ready with the context it started with;
+    /// `figures` reads the engine's startup figures and is built only for the first signal.
+    pub(super) fn engine_ready(
+        &self,
+        deployment_id: &str,
+        started_context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
+        figures: impl FnOnce() -> EngineFiguresFuture,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.ready(deployment_id, started_context, figures);
+        }
+    }
+
+    /// Whether the deployment's recorded launch is still starting, so how its engine ended is a
+    /// failed start; false when launches aren't recorded.
+    pub(super) fn engine_starting(&self, deployment_id: &str) -> bool {
+        self.launches
+            .as_ref()
+            .is_some_and(|launches| launches.starting(deployment_id))
+    }
+
+    /// Ends the deployment's launch: its engine exited or Dotcore stopped it.
+    pub(super) fn engine_ended(&self, deployment_id: &str, end: LaunchEnd) {
+        if let Some(launches) = &self.launches {
+            launches.ended(deployment_id, end);
+        }
+    }
+
+    /// Ends an exited launch, letting its recorder read the failed attempt's own refusal.
+    pub(super) fn engine_ended_with_refusal(
+        &self,
+        deployment_id: &str,
+        end: LaunchEnd,
+        refusal: Option<super::launch_records::StartupRefusalRead>,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.ended_with_refusal(deployment_id, end, refusal);
         }
     }
 
@@ -172,7 +270,7 @@ impl AcceleratorAttribution {
     ) {
         self.track_runtime_memory(deployment_id, target, observation);
         let Some(workload) = observation_identity(observation) else {
-            self.forget(deployment_id);
+            self.forget_processes(deployment_id);
             return;
         };
         let identity = matches!(
@@ -228,16 +326,21 @@ impl AcceleratorAttribution {
         }
     }
 
+    /// Forgets a deployment the realizer removed, ending its launch as stopped.
     pub(super) fn forget(&self, deployment_id: &str) {
+        self.forget_processes(deployment_id);
+        self.engine_ended(deployment_id, LaunchEnd::Stopped);
+    }
+
+    /// Forgets the deployment's process identities and runtime readings; an unknown observation
+    /// says nothing about whether its engine still runs, so its launch goes on.
+    fn forget_processes(&self, deployment_id: &str) {
         self.view.runtime_memory().forget(deployment_id);
         self.view
             .processes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(deployment_id);
-        if let Some(telemetry) = &self.telemetry {
-            telemetry.stop(deployment_id);
-        }
     }
 
     /// Keeps reading the running realization already read. Any other observation stops the
@@ -386,6 +489,16 @@ pub(crate) trait ProcessMemoryPort: Send + Sync {
         workload_id: &'a WorkloadId,
         expected_process: Option<&'a HostProcessIdentity>,
     ) -> Pin<Box<dyn Future<Output = RuntimeMemoryReading> + Send + 'a>>;
+
+    /// Reads the workload's process and host memory as its runtime reports them, or `None` when
+    /// the runtime couldn't be asked. A port without such a read reports none.
+    fn read<'a>(
+        &'a self,
+        _execution_target_id: &'a str,
+        _workload_id: &'a WorkloadId,
+    ) -> Pin<Box<dyn Future<Output = Option<ProcessMemoryObservation>> + Send + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 impl ProcessMemoryPort for RuntimeTargetMap {
@@ -415,6 +528,26 @@ impl ProcessMemoryPort for RuntimeTargetMap {
                     }
                 }
             }
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        execution_target_id: &'a str,
+        workload_id: &'a WorkloadId,
+    ) -> Pin<Box<dyn Future<Output = Option<ProcessMemoryObservation>> + Send + 'a>> {
+        Box::pin(async move {
+            self.observe_process_memory(execution_target_id, workload_id)
+                .await
+                .inspect_err(|error| {
+                    debug!(
+                        event_kind = "workload_process_memory_observation_failed",
+                        execution_target_id = %execution_target_id,
+                        error = %error,
+                        "Runtime workload memory could not be read for telemetry"
+                    );
+                })
+                .ok()
         })
     }
 }
@@ -1151,21 +1284,6 @@ pub(in crate::model) mod tests {
         );
     }
 
-    /// Projects one Ready deployment of `target()` with the given identities.
-    pub(in crate::model::realizer) fn project_for_test(
-        collection: &HardwareCollection,
-        identities: &BTreeSet<HostProcessIdentity>,
-    ) -> AcceleratorMemoryObservation {
-        project(
-            &desired(),
-            &state(),
-            Some(&target()),
-            identities,
-            &BTreeSet::new(),
-            collection,
-        )
-    }
-
     #[test]
     fn native_runtime_memory_projects_without_device_ids_or_inventory() {
         let (_publisher, inventory) = HardwareInventoryPublisher::new();
@@ -1633,6 +1751,7 @@ pub(in crate::model) mod tests {
                 ProcessMemoryObservation {
                     observed_at: UNIX_EPOCH + Duration::from_secs(30),
                     memory: ProcessMemory::Available { bytes: 512 },
+                    host: dotcore_runtime::HostMemory::NotMeasured,
                     process,
                 },
                 expected,

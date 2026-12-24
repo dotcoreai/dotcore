@@ -37,7 +37,8 @@ use dotcore_domain::deployment::declaration::declared_request_kinds;
 
 use crate::model::engine::resolved_launch::ResolvedModelLaunch;
 use crate::serving_state::{
-    NodeDispatch, NodeServingTarget, NodeTransport, ServingTargetsPublisher,
+    NodeDispatch, NodeServingTarget, NodeTransport, ServedLaunch, ServedLaunches,
+    ServingTargetsPublisher,
 };
 
 /// The inference controller's single projector of node evidence into node serving targets.
@@ -120,6 +121,9 @@ impl NodeTargetProjector {
                 &self.local_node_id,
                 self.coordinator.clock().now(),
             );
+            // Launches first, so a request reaching a new target never reads an older engine
+            // start for it.
+            self.publisher.replace_launches(projection.launches.clone());
             self.publisher.replace_node_targets(
                 projection
                     .targets
@@ -136,6 +140,7 @@ impl NodeTargetProjector {
             }
             Err(error) => {
                 self.publisher.replace_node_targets(Vec::new());
+                self.publisher.replace_launches(ServedLaunches::new());
                 warn!(event_kind = "model_node_serving_targets_withdrawn", reason = "site_unavailable", error = %error, "Manager withdrew every node serving target because the site could not be read");
                 self.record_changes(&NodeTargetProjection::default());
                 None
@@ -183,10 +188,12 @@ impl Drop for NodeTargetProjectorTask {
     }
 }
 
-/// Node targets with their evidence expiry, plus the reason each reported deployment is not one.
+/// Node targets with their evidence expiry and the engine starts their nodes report, plus the
+/// reason each reported deployment is not one.
 #[derive(Default)]
 struct NodeTargetProjection {
     targets: Vec<(NodeServingTarget, Instant)>,
+    launches: ServedLaunches,
     excluded: BTreeMap<String, NodeTargetExclusion>,
 }
 
@@ -225,7 +232,8 @@ impl NodeTargetExclusion {
 /// and binding token; view revisions and receipt times never enter a target, so an unrelated view
 /// change or a fresher identical status leaves the published target, and its lease, unchanged.
 /// The transport is chosen by node identity before any address is resolved: the node sharing the
-/// manager process, `local_node_id`, is always dispatched in process.
+/// manager process, `local_node_id`, is always dispatched in process. The engine start a node
+/// reports goes beside its target, never into it, so a new ready time revokes no lease.
 fn project_node_targets(
     site: &Site,
     evidence: &[NodeServingEvidence],
@@ -268,7 +276,22 @@ fn project_node_targets(
                 (exclusion, _) => Err(exclusion.unwrap_or(NodeTargetExclusion::NodeNotConnected)),
             };
             match candidate {
-                Ok(target) => projection.targets.push((target, node.connected_until)),
+                Ok(target) => {
+                    if let Some(engine_start) = reported.engine_start {
+                        projection.launches.insert(
+                            target.deployment_id.0.clone(),
+                            ServedLaunch {
+                                lifecycle_generation: target.lifecycle_generation,
+                                engine_start,
+                                ready_at: reported
+                                    .engine_ready_at
+                                    .as_ref()
+                                    .and_then(crate::metrics::system_time),
+                            },
+                        );
+                    }
+                    projection.targets.push((target, node.connected_until));
+                }
                 Err(reason) => {
                     projection
                         .excluded
@@ -559,6 +582,55 @@ mod tests {
         assert_eq!(manager.targets(), vec![target.clone()]);
         assert_eq!(manager.lease(&target).0, epoch);
         assert_eq!(*revocation.borrow(), None);
+    }
+
+    #[test]
+    fn the_engine_start_a_node_reports_goes_beside_its_target_and_a_new_ready_time_revokes_nothing()
+    {
+        let manager = Manager::new(vec![declaration("model-one", "worker-one", 1)]);
+        manager.register("worker-one", '1', 1, Some(47_123));
+        let mut starting = ready("model-one", "worker-one", 1, 'b');
+        starting.engine_start = Some(2);
+        manager.report("worker-one", '1', 1, vec![starting.clone()]);
+        manager.projector.project();
+        let target = manager.targets().remove(0);
+        let (epoch, revocation) = manager.lease(&target);
+        let launch = |ready_at| {
+            Some(ServedLaunch {
+                lifecycle_generation: 1,
+                engine_start: 2,
+                ready_at,
+            })
+        };
+        assert_eq!(manager.source.launch("model-one"), launch(None));
+
+        let mut ready_now = starting;
+        ready_now.engine_ready_at = Some(Timestamp {
+            seconds: 1_700_000_000,
+            nanos: 0,
+        });
+        manager.report("worker-one", '1', 2, vec![ready_now]);
+        manager.projector.project();
+
+        assert_eq!(
+            manager.source.launch("model-one"),
+            launch(Some(
+                std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+            ))
+        );
+        assert_eq!(manager.targets(), vec![target.clone()]);
+        assert_eq!(manager.lease(&target).0, epoch);
+        assert_eq!(*revocation.borrow(), None);
+
+        // A status without a start number, as while the engine restarts, clears the launch.
+        manager.report(
+            "worker-one",
+            '1',
+            3,
+            vec![ready("model-one", "worker-one", 1, 'b')],
+        );
+        manager.projector.project();
+        assert_eq!(manager.source.launch("model-one"), None);
     }
 
     #[test]
@@ -1344,6 +1416,8 @@ mod tests {
             accelerator_memory: None,
             started_context: None,
             workload_process: ModelWorkloadProcess::Unspecified as i32,
+            engine_start: None,
+            engine_ready_at: None,
         }
     }
 

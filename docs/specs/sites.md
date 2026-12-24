@@ -211,6 +211,10 @@ starts.
 
 - Offline initialization writes these inputs. It never changes a running site or bypasses deployment
   owners, except through node removal and a target [re-scan](access.md#re-scanning-a-nodes-targets).
+- The first initialization can use a folder that holds only [telemetry records](storage.md#telemetry-records).
+  It leaves those records in place. The site identity becomes visible only when the complete local
+  inputs and manager trust are ready. Retrying an interrupted initialization preserves the records
+  and keeps the same identity if the site was already published.
 - On a running site, the site manager records membership changes by accepting approved joins
   ([access](access.md#joining-a-node)) and node removals ([removing a node](#removing-a-node)).
   A node's target set changes only through an approved re-scan of that node
@@ -333,6 +337,9 @@ The node that hosts the site manager process.
   reconciliation or a console capability. Both remove the site's caches on the machine they run on
   ([runtime](runtime.md#workload-cache)), never the storage apps share, which only machine cleanup
   removes ([storage](storage.md#machine-cleanup)).
+  - Telemetry alone does not identify a site. Reset and deletion leave records in a folder with no
+    initialized site, including when its first initialization was interrupted. After initialization,
+    the records are part of the site data removed by a reset or deletion.
   - A reset rotates the site's trust, so its workers are provisioned again
     ([access](access.md#connecting-nodes)).
   - A deletion removes the runtime resources whose ownership evidence names the site, then the

@@ -16,8 +16,9 @@ pub(crate) mod wake;
 
 pub(crate) use targets::{
     LocalServingTarget, LocalServingTargetsPublisher, LocalServingTargetsSource, NodeDispatch,
-    NodeServingTarget, NodeTransport, ServingTarget, ServingTargetEligibility, ServingTargetsLease,
-    ServingTargetsPublisher, ServingTargetsSource, UpstreamDispatch, UpstreamServingTarget,
+    NodeServingTarget, NodeTransport, ServedLaunch, ServedLaunches, ServingTarget,
+    ServingTargetEligibility, ServingTargetsLease, ServingTargetsPublisher, ServingTargetsSource,
+    UpstreamDispatch, UpstreamServingTarget,
 };
 #[cfg(test)]
 pub(crate) use targets::{

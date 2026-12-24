@@ -8,7 +8,8 @@ import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import test from "node:test";
 
 function terminalTool() {
@@ -72,8 +73,17 @@ case "$*" in
   "dev workload teardown"*) exit "\${FAKE_WORKLOAD_EXIT:-0}" ;;
   "site delete --site-dir $DOTCORE_SITE_DIR"*)
     if [ "\${FAKE_SITE_EXIT:-0}" != 0 ]; then exit "$FAKE_SITE_EXIT"; fi
+    if [ "\${FAKE_KEEP_TELEMETRY:-}" = 1 ]; then
+      case " $* " in *" --preserve-uninitialized-telemetry "*) exit 0 ;; *) exit 1 ;; esac
+    fi
     rm -rf "$DOTCORE_SITE_DIR" ;;
-  "site delete --site-dir $DOTCORE_WORKER_DIR"*) rm -rf "$DOTCORE_WORKER_DIR" ;;
+  "site delete --site-dir $DOTCORE_WORKER_DIR"*) if [ "\${FAKE_KEEP_TELEMETRY:-}" = 1 ]; then
+      case " $* " in *" --preserve-uninitialized-telemetry "*) ;; *) exit 1 ;; esac
+      printf 'roots retained\\n'
+      read -r release
+      exit 0
+    fi
+    rm -rf "$DOTCORE_WORKER_DIR" ;;
   "node leave --site-dir $DOTCORE_WORKER_DIR"*)
     if [ "\${FAKE_LEAVE_EXIT:-0}" != 0 ]; then exit "$FAKE_LEAVE_EXIT"; fi
     rm -rf "$DOTCORE_WORKER_DIR" "$DOTCORE_WORKER_DIR.leave-pending" ;;
@@ -139,9 +149,76 @@ exit 0
       assert.equal(await exists(path.join(directory, "marker")), true, `${directory} was deleted`);
     }
   };
-  return { assertIntact, exists, recorded, root, run, runInTerminal, setBrokenProbe, setLiveSocket, site, socket: path.join(root, "process-compose.sock"), worker };
+  const runAsync = (arguments_, extraEnvironment) => spawn("just", arguments_, {
+    cwd: root,
+    env: { ...environment, ...extraEnvironment },
+    timeout: 8000,
+  });
+  return { assertIntact, exists, recorded, root, run, runAsync, runInTerminal, setBrokenProbe, setLiveSocket, site, socket: path.join(root, "process-compose.sock"), worker };
+
 }
 
+test("clean keeps both telemetry-only roots and their locks while new initializers hold them", { timeout: 10000 }, async (t) => {
+  const { site, worker, root, runAsync, exists } = await fixture(t);
+  for (const directory of [site, worker]) {
+    await rm(path.join(directory, "marker"));
+    await mkdir(path.join(directory, "telemetry"));
+    await writeFile(path.join(directory, "telemetry", "2026-12-23.jsonl"), "measurement\n");
+  }
+  await rm(path.join(worker, "worker.yaml"));
+  const lockPaths = [site, worker].map((directory) => `${directory}.lock`);
+  const before = await Promise.all(lockPaths.map((lock) => stat(lock, { bigint: true })));
+  const clean = runAsync(["clean"], { DOTCORE_YES: "1", FAKE_KEEP_TELEMETRY: "1" });
+  t.after(() => clean.stdin.destroy());
+  const cleaned = once(clean, "close");
+  const ready = await Promise.race([
+    once(clean.stdout, "data").then(([chunk]) => chunk.toString().trim()),
+    cleaned.then(([status]) => `clean exited early (${status})`),
+  ]);
+  assert.equal(ready, "roots retained");
+
+  // Both preservation decisions are complete. Initializers can now acquire the same sibling
+  // locks while the shell finishes cleaning unrelated workspace state.
+  const holders = await Promise.all(lockPaths.map(async (lock) => {
+    const holder = spawn("flock", ["-n", lock, "sh", "-c", "printf 'locked\\n'; read -r release"], { timeout: 8000 });
+    const done = once(holder, "close");
+    t.after(() => holder.stdin.destroy());
+    const locked = await Promise.race([
+      once(holder.stdout, "data").then(([chunk]) => chunk.toString().trim()),
+      done.then(([status]) => `lock holder exited early (${status})`),
+    ]);
+    assert.equal(locked, "locked");
+    return { holder, done };
+  }));
+  clean.stdin.end("resume\n");
+  assert.equal((await cleaned)[0], 0);
+  for (const [index, lock] of lockPaths.entries()) {
+    const after = await stat(lock, { bigint: true });
+    assert.deepEqual([after.dev, after.ino], [before[index].dev, before[index].ino]);
+    assert.equal(spawnSync("flock", ["-n", lock, "true"]).status, 1, `second initializer took ${lock}`);
+    assert.equal(await readFile(path.join([site, worker][index], "telemetry", "2026-12-23.jsonl"), "utf8"), "measurement\n");
+  }
+  for (const { holder, done } of holders) {
+    holder.stdin.end("release\n");
+    assert.equal((await done)[0], 0);
+  }
+  assert.equal(await exists(path.join(root, ".scratch")), false);
+});
+
+test("clean refuses a site inside scratch instead of sweeping it as build output", async (t) => {
+  const { root, run, recorded } = await fixture(t);
+  const site = path.join(root, ".scratch", "site");
+  const telemetry = path.join(site, "telemetry");
+  await mkdir(telemetry, { recursive: true });
+  const day = path.join(telemetry, "2026-12-23.jsonl");
+  await writeFile(day, "measurement\n");
+
+  const cleaned = run(["clean"], { DOTCORE_SITE_DIR: site });
+  assert.equal(cleaned.status, 2, cleaned.stderr);
+  assert.match(cleaned.stderr, /inside a workspace output directory/);
+  assert.deepEqual(await recorded(), []);
+  assert.equal(await readFile(day, "utf8"), "measurement\n");
+});
 test("clean removes workloads first, then the site, the worker folder and scratch output", async (t) => {
   const { worker, exists, recorded, root, run, site } = await fixture(t);
 
@@ -150,12 +227,12 @@ test("clean removes workloads first, then the site, the worker folder and scratc
   assert.equal(cleaned.status, 0, cleaned.stderr);
   assert.deepEqual(await recorded(), [
     "dotc dev workload teardown --all",
-    `dotc site delete --site-dir ${site}`,
+    `dotc site delete --site-dir ${site} --preserve-uninitialized-telemetry`,
     `dotc node leave --site-dir ${worker}`,
     "frontend clean",
     "backend clean",
   ]);
-  for (const removed of [site, worker, `${site}.lock`, `${worker}.lock`, `${worker}.join-token`, path.join(root, ".scratch"), path.join(root, ".vite"), path.join(root, "chrome-profile")]) {
+  for (const removed of [site, worker, `${worker}.join-token`, path.join(root, ".scratch"), path.join(root, ".vite"), path.join(root, "chrome-profile")]) {
     assert.equal(await exists(removed), false, `${removed} remains`);
   }
   assert.equal(await readFile(path.join(root, ".env.local"), "utf8"), "kept");
@@ -192,7 +269,7 @@ test("DOTCORE_YES forwards the confirmation bypass to every command", async (t) 
   assert.equal(cleaned.status, 0, cleaned.stderr);
   assert.deepEqual((await recorded()).slice(0, 3), [
     "dotc dev workload teardown --all --yes",
-    `dotc site delete --site-dir ${site} --yes`,
+    `dotc site delete --site-dir ${site} --preserve-uninitialized-telemetry --yes`,
     `dotc node leave --site-dir ${worker} --yes`,
   ]);
 });
@@ -216,8 +293,8 @@ test("DOTCORE_SKIP_RUNTIME_CLEANUP skips workload teardown and runtime cleanup, 
   assert.equal(cleaned.status, 0, cleaned.stderr);
   assert.match(cleaned.stderr, /skipping development workload teardown; workloads may remain/);
   assert.deepEqual((await recorded()).slice(0, 2), [
-    `dotc site delete --site-dir ${site} --skip-runtime-cleanup`,
-    `dotc site delete --site-dir ${worker} --skip-runtime-cleanup`,
+    `dotc site delete --site-dir ${site} --preserve-uninitialized-telemetry --skip-runtime-cleanup`,
+    `dotc site delete --site-dir ${worker} --preserve-uninitialized-telemetry --skip-runtime-cleanup`,
   ]);
 });
 
@@ -228,7 +305,7 @@ test("a worker folder without worker.yaml is deleted through the site delete", a
   const cleaned = run(["clean"]);
 
   assert.equal(cleaned.status, 0, cleaned.stderr);
-  assert.deepEqual((await recorded()).slice(2, 3), [`dotc site delete --site-dir ${worker} --skip-runtime-cleanup`]);
+  assert.deepEqual((await recorded()).slice(2, 3), [`dotc site delete --site-dir ${worker} --preserve-uninitialized-telemetry --skip-runtime-cleanup`]);
   assert.equal(await exists(worker), false);
 });
 
@@ -241,7 +318,7 @@ test("a leftover pending marker reruns the node leave even when the folder is go
 
   assert.equal(cleaned.status, 0, cleaned.stderr);
   assert.deepEqual((await recorded()).slice(2, 3), [`dotc node leave --site-dir ${worker}`]);
-  for (const removed of [`${worker}.leave-pending`, `${worker}.lock`, `${worker}.join-token`]) {
+  for (const removed of [`${worker}.leave-pending`, `${worker}.join-token`]) {
     assert.equal(await exists(removed), false, `${removed} remains`);
   }
 });
@@ -293,7 +370,7 @@ test("a declined or failed site delete keeps the worker folder and scratch and s
     assert.equal(cleaned.status, Number(code));
     assert.deepEqual(await recorded(), [
       "dotc dev workload teardown --all",
-      `dotc site delete --site-dir ${site}`,
+      `dotc site delete --site-dir ${site} --preserve-uninitialized-telemetry`,
     ]);
     await assertIntact({ worker });
   }

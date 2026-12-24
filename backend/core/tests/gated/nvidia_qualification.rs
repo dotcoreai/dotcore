@@ -70,6 +70,8 @@ use dotcore_proto::dotcore::{
 };
 use dotcore_runtime_backends::docker::OWNERSHIP_SCHEMA;
 
+use crate::telemetry_assertions::{assert_docker_memory, wait_for_ready_launch};
+
 /// One lock for every suite, since each needs the GPU to itself.
 const LOCK_FILE: &str = "dotcore-nvidia-qualification.lock";
 const NVIDIA_ACCELERATOR: &str = "nvidia";
@@ -716,9 +718,10 @@ pub async fn qualify_largest_fit(
         "the largest fit is judged on an idle GPU; processes hold it: {:?}",
         idle.processes
     );
-    let backend = crate::support::RunningBackend::start_at(
+    let backend = crate::support::RunningBackend::start_at_recording_telemetry(
         site.configuration.clone(),
         "127.0.0.1".parse().expect("loopback bind address"),
+        site.root.join("telemetry"),
         site.dotcore_sources.clone(),
     )
     .await;
@@ -760,6 +763,12 @@ async fn load_at_largest_fit(
             .collect::<Vec<_>>(),
     );
 
+    // Qualification needs a baseline even if the deployment records no pre-start reading.
+    let pre_deploy = matches!(idle.memory, GpuMemory::Unified { .. })
+        .then(GpuObservation::collect)
+        .transpose()
+        .context("read unified host availability before deployment")?;
+    let created_at = dotcore_domain::real_time::wall_now();
     let started = Instant::now();
     let created = service
         .create_model_deployment(tonic::Request::new(CreateModelDeploymentRequest {
@@ -805,6 +814,50 @@ async fn load_at_largest_fit(
     loaded?;
 
     let (after, readings) = measured.expect("measured after a ready load")?;
+    let (_, launch) = wait_for_ready_launch(&site.root, &deployment_id, created_at).await?;
+    let ready =
+        assert_docker_memory(&launch).with_context(|| format!("[{suite}] memory record"))?;
+    if let GpuMemory::Unified {
+        host_available_bytes,
+        ..
+    } = &after.memory
+    {
+        let GpuMemory::Unified {
+            host_available_bytes: free_at_start,
+            ..
+        } = pre_deploy
+            .context("unified launch has no pre-deployment observation")?
+            .memory
+        else {
+            anyhow::bail!("pre-deployment observation did not report unified host availability");
+        };
+        let drop = free_at_start
+            .checked_sub(*host_available_bytes)
+            .filter(|drop| *drop > 0)
+            .with_context(|| {
+                format!(
+                    "[{suite}] host availability did not drop from {free_at_start} B at start to {host_available_bytes} B once loaded"
+                )
+            })?;
+        let total = ready.total_bytes.expect("checked synchronized total");
+        let gpu = ready.gpus[0].bytes;
+        let host = ready.host_bytes.expect("checked cgroup memory");
+        let doubled = total
+            .checked_add(gpu)
+            .context("double-counted total overflow")?;
+        eprintln!(
+            "[{suite}] ready_total={total} ready_gpu={gpu} ready_host={host} settled_host_available_drop={drop}"
+        );
+        // Available memory includes the OS and is sampled after the load settles. Distinguish a
+        // missing or duplicate GPU allocation without treating that drop as an exact workload read.
+        anyhow::ensure!(
+            total.abs_diff(drop) < host.abs_diff(drop)
+                && total.abs_diff(drop) < doubled.abs_diff(drop),
+            "[{suite}] available memory fell by {drop} B; synchronized total {total} B did not \
+             explain it better than omitting ({host} B) or double counting ({doubled} B) the GPU"
+        );
+    }
+
     // On a unified GPU the load draws from host memory, so what it holds is the drop in host
     // available memory.
     let free_before = idle.memory.free_bytes();

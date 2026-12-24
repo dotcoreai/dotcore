@@ -206,6 +206,8 @@ fn status_reports_ready_only_from_a_live_target_serving_the_declared_generation(
             accelerator_memory: Some(not_applicable_memory()),
             started_context: Some(started_context()),
             workload_process: ModelWorkloadProcess::Unspecified as i32,
+            engine_start: None,
+            engine_ready_at: None,
         }]
     );
     assert_eq!(
@@ -395,6 +397,7 @@ fn a_failed_record_reports_whether_its_workload_process_exists_from_discovery() 
         .observe([&WorkloadObservation::Stopped {
             workload: engine,
             exit_status: Some(1),
+            out_of_memory_killed: false,
         }]);
     let exited = reported(&fixture);
     fixture.workload_processes.observe([]);
@@ -1293,7 +1296,8 @@ fn started_context() -> StartedContext {
 }
 
 /// Independent rendering of the binding-token contract: domain-separated SHA-256 over the
-/// length-prefixed binding identity, its revision, and the served lifecycle generation.
+/// length-prefixed binding identity, its revision, the binding instance, and the served lifecycle
+/// generation.
 fn expected_binding_token(
     id: &str,
     realization_id: &str,
@@ -1309,6 +1313,8 @@ fn expected_binding_token(
         hasher.update(value.as_bytes());
     }
     hasher.update(binding_revision.to_be_bytes());
+    // Each fixture binding is the first one its own resolver issued.
+    hasher.update(1_u64.to_be_bytes());
     hasher.update(lifecycle_generation.to_be_bytes());
     hasher
         .finalize()

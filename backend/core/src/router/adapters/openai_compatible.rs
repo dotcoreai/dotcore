@@ -76,6 +76,7 @@ pub(crate) async fn invoke(
             status,
             headers,
             body: read_body(response, &mut cancellation).await?,
+            memory_refusal: false,
         }));
     }
     if request.stream.unwrap_or(false) {
@@ -181,6 +182,7 @@ async fn forward_stream(
     let mut done = false;
     let include_usage = request.include_stream_usage.unwrap_or(false);
     let mut validator = codec::StreamValidator::new(include_usage);
+    let mut drafts = codec::StreamDrafts::default();
     let mut forwarded = false;
     loop {
         while !done {
@@ -207,7 +209,7 @@ async fn forward_stream(
                 done = true;
                 break;
             }
-            let events = match codec::decode_sse_frame(&data)
+            let events = match codec::decode_sse_frame(&data, &mut drafts)
                 .map_err(|error| InferenceError::from(TransportError::StreamDecode(error)))?
             {
                 codec::SseFrame::Events(events) => events,

@@ -2,17 +2,23 @@
 //! request kind: how many end in each outcome, how many are in progress, total duration, and
 //! fallbacks to a later group. Time to first token is per route only, since only streamed chat
 //! has a first token. A request held while a sleeping route member wakes has its hold measured
-//! apart, and its duration and time to first token start once the hold ends. Each dispatch of a request to a model deployment is also measured as an
-//! attempt of that deployment, with its token usage and its decode and prefill speeds; a
-//! decision's input tokens count as prompt tokens.
+//! apart, and its duration and time to first token start once the hold ends. Each dispatch to a
+//! model deployment is measured as an attempt, with its token usage and its decode and prefill
+//! speeds. A decision's input tokens count as prompt tokens.
 //!
 //! Each request whose route resolved is also followed in the recent request history: one row for
 //! the request on its route and one per attempt on its deployment, updated at lifecycle steps
 //! with the same measurements as the metrics.
 //!
+//! A chat attempt on a node-hosted deployment is also counted running on its deployment and, when
+//! telemetry records are kept, reported to the request batches of the engine start that served
+//! it: its size, its timing on the router's clock, the most attempts running at once beside it
+//! and how it ended, never its content, caller or route. An attempt whose engine start was unknown
+//! when it was dispatched, or changed before it ended, is left out of every batch and only counted.
+//!
 //! Measuring never waits or changes a response: samples and row updates go to non-blocking
-//! recorders, and samples are observed at completion on the manager wall clock. These metrics
-//! and rows are lossy operational telemetry, never usage accounting.
+//! recorders, and samples are observed at completion on the manager wall clock. These records
+//! are lossy operational telemetry, never usage accounting.
 
 use std::{
     collections::BTreeMap,
@@ -34,13 +40,25 @@ use dotcore_observability::{
     labels::{self, LabelSet},
 };
 use dotcore_proto::dotcore::catalog::v1::InferenceRequestKind;
-use dotcore_proto::dotcore::inference::v1::{
-    ChatStreamEvent, DecisionUsage, TokenUsage, chat_stream_event::Event, chat_text_delta,
+use dotcore_proto::dotcore::{
+    inference::v1::{
+        ChatStreamEvent, DecisionUsage, TokenUsage, chat_stream_event::Event, chat_text_delta,
+    },
+    telemetry::record::v1::{
+        DraftCounts, LaunchKey, RequestOutcome as RecordedOutcome, RequestSample,
+    },
 };
 use tokio::{task::JoinHandle, time::Instant};
 
-use super::selection::SelectedInferenceTarget;
-use crate::route_manager::RouteManager;
+use super::{
+    concurrency::{DeploymentConcurrency, RunningAttempt},
+    selection::SelectedInferenceTarget,
+};
+use crate::{
+    route_manager::RouteManager,
+    serving_state::{NodeTransport, ServedLaunch, ServingTargetsSource},
+    telemetry::{RequestLaunch, RequestRecords},
+};
 
 /// Requests that ended, by route and outcome; rejections before a route is known carry no route.
 pub(crate) const REQUESTS: &str = "router.requests";
@@ -110,21 +128,24 @@ pub(crate) struct RouterMetrics {
 }
 
 impl RouterMetrics {
-    /// Starts metering into `recorder`, and following request lifecycles into `requests`, on
-    /// `clock`, sampling in-flight requests for every route `routes` declares, idle ones
-    /// included, so an idle route reads zero rather than absent. Must run inside a Tokio runtime.
+    /// Starts metering requests and following their lifecycles. Samples in-flight requests on
+    /// every declared route, including idle ones. Reports node-hosted chat attempts to request
+    /// batches when configured. Must run inside a Tokio runtime.
     pub(crate) fn start(
         recorder: Arc<dyn MetricRecorder>,
         requests: Arc<dyn RecentRequestRecorder>,
         clock: Arc<dyn Clock>,
         routes: Option<RouteManager>,
+        request_telemetry: Option<RequestTelemetry>,
     ) -> Self {
         let shared = Arc::new(Shared {
             recorder,
             requests,
             clock,
-            in_flight: Mutex::default(),
             next_request: AtomicU64::new(1),
+            in_flight: Mutex::default(),
+            concurrency: DeploymentConcurrency::default(),
+            request_telemetry,
         });
         let sampler = tokio::spawn(log_unexpected_loop_end(
             "router_in_flight_sampler",
@@ -134,6 +155,14 @@ impl RouterMetrics {
             shared,
             _sampler: Arc::new(SamplerTask(sampler)),
         }
+    }
+
+    /// The request batches attempts are reported to, if any.
+    pub(crate) fn request_records(&self) -> Option<RequestRecords> {
+        self.shared
+            .request_telemetry
+            .as_ref()
+            .map(|telemetry| telemetry.records.clone())
     }
 
     /// A meter for one request of `kind`, answered as a stream when `streaming`, whose route
@@ -154,6 +183,14 @@ impl RouterMetrics {
             finished: false,
         }
     }
+}
+
+/// Where attempts on node-hosted deployments are reported: the request batches, and the engine
+/// starts the hosting nodes report beside the serving targets.
+#[derive(Clone)]
+pub(crate) struct RequestTelemetry {
+    pub(crate) records: RequestRecords,
+    pub(crate) launches: ServingTargetsSource,
 }
 
 /// Measures one request from the start of its route handling, and each of its attempts, and
@@ -274,8 +311,9 @@ impl RequestMeter {
         self.fallbacks += 1;
     }
 
-    /// Starts measuring an attempt dispatched now to `target`, on the resolved route.
-    pub(crate) fn start_attempt(&mut self, target: &SelectedInferenceTarget) {
+    /// Starts measuring an attempt dispatched now to `target`, on the resolved route, of a
+    /// request carrying `images` images.
+    pub(crate) fn start_attempt(&mut self, target: &SelectedInferenceTarget, images: u32) {
         let (Some(shared), Some(route)) = (&self.shared, &self.route) else {
             return;
         };
@@ -299,8 +337,11 @@ impl RequestMeter {
             started: shared.clock.now(),
             first_event: None,
             first_content: None,
+            first_output: None,
             finished: None,
             usage: None,
+            memory_refused: false,
+            request: AttemptRequest::start(shared, self.kind, target, images),
         });
         if let Some(rows) = &mut self.rows {
             let request = &mut rows.request.row;
@@ -349,7 +390,11 @@ impl RequestMeter {
                 attempt.first_content = Some(now);
                 first_content = true;
             }
-            if matches!(event.event, Some(Event::Finished(_))) {
+            let finished = matches!(event.event, Some(Event::Finished(_)));
+            if content || finished {
+                attempt.first_output.get_or_insert(now);
+            }
+            if finished {
                 attempt.finished = Some(now);
             }
         }
@@ -374,17 +419,32 @@ impl RequestMeter {
             total_tokens: usage.input_tokens,
             cached_prompt_tokens: None,
             reasoning_tokens: None,
+            draft_tokens: None,
+            accepted_draft_tokens: None,
         });
+    }
+
+    /// Notes that the engine refused or failed the current attempt for lack of memory, so its
+    /// request telemetry records a failure as a memory refusal rather than an engine error.
+    pub(crate) fn memory_refused(&mut self) {
+        if let Some(attempt) = &mut self.attempt {
+            attempt.memory_refused = true;
+        }
     }
 
     /// Records the current attempt's end with `outcome` and, when unsuccessful, the failure
     /// `stage`.
     pub(crate) fn end_attempt(&mut self, outcome: RequestOutcome, stage: Option<&'static str>) {
-        let (Some(shared), Some(attempt)) = (&self.shared, self.attempt.take()) else {
+        let (Some(shared), Some(mut attempt)) = (&self.shared, self.attempt.take()) else {
             return;
         };
         let observed_at = shared.clock.wall_now();
         let measured = attempt.measure(shared.clock.now());
+        if let (Some(telemetry), Some(request)) =
+            (&shared.request_telemetry, attempt.request.take())
+        {
+            request.end(telemetry, &attempt, outcome);
+        }
         if let Some(rows) = &mut self.rows
             && let Some(mut row) = rows.attempt.take()
         {
@@ -607,9 +667,20 @@ struct AttemptMeter {
     first_event: Option<Instant>,
     first_content: Option<Instant>,
 
+    /// When the stream first carried generated output: content, or a choice finishing without
+    /// any. Engines that open their stream before prefill ends send other events earlier.
+    first_output: Option<Instant>,
+
     /// When the stream last reported a choice finished.
     finished: Option<Instant>,
     usage: Option<TokenUsage>,
+
+    /// Whether the engine refused or failed the attempt for lack of memory.
+    memory_refused: bool,
+
+    /// The attempt as a request of a node-hosted deployment's engine start, while telemetry
+    /// records are kept.
+    request: Option<AttemptRequest>,
 }
 
 impl AttemptMeter {
@@ -782,6 +853,144 @@ fn carry_attempt_measurements(request: &mut RecentRequest, attempt: &RecentReque
     request.generation_tokens_per_second = attempt.generation_tokens_per_second;
 }
 
+/// A chat attempt on a node-hosted deployment, counted running on it until it ends or drops.
+struct AttemptRequest {
+    running: RunningAttempt,
+    deployment_id: String,
+
+    /// The engine start the hosting node reported when the attempt was dispatched, when it had
+    /// reported one with its ready time.
+    launch: Option<RequestLaunch>,
+    images: u32,
+
+    /// When the attempt was dispatched, on the router's wall clock.
+    started_at: SystemTime,
+}
+
+impl AttemptRequest {
+    /// Counts a chat attempt dispatched now to a node-hosted `target`, and reports its start to
+    /// the batch of the engine start serving it; nothing for other kinds and targets.
+    fn start(
+        shared: &Shared,
+        kind: InferenceRequestKind,
+        target: &SelectedInferenceTarget,
+        images: u32,
+    ) -> Option<Self> {
+        let (Some(requests), SelectedInferenceTarget::Peer(target), InferenceRequestKind::Chat) =
+            (&shared.request_telemetry, target, kind)
+        else {
+            return None;
+        };
+        let deployment_id = target.deployment_id.0.clone();
+        let running = shared.concurrency.start(&deployment_id);
+        let via_peer = matches!(target.dispatch().transport, NodeTransport::Remote { .. });
+        let launch = requests
+            .launches
+            .launch(&deployment_id)
+            .and_then(|launch| request_launch(&deployment_id, launch, via_peer));
+        if let Some(launch) = &launch {
+            requests
+                .records
+                .request_started(launch, running.running_at_start());
+        }
+        Some(Self {
+            running,
+            deployment_id,
+            launch,
+            images,
+            started_at: shared.clock.wall_now(),
+        })
+    }
+
+    /// Ends the attempt and reports its sample to the batch of the engine start that served it:
+    /// the one reported at dispatch, when the node still reports it now. Otherwise the start that
+    /// served it can't be told, and the attempt is only counted as left out.
+    fn end(self, requests: &RequestTelemetry, attempt: &AttemptMeter, outcome: RequestOutcome) {
+        let overlap = self.running.end();
+        let current = requests.launches.launch(&self.deployment_id);
+        let Some(launch) = self.launch.filter(|launch| {
+            current.is_some_and(|current| {
+                current.lifecycle_generation == launch.key.lifecycle_generation
+                    && current.engine_start == launch.key.engine_start
+            })
+        }) else {
+            requests.records.request_left_out(&self.deployment_id);
+            return;
+        };
+        let usage = attempt.usage;
+        let sample = RequestSample {
+            offset_ms: 0,
+            prompt_tokens: usage.map(|usage| saturating_u32(usage.prompt_tokens)),
+            cached_tokens: usage
+                .and_then(|usage| usage.cached_prompt_tokens)
+                .map(saturating_u32),
+            completion_tokens: usage.map(|usage| saturating_u32(usage.completion_tokens)),
+            images: self.images,
+            prefill_ms: attempt
+                .first_output
+                .map(|first| milliseconds(first.saturating_duration_since(attempt.started))),
+            decode_ms: attempt
+                .first_output
+                .zip(attempt.finished)
+                .map(|(first, finished)| milliseconds(finished.saturating_duration_since(first))),
+            most_at_once: overlap.most_at_once,
+            outcome: recorded_outcome(outcome, attempt.memory_refused) as i32,
+        };
+        let drafts = usage.and_then(|usage| {
+            Some(DraftCounts {
+                proposed_tokens: usage.draft_tokens?,
+                accepted_tokens: usage.accepted_draft_tokens?,
+            })
+        });
+        requests.records.request_finished(
+            &launch,
+            overlap.running_before_end,
+            self.started_at,
+            sample,
+            drafts,
+        );
+    }
+}
+
+/// The batch identity of `launch` on `deployment_id`, once its node reported its ready time.
+fn request_launch(
+    deployment_id: &str,
+    launch: ServedLaunch,
+    via_peer: bool,
+) -> Option<RequestLaunch> {
+    Some(RequestLaunch {
+        key: LaunchKey {
+            deployment_id: deployment_id.to_owned(),
+            lifecycle_generation: launch.lifecycle_generation,
+            engine_start: launch.engine_start,
+        },
+        ready_at: launch.ready_at?,
+        via_peer,
+    })
+}
+
+/// How an attempt that ended with `outcome` is recorded: a failure the engine named a refusal
+/// for lack of memory is a memory refusal, any other failure is an engine error, and a request
+/// refused as the caller's mistake or held past the wake limit is neither.
+fn recorded_outcome(outcome: RequestOutcome, memory_refused: bool) -> RecordedOutcome {
+    match outcome {
+        RequestOutcome::Success => RecordedOutcome::Success,
+        RequestOutcome::Cancelled => RecordedOutcome::Cancelled,
+        RequestOutcome::Failed if memory_refused => RecordedOutcome::MemoryRefusal,
+        RequestOutcome::Failed => RecordedOutcome::EngineError,
+        RequestOutcome::Rejected => RecordedOutcome::Rejected,
+        RequestOutcome::TimedOutWaiting => RecordedOutcome::TimedOutWaiting,
+    }
+}
+
+fn saturating_u32(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn milliseconds(duration: Duration) -> u32 {
+    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+}
+
 /// Dimension naming how a request or attempt ended.
 const OUTCOME: &str = "outcome";
 
@@ -951,6 +1160,11 @@ struct Shared {
     /// Admitted requests in progress by route id and request kind; an entry leaves the map when
     /// it reaches zero.
     in_flight: Mutex<BTreeMap<(String, InferenceRequestKind), u64>>,
+
+    /// Chat attempts running on each node-hosted deployment, counted while request telemetry is
+    /// kept.
+    concurrency: DeploymentConcurrency,
+    request_telemetry: Option<RequestTelemetry>,
 }
 
 impl Shared {
@@ -1049,6 +1263,8 @@ mod tests {
         ChatReasoningDelta, ChatStreamStarted, ChatTextDelta, ChatToolCallDelta,
     };
 
+    use dotcore_proto::dotcore::telemetry::record::v1::{RecordLine, RequestLoad};
+
     use super::*;
     use crate::serving_state::node_target_for_test;
 
@@ -1067,6 +1283,7 @@ mod tests {
             Arc::new(CapturingRecorder::default()),
             Arc::clone(&requests) as Arc<dyn RecentRequestRecorder>,
             Arc::new(VirtualClock::starting_at(start)),
+            None,
             None,
         );
         let mut meter = metrics.meter(InferenceRequestKind::Chat, true);
@@ -1100,6 +1317,7 @@ mod tests {
             Arc::new(CapturingRequestRecorder::default()),
             Arc::new(clock.clone()),
             None,
+            None,
         );
         let mut meter = metrics.meter(InferenceRequestKind::Chat, true);
         meter.resolved("route-id");
@@ -1127,14 +1345,15 @@ mod tests {
             Arc::new(CapturingRequestRecorder::default()),
             Arc::new(ManualClock::new()),
             None,
+            None,
         );
         let mut meter = metrics.meter(InferenceRequestKind::Decision, false);
         meter.resolved("route-id");
         meter.admitted();
-        meter.start_attempt(&SelectedInferenceTarget::Peer(node_target_for_test(
-            "deployment",
-            &"b".repeat(64),
-        )));
+        meter.start_attempt(
+            &SelectedInferenceTarget::Peer(node_target_for_test("deployment", &"b".repeat(64))),
+            0,
+        );
         meter.observe_decision_usage(&DecisionUsage { input_tokens: 42 });
         meter.end_attempt(RequestOutcome::Success, None);
         meter.finish(RequestOutcome::Success);
@@ -1181,6 +1400,7 @@ mod tests {
             Arc::new(CapturingRequestRecorder::default()),
             Arc::new(clock.clone()),
             None,
+            None,
         );
         let mut held = metrics.meter(InferenceRequestKind::Chat, true);
         held.resolved("route-id");
@@ -1188,10 +1408,10 @@ mod tests {
         clock.advance(Duration::from_secs(30));
         held.hold_ended(HoldOutcome::Admitted);
         held.admitted();
-        held.start_attempt(&SelectedInferenceTarget::Peer(node_target_for_test(
-            "deployment",
-            &"b".repeat(64),
-        )));
+        held.start_attempt(
+            &SelectedInferenceTarget::Peer(node_target_for_test("deployment", &"b".repeat(64))),
+            0,
+        );
         clock.advance(Duration::from_secs(1));
         held.observe(&ChatStreamEvent {
             event: Some(Event::TextDelta(ChatTextDelta {
@@ -1281,6 +1501,231 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn overlapping_chat_attempts_on_a_node_report_their_exact_samples_and_others_nothing() {
+        let telemetry = Telemetered::start();
+        let first = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        let mut second = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        // Neither a decision on the same deployment, an attempt on another deployment, nor an
+        // upstream attempt counts toward the overlap or reaches a batch.
+        let mut decision = telemetry.attempt(InferenceRequestKind::Decision, "deployment");
+        let elsewhere = telemetry.attempt(InferenceRequestKind::Chat, "other");
+        let mut upstream = telemetry.metrics.meter(InferenceRequestKind::Chat, false);
+        upstream.resolved("route-id");
+        upstream.admitted();
+        upstream.start_attempt(
+            &SelectedInferenceTarget::Upstream(crate::serving_state::upstream_target_for_test(
+                "upstream",
+            )),
+            0,
+        );
+        decision.observe_decision_usage(&DecisionUsage { input_tokens: 9 });
+        decision.finish(RequestOutcome::Success);
+        elsewhere.finish(RequestOutcome::Success);
+        upstream.finish(RequestOutcome::Success);
+
+        telemetry.clock.advance(Duration::from_millis(1_200));
+        second.observe(&text("Hi"));
+        telemetry.clock.advance(Duration::from_millis(3_000));
+        second.observe(&finished());
+        let mut drafted = usage(30, Some(10), 61);
+        if let Some(Event::Usage(usage)) = &mut drafted.event {
+            usage.draft_tokens = Some(20);
+            usage.accepted_draft_tokens = Some(9);
+        }
+        second.observe(&drafted);
+        second.finish(RequestOutcome::Success);
+        first.finish(RequestOutcome::Cancelled);
+
+        assert_eq!(
+            telemetry.batches().await,
+            vec![batch(
+                1,
+                RequestLoad {
+                    started: 2,
+                    succeeded: 1,
+                    cancelled: 1,
+                    most_at_once: 2,
+                    largest_context_tokens: 91,
+                    prompt_tokens: 30,
+                    completion_tokens: 61,
+                    drafts: Some(DraftCounts {
+                        proposed_tokens: 20,
+                        accepted_tokens: 9,
+                    }),
+                    ..RequestLoad::default()
+                },
+                vec![
+                    RequestSample {
+                        prompt_tokens: Some(30),
+                        cached_tokens: Some(10),
+                        completion_tokens: Some(61),
+                        images: 1,
+                        prefill_ms: Some(1_200),
+                        decode_ms: Some(3_000),
+                        most_at_once: 2,
+                        outcome: RecordedOutcome::Success as i32,
+                        ..RequestSample::default()
+                    },
+                    RequestSample {
+                        images: 1,
+                        most_at_once: 2,
+                        outcome: RecordedOutcome::Cancelled as i32,
+                        ..RequestSample::default()
+                    },
+                ],
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn prefill_ends_at_the_first_generated_output_not_at_an_earlier_event() {
+        use dotcore_proto::dotcore::telemetry::record::v1::record_line::Line;
+
+        let telemetry = Telemetered::start();
+        let role = ChatStreamEvent {
+            event: Some(Event::TextDelta(ChatTextDelta {
+                role: Some(
+                    dotcore_proto::dotcore::inference::v1::ChatMessageRole::Assistant as i32,
+                ),
+                ..Default::default()
+            })),
+        };
+        let started = ChatStreamEvent {
+            event: Some(Event::Started(ChatStreamStarted::default())),
+        };
+        // An engine opening its stream with an empty role chunk before prefill, as oMLX, ninfer
+        // and Basalt do, then generating its first token.
+        let mut early = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        early.observe(&started);
+        early.observe(&role);
+        telemetry.clock.advance(Duration::from_millis(1_500));
+        early.observe(&text("Hi"));
+        telemetry.clock.advance(Duration::from_millis(2_000));
+        early.observe(&finished());
+        early.finish(RequestOutcome::Success);
+        // A choice that finishes without any content ends its prefill when it finishes.
+        let mut empty = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        empty.observe(&started);
+        telemetry.clock.advance(Duration::from_millis(700));
+        empty.observe(&finished());
+        empty.finish(RequestOutcome::Success);
+
+        let [line] = telemetry.batches().await.try_into().expect("one batch");
+        let Some(Line::Requests(batch)) = line.line else {
+            panic!("a request batch");
+        };
+        assert_eq!(
+            batch
+                .samples
+                .iter()
+                .map(|sample| (sample.prefill_ms, sample.decode_ms))
+                .collect::<Vec<_>>(),
+            [(Some(1_500), Some(2_000)), (Some(700), Some(0))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_meter_is_a_cancel_and_only_a_failure_is_an_engine_error() {
+        let telemetry = Telemetered::start();
+        drop(telemetry.attempt(InferenceRequestKind::Chat, "deployment"));
+        let mut failed = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        failed.end_attempt(RequestOutcome::Failed, Some("engine_error"));
+        failed.finish(RequestOutcome::Failed);
+        let mut refused = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        refused.memory_refused();
+        refused.end_attempt(RequestOutcome::Failed, Some("engine_error"));
+        refused.finish(RequestOutcome::Failed);
+        // A refusal the caller cancelled anyway counts as cancelled.
+        let mut cancelled = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        cancelled.memory_refused();
+        cancelled.finish(RequestOutcome::Cancelled);
+        // The caller's mistake and a wake held too long are kept apart from engine errors.
+        let mut rejected = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        rejected.end_attempt(RequestOutcome::Rejected, Some("validation"));
+        rejected.finish(RequestOutcome::Rejected);
+        let timed_out = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        timed_out.finish(RequestOutcome::TimedOutWaiting);
+
+        let sample = |outcome: RecordedOutcome| RequestSample {
+            images: 1,
+            most_at_once: 1,
+            outcome: outcome as i32,
+            ..RequestSample::default()
+        };
+        assert_eq!(
+            telemetry.batches().await,
+            vec![batch(
+                1,
+                RequestLoad {
+                    started: 6,
+                    cancelled: 2,
+                    memory_refused: 1,
+                    other_errors: 1,
+                    rejected: 1,
+                    timed_out_waiting: 1,
+                    most_at_once: 1,
+                    ..RequestLoad::default()
+                },
+                vec![
+                    sample(RecordedOutcome::Cancelled),
+                    sample(RecordedOutcome::EngineError),
+                    sample(RecordedOutcome::MemoryRefusal),
+                    sample(RecordedOutcome::Cancelled),
+                    sample(RecordedOutcome::Rejected),
+                    sample(RecordedOutcome::TimedOutWaiting),
+                ],
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_spanning_a_restart_or_starting_on_an_unknown_start_is_left_out() {
+        let telemetry = Telemetered::start();
+        // The engine restarts while a request runs on its first start.
+        let across_restart = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        telemetry.serve(None);
+        // Dispatched while the node reports no start number, ended once it reports the second.
+        let unknown_start = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        telemetry.serve(Some(2));
+        across_restart.finish(RequestOutcome::Failed);
+        unknown_start.finish(RequestOutcome::Success);
+        let served = telemetry.attempt(InferenceRequestKind::Chat, "deployment");
+        served.finish(RequestOutcome::Success);
+
+        // The first start counts the request it started; neither left-out request finishes in
+        // any batch, and the second start's request ran alone.
+        assert_eq!(
+            telemetry.batches().await,
+            vec![
+                batch(
+                    1,
+                    RequestLoad {
+                        started: 1,
+                        most_at_once: 1,
+                        ..RequestLoad::default()
+                    },
+                    Vec::new(),
+                ),
+                batch(
+                    2,
+                    RequestLoad {
+                        started: 1,
+                        succeeded: 1,
+                        most_at_once: 1,
+                        ..RequestLoad::default()
+                    },
+                    vec![RequestSample {
+                        images: 1,
+                        most_at_once: 1,
+                        outcome: RecordedOutcome::Success as i32,
+                        ..RequestSample::default()
+                    }],
+                ),
+            ]
+        );
+    }
+
     /// One recorded sample: its metric, labels, and the value of a counter.
     type Sample = (String, BTreeMap<String, String>, Option<f64>);
 
@@ -1306,5 +1751,168 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Router metrics reporting chat attempts on node-hosted deployments to request batches, on a
+    /// virtual clock, with the engine start the node reports for `deployment`.
+    struct Telemetered {
+        metrics: RouterMetrics,
+        publisher: crate::serving_state::ServingTargetsPublisher,
+        sink: Arc<LinesSink>,
+        clock: VirtualClock,
+    }
+
+    impl Telemetered {
+        fn start() -> Self {
+            let clock = VirtualClock::starting_at(
+                std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            );
+            let (publisher, launches) = crate::serving_state::ServingTargetsPublisher::new();
+            let sink = Arc::new(LinesSink::default());
+            let records = RequestRecords::for_test(
+                Arc::clone(&sink) as Arc<dyn crate::telemetry::TelemetrySink>,
+                Arc::new(clock.clone()),
+            );
+            let metrics = RouterMetrics::start(
+                Arc::new(CapturingRecorder::default()),
+                Arc::new(CapturingRequestRecorder::default()),
+                Arc::new(clock.clone()),
+                None,
+                Some(RequestTelemetry { records, launches }),
+            );
+            let telemetry = Self {
+                metrics,
+                publisher,
+                sink,
+                clock,
+            };
+            telemetry.serve(Some(1));
+            telemetry
+        }
+
+        /// The node reports `engine_start` for `deployment`, ready a minute before the clock
+        /// started, or no start number.
+        fn serve(&self, engine_start: Option<u64>) {
+            self.publisher.replace_launches(
+                engine_start
+                    .map(|engine_start| {
+                        (
+                            "deployment".to_owned(),
+                            ServedLaunch {
+                                lifecycle_generation: 1,
+                                engine_start,
+                                ready_at: Some(
+                                    std::time::UNIX_EPOCH + Duration::from_secs(1_699_999_940),
+                                ),
+                            },
+                        )
+                    })
+                    .into_iter()
+                    .collect(),
+            );
+        }
+
+        /// A request of `kind` with one image whose attempt is dispatched now to the node target
+        /// of `deployment_id`.
+        fn attempt(&self, kind: InferenceRequestKind, deployment_id: &str) -> RequestMeter {
+            let mut meter = self.metrics.meter(kind, kind == InferenceRequestKind::Chat);
+            meter.resolved("route-id");
+            meter.admitted();
+            meter.start_attempt(
+                &SelectedInferenceTarget::Peer(node_target_for_test(
+                    deployment_id,
+                    &"b".repeat(64),
+                )),
+                1,
+            );
+            meter
+        }
+
+        /// Closes the request batches and returns what they wrote, record identities cleared.
+        async fn batches(&self) -> Vec<RecordLine> {
+            self.metrics
+                .request_records()
+                .expect("request records")
+                .close()
+                .await;
+            self.sink
+                .0
+                .lock()
+                .expect("lines")
+                .iter()
+                .cloned()
+                .map(|mut line| {
+                    line.record_id.clear();
+                    line
+                })
+                .collect()
+        }
+    }
+
+    /// The batch of `engine_start` written at once on close, a minute after ready.
+    fn batch(engine_start: u64, load: RequestLoad, samples: Vec<RequestSample>) -> RecordLine {
+        use dotcore_proto::dotcore::telemetry::record::v1::{
+            RequestBatch, TimingSource, record_line::Line,
+        };
+
+        RecordLine {
+            record_id: String::new(),
+            key: Some(LaunchKey {
+                deployment_id: "deployment".to_owned(),
+                lifecycle_generation: 1,
+                engine_start,
+            }),
+            line: Some(Line::Requests(RequestBatch {
+                start_since_ready_ms: 60_000,
+                timing_source: TimingSource::Router as i32,
+                via_peer: true,
+                load: Some(load),
+                dropped_samples: 0,
+                samples,
+            })),
+        }
+    }
+
+    fn text(content: &str) -> ChatStreamEvent {
+        ChatStreamEvent {
+            event: Some(Event::TextDelta(ChatTextDelta {
+                content: Some(chat_text_delta::Content::TextContent(content.to_owned())),
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn finished() -> ChatStreamEvent {
+        ChatStreamEvent {
+            event: Some(Event::Finished(Default::default())),
+        }
+    }
+
+    fn usage(prompt: u64, cached: Option<u64>, completion: u64) -> ChatStreamEvent {
+        ChatStreamEvent {
+            event: Some(Event::Usage(TokenUsage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                total_tokens: prompt + completion,
+                cached_prompt_tokens: cached,
+                reasoning_tokens: None,
+                draft_tokens: None,
+                accepted_draft_tokens: None,
+            })),
+        }
+    }
+
+    /// A telemetry sink keeping every line it is handed.
+    #[derive(Default)]
+    struct LinesSink(Mutex<Vec<RecordLine>>);
+
+    impl crate::telemetry::TelemetrySink for LinesSink {
+        fn record_line(&self, line: &RecordLine, _day: &str) {
+            self.0.lock().expect("lines").push(line.clone());
+        }
+
+        fn recorded_launches_and_memory(&self) -> crate::telemetry::ReadBackLines {
+            crate::telemetry::ReadBackLines::default()
+        }
     }
 }

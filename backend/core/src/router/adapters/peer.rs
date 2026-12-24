@@ -421,6 +421,7 @@ fn passthrough(
             .map(|header| (header.name, header.value))
             .collect(),
         body: response.body,
+        memory_refusal: response.memory_refused,
     })
 }
 
@@ -430,7 +431,8 @@ fn is_request_error(failure: &ExactTargetFailure) -> bool {
 }
 
 /// Decodes a worker failure into the one error its kind names; a request error never falls back,
-/// whatever kind the worker sent with it.
+/// whatever kind the worker sent with it. An engine failure keeps whether the engine named it a
+/// refusal for lack of memory.
 fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
     if is_request_error(failure) {
         return InferenceError::InvalidRequest(peer_invalid_request(
@@ -454,6 +456,9 @@ fn failure_error(failure: &ExactTargetFailure) -> InferenceError {
         }
         Ok(ExactTargetFailureKind::Unavailable) => {
             InferenceError::Unavailable(anyhow::anyhow!("worker engine attempt failed"))
+        }
+        Ok(ExactTargetFailureKind::Provider) if failure.memory_refused => {
+            InferenceError::memory_refusal(anyhow::anyhow!("worker engine attempt failed"))
         }
         Ok(
             ExactTargetFailureKind::Provider
@@ -505,8 +510,8 @@ mod tests {
         router::{
             openai::{self, OpenAiRequest},
             peer_service::test_support::{
-                DEPLOYMENT, Fixture, GENERATION, SITE_ID, Script, WORKER_NODE_ID, completion,
-                decision_request, decision_result,
+                DEPLOYMENT, Fixture, GENERATION, MEMORY_REFUSAL_BODY, SITE_ID, Script,
+                WORKER_NODE_ID, completion, decision_request, decision_result,
             },
         },
         serving_state::{NodeDispatch, NodeTransport, ServingTargetsRevocationReason},
@@ -552,6 +557,8 @@ mod tests {
                 total_tokens: 5,
                 cached_prompt_tokens: Some(1),
                 reasoning_tokens: Some(2),
+                draft_tokens: None,
+                accepted_draft_tokens: None,
             }),
             Event::Completed(ChatStreamCompleted {}),
         ];
@@ -692,12 +699,22 @@ mod tests {
             ),
         ];
 
-        for (kind, expected, allows_fallback) in cases {
+        // A memory mark changes no kind's decoding, and marks only an engine failure.
+        for ((kind, expected, allows_fallback), memory_refused) in cases
+            .into_iter()
+            .flat_map(|case| [(case, false), (case, true)])
+        {
             let error = failure_error(&ExactTargetFailure {
                 kind: kind as i32,
+                memory_refused,
                 ..Default::default()
             });
 
+            assert_eq!(
+                error.is_memory_refusal(),
+                memory_refused && kind == ExactTargetFailureKind::Provider,
+                "{kind:?}"
+            );
             let decoded = match error {
                 InferenceError::Unavailable(_) => "unavailable",
                 InferenceError::UnsupportedRequestKind => "unsupported_request_kind",
@@ -731,6 +748,7 @@ mod tests {
             kind: ExactTargetFailureKind::InvalidRequest as i32,
             safe_param: Some("sk-private-key".to_owned()),
             request_error_category: Some(99),
+            memory_refused: false,
         };
         let error = failure_error(&unknown_category);
         assert_eq!(
@@ -745,6 +763,7 @@ mod tests {
             kind: ExactTargetFailureKind::Unavailable as i32,
             safe_param: Some("n".to_owned()),
             request_error_category: Some(RequestErrorCategory::UnsupportedFeature as i32),
+            memory_refused: false,
         };
         let error = failure_error(&categorized_unavailable);
         assert_eq!(
@@ -828,6 +847,50 @@ mod tests {
 
         assert_refused_before_dispatch(attempt, "node rejected the exact target before dispatch");
         assert!(node.invoker.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_target_from_before_an_in_place_engine_restart_is_refused_without_engine_work() {
+        let mut peer = PeerFixture::start(Script::Complete).await;
+        let client = PeerInferenceClient::new(
+            WorkerChannels::trusting_no_worker(Timing::test().private),
+            peer.worker.admission(),
+        );
+        let previous = peer.worker.binding_token.clone();
+
+        // The engine restarted with the same workload, port and generation; only the binding
+        // issued for it is new.
+        let restarted = peer.worker.restart_in_place(2);
+
+        assert_ne!(restarted, previous);
+        let attempt = invoke(
+            &client,
+            in_process_target(&previous),
+            InferenceRequest::Chat(canonical_request()),
+            uncancelled(),
+        )
+        .await;
+        assert_refused_before_dispatch(attempt, "node rejected the exact target before dispatch");
+        let attempt = peer.invoke(canonical_request(), uncancelled()).await;
+        assert_refused_before_dispatch(attempt, "worker rejected the exact target before dispatch");
+        assert!(peer.worker.invoker.requests().is_empty());
+
+        peer.target = peer.target_with(|dispatch| dispatch.binding_token = restarted.clone());
+        assert!(matches!(
+            invoke(
+                &client,
+                in_process_target(&restarted),
+                InferenceRequest::Chat(canonical_request()),
+                uncancelled(),
+            )
+            .await,
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
+        ));
+        assert!(matches!(
+            peer.invoke(canonical_request(), uncancelled()).await,
+            Ok(InferenceResponse::Chat(ChatResponse::Complete(_)))
+        ));
+        assert_eq!(peer.worker.invoker.requests().len(), 2);
     }
 
     /// The fixture's exact target as the projector publishes it for the node sharing the
@@ -1065,6 +1128,60 @@ mod tests {
                 if source.to_string() == "worker engine attempt failed"
         ));
         assert_eq!(peer.worker.invoker.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_memory_refusal_keeps_its_mark_and_fails_as_any_engine_failure() {
+        let refusal = PeerFixture::start(Script::MemoryRefusal).await;
+
+        let Ok(InferenceResponse::Chat(ChatResponse::Passthrough(response))) =
+            refusal.invoke(canonical_request(), uncancelled()).await
+        else {
+            panic!("the worker passthrough must be returned");
+        };
+        assert_eq!(
+            (
+                response.status,
+                response.body.as_slice(),
+                response.memory_refusal
+            ),
+            (500, MEMORY_REFUSAL_BODY, true)
+        );
+
+        let started = Event::Started(ChatStreamStarted {
+            completion_id: "completion-a".to_owned(),
+            model_id: "route-a".to_owned(),
+            created_at_unix_seconds: 7,
+        });
+        for (script, memory_refusal) in [
+            (Script::StreamThenFail(vec![started.clone()]), false),
+            (
+                Script::StreamThenRefuseForMemory(vec![started.clone()]),
+                true,
+            ),
+        ] {
+            let peer = PeerFixture::start(script).await;
+
+            let Ok(InferenceResponse::Chat(ChatResponse::Stream(stream))) =
+                peer.invoke(stream_request(), uncancelled()).await
+            else {
+                panic!("output commits the stream");
+            };
+            let items = collect(stream).await;
+            let Some(Err(error)) = items.last() else {
+                panic!("the stream must end with its failure");
+            };
+            // Only the mark differs: the stage, and so the client's answer, stay the same.
+            assert_eq!(
+                (
+                    items.len(),
+                    error.is_memory_refusal(),
+                    error.stage(),
+                    error.allows_fallback()
+                ),
+                (2, memory_refusal, "upstream", false)
+            );
+        }
     }
 
     #[tokio::test]

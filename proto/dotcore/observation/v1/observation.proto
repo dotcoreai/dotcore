@@ -68,6 +68,9 @@ message HostFacts {
   // The operating system or kernel reported by the host.
   string operating_system_or_kernel = 2;
 
+  // The kernel release reported by the host, empty when the operating system field already holds it.
+  string kernel_version = 9;
+
   // The number of logical CPUs reported by the host.
   uint32 cpu_count = 3;
 
@@ -134,6 +137,9 @@ message AcceleratorFacts {
 
   // The driver or runtime version reported by the vendor backend, empty for Apple GPUs, whose Metal runtime ships with the operating system.
   string driver_or_runtime_version = 4;
+
+  // The CUDA version the NVIDIA driver supports, such as 13.0, empty for other vendors or when the driver reports none.
+  string cuda_driver_version = 11;
 
   // Vendor-native immutable identity of this device.
   string device_id = 5;

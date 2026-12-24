@@ -14,19 +14,17 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-use dotcore::{
-    development::{
-        DevelopmentAcceleratorTransport, DevelopmentInspectionState, DevelopmentLaunchParameters,
-        DevelopmentLaunchProgress, DevelopmentRuntimeChoice, DevelopmentStartedContext,
-        DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade, DirectWorkloadFacadeConfig,
-        DirectWorkloadLaunchRequest, measurement_record,
-    },
-    telemetry::FileTelemetrySink,
+use dotcore::development::{
+    DevelopmentAcceleratorTransport, DevelopmentFailedStart, DevelopmentInspectionState,
+    DevelopmentLaunchParameters, DevelopmentLaunchProgress, DevelopmentRuntimeChoice,
+    DevelopmentStartedContext, DevelopmentWorkloadProcessIdentity, DirectWorkloadFacade,
+    DirectWorkloadFacadeConfig, DirectWorkloadLaunchRequest, Measurement, MeasurementReadings,
+    append_development_telemetry, launch_key, measurement_line,
 };
 use dotcore_catalog::CatalogModelId;
-use dotcore_domain::{SiteNodeId, real_time};
+use dotcore_domain::SiteNodeId;
 use dotcore_node_hardware::vram::{
-    VramAccounting, VramAvailability, VramCancellation, VramGpuMemory, VramObservation,
+    VramAccounting, VramAvailability, VramCancellation, VramGpuMemory, VramObservation, VramSample,
     sample_process_observing,
 };
 use dotcore_proto::dotcore::{
@@ -35,7 +33,7 @@ use dotcore_proto::dotcore::{
         DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
         deployment_memory_mode,
     },
-    telemetry::v1::WorkloadResourceRecord,
+    telemetry::record::v1::RecordLine,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -48,6 +46,7 @@ use crate::{
     output::OutputFormat,
 };
 
+mod measurement;
 mod teardown_all;
 
 const FORMAT_VERSION: u32 = 2;
@@ -64,7 +63,7 @@ enum DevSubcommand {
     /// Manage one transient development workload.
     Workload(WorkloadCommand),
 
-    /// Work with recorded workload resource telemetry.
+    /// Fit and check sizing constants against recorded telemetry.
     Telemetry(crate::telemetry::TelemetryCommand),
 
     /// Read the catalog's sizing work.
@@ -82,6 +81,9 @@ struct WorkloadCommand {
 enum WorkloadAction {
     /// Resolve and launch a workload
     Launch(Box<LaunchArgs>),
+
+    /// Record startup and caller-controlled load windows, then remove the workload
+    Measure(Box<measurement::MeasureArgs>),
 
     /// Inspect an ownership handle and its runtime namespace
     Inspect(InspectArgs),
@@ -268,12 +270,19 @@ impl DevCommand {
 
 impl WorkloadCommand {
     async fn dispatch(self, paths: &RootPathArgs) -> Result<()> {
+        if matches!(self.command, Some(WorkloadAction::Measure(_))) {
+            let Some(WorkloadAction::Measure(args)) = self.command else {
+                unreachable!()
+            };
+            return measurement::measure(paths, *args).await;
+        }
         // Folder problems are argument errors of every action, reported before it starts.
         if self.command.is_some()
             && let Err(error) = paths.master_catalog().and_then(|_| paths.cache_root())
         {
             let operation = match &self.command {
                 Some(WorkloadAction::Launch(_)) => "launch",
+                Some(WorkloadAction::Measure(_)) => unreachable!(),
                 Some(WorkloadAction::Inspect(_)) => "inspect",
                 Some(WorkloadAction::Teardown(_)) => "teardown",
                 Some(WorkloadAction::Logs(_)) => "logs",
@@ -287,6 +296,7 @@ impl WorkloadCommand {
         }
         let (operation, result): (&str, Result<()>) = match self.command {
             Some(WorkloadAction::Launch(args)) => ("launch", launch(paths, *args).await),
+            Some(WorkloadAction::Measure(_)) => unreachable!(),
             Some(WorkloadAction::Inspect(args)) => ("inspect", inspect(paths, args).await),
             Some(WorkloadAction::Teardown(args)) => ("teardown", teardown(paths, args).await),
             Some(WorkloadAction::Logs(args)) => ("logs", logs(paths, args).await),
@@ -300,7 +310,10 @@ impl WorkloadCommand {
     }
 }
 
-async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
+async fn launch_request(
+    paths: &RootPathArgs,
+    args: LaunchArgs,
+) -> Result<(DirectWorkloadFacade, DirectWorkloadLaunchRequest)> {
     let model_id = CatalogModelId(args.model_id);
     let facade = connect(paths, &args.common).await?;
     let facade = match &args.engine_release_id {
@@ -363,6 +376,12 @@ async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
         configuration,
         execution_target,
     };
+    Ok((facade, request))
+}
+
+async fn launch(paths: &RootPathArgs, args: LaunchArgs) -> Result<()> {
+    let (facade, request) = launch_request(paths, args).await?;
+    let handle_path = request.handle_path.clone();
     let cancellation = CancellationToken::new();
     let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal_cancellation = cancellation.clone();
@@ -482,20 +501,25 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         }
     });
     let sampling_cancellation = cancellation.clone();
+    let hardware = facade.hardware();
     let measurement = facade
         .with_live_process(
             &handle_path,
             custody_cancellation,
             move |identity| async move {
                 tokio::task::spawn_blocking(move || {
-                    sample_process_observing(
+                    // Each sample also takes a deployment's reading, so the record measures the
+                    // same way a deployment's launch records do.
+                    let mut readings = MeasurementReadings::new(hardware, &identity);
+                    let observation = sample_process_observing(
                         identity.process_id,
                         None,
                         identity.workload_host_memory(),
                         duration,
                         interval,
                         &sampling_cancellation,
-                        &mut |_| {
+                        &mut |gpu, sample| {
+                            readings.read(gpu, sample_offset(sample));
                             if let Some(path) = &stop_file
                                 && path.try_exists().context("check recording stop file")?
                             {
@@ -503,7 +527,8 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
                             }
                             Ok(())
                         },
-                    )
+                    )?;
+                    Ok::<_, anyhow::Error>((observation, readings))
                 })
                 .await
                 .context("join workload VRAM sampling task")?
@@ -515,33 +540,41 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
         return Err(VramInterrupted.into());
     }
     let (identity, observation) = measurement.context("workload VRAM custody failed")?;
-    let observation = observation.context("workload VRAM sampling failed")?;
+    let (observation, readings) = observation.context("workload VRAM sampling failed")?;
     if observation.process_id != identity.process_id {
         bail!("VRAM observation process identity differs from workload custody");
     }
-    let (engine_facts, engine_facts_status) =
-        match facade.read_engine_startup_facts(&handle_path).await {
-            Ok(Some(facts)) => (Some(facts), json!("extracted")),
-            Ok(None) => (None, json!("unsupported")),
-            Err(error) => (
-                None,
-                json!({"error": format!("{:#}", anyhow::Error::new(error))}),
-            ),
-        };
+    let measured_launch = launch_key(&identity);
+    let (engine_figures, engine_facts_status) = match facade
+        .read_engine_startup_facts(&handle_path, &measured_launch)
+        .await
+    {
+        Ok(Some(figures)) => (Some(figures), json!("extracted")),
+        Ok(None) => (None, json!("unsupported")),
+        Err(error) => (
+            None,
+            json!({"error": format!("{:#}", anyhow::Error::new(error))}),
+        ),
+    };
     // A record without a started context stays valid, so a failed read leaves it out.
     let started_context = facade
-        .read_started_context(&handle_path)
+        .read_measured_started_context(&handle_path, &measured_launch)
         .await
         .ok()
         .and_then(|read| read.started);
-    let record = measurement_record(
+    let telemetry = record_measurement(
+        &args.common.runtime_scope,
+        paths.telemetry_dir(),
         &identity,
-        &observation,
-        started_context,
-        engine_facts,
-        real_time::wall_now(),
-    );
-    let telemetry = record_measurement(paths.telemetry_dir(), &record, engine_facts_status);
+        Measurement {
+            observation: &observation,
+            readings: &readings,
+            started_context,
+            engine_figures,
+        },
+        engine_facts_status,
+    )
+    .await;
     print_success(
         "vram",
         vram_payload(&handle_path, identity, observation, telemetry),
@@ -549,30 +582,38 @@ async fn vram(paths: &RootPathArgs, args: VramArgs) -> Result<()> {
     Ok(())
 }
 
-/// Appends the measurement record and reports where it landed, or why it was not recorded.
-fn record_measurement(
+/// How long after the measurement began a sample was taken.
+fn sample_offset(sample: &VramSample) -> Duration {
+    Duration::from_millis(u64::try_from(sample.elapsed_millis).unwrap_or(u64::MAX))
+}
+
+/// Appends the measurement's record line and reports where it landed, or why it was not
+/// recorded. The launch's first measurement is its launch line; a later one is a memory line.
+async fn record_measurement(
+    runtime_scope: &str,
     directory: Result<Option<PathBuf>>,
-    record: &WorkloadResourceRecord,
+    identity: &DevelopmentWorkloadProcessIdentity,
+    measurement: Measurement<'_>,
     engine_facts: Value,
 ) -> Value {
     let reason = match directory {
         Ok(Some(directory)) => {
-            match FileTelemetrySink::new(directory).append_workload_resource(record) {
-                Ok(path) => {
+            let line = measurement_line(identity, measurement);
+            let record_id = line.record_id.clone();
+            match append_development_telemetry(runtime_scope, directory, line).await {
+                Ok(Some(path)) => {
                     return json!({
                         "status": "recorded",
                         "path": path,
-                        "record_id": record.record_id,
+                        "record_id": record_id,
                         "engine_facts": engine_facts,
                     });
                 }
-                Err(error) => format!("{:#}", anyhow::Error::new(error)),
+                Ok(None) => "measurement produced no telemetry record".to_owned(),
+                Err(error) => format!("{error:#}"),
             }
         }
-        Ok(None) => format!(
-            "no telemetry directory: set {} or pass --site-dir or set DOTCORE_SITE_DIR",
-            dotcore::telemetry::TELEMETRY_DIR
-        ),
+        Ok(None) => no_telemetry_directory(),
         Err(error) => format!("{error:#}"),
     };
     json!({
@@ -589,28 +630,85 @@ async fn teardown(paths: &RootPathArgs, args: TeardownArgs) -> Result<()> {
     }
     let facade = connect(paths, &args.common).await?;
     let handle_path = resolve_handle(paths, &args.common, &args.handle)?;
+    let telemetry =
+        record_failed_start(paths, &facade, &args.common.runtime_scope, &handle_path).await;
     let handle = facade
         .teardown(&handle_path)
         .await
         .context("workload teardown failed")?;
-    print_success(
-        "teardown",
-        json!({
-            "handle": handle_path,
-            "handle_format_version": handle.format_version,
-            "state": handle.state,
-            "runtime_scope": handle.runtime_scope,
-            "runtime_backend_id": handle.runtime_backend_id,
-            "owner_id": handle.owner_id,
-            "generation": handle.generation,
-            "launch_fingerprint": handle.launch_fingerprint,
-            "workload_id": handle.workload_id,
-            "runtime_process_id": handle.runtime_process_id,
-            "process_id": handle.process_id,
-            "dirty_reason": handle.dirty_reason,
-        }),
-    );
+    let mut payload = json!({
+        "handle": handle_path,
+        "handle_format_version": handle.format_version,
+        "state": handle.state,
+        "runtime_scope": handle.runtime_scope,
+        "runtime_backend_id": handle.runtime_backend_id,
+        "owner_id": handle.owner_id,
+        "generation": handle.generation,
+        "launch_fingerprint": handle.launch_fingerprint,
+        "workload_id": handle.workload_id,
+        "runtime_process_id": handle.runtime_process_id,
+        "process_id": handle.process_id,
+        "dirty_reason": handle.dirty_reason,
+    });
+    if let Some(telemetry) = telemetry {
+        payload["telemetry"] = telemetry;
+    }
+    print_success("teardown", payload);
     Ok(())
+}
+
+/// Records the launch line of a workload whose engine refused to start, read before teardown
+/// removes its exit and output, unless a measurement already recorded its launch. Reports where it
+/// landed, or why an exit of the engine was not recorded; none when the engine didn't exit on its
+/// own. It never fails the teardown.
+async fn record_failed_start(
+    paths: &RootPathArgs,
+    facade: &DirectWorkloadFacade,
+    runtime_scope: &str,
+    handle_path: &Path,
+) -> Option<Value> {
+    let line = match facade.read_failed_start(handle_path).await.ok()? {
+        DevelopmentFailedStart::NotExited => return None,
+        DevelopmentFailedStart::Unrecorded(reason) => {
+            return Some(json!({"status": "not_recorded", "reason": reason}));
+        }
+        DevelopmentFailedStart::Failed(line) => line,
+    };
+    record_failed_start_line(runtime_scope, paths.telemetry_dir(), *line).await
+}
+
+async fn record_failed_start_line(
+    runtime_scope: &str,
+    directory: Result<Option<PathBuf>>,
+    line: RecordLine,
+) -> Option<Value> {
+    let reason = match directory {
+        Ok(Some(directory)) => {
+            let record_id = line.record_id.clone();
+            match append_development_telemetry(runtime_scope, directory, line).await {
+                Ok(Some(path)) => {
+                    return Some(json!({
+                        "status": "recorded",
+                        "path": path,
+                        "record_id": record_id,
+                    }));
+                }
+                Ok(None) => return None,
+                Err(error) => format!("{error:#}"),
+            }
+        }
+        Ok(None) => no_telemetry_directory(),
+        Err(error) => format!("{error:#}"),
+    };
+    Some(json!({"status": "not_recorded", "reason": reason}))
+}
+
+/// Why a record has nowhere to go.
+fn no_telemetry_directory() -> String {
+    format!(
+        "no telemetry directory: set {} or pass --site-dir or set DOTCORE_SITE_DIR",
+        dotcore::telemetry::TELEMETRY_DIR
+    )
 }
 
 async fn logs(paths: &RootPathArgs, args: LogsArgs) -> Result<()> {
@@ -719,10 +817,13 @@ fn handle_root(master_catalog: &Path) -> Result<PathBuf> {
 }
 
 async fn connect(paths: &RootPathArgs, args: &CommonArgs) -> Result<DirectWorkloadFacade> {
+    let (build_revision, bundled_catalog_root) = crate::config::workload_provenance();
     DirectWorkloadFacade::connect(DirectWorkloadFacadeConfig {
         master_catalog_root: paths.master_catalog()?,
         development_catalog_root: args.development_catalog.clone(),
         development_source: args.development_source.clone(),
+        bundled_catalog_root,
+        build_revision,
         cache_root: paths.cache_root()?,
         runtime_scope: args.runtime_scope.clone(),
         runtime: match args.runtime() {
@@ -1056,17 +1157,27 @@ mod tests {
             DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
             StartedContext, deployment_memory_mode,
         },
-        telemetry::v1::WorkloadResourceRecord,
+        telemetry::record::v1::{
+            LaunchLine, RecordLine, Startup, StartupOutcome, record_line::Line,
+        },
     };
     use dotcore_runtime::WorkloadId;
 
     use super::{
         CommonArgs, DevSubcommand, HandleArgs, InvalidArguments, Runtime, Transport,
         WorkloadAction, accelerator_device_ids, accounting_payload, apply_settings,
-        gpu_memory_payload, handle_root, memory_payload, record_measurement, resolve_handle,
-        vram_payload, write_log_content_to,
+        gpu_memory_payload, handle_root, memory_payload, record_failed_start_line,
+        record_measurement, resolve_handle, vram_payload, write_log_content_to,
     };
     use crate::{RootPathArgs, deploy::Setting};
+    use dotcore::{
+        development::{Measurement, MeasurementReadings, launch_key},
+        telemetry::{FileTelemetrySink, RecordLines},
+    };
+    use dotcore_domain::hardware_observation::{
+        AcceleratorProcessObservation, HardwareSample, HardwareSnapshotSource, MemorySample,
+    };
+    use dotcore_proto::dotcore::observation::v1::{HardwareSnapshot, ObservationUnavailable};
 
     #[test]
     fn unified_gpu_memory_payload_reports_shared_host_memory() {
@@ -1407,12 +1518,15 @@ mod tests {
                 runtime_backend_id: "runtime/docker".to_owned(),
                 owner_id: "runner-owner".to_owned(),
                 generation: 7,
+                telemetry_generation: 71,
                 launch_fingerprint: "a".repeat(64),
                 workload_id: WorkloadId("dotcore_workload".to_owned()),
                 runtime_process_id: "sha256:container".to_owned(),
                 process_id: 4242,
                 launch_inputs: Default::default(),
+                platform: None,
                 host_used_before_launch_bytes: None,
+                build: None,
             },
             VramObservation {
                 process_id: 4242,
@@ -1550,44 +1664,129 @@ mod tests {
         );
     }
 
-    #[test]
-    fn vram_telemetry_reports_recorded_path_or_the_reason_it_was_not_recorded() {
+    #[tokio::test]
+    async fn vram_telemetry_keeps_separate_launches_and_deduplicates_only_copies() {
         let directory = crate::test_support::canonical_tempdir().expect("telemetry directory");
-        let record = WorkloadResourceRecord {
-            record_id: "record-1".to_owned(),
-            recorded_at: Some(dotcore_proto::google::protobuf::Timestamp {
-                seconds: 1_790_298_000,
-                nanos: 0,
-            }),
-            ..WorkloadResourceRecord::default()
+        let copy = crate::test_support::canonical_tempdir().expect("copied telemetry directory");
+        let directory_path = || directory.path().to_path_buf();
+        let cold = measured_identity();
+        let warm = DevelopmentWorkloadProcessIdentity {
+            telemetry_generation: 72,
+            ..cold.clone()
+        };
+        let observation = measured_observation();
+        let readings = MeasurementReadings::new(std::sync::Arc::new(UnreadHardware), &cold);
+        let measurement = |started_context| Measurement {
+            observation: &observation,
+            readings: &readings,
+            started_context,
+            engine_figures: None,
+        };
+        let runtime_scope = "workload-telemetry-test";
+        let record = async |identity, measurement| {
+            record_measurement(
+                runtime_scope,
+                Ok(Some(directory_path())),
+                identity,
+                measurement,
+                serde_json::json!("unsupported"),
+            )
+            .await
+        };
+        let started = StartedContext {
+            total_context_tokens: Some(8192),
+            ..StartedContext::default()
         };
 
-        let recorded = record_measurement(
-            Ok(Some(directory.path().to_path_buf())),
-            &record,
-            serde_json::json!("extracted"),
+        let first = record(&cold, measurement(None)).await;
+        let later = record(&cold, measurement(Some(started))).await;
+        let warm_read = record(&warm, measurement(Some(started))).await;
+        let failed = RecordLine {
+            key: Some(launch_key(&DevelopmentWorkloadProcessIdentity {
+                telemetry_generation: 73,
+                ..cold.clone()
+            })),
+            record_id: "failed-start".to_owned(),
+            line: Some(Line::Launch(LaunchLine {
+                startup: Some(Startup {
+                    outcome: StartupOutcome::Failed.into(),
+                    ..Startup::default()
+                }),
+                ..LaunchLine::default()
+            })),
+        };
+        let refusal =
+            record_failed_start_line(runtime_scope, Ok(Some(directory_path())), failed.clone())
+                .await
+                .expect("failed launch is not suppressed by an earlier launch");
+        assert_eq!(refusal["record_id"], failed.record_id);
+        assert_eq!(
+            record_failed_start_line(runtime_scope, Ok(Some(directory_path())), failed.clone())
+                .await,
+            None
         );
-        let unconfigured = record_measurement(Ok(None), &record, serde_json::json!("unsupported"));
+        let unconfigured = record_measurement(
+            runtime_scope,
+            Ok(None),
+            &cold,
+            measurement(None),
+            serde_json::json!("unsupported"),
+        )
+        .await;
 
-        let path = directory
-            .path()
-            .join("workload-resources")
-            .join("2026-09-25.jsonl");
-        assert_eq!(
-            recorded,
-            serde_json::json!({
-                "status": "recorded",
-                "path": path,
-                "record_id": "record-1",
-                "engine_facts": "extracted"
+        assert_eq!(first["status"], "recorded");
+        assert_eq!(first["engine_facts"], "unsupported");
+        let read = RecordLines::read(&[directory_path()]).expect("read records");
+        let copy_sink = FileTelemetrySink::new(copy.path().to_path_buf());
+        for recorded in &read.lines {
+            copy_sink
+                .append(&recorded.line, &recorded.last_day)
+                .expect("copy line");
+        }
+        let read = RecordLines::read(&[directory_path(), copy.path().to_path_buf()])
+            .expect("read records and copies");
+        let lines = read
+            .lines
+            .iter()
+            .map(|recorded| {
+                let kind = match &recorded.line.line {
+                    Some(Line::Launch(launch)) => Ok(launch.startup.as_ref().map(Startup::outcome)),
+                    Some(Line::Memory(_)) => Err("memory"),
+                    other => panic!("unexpected record line: {other:?}"),
+                };
+                (
+                    recorded.line.record_id.as_str(),
+                    recorded.line.key.as_ref(),
+                    kind,
+                )
             })
-        );
+            .collect::<Vec<_>>();
+        let cold_key = launch_key(&cold);
+        let warm_key = launch_key(&warm);
         assert_eq!(
-            std::fs::read_to_string(&path)
-                .expect("record file")
-                .lines()
-                .count(),
-            1
+            lines,
+            [
+                (
+                    first["record_id"].as_str().expect("id"),
+                    Some(&cold_key),
+                    Ok(None)
+                ),
+                (
+                    later["record_id"].as_str().expect("id"),
+                    Some(&cold_key),
+                    Err("memory")
+                ),
+                (
+                    warm_read["record_id"].as_str().expect("id"),
+                    Some(&warm_key),
+                    Ok(Some(StartupOutcome::Ready))
+                ),
+                (
+                    "failed-start",
+                    failed.key.as_ref(),
+                    Ok(Some(StartupOutcome::Failed))
+                ),
+            ]
         );
         assert_eq!(
             unconfigured,
@@ -1826,6 +2025,75 @@ mod tests {
         ModelOptionParameterValue {
             parameter_id: id.to_owned(),
             value: Some(model_option_parameter_value::Value::Boolean(value)),
+        }
+    }
+
+    fn measured_identity() -> DevelopmentWorkloadProcessIdentity {
+        DevelopmentWorkloadProcessIdentity {
+            runtime_scope: "development-scope".to_owned(),
+            runtime_backend_id: "runtime/docker".to_owned(),
+            owner_id: "runner-owner".to_owned(),
+            generation: 7,
+            telemetry_generation: 71,
+            launch_fingerprint: "a".repeat(64),
+            workload_id: WorkloadId("dotcore_workload".to_owned()),
+            runtime_process_id: "sha256:container".to_owned(),
+            process_id: 4242,
+            launch_inputs: Default::default(),
+            platform: None,
+            host_used_before_launch_bytes: None,
+            build: None,
+        }
+    }
+
+    fn measured_observation() -> VramObservation {
+        VramObservation {
+            process_id: 4242,
+            process_start_token: 700,
+            started_unix_millis: 1_750_000_000_000,
+            duration_millis: 1_000,
+            interval_millis: 25,
+            gpu: VramGpuIdentity {
+                index: 0,
+                uuid: "GPU-fixture".to_owned(),
+                name: "Fixture GPU".to_owned(),
+                driver_version: "595.71.05".to_owned(),
+                cuda_driver_version: 13_020,
+                memory: VramGpuMemory::Dedicated {
+                    total_bytes: 34_179_219_456,
+                },
+            },
+            isolated: false,
+            samples: Vec::new(),
+            observed_max_bytes: 3_500,
+            unattributed_max_bytes: 1_200,
+            host_used_max_bytes: None,
+            total_memory_use_max_bytes: None,
+            processes: Vec::new(),
+            other_processes: Vec::new(),
+        }
+    }
+
+    /// Hardware whose memory is never read, for measurements whose values don't matter.
+    struct UnreadHardware;
+
+    impl HardwareSnapshotSource for UnreadHardware {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            HardwareSnapshot::default()
+        }
+
+        fn sample(&self) -> HardwareSample {
+            HardwareSample::default()
+        }
+
+        fn sample_memory(&self) -> MemorySample {
+            MemorySample {
+                host: None,
+                accelerators: Vec::new(),
+                accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                    ObservationUnavailable::default(),
+                ),
+            }
         }
     }
 }

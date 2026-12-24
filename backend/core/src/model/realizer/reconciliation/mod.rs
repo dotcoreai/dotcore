@@ -33,9 +33,8 @@ use dotcore_runtime::{
     WorkloadRealizationProvenance, WorkloadStartupObserver, WorkloadStartupProgressUnit,
     WorkloadStartupRequest,
 };
-use dotcore_site::{
-    validation::hardware_refresh_interval,
-    view::fencing::{LifecycleOperationAttempt, LifecycleOperationToken, RuntimeActionPermit},
+use dotcore_site::view::fencing::{
+    LifecycleOperationAttempt, LifecycleOperationToken, RuntimeActionPermit,
 };
 use tokio::{sync::Notify, time::Instant};
 use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
@@ -1400,6 +1399,15 @@ impl ModelRealizerInner {
                 .chain(orphans.values())
                 .map(|target| &target.observation),
         );
+        if let Some(attribution) = &self.accelerator_attribution {
+            let declared = observations
+                .iter()
+                .map(|(deployment_id, target)| (deployment_id.as_str(), true, &target.observation));
+            let orphaned = orphans
+                .iter()
+                .map(|(owner_id, target)| (owner_id.as_str(), false, &target.observation));
+            attribution.engines_discovered(declared.chain(orphaned));
+        }
         self.crashes.retain(
             &site
                 .model_deployments
@@ -2207,7 +2215,7 @@ impl ModelRealizerInner {
         }
         let service = crate::model::engine::http_service(workload)
             .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
-        let output = crate::model::realizer::resource_telemetry::WorkloadOutput {
+        let output = crate::model::realizer::launch_records::WorkloadOutput {
             runtimes: self.runtimes.clone(),
             execution_target_id: desired
                 .placement
@@ -2226,8 +2234,11 @@ impl ModelRealizerInner {
         )
         .await
         .map_err(|error| ModelLifecycleError::EngineReadiness(error.into()))?;
-        let started = match started {
-            StartedContextRead::Started(started) => started,
+        let (started, engine_figures) = match started {
+            StartedContextRead::Started {
+                context,
+                engine_figures,
+            } => (context, engine_figures),
             StartedContextRead::Pending(reason) => {
                 debug!(
                     event_kind = "model_started_context_pending",
@@ -2238,7 +2249,7 @@ impl ModelRealizerInner {
                 return Ok(ObservedStatus::new(ModelDeploymentStatus::Loading, None));
             }
         };
-        ready.record_started_context(started);
+        ready.record_started_context(started, engine_figures);
         info!(
             event_kind = "model_started_context_read",
             deployment_id = %desired.model_deployment_id,
@@ -2466,8 +2477,15 @@ impl ModelRealizerInner {
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
                 self.forget_announced_workload(desired);
-                self.create_workload(desired, launch, &operation, &protected, activation_state)
-                    .await
+                self.create_workload(
+                    desired,
+                    target,
+                    launch,
+                    &operation,
+                    &protected,
+                    activation_state,
+                )
+                .await
             }
             WorkloadTransition::StaleUnidentified => Err(configuration(
                 "Runtime returned an inconclusive stale observation",
@@ -2478,8 +2496,15 @@ impl ModelRealizerInner {
                     self.engine_integrations
                         .retire_inactive_deployment(&desired.model_deployment_id);
                 }
-                self.create_workload(desired, launch, &operation, &protected, activation_state)
-                    .await
+                self.create_workload(
+                    desired,
+                    target,
+                    launch,
+                    &operation,
+                    &protected,
+                    activation_state,
+                )
+                .await
             }
             WorkloadTransition::StartOutcomeLost => {
                 self.forget_announced_workload(desired);
@@ -2505,18 +2530,27 @@ impl ModelRealizerInner {
                 }
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
-                self.create_workload(desired, launch, &operation, &protected, activation_state)
-                    .await
+                self.create_workload(
+                    desired,
+                    target,
+                    launch,
+                    &operation,
+                    &protected,
+                    activation_state,
+                )
+                .await
             }
             WorkloadTransition::StartUnconfirmed {
                 workload,
                 exit_status,
+                out_of_memory_killed,
             } => {
                 self.forget_announced_workload(desired);
                 Ok(Some(TransitionedWorkload::from(
                     WorkloadObservation::Stopped {
                         workload,
                         exit_status,
+                        out_of_memory_killed,
                     },
                 )))
             }
@@ -2533,6 +2567,7 @@ impl ModelRealizerInner {
                         generation,
                     )
                 })??;
+                let mut start_observer = self.observe_engine_start(launch);
                 let started = self
                     .runtimes
                     .start_workload_admitted(
@@ -2540,9 +2575,11 @@ impl ModelRealizerInner {
                         &execution_target_id,
                         &workload.workload_id,
                         &protected,
+                        start_observer.as_mut().map(|observer| observer as _),
                     )
                     .await?;
                 self.record_engine_ran(desired, activation_state);
+                self.record_engine_started(start_observer, desired, target, &started);
                 self.announce_started_workload(desired);
                 self.commit_operation(&operation, || {
                     self.persist_resume_activation(
@@ -2557,6 +2594,7 @@ impl ModelRealizerInner {
                 execution_target_id,
                 workload,
                 exit_status,
+                out_of_memory_killed,
             } => self
                 .restart_stopped_workload(
                     desired,
@@ -2564,8 +2602,10 @@ impl ModelRealizerInner {
                     &operation,
                     &protected,
                     &execution_target_id,
+                    launch,
                     workload,
                     exit_status,
+                    out_of_memory_killed,
                     activation_state,
                 )
                 .await
@@ -2599,8 +2639,10 @@ impl ModelRealizerInner {
         operation: &LifecycleOperationToken,
         protected: &crate::management_logs::ProtectedLogValues,
         execution_target_id: &str,
+        launch: &dotcore_runtime::WorkloadLaunch,
         workload: dotcore_runtime::ObservedWorkload,
         exit_status: Option<i64>,
+        out_of_memory_killed: bool,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<TransitionedWorkload, ModelLifecycleError> {
         self.forget_announced_workload(desired);
@@ -2612,14 +2654,31 @@ impl ModelRealizerInner {
                         observation: WorkloadObservation::Stopped {
                             workload,
                             exit_status,
+                            out_of_memory_killed,
                         },
                         crash: Some(failure),
                     });
                 }
                 StoppedAction::Start { record_loading } => record_loading,
             };
+        if let Some(attribution) = &self.accelerator_attribution {
+            // Only the old launch's recorder needs this output; the replacement can start now.
+            let refusal = (!out_of_memory_killed
+                && attribution.engine_starting(&desired.model_deployment_id))
+            .then(|| self.stopped_refusal_reader(desired, target, &workload, launch));
+            attribution.engine_ended_with_refusal(
+                &desired.model_deployment_id,
+                crate::model::realizer::launch_records::LaunchEnd::Exited {
+                    exit_status,
+                    out_of_memory_killed,
+                    refusal: None,
+                },
+                refusal,
+            );
+        }
         self.engine_integrations
             .retire_inactive_deployment(&desired.model_deployment_id);
+        let mut start_observer = self.observe_engine_start(launch);
         let started = match self
             .runtimes
             .start_workload_admitted(
@@ -2627,6 +2686,7 @@ impl ModelRealizerInner {
                 execution_target_id,
                 &workload.workload_id,
                 protected,
+                start_observer.as_mut().map(|observer| observer as _),
             )
             .await
         {
@@ -2650,6 +2710,7 @@ impl ModelRealizerInner {
             }
         };
         self.record_engine_ran(desired, activation_state);
+        self.record_engine_started(start_observer, desired, target, &started);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(started.into())
@@ -2661,27 +2722,32 @@ impl ModelRealizerInner {
     async fn create_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         launch: &dotcore_runtime::WorkloadLaunch,
         operation: &LifecycleOperationToken,
         protected: &crate::management_logs::ProtectedLogValues,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
+        let execution_target_id = &desired
+            .placement
+            .as_ref()
+            .ok_or_else(|| configuration("local model deployment has no exact placement"))?
+            .execution_target_id;
+        let mut start_observer = self.observe_engine_start(launch);
         let created = self
             .runtimes
             .create_workload_admitted(
                 operation,
-                &desired
-                    .placement
-                    .as_ref()
-                    .ok_or_else(|| configuration("local model deployment has no exact placement"))?
-                    .execution_target_id,
+                execution_target_id,
                 launch,
                 protected,
+                start_observer.as_mut().map(|observer| observer as _),
             )
             .await?;
         self.preparations
             .settle_replacement(&desired.model_deployment_id);
         self.record_engine_ran(desired, activation_state);
+        self.record_engine_started(start_observer, desired, target, &created);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(Some(created.into()))
@@ -2869,9 +2935,9 @@ impl ModelRealizerInner {
                     .stop_running_crashed_engine(
                         desired,
                         target,
+                        launch,
                         workload,
                         previous_state.as_ref(),
-                        &protected,
                         &operation,
                     )
                     .await
@@ -2934,6 +3000,7 @@ impl ModelRealizerInner {
                 WorkloadObservation::Stopped {
                     workload,
                     exit_status,
+                    out_of_memory_killed,
                 },
             ) => {
                 self.record_crash_failure(
@@ -2942,6 +3009,7 @@ impl ModelRealizerInner {
                     launch,
                     workload,
                     *exit_status,
+                    *out_of_memory_killed,
                     failure,
                     engine_stop_confirmed,
                     &operation,
@@ -2991,12 +3059,10 @@ impl ModelRealizerInner {
                         pending: false,
                         ready_transition: transitioned,
                         ready_target: Some(self.serve_ready_workload(
-                            site,
                             desired,
                             target,
                             &observation,
                             observed.binding,
-                            transitioned,
                         )?),
                         operation,
                     }
@@ -3087,6 +3153,7 @@ impl ModelRealizerInner {
         self.commit_status_operation(operation, attempt_binding, || {
             if let Some(attribution) = &self.accelerator_attribution {
                 attribution.observe(&desired.model_deployment_id, Some(target), observation);
+                attribution.engine_observed(desired, target, observation);
             }
             let record = self
                 .state
@@ -3143,31 +3210,20 @@ impl ModelRealizerInner {
         Ok(uncertain)
     }
 
-    /// Marks the deployment's engine ready for the crash tracker, starts its resource telemetry
-    /// and returns its serving target; `first_ready` when it just became ready.
+    /// Marks the deployment's engine ready for the crash tracker and its recorded launch, and
+    /// returns its serving target.
     fn serve_ready_workload<'a>(
         &self,
-        site: &dotcore_proto::dotcore::site::v1::Site,
         desired: &'a dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         target: &'a dotcore_proto::dotcore::site::v1::ExecutionTarget,
         observation: &WorkloadObservation,
         binding: Option<crate::inference::EngineBinding>,
-        first_ready: bool,
     ) -> Result<ReadyServingTarget<'a>, ModelLifecycleError> {
         let workload = observation_identity(observation)
             .ok_or_else(|| configuration("Runtime returned no identity for a READY workload"))?;
         self.crashes
             .record_ready(&desired.model_deployment_id, desired.lifecycle_generation);
-        self.start_resource_telemetry(
-            site,
-            desired,
-            target,
-            workload,
-            binding
-                .as_ref()
-                .and_then(|binding| binding.started_context().flatten()),
-            first_ready,
-        );
+        self.record_launch_ready(desired, target, workload, binding.as_ref());
         Ok(ReadyServingTarget {
             deployment: desired,
             target,
@@ -3199,66 +3255,78 @@ impl ModelRealizerInner {
         })?
     }
 
-    /// Starts resource telemetry for a ready Docker or native realization, or a simulated one with
-    /// a simulated process, whose records carry the context its engine started with; a realization
-    /// first seen already ready, such as after a backend restart, records no startup record.
-    fn start_resource_telemetry(
+    /// Tells the deployment's recorded launch its engine is ready, with the context the engine
+    /// started with and its own startup figures: those it gave with its started context, else a
+    /// reader of the ones it printed.
+    fn record_launch_ready(
         &self,
-        site: &dotcore_proto::dotcore::site::v1::Site,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         workload: &dotcore_runtime::ObservedWorkload,
-        started_context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
-        first_ready: bool,
+        binding: Option<&crate::inference::EngineBinding>,
     ) {
         let Some(attribution) = &self.accelerator_attribution else {
             return;
         };
-        attribution.ready(
-            &desired.model_deployment_id,
-            workload.correlation.reconcile_generation,
-            || {
-                use dotcore_proto::dotcore::site::v1::{
-                    execution_target::RuntimeBinding, model_runtime_binding::Adapter,
-                };
+        let started_context = binding.and_then(|binding| binding.started_context().flatten());
+        let reported = binding.and_then(crate::inference::EngineBinding::engine_figures);
+        attribution.engine_ready(&desired.model_deployment_id, started_context, || {
+            if let Some(figures) = reported {
+                return Box::pin(std::future::ready(Some(figures)))
+                    as crate::model::realizer::launch_records::EngineFiguresFuture;
+            }
+            match crate::model::realizer::launch::resolved_launch(desired) {
+                Ok(launch) => crate::model::realizer::launch_records::engine_figures_future(
+                    Arc::clone(&self.engine_integrations),
+                    self.runtimes.clone(),
+                    launch.snapshot,
+                    crate::model::engine::http_service(workload)
+                        .map(|service| service.access.clone()),
+                    target.execution_target_id.clone(),
+                    workload.workload_id.clone(),
+                ),
+                Err(_) => Box::pin(std::future::ready(None)),
+            }
+        });
+    }
 
-                let adapter = match &target.runtime_binding {
-                    Some(RuntimeBinding::ModelRuntime(binding)) => binding.adapter.as_ref(),
-                    _ => None,
-                };
-                let sampled = match adapter {
-                    Some(Adapter::DockerRuntime(_)) => true,
-                    Some(Adapter::SimulatedRuntime(_)) => workload.host_process.is_some(),
-                    Some(Adapter::NativeRuntime(_)) => true,
-                    None => false,
-                };
-                if !sampled {
-                    return None;
-                }
-                let launch = crate::model::realizer::launch::resolved_launch(desired).ok()?;
-                Some(
-                    crate::model::realizer::resource_telemetry::ReadyRealization {
-                        desired: desired.clone(),
-                        target: target.clone(),
-                        generation: workload.correlation.reconcile_generation,
-                        inputs: launch.telemetry_inputs(),
-                        started_context,
-                        ready_at: self.clock.wall_now(),
-                        first_ready,
-                        interval: hardware_refresh_interval(site),
-                        engine_facts:
-                            crate::model::realizer::resource_telemetry::engine_facts_future(
-                                Arc::clone(&self.engine_integrations),
-                                self.runtimes.clone(),
-                                launch.snapshot,
-                                target.execution_target_id.clone(),
-                                workload.workload_id.clone(),
-                            ),
-                        clock: Arc::clone(&self.clock),
-                    },
-                )
-            },
-        );
+    /// Begins collecting evidence after any preceding workload was observed stopped or removed.
+    fn observe_engine_start(
+        &self,
+        launch: &dotcore_runtime::WorkloadLaunch,
+    ) -> Option<crate::model::realizer::launch_records::EngineStartObservation> {
+        self.accelerator_attribution
+            .as_ref()
+            .and_then(|attribution| attribution.observe_engine_start(&launch.spec.storage))
+    }
+
+    /// Records that this node started the deployment's engine, as `observation` shows it.
+    fn record_engine_started(
+        &self,
+        start: Option<crate::model::realizer::launch_records::EngineStartObservation>,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
+        observation: &WorkloadObservation,
+    ) {
+        if let Some(attribution) = &self.accelerator_attribution {
+            attribution.engine_started(
+                start.and_then(|start| start.into_mark()),
+                desired,
+                target,
+                observation,
+            );
+        }
+    }
+
+    /// Ends the deployment's recorded launch the way its engine ended.
+    fn record_engine_ended(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        end: crate::model::realizer::launch_records::LaunchEnd,
+    ) {
+        if let Some(attribution) = &self.accelerator_attribution {
+            attribution.engine_ended(&desired.model_deployment_id, end);
+        }
     }
 }
 

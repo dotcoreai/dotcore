@@ -58,6 +58,9 @@ pub struct Backend {
     _site_input_lock: Option<SiteInputLock>,
     _worker_custody: Option<WorkerNodeCustody>,
     _lifecycle: BackendLifecycleHandles,
+
+    /// Request batches the manager's router writes, closed once serving ends.
+    request_records: Option<crate::telemetry::RequestRecords>,
 }
 
 impl Backend {
@@ -291,8 +294,11 @@ impl Backend {
             &configuration.site_paths,
             super::ManagerProcessInputs {
                 telemetry_sink: configuration.telemetry_directory.clone().map(|directory| {
-                    Arc::new(crate::telemetry::FileTelemetrySink::new(directory))
-                        as Arc<dyn crate::telemetry::TelemetrySink>
+                    Arc::new(crate::telemetry::FileTelemetrySink::for_site(
+                        directory,
+                        &configuration.site_paths.root,
+                        &timing.telemetry,
+                    )) as Arc<dyn crate::telemetry::TelemetrySink>
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
@@ -357,6 +363,7 @@ impl Backend {
             PrivateListener::new(private_configuration, private_routes, &timing);
         private_listener.join_gate = join_gate;
         private_listener.membership = Some(Arc::new(membership));
+        let request_records = router.request_records();
         let server = crate::server::Server::prepare(
             transports,
             server.allowed_origins,
@@ -383,6 +390,7 @@ impl Backend {
             _site_input_lock: Some(site_input_lock),
             _worker_custody: None,
             _lifecycle: lifecycle,
+            request_records,
         })
     }
 
@@ -419,6 +427,10 @@ impl Backend {
             result = self.server.serve() => result.map_err(super::CompositionError::from),
             () = observer_tasks.removed_from_site() => Err(super::CompositionError::RemovedFromSite),
         };
+        // Requests have ended with the transports, so the open batches are complete.
+        if let Some(records) = &self.request_records {
+            records.close().await;
+        }
         if let Err(error) = &result {
             error!(event_kind = "backend_server_failed", error = %error, "backend server failed");
         }
@@ -529,8 +541,11 @@ where
             _ => None,
         },
         telemetry_sink: configuration.telemetry_directory.clone().map(|directory| {
-            Arc::new(crate::telemetry::FileTelemetrySink::new(directory))
-                as Arc<dyn crate::telemetry::TelemetrySink>
+            Arc::new(crate::telemetry::FileTelemetrySink::for_site(
+                directory,
+                &configuration.site_paths.root,
+                &timing.telemetry,
+            )) as Arc<dyn crate::telemetry::TelemetrySink>
         }),
         dotcore_sources: configuration.dotcore_sources.clone(),
         declared_machine,
@@ -580,6 +595,7 @@ where
         _site_input_lock: None,
         _worker_custody: Some(custody),
         _lifecycle: BackendLifecycleHandles::Worker { _node: node },
+        request_records: None,
     })
 }
 

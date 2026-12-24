@@ -2429,6 +2429,7 @@ fn local_host_facts() -> HostFacts {
             fstype: "ext4".to_owned(),
             size_bytes: 1_099_511_627_776,
         }],
+        kernel_version: String::new(),
     }
 }
 
@@ -2445,6 +2446,7 @@ fn local_accelerator_facts() -> Vec<AcceleratorFacts> {
         used_memory_bytes: Some(6_000),
         working_set_limit_bytes: None,
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }]
 }
 

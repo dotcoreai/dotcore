@@ -11,11 +11,14 @@
 //! hold, which Basalt needs read before it serves: it is the only report of what fits. By context
 //! every request holds its whole context, so no total is read; the expert cache the engine reports
 //! is compared with the one the launch asked for, and a mismatch is logged, since it means the
-//! configuration's slot size is wrong for its pack.
+//! configuration's slot size is wrong for its pack, and the answer is kept as the engine's figures
+//! for its launch record. In full GPU those figures are read apart, after ready, so they never
+//! hold up serving.
 
 use std::time::Duration;
 
 use dotcore_domain::real_time;
+use dotcore_proto::dotcore::telemetry::record::v1::{BasaltFigures, startup::EngineFigures};
 use dotcore_runtime::LoopbackEndpoint;
 use serde::Deserialize;
 use tracing::{debug, warn};
@@ -74,14 +77,15 @@ pub(super) enum ContextPool {
 /// Reads the context a ready Basalt started with: the context per request from its `/health`
 /// answer and, from an elastic pool, the total it can hold from its `/v1/status` answer. Both are
 /// required, so the read runs again until they answer. A bounded pool reports no total, and its
-/// expert cache is checked against the one asked for.
+/// expert cache is checked against the one asked for and comes with it as the engine's figures,
+/// when it can be read; it is never required.
 pub(super) async fn started_context(
     endpoint: LoopbackEndpoint,
     model_id: &str,
     pool: ContextPool,
 ) -> Result<ReportedContext, StartedContextReadError> {
     let health = read_json::<HealthContext>(&endpoint, "/health").await?;
-    let total = match pool {
+    let (total, started) = match pool {
         ContextPool::Elastic => {
             let status = read_json::<Status>(&endpoint, "/v1/status").await?;
             let total = status.context.elastic_kv_ceiling.ok_or_else(|| {
@@ -89,33 +93,78 @@ pub(super) async fn started_context(
                     "Basalt /v1/status reports no elastic context pool yet"
                 ))
             })?;
-            Some(total)
+            (Some(total), None)
         }
         ContextPool::Bounded(asked) => {
-            check_expert_cache(&endpoint, model_id, asked).await;
-            None
+            let started = started_experts(&endpoint, model_id).await;
+            if let Some(started) = &started {
+                check_expert_cache(model_id, asked, started);
+            }
+            (None, started)
         }
     };
     Ok(ReportedContext {
         total_context_tokens: total,
         context_tokens_per_request: Some(health.max_context),
+        engine_figures: started
+            .and_then(|started| started.figures())
+            .map(EngineFigures::Basalt),
     })
 }
 
-/// Logs an expert cache that differs from the one asked for: more slots than asked, or slots of
-/// another size, mean the configuration's slot size is wrong for its pack. Fewer slots only mean
-/// the budget holds more than the pack's experts. Advice only: an unreadable answer is skipped.
-async fn check_expert_cache(endpoint: &LoopbackEndpoint, model_id: &str, asked: ExpertCache) {
-    let started = match read_json::<Metrics>(endpoint, "/metrics").await {
-        Ok(metrics) => metrics.engine,
+/// Reads the expert cache a ready Basalt started as its figures for the launch record; none when
+/// its `/metrics` answer can't be read or holds none of them.
+pub(super) async fn started_figures(
+    endpoint: LoopbackEndpoint,
+    model_id: String,
+) -> Option<EngineFigures> {
+    started_experts(&endpoint, &model_id)
+        .await?
+        .figures()
+        .map(EngineFigures::Basalt)
+}
+
+/// Reads the expert cache the engine started from its `/metrics` answer; none when it can't be
+/// read. Each figure is kept only when it is a whole number, so one the engine leaves out or
+/// reports otherwise stays unknown.
+async fn started_experts(endpoint: &LoopbackEndpoint, model_id: &str) -> Option<StartedExperts> {
+    match read_json::<Metrics>(endpoint, "/metrics").await {
+        Ok(metrics) => {
+            let figure = |name: &str| metrics.engine.get(name).and_then(serde_json::Value::as_u64);
+            Some(StartedExperts {
+                expert_slots: figure("expert_slots"),
+                expert_cache_mib: figure("expert_cache_mib"),
+                vram_elastic: figure("vram_elastic"),
+            })
+        }
         Err(error) => {
             debug!(
                 model_id,
                 error = %format!("{error:#}"),
-                "Basalt expert cache could not be read; it is not checked"
+                "Basalt expert cache could not be read; it is neither checked nor recorded"
             );
-            return;
+            None
         }
+    }
+}
+
+/// Logs an expert cache that differs from the one asked for: more slots than asked, or slots of
+/// another size, mean the configuration's slot size is wrong for its pack. Fewer slots only mean
+/// the budget holds more than the pack's experts. Advice only: a cache whose slots or size the
+/// engine didn't report is skipped.
+fn check_expert_cache(model_id: &str, asked: ExpertCache, started: &StartedExperts) {
+    let (Some(expert_slots), Some(expert_cache_mib)) =
+        (started.expert_slots, started.expert_cache_mib)
+    else {
+        debug!(
+            model_id,
+            "Basalt reported no expert cache size; it is not checked"
+        );
+        return;
+    };
+    let started = EngineFacts {
+        expert_slots,
+        expert_cache_mib,
     };
     if differs(asked, &started) {
         warn!(
@@ -141,14 +190,47 @@ fn differs(asked: ExpertCache, started: &EngineFacts) -> bool {
     started.expert_slots > asked.slots || started.expert_cache_mib != held.mib()
 }
 
-/// The part of Basalt's `/metrics` answer that holds the engine's own facts.
+/// The part of Basalt's `/metrics` answer that holds the engine's own facts, which differ by
+/// model family.
 #[derive(Deserialize)]
 struct Metrics {
-    engine: EngineFacts,
+    engine: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The expert cache the engine reported when it started: its slots and the whole MiB they take.
-#[derive(Deserialize)]
+// Basalt v0.7.2 `serve/service.py` `metrics` puts the engine's `INFO` facts under `engine`, each a
+// whole number when it reads as one; `src/models/qwen4exp/serve/qfn_commands.cpp` prints
+// `expert_slots`, `expert_cache_mib` (the cache's bytes over 2^20) and `vram_elastic` (1 when the
+// expert cache grows into free memory after ready, else 0).
+/// The expert cache the engine reported when it started, each figure absent when it reported
+/// none.
+struct StartedExperts {
+    expert_slots: Option<u64>,
+    expert_cache_mib: Option<u64>,
+    vram_elastic: Option<u64>,
+}
+
+impl StartedExperts {
+    /// The launch record's figures, none when the engine reported none of them; one that doesn't
+    /// fit its field, or an elastic flag other than 0 or 1, stays absent.
+    fn figures(&self) -> Option<BasaltFigures> {
+        let figures = BasaltFigures {
+            expert_slots: self
+                .expert_slots
+                .and_then(|slots| u32::try_from(slots).ok()),
+            expert_cache_bytes: self
+                .expert_cache_mib
+                .and_then(|mib| mib.checked_mul(1 << 20)),
+            elastic_memory: match self.vram_elastic {
+                Some(0) => Some(false),
+                Some(1) => Some(true),
+                _ => None,
+            },
+        };
+        (figures != BasaltFigures::default()).then_some(figures)
+    }
+}
+
+/// The expert cache the engine started: its slots and the whole MiB they take.
 struct EngineFacts {
     expert_slots: u64,
     expert_cache_mib: u64,
@@ -270,11 +352,18 @@ async fn get(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use dotcore_domain::diagnostic::diagnostic_chain;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::model::engine::test_support::loopback_endpoint;
+
+    const MIB: u64 = 1 << 20;
 
     /// A loaded server's `/health` answer, as Basalt's handler builds it.
     const LOADED: &str = r#"{"status": "ok", "max_context": 262144, "model": "qwen4-35b-a3b", "images": false, "api_key": false, "loaded": true, "loading": false, "service": "basalt", "percent": null, "swap": null}"#;
@@ -375,7 +464,9 @@ mod tests {
 
     #[tokio::test]
     async fn started_context_is_the_context_per_request_and_the_elastic_pool_total() {
-        let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, STATUS)]).await;
+        // A request for its figures would wait on the stalled answer; none is made.
+        let (port, stalled) =
+            serve_then_stall(&[("/health", 200, LOADED), ("/v1/status", 200, STATUS)]).await;
 
         assert_eq!(
             started_context(
@@ -388,8 +479,10 @@ mod tests {
             ReportedContext {
                 total_context_tokens: Some(540_672),
                 context_tokens_per_request: Some(262_144),
+                engine_figures: None,
             }
         );
+        assert_eq!(stalled.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -469,7 +562,17 @@ mod tests {
             slots: 10_240,
             slot_bytes: 1_769_728,
         };
-        for (metrics_status, metrics) in [(200, METRICS), (503, "{}"), (200, "{}")] {
+        let started = BasaltFigures {
+            expert_slots: Some(10_240),
+            expert_cache_bytes: Some(17_282 * MIB),
+            elastic_memory: Some(true),
+        };
+        for (metrics_status, metrics, figures) in [
+            (200, METRICS, Some(started)),
+            (503, "{}", None),
+            (200, "{}", None),
+            (200, r#"{"engine": {"model": "qwen4-35b-a3b"}}"#, None),
+        ] {
             let port = serve(&[
                 ("/health", 200, LOADED),
                 ("/metrics", metrics_status, metrics),
@@ -487,8 +590,45 @@ mod tests {
                 ReportedContext {
                     total_context_tokens: None,
                     context_tokens_per_request: Some(262_144),
+                    engine_figures: figures.map(EngineFigures::Basalt),
                 },
                 "{metrics_status} {metrics}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_figures_read_after_ready_are_the_expert_cache_the_engine_picked() {
+        // A dense family's engine reports slots but no cache size, and an unknown elastic value.
+        let partial =
+            r#"{"engine": {"model": "qwen4-35b-a3b", "expert_slots": 2048, "vram_elastic": "on"}}"#;
+        for (status, metrics, figures) in [
+            (
+                200,
+                METRICS,
+                Some(BasaltFigures {
+                    expert_slots: Some(10_240),
+                    expert_cache_bytes: Some(17_282 * MIB),
+                    elastic_memory: Some(true),
+                }),
+            ),
+            (
+                200,
+                partial,
+                Some(BasaltFigures {
+                    expert_slots: Some(2_048),
+                    ..BasaltFigures::default()
+                }),
+            ),
+            (200, r#"{"engine": {"model": "qwen4-35b-a3b"}}"#, None),
+            (503, "{}", None),
+        ] {
+            let port = serve(&[("/metrics", status, metrics)]).await;
+
+            assert_eq!(
+                started_figures(loopback_endpoint(port), "qwen4-35b-a3b".to_owned()).await,
+                figures.map(EngineFigures::Basalt),
+                "{status} {metrics}"
             );
         }
     }
@@ -524,7 +664,26 @@ mod tests {
     }
 
     /// Serves one response per connection, in order, each to a GET of its path.
+    /// Serves `responses` like [`serve`], then accepts every later request and never answers it,
+    /// counting them.
+    async fn serve_then_stall(responses: &[(&'static str, u16, &str)]) -> (u16, Arc<AtomicUsize>) {
+        let stalled = Arc::new(AtomicUsize::new(0));
+        (
+            serve_on(responses, Some(Arc::clone(&stalled))).await,
+            stalled,
+        )
+    }
+
     async fn serve(responses: &[(&'static str, u16, &str)]) -> u16 {
+        serve_on(responses, None).await
+    }
+
+    /// Serves `responses` in order, then either closes or, given `stalled`, holds every later
+    /// connection unanswered and counts it there.
+    async fn serve_on(
+        responses: &[(&'static str, u16, &str)],
+        stalled: Option<Arc<AtomicUsize>>,
+    ) -> u16 {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("loopback listener");
@@ -556,6 +715,14 @@ mod tests {
                     .write_all(response.as_bytes())
                     .await
                     .expect("response");
+            }
+            let Some(stalled) = stalled else {
+                return;
+            };
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                stalled.fetch_add(1, Ordering::SeqCst);
+                held.push(stream);
             }
         });
         port

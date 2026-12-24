@@ -167,7 +167,7 @@ site-init inference="" applications="":
   cd ../
   dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_args[@]}" ${native_args[@]+"${native_args[@]}"}
 
-# Remove this workspace's development state: workloads, the site, the local worker folder and scratch output. Asks first, offering to stop a running stack and to clean the configured remote hosts too.
+# Remove this workspace's development state: workloads, the site, the local worker folder and scratch output. Keeps telemetry from before site initialization. Asks first, offering to stop a running stack and to clean the configured remote hosts too.
 [script]
 clean:
   #!/usr/bin/env bash
@@ -193,10 +193,18 @@ clean:
   # .env.local may point the site or the worker folder outside this workspace; cleaning there needs separate
   # approval, so refuse before deleting anything.
   for path in "$DOTCORE_SITE_DIR" "$DOTCORE_WORKER_DIR"; do
-    case "$(resolve_path "$path")" in
+    resolved="$(resolve_path "$path")"
+    case "$resolved" in
       "$workspace_root"/*) ;;
       *) echo "refusing to clean '$path': outside the workspace root '$workspace_root'" >&2; exit 2 ;;
     esac
+    # The workspace sweep must not bypass the site deletion checks for a configured root.
+    for output_dir in .scratch .vite chrome-profile .dotcore/docker-images; do
+      case "$resolved" in
+        "$workspace_root/$output_dir"|"$workspace_root/$output_dir/"*)
+          echo "refusing to clean '$path': inside a workspace output directory" >&2; exit 2 ;;
+      esac
+    done
   done
 
   # Only 1 enables a bypass, so a value like 0 or false never turns one on by accident.
@@ -251,7 +259,7 @@ clean:
     echo 'DOTCORE_SKIP_RUNTIME_CLEANUP is set: skipping development workload teardown; workloads may remain' >&2
   fi
   if test -e "$DOTCORE_SITE_DIR"; then
-    dotc site delete --site-dir "$DOTCORE_SITE_DIR" ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
+    dotc site delete --site-dir "$DOTCORE_SITE_DIR" --preserve-uninitialized-telemetry ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
   fi
 
   # The worker leaves through its node folder, which lists, confirms, and stops its native workloads and its
@@ -262,13 +270,14 @@ clean:
   if test -e "$DOTCORE_WORKER_DIR.leave-pending" || { test -f "$DOTCORE_WORKER_DIR/worker.yaml" && test ${#skip_args[@]} -eq 0; }; then
     dotc node leave --site-dir "$DOTCORE_WORKER_DIR" ${yes_args[@]+"${yes_args[@]}"}
   elif test -e "$DOTCORE_WORKER_DIR"; then
-    dotc site delete --site-dir "$DOTCORE_WORKER_DIR" --skip-runtime-cleanup ${yes_args[@]+"${yes_args[@]}"}
+    dotc site delete --site-dir "$DOTCORE_WORKER_DIR" --preserve-uninitialized-telemetry --skip-runtime-cleanup ${yes_args[@]+"${yes_args[@]}"}
   fi
   # A stack can start during the confirmations above, so each endpoint is read again before its socket
   # file goes with the rest of the removed state.
   pc_remove_stale_socket "$PC_SOCKET_PATH"
   pc_remove_stale_socket "$PC_SOCKET_PATH-worker"
-  rm -f -- "$DOTCORE_SITE_DIR.lock" "$DOTCORE_WORKER_DIR.lock" "$DOTCORE_WORKER_DIR.join-token" "$DOTCORE_WORKER_DIR.leave-pending"
+  # A new initializer may already hold or be waiting on either sibling lock, even after deletion.
+  rm -f -- "$DOTCORE_WORKER_DIR.join-token" "$DOTCORE_WORKER_DIR.leave-pending"
   rm -rf -- "$workspace_root/.scratch" "$workspace_root/.vite" "$workspace_root/chrome-profile"
 
   # Stored Docker images that this checkout's store builds rooted become collectible; a later load of one

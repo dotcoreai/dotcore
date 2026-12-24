@@ -41,7 +41,7 @@ use dotcore_proto::dotcore::{
         model_deployment_service_client::ModelDeploymentServiceClient, model_deployment_snapshot,
     },
     site::v1::Site,
-    telemetry::v1::{WorkloadResourceObservationKind, workload_resource_observation::EngineFacts},
+    telemetry::record::v1::{EngineCacheState, LaunchLine, startup::EngineFigures},
 };
 use dotcore_runtime_backends::docker::OWNERSHIP_SCHEMA;
 use dotcore_site::{
@@ -64,6 +64,7 @@ use crate::{
     nvidia_docker_integration::{BLUE_PNG, MANY_IMAGE_COUNT, many_image_chat_request},
     nvidia_qualification::{self, EnginePin, GpuObservation, GpuWorkload, QualificationSite},
     support,
+    telemetry_assertions::{assert_docker_memory, wait_for_ready_launch},
 };
 
 const MODEL_ID: &str = "qwen35-08b-qualification";
@@ -412,6 +413,7 @@ async fn qualify_profile(
     );
     let engine_pin = case.engine_pin.as_ref().context("unevaluated engine pin")?;
     let mut service = backend.model_client();
+    let created_at = dotcore_domain::real_time::wall_now();
     let deployment = create_deployment(&mut service, &case).await?;
     let deployment_id = deployment.model_deployment_id.clone();
     assert_route(configuration, &deployment_id)?;
@@ -438,7 +440,9 @@ async fn qualify_profile(
     assert_generic_docker_realization(&endpoint, &case, configuration)?;
     assert_exact_alias(endpoint.host_port, MODEL_ID).await?;
     let running_gpu = wait_for_gpu_attribution(&mut service, &deployment_id, &endpoint).await?;
-    assert_startup_telemetry(configuration, &deployment_id, &case).await?;
+    let (initial_key, initial_launch) =
+        wait_for_ready_launch(&configuration.root, &deployment_id, created_at).await?;
+    assert_startup_telemetry(&initial_launch, &case, "initial")?;
 
     if case.multimodal {
         exercise_multimodal_router(backend).await?;
@@ -469,6 +473,7 @@ async fn qualify_profile(
             .await
             .context("paused vLLM workload kept the GPU")?;
 
+        let resumed_at = dotcore_domain::real_time::wall_now();
         resume(&mut service, &deployment_id).await?;
         wait_for_ready_with_diagnostics(
             &mut service,
@@ -489,6 +494,17 @@ async fn qualify_profile(
         assert_generic_docker_realization(&resumed, &case, configuration)?;
         assert_exact_alias(resumed.host_port, MODEL_ID).await?;
         let resumed_gpu = wait_for_gpu_attribution(&mut service, &deployment_id, &resumed).await?;
+        let (resumed_key, resumed_launch) =
+            wait_for_ready_launch(&configuration.root, &deployment_id, resumed_at).await?;
+        anyhow::ensure!(
+            resumed_key != initial_key,
+            "vLLM resume reused the initial launch record key: {initial_key:?}"
+        );
+        anyhow::ensure!(
+            assert_startup_telemetry(&resumed_launch, &case, "resumed")?
+                == EngineCacheState::Existing,
+            "vLLM resume did not record the retained engine cache"
+        );
         assert_nonstreaming_chat(backend.inference_address()).await?;
         (resumed_gpu, Some(paused_gpu.memory))
     };
@@ -517,77 +533,59 @@ async fn qualify_profile(
     Ok(())
 }
 
-/// Waits for the deployment's startup telemetry record and checks its inputs and vLLM facts.
-async fn assert_startup_telemetry(
-    configuration: &SitePaths,
-    deployment_id: &str,
+fn assert_startup_telemetry(
+    launch: &LaunchLine,
     case: &QualificationCase,
-) -> anyhow::Result<()> {
-    let directory = configuration.root.join("telemetry");
-    let record = tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if directory.is_dir() {
-                let records = dotcore::telemetry::WorkloadResourceRecords::read(
-                    std::slice::from_ref(&directory),
-                )
-                .context("read deployment telemetry")?;
-                // Deployment ids repeat across this test's profiles, so match the profile too.
-                if let Some(record) = records.records.into_iter().rev().find(|record| {
-                    record
-                        .realization
-                        .as_ref()
-                        .is_some_and(|realization| realization.owner_id == deployment_id)
-                        && record
-                            .inputs
-                            .as_ref()
-                            .is_some_and(|inputs| inputs.profile_id == case.profile_id)
-                        && record.observation.as_ref().is_some_and(|observation| {
-                            observation.kind == WorkloadResourceObservationKind::Startup as i32
-                        })
-                }) {
-                    return Ok::<_, anyhow::Error>(record);
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    })
-    .await
-    .context("vLLM deployment produced no startup telemetry record")??;
-    let inputs = record.inputs.context("startup record has no inputs")?;
+    phase: &str,
+) -> anyhow::Result<EngineCacheState> {
+    let inputs = launch
+        .inputs
+        .as_ref()
+        .context("launch line has no inputs")?;
+    let cache = inputs.engine_cache();
     anyhow::ensure!(
-        inputs.model_id == MODEL_ID,
-        "startup record inputs differ from the deployment: {inputs:?}"
+        inputs.model_id == MODEL_ID
+            && inputs.profile_id == case.profile_id
+            && inputs.engine_release_id == case.engine.engine_release_id,
+        "launch line inputs differ from the deployment: {inputs:?}"
     );
-    let engine_pin = case.engine_pin.as_ref().context("unevaluated engine pin")?;
     anyhow::ensure!(
-        inputs.engine_artifact_reference == engine_pin.store_path,
-        "startup record engine {} differs from the pinned store path {}",
-        inputs.engine_artifact_reference,
-        engine_pin.store_path
+        matches!(cache, EngineCacheState::Cold | EngineCacheState::Existing),
+        "launch line has no engine cache state: {inputs:?}"
     );
-    let observation = record
-        .observation
-        .context("startup record has no observation")?;
+    let machine = launch
+        .machine
+        .as_ref()
+        .context("launch line has no machine")?;
     anyhow::ensure!(
-        observation.attributed_memory_bytes > 0,
-        "startup record has no attributed memory"
+        !machine.kernel_version.is_empty()
+            && machine
+                .gpus
+                .iter()
+                .all(|gpu| !gpu.cuda_driver_version.is_empty()),
+        "launch line machine lacks its kernel or CUDA version: {machine:?}"
     );
-    let Some(EngineFacts::Vllm(facts)) = observation.engine_facts else {
-        anyhow::bail!("startup record has no vLLM facts");
+    let ready = assert_docker_memory(launch)
+        .with_context(|| format!("{} {phase} vLLM memory record", case.profile_id))?;
+    let startup = launch.startup.as_ref().expect("checked startup record");
+    let Some(EngineFigures::Vllm(figures)) = &startup.engine_figures else {
+        anyhow::bail!("launch line has no vLLM figures");
     };
     anyhow::ensure!(
-        facts
+        figures
             .kv_cache_token_capacity
             .is_some_and(|tokens| tokens > 0)
-            && facts.model_loading_bytes.is_some_and(|bytes| bytes > 0)
-            && facts.kv_cache_reserved_bytes.is_some_and(|bytes| bytes > 0),
-        "startup record vLLM facts are incomplete: {facts:?}"
+            && figures.model_loading_bytes.is_some_and(|bytes| bytes > 0)
+            && figures
+                .kv_cache_reserved_bytes
+                .is_some_and(|bytes| bytes > 0),
+        "launch line vLLM figures are incomplete: {figures:?}"
     );
     eprintln!(
-        "[vllm-nvidia] profile={} phase=telemetry attributed_bytes={} facts={facts:?}",
-        case.profile_id, observation.attributed_memory_bytes
+        "[vllm-nvidia] profile={} phase={phase} cache={cache:?} ready={ready:?} figures={figures:?}",
+        case.profile_id
     );
-    Ok(())
+    Ok(cache)
 }
 
 async fn exercise_text_router(backend: &support::RunningBackend) -> anyhow::Result<()> {

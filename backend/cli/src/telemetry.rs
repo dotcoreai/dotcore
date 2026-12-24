@@ -1,6 +1,6 @@
-//! Workload resource telemetry commands, exposed as `dotc dev telemetry`.
+//! Telemetry record commands, exposed as `dotc dev telemetry`.
 //!
-//! `fit` reads the records of one or more telemetry directories, for example one copied from each
+//! `fit` reads the launch and memory lines of one or more telemetry directories, for example one copied from each
 //! host, and fits a model binding's sizing equation on one hardware class: one joint solution,
 //! one fit per group of option choices, and the constants proposed for the binding with their
 //! margin and a block ready to paste. `check` compares the stored constants with the same records.
@@ -11,10 +11,14 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use dotcore::{
-    sizing_fit::{FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit},
-    telemetry::WorkloadResourceRecords,
+    sizing_fit::{
+        FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit,
+        memory_lines_without_launch,
+    },
+    telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
+use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use serde_json::json;
 
 use crate::RootPathArgs;
@@ -30,13 +34,16 @@ pub(crate) struct TelemetryCommand {
 
 #[derive(Debug, Subcommand)]
 enum TelemetryAction {
-    /// Fit a model binding's sizing constants from recorded workload resources
+    /// Fit a model binding's sizing constants from recorded launch and memory lines
+    ///
+    /// Fit controlled scenarios separately from readings at ready. A controlled launch needs one
+    /// fully sampled scenario with verified load. Use check to see overruns in other observations.
     Fit(FitArgs),
 
-    /// Check a model binding's sizing constants against recorded workload resources
+    /// Check a model binding's sizing constants against recorded launch and memory lines
     ///
     /// Fails when a record reads above the estimate, a unified memory record has no total memory use
-    /// reading, or no record is checked.
+    /// reading, or no usable sizing evidence is found.
     Check(CheckArgs),
 }
 
@@ -62,8 +69,9 @@ struct CheckArgs {
 /// Records, catalog, and binding a fit or check reads.
 #[derive(Debug, Args)]
 struct SelectionArgs {
-    /// Telemetry directory to read; repeat to merge hosts.
-    #[arg(long = "telemetry-dir", required = true, action = clap::ArgAction::Append)]
+    /// Read this directory instead of DOTCORE_TELEMETRY_DIR or the configured site's telemetry.
+    /// Repeat to merge directories.
+    #[arg(long = "telemetry-dir")]
     telemetry_dirs: Vec<PathBuf>,
     #[arg(long, env = "DOTCORE_DEV_CATALOG_DIR")]
     development_catalog: Option<PathBuf>,
@@ -86,6 +94,8 @@ struct SelectionArgs {
     #[arg(long, default_value = "acceleratorMemory")]
     estimate: String,
     /// Value to predict: attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>.
+    /// Use total-memory-use to fit controlled unified memory when the GPU reading measures only
+    /// accelerator allocations.
     #[arg(long, default_value = "attributed-bytes")]
     observed: String,
     /// Series of the binding to read: `none`, `all`, or comma-separated auxiliary artifact ids.
@@ -117,7 +127,7 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
     };
     let request = request(&args.selection, equation, args.parameters)?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
-    let report = fit(&catalog, &request, &records.records).context("fit sizing constants")?;
+    let report = fit(&catalog, &request, &records.lines).context("fit sizing constants")?;
     print_envelope("fit", "success", &records, json!(report));
     Ok(())
 }
@@ -127,7 +137,7 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     let request = request(&args.selection, equation, Vec::new())?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
     let report =
-        check(&catalog, &request, &records.records).context("check stored sizing constants")?;
+        check(&catalog, &request, &records.lines).context("check stored sizing constants")?;
     let failure = report.failure();
     let result = if failure.is_some() {
         "failure"
@@ -156,14 +166,30 @@ fn request(
         observed: selection.observed.parse::<ObservedQuantity>()?,
         series: SeriesSelection::from_values(&selection.series)?,
         include_custom_argument_records: selection.include_custom_argument_records,
+        include_simulated_records: false,
     })
 }
 
-/// Loads the catalog and reads the telemetry records, reporting malformed lines on stderr.
-fn read_inputs(
-    paths: &RootPathArgs,
-    selection: &SelectionArgs,
-) -> Result<(Catalog, WorkloadResourceRecords)> {
+/// Launch and memory lines a fit or check reads, and the lines that couldn't be read.
+struct ReadLines {
+    lines: Vec<RecordLine>,
+    malformed: Vec<MalformedTelemetryLine>,
+}
+
+/// Loads the catalog and reads the launch and memory lines, reporting malformed lines on stderr.
+fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catalog, ReadLines)> {
+    let default_dir;
+    let directories = if selection.telemetry_dirs.is_empty() {
+        default_dir = paths.telemetry_dir()?.with_context(|| {
+            format!(
+                "no telemetry directory: pass --telemetry-dir, set {TELEMETRY_DIR}, or configure a site with --site-dir or DOTCORE_SITE_DIR"
+            )
+        })?;
+        std::slice::from_ref(&default_dir)
+    } else {
+        &selection.telemetry_dirs
+    };
+
     let master_catalog = paths.master_catalog()?;
     let catalog = dotcore::composition::load_catalog(
         &master_catalog,
@@ -181,8 +207,16 @@ fn read_inputs(
             .context("select the engine release for the telemetry read")?,
         None => catalog,
     };
-    let records = WorkloadResourceRecords::read(&selection.telemetry_dirs)
-        .context("read telemetry records")?;
+    let read =
+        RecordLines::read_launches_and_memory(directories).context("read telemetry records")?;
+    let records = ReadLines {
+        lines: read
+            .lines
+            .into_iter()
+            .map(|recorded| recorded.line)
+            .collect(),
+        malformed: read.malformed,
+    };
     for malformed in &records.malformed {
         eprintln!(
             "skipped malformed telemetry line {}:{}: {}",
@@ -194,16 +228,13 @@ fn read_inputs(
     Ok((catalog, records))
 }
 
-/// Prints the envelope with its result, the report under the operation's name.
-fn print_envelope(
-    operation: &str,
-    result: &str,
-    records: &WorkloadResourceRecords,
-    report: serde_json::Value,
-) {
+/// Prints the envelope with its result, the report under the operation's name. Memory lines whose
+/// launch line wasn't read can't be matched to a binding, so they are counted apart.
+fn print_envelope(operation: &str, result: &str, records: &ReadLines, report: serde_json::Value) {
     let mut payload = json!({
-        "record_count": records.records.len(),
+        "record_count": records.lines.len(),
         "malformed_line_count": records.malformed.len(),
+        "memory_lines_without_launch": memory_lines_without_launch(&records.lines),
     });
     payload[operation] = report;
     println!(
@@ -230,14 +261,12 @@ mod tests {
     }
 
     #[test]
-    fn fit_and_check_take_an_engine_release_to_read_records_on() {
-        let engine_release_id = |arguments: &[&str]| {
+    fn fit_and_check_accept_default_and_explicit_directories() {
+        let selection = |arguments: &[&str]| {
             let parsed = Telemetry::try_parse_from(
                 [
                     "telemetry",
                     arguments[0],
-                    "--telemetry-dir",
-                    "/telemetry",
                     "--model-id",
                     "model",
                     "--configuration-id",
@@ -252,16 +281,33 @@ mod tests {
             )
             .expect("telemetry arguments");
             match parsed.command.command {
-                Some(TelemetryAction::Fit(args)) => args.selection.engine_release_id,
-                Some(TelemetryAction::Check(args)) => args.selection.engine_release_id,
+                Some(TelemetryAction::Fit(args)) => args.selection,
+                Some(TelemetryAction::Check(args)) => args.selection,
                 None => panic!("expected a telemetry action"),
             }
         };
 
         for action in ["fit", "check"] {
-            assert_eq!(engine_release_id(&[action]), None, "{action}");
+            let defaults = selection(&[action]);
+            assert!(defaults.telemetry_dirs.is_empty(), "{action}");
+            assert_eq!(defaults.engine_release_id, None, "{action}");
+
+            let explicit = selection(&[
+                action,
+                "--telemetry-dir",
+                "/telemetry",
+                "--telemetry-dir",
+                "/other",
+                "--engine-release-id",
+                "release-two",
+            ]);
             assert_eq!(
-                engine_release_id(&[action, "--engine-release-id", "release-two"]).as_deref(),
+                explicit.telemetry_dirs,
+                ["/telemetry", "/other"].map(std::path::PathBuf::from),
+                "{action}"
+            );
+            assert_eq!(
+                explicit.engine_release_id.as_deref(),
                 Some("release-two"),
                 "{action}"
             );

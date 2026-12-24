@@ -75,7 +75,7 @@ impl EngineInvoker for LoopbackInvoker {
             self.port,
             &self.served_model_id,
             request,
-            self.rejections.chat,
+            self.rejections,
             cancellation,
         ))
     }
@@ -104,12 +104,19 @@ impl EngineInvoker for LoopbackInvoker {
 /// request the client must fix. Responses it does not recognize keep passing through.
 pub(crate) type RejectionClassifier = fn(u16, &[u8]) -> Option<InvalidRequest>;
 
+/// Recognizes an engine's answer refusing or failing a chat request for lack of memory, from the
+/// status and body of its unsuccessful response or the status and payload of its stream error.
+/// The answer still reaches the client unchanged; only request telemetry tells it apart.
+pub(crate) type MemoryRefusalClassifier = fn(u16, &[u8]) -> bool;
+
 /// An engine's rejection classifiers per request kind; a kind without one passes every
-/// rejection through.
+/// rejection through. An engine without a memory classifier reports every chat failure as an
+/// engine error.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RejectionClassifiers {
     pub(crate) chat: Option<RejectionClassifier>,
     pub(crate) decision: Option<RejectionClassifier>,
+    pub(crate) memory: Option<MemoryRefusalClassifier>,
 }
 
 /// Returns an engine error body's message, when it has the OpenAI-style error shape.

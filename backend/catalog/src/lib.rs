@@ -27,7 +27,9 @@ use dotcore_proto::dotcore::catalog::v1::{
 };
 #[cfg(test)]
 use dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot;
-use dotcore_proto::dotcore::model::v1::{EngineReleaseChoice, ListCatalogSupportResponse};
+use dotcore_proto::dotcore::model::v1::{
+    EngineReleaseChoice, ListCatalogSupportResponse, ModelCatalogSource,
+};
 
 pub mod context_behavior;
 pub mod launch_rejection;
@@ -82,6 +84,12 @@ pub struct Catalog {
     /// Releases configurations run in place of the one they resolve to, keyed by model and
     /// configuration id; empty outside development launches and fits.
     engine_release_overrides: BTreeMap<(String, String), String>,
+
+    /// Which source declared each model.
+    model_sources: BTreeMap<String, ModelCatalogSource>,
+
+    /// Revision of the master catalog build, when known.
+    revision: Option<String>,
 }
 
 impl Catalog {
@@ -104,7 +112,12 @@ impl Catalog {
         engine_validator: &dyn EngineDeclarationValidator,
     ) -> Result<Self, CatalogError> {
         Self::load_from_sources(
-            &[("", catalog_root, CatalogSourceRole::Master)],
+            &[(
+                "",
+                catalog_root,
+                CatalogSourceRole::Master,
+                ModelCatalogSource::Master,
+            )],
             oci_artifact_policy,
             engine_validator,
         )
@@ -137,8 +150,14 @@ impl Catalog {
                     "master catalog",
                     master_catalog_root,
                     CatalogSourceRole::Master,
+                    ModelCatalogSource::Master,
                 ),
-                ("site catalog", site_catalog_root, CatalogSourceRole::Layer),
+                (
+                    "site catalog",
+                    site_catalog_root,
+                    CatalogSourceRole::Layer,
+                    ModelCatalogSource::Site,
+                ),
             ],
             oci_artifact_policy,
             engine_validator,
@@ -157,11 +176,13 @@ impl Catalog {
                     "master catalog",
                     master_catalog_root,
                     CatalogSourceRole::Master,
+                    ModelCatalogSource::Master,
                 ),
                 (
                     "development catalog",
                     development_catalog_root,
                     CatalogSourceRole::Layer,
+                    ModelCatalogSource::Development,
                 ),
             ],
             OciArtifactPolicy::Development,
@@ -231,6 +252,26 @@ impl Catalog {
                 .insert(key, engine_release_id.to_owned());
         }
         Ok(catalog)
+    }
+
+    /// Returns this catalog stamped with the revision of the master catalog build it was loaded
+    /// from; `None` when the build has no known revision.
+    pub fn with_revision(mut self, revision: Option<String>) -> Self {
+        self.revision = revision;
+        self
+    }
+
+    /// Revision of the master catalog build, or `None` when unknown.
+    pub fn revision(&self) -> Option<&str> {
+        self.revision.as_deref()
+    }
+
+    /// Which catalog declared the model; unspecified when the catalog doesn't hold it.
+    pub fn model_source(&self, model_id: &CatalogModelId) -> ModelCatalogSource {
+        self.model_sources
+            .get(&model_id.0)
+            .copied()
+            .unwrap_or(ModelCatalogSource::Unspecified)
     }
 
     /// Returns a protobuf-only declaration projection for read-only consumers.
@@ -840,14 +881,21 @@ impl Catalog {
     }
 
     fn load_from_sources(
-        sources: &[(&str, &Path, CatalogSourceRole)],
+        sources: &[(&str, &Path, CatalogSourceRole, ModelCatalogSource)],
         oci_artifact_policy: OciArtifactPolicy,
         engine_validator: &dyn EngineDeclarationValidator,
     ) -> Result<Self, CatalogError> {
         let mut diagnostics = Vec::new();
         let mut records = CatalogSourceRecords::default();
-        for (source, catalog_root, role) in sources {
+        let mut model_sources = BTreeMap::new();
+        for (source, catalog_root, role, declared_by) in sources {
+            let earlier_models = records.models.len();
             load_catalog_source(catalog_root, source, *role, &mut records, &mut diagnostics);
+            for (_, model) in &records.models[earlier_models..] {
+                model_sources
+                    .entry(model.model_id.clone())
+                    .or_insert(*declared_by);
+            }
         }
         let validated = validation::validate_catalog(
             records,
@@ -869,6 +917,8 @@ impl Catalog {
                 engine_defaults: validated.engine_defaults,
                 pinned_release_problems: validated.pinned_release_problems,
                 engine_release_overrides: BTreeMap::new(),
+                model_sources,
+                revision: None,
             })
         } else {
             diagnostics.sort_by_key(|diagnostic| diagnostic.to_string());
@@ -1482,6 +1532,11 @@ impl CatalogBuilder {
             &mut diagnostics,
         );
         if diagnostics.is_empty() {
+            let model_sources = validated
+                .models
+                .keys()
+                .map(|model_id| (model_id.clone(), ModelCatalogSource::Master))
+                .collect();
             Ok(Catalog {
                 models: validated.models,
                 engines: validated.engines,
@@ -1495,6 +1550,8 @@ impl CatalogBuilder {
                 engine_defaults: validated.engine_defaults,
                 pinned_release_problems: validated.pinned_release_problems,
                 engine_release_overrides: BTreeMap::new(),
+                model_sources,
+                revision: None,
             })
         } else {
             diagnostics.sort_by_key(|diagnostic| diagnostic.to_string());
@@ -1592,6 +1649,7 @@ fn quoted_list(ids: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ModelCatalogSource;
     use std::{error::Error, fs};
 
     use anyhow::anyhow;
@@ -4172,6 +4230,70 @@ useCases:
             ),
         )
         .expect("sized fixture model with hardware support");
+    }
+
+    #[test]
+    fn models_report_the_catalog_that_declared_them_and_the_build_revision() {
+        let root = temporary_catalog_root();
+        let master = root.join("master");
+        let layer = root.join("layer");
+        create_empty_catalog_source(&master);
+        create_empty_catalog_source(&layer);
+        write_sizing_engine(&master);
+        write_sizing_model(&master, "");
+        write_sizing_model(&layer, "");
+        let layer_file = layer.join("models/fixture.yaml");
+        fs::write(
+            &layer_file,
+            fs::read_to_string(&layer_file)
+                .expect("layer model")
+                .replace("fixture-model", "layer-model"),
+        )
+        .expect("layer model rename");
+        let sources = |catalog: &Catalog| {
+            ["fixture-model", "layer-model", "absent-model"]
+                .map(|id| catalog.model_source(&CatalogModelId(id.to_owned())))
+        };
+
+        let site = Catalog::load_sources_with_policy(
+            &master,
+            &layer,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .expect("master and site catalog");
+        let development =
+            Catalog::load_development_sources(&master, &layer, &ACCEPT_ENGINE_DECLARATIONS)
+                .expect("master and development catalog");
+        let master_only = Catalog::load_with_policy(
+            &master,
+            OciArtifactPolicy::Development,
+            &ACCEPT_ENGINE_DECLARATIONS,
+        )
+        .expect("master catalog");
+
+        assert_eq!(
+            sources(&site),
+            [
+                ModelCatalogSource::Master,
+                ModelCatalogSource::Site,
+                ModelCatalogSource::Unspecified
+            ]
+        );
+        assert_eq!(
+            sources(&development),
+            [
+                ModelCatalogSource::Master,
+                ModelCatalogSource::Development,
+                ModelCatalogSource::Unspecified
+            ]
+        );
+        assert_eq!(sources(&master_only)[0], ModelCatalogSource::Master);
+        assert_eq!(master_only.revision(), None);
+        let stamped = master_only.with_revision(Some("0123456789abcdef".to_owned()));
+        assert_eq!(stamped.revision(), Some("0123456789abcdef"));
+        assert_eq!(stamped.clone().revision(), Some("0123456789abcdef"));
+        fs::remove_dir_all(root).expect("Catalog fixture cleanup");
     }
 
     #[test]

@@ -200,13 +200,13 @@ pub fn sample_process(
         duration,
         interval,
         cancellation,
-        &mut |_| Ok(()),
+        &mut |_, _| Ok(()),
     )
 }
 
-/// Samples one workload's process tree on a selected device while reporting each sample to a
-/// caller, so callers can synchronize their own evidence without duplicating NVML logic.
-#[doc(hidden)]
+/// Samples one workload's process tree on a selected device while reporting each sample, with
+/// the device it was taken on, to a caller, so callers can take their own readings at the same
+/// instants without duplicating NVML logic.
 pub fn sample_process_observing(
     process_id: u32,
     selected_device: Option<u32>,
@@ -214,7 +214,7 @@ pub fn sample_process_observing(
     duration: Duration,
     interval: Duration,
     cancellation: &VramCancellation,
-    observer: &mut dyn FnMut(&VramSample) -> Result<()>,
+    observer: &mut dyn FnMut(&VramGpuIdentity, &VramSample) -> Result<()>,
 ) -> Result<VramObservation> {
     let source = SystemNvidiaObservationSource::open().context("initialize NVML")?;
     sample_process_from(
@@ -303,7 +303,7 @@ fn sample_process_from(
     window: SamplingWindow,
     clock: &dyn SamplingClock,
     cancellation: &VramCancellation,
-    observer: &mut dyn FnMut(&VramSample) -> Result<()>,
+    observer: &mut dyn FnMut(&VramGpuIdentity, &VramSample) -> Result<()>,
 ) -> Result<VramObservation> {
     validate_window(window.duration, window.interval)?;
     if cancellation.is_cancelled() {
@@ -347,7 +347,7 @@ fn sample_process_from(
             host_used_bytes,
             total_memory_use_bytes,
         };
-        observer(&sample)?;
+        observer(&gpu, &sample)?;
         samples.push(sample);
         if cancellation.finished.load(Ordering::Acquire) {
             break;
@@ -719,16 +719,7 @@ impl HostSource for SystemHost {
     }
 
     fn container_memory_bytes(&self, process_id: u32) -> Result<u64> {
-        let membership = fs::read_to_string(format!("/proc/{process_id}/cgroup"))
-            .context("read the process's control groups")?;
-        let group = cgroup_v2_path(&membership)
-            .context("the process is in no unified (v2) control group")?;
-        let read = |file: &str| {
-            fs::read_to_string(format!("/sys/fs/cgroup{group}/{file}"))
-                .with_context(|| format!("read {file} of control group {group}"))
-        };
-        held_memory(&read("memory.current")?, &read("memory.stat")?)
-            .with_context(|| format!("parse the memory of control group {group}"))
+        crate::cgroup_memory::process_held_bytes(process_id)
     }
 }
 
@@ -743,35 +734,6 @@ impl SamplingClock for SystemSamplingClock {
     fn sleep(&self, delay: Duration) {
         thread::sleep(delay);
     }
-}
-
-/// Returns the memory a control group holds: its charged memory less its file cache, which the
-/// host reclaims under pressure, keeping shared memory, which the kernel counts as file cache
-/// but can't reclaim. A model file read through the cache otherwise reads as tens of GB held.
-fn held_memory(current: &str, stat: &str) -> Result<u64> {
-    let current = current
-        .trim()
-        .parse::<u64>()
-        .context("parse the charged memory")?;
-    let stat_value = |key: &str| {
-        stat.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
-            .with_context(|| format!("memory statistics have no {key}"))?
-            .trim()
-            .parse::<u64>()
-            .with_context(|| format!("parse the {key} memory statistic"))
-    };
-    Ok(current
-        .saturating_sub(stat_value("file")?)
-        .saturating_add(stat_value("shmem")?))
-}
-
-/// Returns the unified (v2) control group path from a process's control group membership.
-fn cgroup_v2_path(membership: &str) -> Option<&str> {
-    membership
-        .lines()
-        .find_map(|line| line.strip_prefix("0::"))
-        .filter(|path| path.starts_with('/'))
 }
 
 fn accounting_matches_process(start_token: u64, accounting_start_micros: u64) -> Result<bool> {
@@ -899,7 +861,7 @@ mod tests {
             },
             &FakeSamplingClock::default(),
             &control,
-            &mut |sample| {
+            &mut |_, sample| {
                 if sample.elapsed_millis >= 20 {
                     control.finish();
                 }
@@ -937,7 +899,7 @@ mod tests {
             window,
             &FakeSamplingClock::default(),
             &VramCancellation::default(),
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
         .unwrap();
 
@@ -984,36 +946,6 @@ mod tests {
         assert_eq!(observation.samples[0].total_memory_use_bytes, None);
         assert_eq!(observation.host_used_max_bytes, Some(20_000));
         assert_eq!(observation.total_memory_use_max_bytes, None);
-    }
-
-    #[test]
-    fn held_memory_leaves_out_reclaimable_file_cache_but_keeps_shared_memory() {
-        // A llama.cpp container on a GB10 at Ready, its model file in the cache.
-        let stat = "anon 11942961152\nfile 22873169920\nkernel 92798976\nshmem 678744064\nfile_mapped 175554560\n";
-
-        assert_eq!(
-            held_memory("34911694848\n", stat).expect("held memory"),
-            34_911_694_848 - 22_873_169_920 + 678_744_064
-        );
-        assert_eq!(
-            held_memory("34911694848\n", "anon 1\n")
-                .expect_err("no file statistic")
-                .to_string(),
-            "memory statistics have no file"
-        );
-    }
-
-    #[test]
-    fn cgroup_v2_path_reads_the_unified_hierarchy_entry() {
-        assert_eq!(
-            cgroup_v2_path("0::/system.slice/docker-abc.scope\n"),
-            Some("/system.slice/docker-abc.scope")
-        );
-        assert_eq!(
-            cgroup_v2_path("12:memory:/docker/abc\n0::/docker/abc\n"),
-            Some("/docker/abc")
-        );
-        assert_eq!(cgroup_v2_path("12:memory:/docker/abc\n"), None);
     }
 
     #[test]
@@ -1188,7 +1120,7 @@ mod tests {
             vec![usage(41, Some(100)), usage(1290, Some(300))],
         ]]);
         let processes = workload_table();
-        let mut restart_child = |_: &VramSample| {
+        let mut restart_child = |_: &VramGpuIdentity, _: &VramSample| {
             processes.set(1275, None);
             processes.set(1290, Some((41, 900)));
             Ok(())
@@ -1218,7 +1150,7 @@ mod tests {
     fn rejects_process_identity_change() {
         let source = FakeNvidia::single(vec![usage(41, Some(100))]);
         let processes = workload_table();
-        let mut replace_root = |_: &VramSample| {
+        let mut replace_root = |_: &VramGpuIdentity, _: &VramSample| {
             processes.set(41, Some((1, 701)));
             Ok(())
         };
@@ -1296,7 +1228,7 @@ mod tests {
             },
             &FakeSamplingClock::default(),
             &cancellation,
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
         .unwrap_err();
 
@@ -1308,7 +1240,7 @@ mod tests {
         let source = FakeNvidia::single(vec![usage(41, Some(100))]);
         let cancellation = VramCancellation::default();
         let mut observed_samples = 0;
-        let mut observer = |_: &VramSample| {
+        let mut observer = |_: &VramGpuIdentity, _: &VramSample| {
             observed_samples += 1;
             cancellation.cancel();
             Ok(())
@@ -1380,7 +1312,7 @@ mod tests {
                 window,
                 &FakeSamplingClock::default(),
                 &VramCancellation::default(),
-                &mut |_| Ok(()),
+                &mut |_, _| Ok(()),
             )
             .unwrap_err();
 
@@ -1416,7 +1348,7 @@ mod tests {
             short_window(),
             &FakeSamplingClock::default(),
             &VramCancellation::default(),
-            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
         )
     }
 
