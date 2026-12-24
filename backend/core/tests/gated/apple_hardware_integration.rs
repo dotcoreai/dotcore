@@ -58,7 +58,6 @@ use dotcore_site::{
 use serde_json::Value;
 use support::{ExternalBackendProcess, ProcessTestControls};
 use tokio::io::AsyncReadExt as _;
-use tonic::transport::Channel;
 
 use crate::{
     decision_requests, nvidia_qualification, support, telemetry_assertions::wait_for_ready_launch,
