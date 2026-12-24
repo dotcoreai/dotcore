@@ -11,7 +11,7 @@ use dotcore_catalog::{
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
     AttributedScope, CapacityPoolKind, DevelopmentScenario, ParameterValue, RecordLine,
-    parameter_value::Value,
+    ScenarioWork, parameter_value::Value,
 };
 
 use crate::sizing_fit::candidate::SizingCandidate;
@@ -481,10 +481,16 @@ fn comparable_load(left: &CellReport, right: &CellReport) -> bool {
         contexts.sort_unstable();
         contexts
     };
+    // Elapsed time is a result of the workload, not part of the work it performed.
+    let work_without_elapsed = |work: ScenarioWork| ScenarioWork {
+        prefill_ms: None,
+        decode_ms: None,
+        ..work
+    };
     match (&left.observed_scenario, &right.observed_scenario) {
         (Some(left), Some(right)) => {
             left.observed == right.observed
-                && left.work == right.work
+                && left.work.map(work_without_elapsed) == right.work.map(work_without_elapsed)
                 && depths(left) == depths(right)
                 && left.active.as_ref().map(|activity| activity.source)
                     == right.active.as_ref().map(|activity| activity.source)

@@ -33,6 +33,7 @@ pub(super) fn judge(
         manifest,
         machine,
         controlled,
+        components_only: controlled && launch.memory_method.is_none(),
         controlled_end: launch
             .development
             .as_ref()
@@ -116,6 +117,7 @@ pub(super) fn serving_samples(
         manifest,
         machine,
         controlled: false,
+        components_only: false,
         controlled_end: None,
     };
     let mut ready = Vec::new();
@@ -161,6 +163,7 @@ struct Study<'a> {
     manifest: &'a EvidenceManifest,
     machine: &'a Machine,
     controlled: bool,
+    components_only: bool,
     controlled_end: Option<u64>,
 }
 
@@ -182,8 +185,10 @@ impl Study<'_> {
         }) else {
             return;
         };
-        let quantities = self.quantities(target);
-        for &quantity in &quantities {
+        for quantity in self.quantities(target) {
+            if self.components_only && matches!(quantity, TOTAL | GROWTH) {
+                continue;
+            }
             if let Some(observed) = self.sample(peak, duration, quantity) {
                 row.observed.push(observed);
             }

@@ -42,8 +42,12 @@ pub(super) fn score(
     }
 
     let mut window = Vec::new();
-    if let Some(peak) = report.whole_window.as_ref() {
-        window = safety_observations(manifest, peak, &evaluation);
+    if let Some((peak, machine)) = report
+        .whole_window
+        .as_ref()
+        .zip(selection.launch.and_then(|launch| launch.machine.as_ref()))
+    {
+        window = safety_observations(manifest, peak, &evaluation, machine.gpus.len());
         if !selection.window_verified {
             for observation in &mut window {
                 observation.complete = false;
@@ -114,7 +118,9 @@ pub(super) fn score(
             Decision::insufficient("no actual product sizing offer is recorded"),
         );
     }
-    if let Some(policy) = required.projection {
+    if !selection.startup_components_only
+        && let Some(policy) = required.projection
+    {
         let verdict = match (&evaluation.projection, projection_error) {
             (_, Some(error)) => Decision::insufficient(format!("{:#}", anyhow::Error::new(error))),
             (Some(projection), None) if projection.policy == policy => match &projection.outcome {
@@ -232,10 +238,14 @@ pub(super) fn safety_observations(
     manifest: &EvidenceManifest,
     peak: &MemoryPeak,
     evaluation: &CandidateEvaluation,
+    device_count: usize,
 ) -> Vec<PoolComparison> {
-    let Ok((reading, _)) = sampled_peak(Some(peak)) else {
+    let Some(reading) = &peak.highest else {
         return Vec::new();
     };
+    // A bad total schedule cannot establish safety. Independently attributed components
+    // can still contradict demand even when the total summary is unavailable.
+    let total_sampled = sampled_peak(Some(peak)).is_ok();
     let phase = "whole_window";
     let unified =
         matches!(evaluation.pools.as_slice(), [pool] if pool.kind == CapacityPoolKind::Host);
@@ -244,14 +254,15 @@ pub(super) fn safety_observations(
         let pool = &evaluation.pools[0];
         let mut best = None;
         let mut consider = |quantity, index, source, bytes| {
+            let aggregate = matches!(
+                quantity,
+                MemoryQuantity::Total | MemoryQuantity::HostUsedIncrease
+            );
             if let Some(bytes) = bytes
+                && (!aggregate || total_sampled)
                 && usable_pool(manifest, peak, quantity, index).is_some()
             {
-                let complete = pool_covered(manifest, peak, quantity, index)
-                    && matches!(
-                        quantity,
-                        MemoryQuantity::Total | MemoryQuantity::HostUsedIncrease
-                    );
+                let complete = aggregate && pool_covered(manifest, peak, quantity, index);
                 if best.is_none_or(|(_, high, _)| bytes > high) {
                     best = Some((source, bytes, complete));
                 }
@@ -280,13 +291,15 @@ pub(super) fn safety_observations(
             if manifest.memory_method.host() == HostMemoryMethod::CgroupChargedLessPageCache {
                 consider(MemoryQuantity::Host, None, "host-bytes", reading.host_bytes);
             }
-            if reading.gpus.len() == 1 {
-                consider(
-                    MemoryQuantity::Gpu,
-                    Some(0),
-                    "accelerator-bytes",
-                    reading.gpus.first().map(|gpu| gpu.bytes),
-                );
+            if reading.gpus.len() == device_count {
+                for (index, gpu) in reading.gpus.iter().enumerate() {
+                    consider(
+                        MemoryQuantity::Gpu,
+                        Some(index as u32),
+                        "accelerator-bytes",
+                        Some(gpu.bytes),
+                    );
+                }
             }
         }
         if let Some((source, bytes, complete)) = best {
@@ -310,11 +323,6 @@ pub(super) fn safety_observations(
         return observations;
     }
 
-    let device_count = evaluation
-        .pools
-        .iter()
-        .filter(|pool| pool.kind == CapacityPoolKind::Device)
-        .count();
     for (index, pool) in evaluation.pools.iter().enumerate() {
         let (quantity, device, source, bytes) = if pool.kind == CapacityPoolKind::Device {
             (
@@ -340,7 +348,7 @@ pub(super) fn safety_observations(
                 bytes,
                 pool.raw_bytes,
                 Some(pool.demand_bytes),
-                pool_covered(manifest, peak, quantity, device),
+                total_sampled && pool_covered(manifest, peak, quantity, device),
             ));
         }
     }

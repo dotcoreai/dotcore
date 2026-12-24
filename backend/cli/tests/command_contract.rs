@@ -985,7 +985,7 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
         "gpuSource": "GPU_MEMORY_SOURCE_PROCESS_OBSERVATIONS" });
     let quality = |quantity| {
         json!({"quantity": quantity, "usableReads": 1, "missedSlots": 0,
-        "lateReads": 0, "firstUsableOffsetMs": 2, "lastUsableOffsetMs": 2, "method": method })
+        "lateReads": 0, "firstUsableOffsetMs": 2, "lastUsableOffsetMs": 2, "longestGapMs": 8, "method": method })
     };
     let point = |name: &str, context, active| {
         let parameters = json!([
@@ -1069,7 +1069,6 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
     rows.extend(other);
     let mut gpu = quality("MEMORY_QUANTITY_GPU");
     gpu["gpuIndex"] = json!(0);
-    gpu["longestGapMs"] = json!(8);
     gpu["method"].as_object_mut().unwrap().remove("host");
     rows.push(
         json!({"recordId":"train-last", "key":rows[0]["key"], "memory":{

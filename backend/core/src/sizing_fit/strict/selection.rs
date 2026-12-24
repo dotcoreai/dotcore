@@ -27,6 +27,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct Selected<'a> {
     pub(super) launch: Option<&'a LaunchLine>,
+    pub(super) startup_components_only: bool,
     pub(super) window_verified: bool,
     pub(super) reading: Option<LaunchReading<'a>>,
 }
@@ -249,10 +250,10 @@ fn select_cell<'a>(
                 "multiple launch IDs name the same engine start",
             ));
         }
-        validate_launch(catalog, manifest, cell, launch)?;
-        Ok((launch_line, launch, attempt))
+        let startup_components_only = validate_launch(catalog, manifest, cell, launch)?;
+        Ok((launch_line, launch, attempt, startup_components_only))
     };
-    let (line, launch, attempt) = match prepare() {
+    let (line, launch, attempt, startup_components_only) = match prepare() {
         Ok(value) => value,
         Err(reason) => {
             report.selection = reason;
@@ -264,6 +265,13 @@ fn select_cell<'a>(
     report.hardware = launch.machine.as_ref().map(comparable_hardware);
     report.recorded_inputs = launch.inputs.clone();
     report.startup = launch.startup.clone();
+    if startup_components_only {
+        chosen.startup_components_only = true;
+        report.selection = Decision::insufficient(
+            "failed startup has no launch-wide memory method; only attributed components can be checked",
+        );
+        return chosen;
+    }
     for id in &attempt.serving_record_ids {
         let decision = if manifest.phase != EvidencePhase::Ready
             || id.is_empty()
@@ -390,7 +398,7 @@ fn validate_launch(
     manifest: &EvidenceManifest,
     cell: &ExpectedCell,
     launch: &LaunchLine,
-) -> Result<(), Decision> {
+) -> Result<bool, Decision> {
     let build = launch
         .build
         .as_ref()
@@ -424,10 +432,18 @@ fn validate_launch(
         .target
         .validate_launch(catalog, launch)
         .map_err(|error| Decision::contradicted(format!("{:#}", anyhow::Error::new(error))))?;
+    // A failed start can have attributed device samples even without a launch-wide method.
+    let startup_components_only = launch.memory_method.is_none()
+        && origin == LaunchSource::Development
+        && launch
+            .startup
+            .as_ref()
+            .is_some_and(|startup| startup.outcome() == StartupOutcome::Failed);
     if inputs.profile_id != cell.profile_id
         || inputs.engine_artifact_id != manifest.engine_artifact_id
         || inputs.engine_cache() != manifest.engine_cache
-        || launch.memory_method.as_ref() != Some(&manifest.memory_method)
+        || (!startup_components_only
+            && launch.memory_method.as_ref() != Some(&manifest.memory_method))
         || !same_values(
             &inputs.engine_parameter_values,
             &cell.engine_parameter_values,
@@ -509,6 +525,8 @@ fn validate_launch(
             LayerPlacement::Partial { .. } => {
                 return Err(Decision::contradicted("engine placed some layers off GPU"));
             }
+            // Unknown placement cannot prove a fit, but cannot undo an attributed overrun.
+            LayerPlacement::Unknown if startup_components_only => {}
             LayerPlacement::Unknown => {
                 return Err(Decision::insufficient(
                     "full GPU layer placement is unknown",
@@ -516,7 +534,7 @@ fn validate_launch(
             }
         }
     }
-    Ok(())
+    Ok(startup_components_only)
 }
 
 pub(super) fn applied_setting(startup: Option<&Startup>, setting: AppliedSetting) -> Option<u64> {
@@ -827,16 +845,30 @@ pub(super) fn pool_covered(
     quantity: MemoryQuantity,
     index: Option<u32>,
 ) -> bool {
-    let Some(pool) = usable_pool(manifest, peak, quantity, index) else {
+    let (Some(coverage), Some(quality)) = (&peak.coverage, &peak.read_quality) else {
         return false;
     };
-    peak.coverage
-        .as_ref()
-        .is_some_and(|coverage| coverage.complete)
-        && pool.usable_reads == Some(peak.reading_count)
-        && pool.missed_slots == Some(0)
-        && pool.late_reads == Some(0)
-        && pool.gaps.is_empty()
+    if !coverage.complete || quality.attempted_reads != Some(peak.reading_count) {
+        return false;
+    }
+    // The producer records one acquisition per scheduled slot. Every complete pool shares
+    // the total's completion timestamps and gap, including the edges of the window.
+    let matches_schedule = |pool: &PoolReadQuality| {
+        let at = |offset: Option<u64>| {
+            offset.and_then(|ms| coverage.start_since_launch_ms.checked_add(ms))
+        };
+        pool.usable_reads == Some(peak.reading_count)
+            && pool.missed_slots == Some(0)
+            && pool.late_reads == Some(0)
+            && pool.first_missed_offset_ms.is_none()
+            && pool.last_missed_end_offset_ms.is_none()
+            && pool.gaps.is_empty()
+            && at(pool.first_usable_offset_ms) == coverage.first_sample_since_launch_ms
+            && at(pool.last_usable_offset_ms) == coverage.last_sample_since_launch_ms
+            && pool.longest_gap_ms == coverage.longest_gap_ms
+    };
+    unique_pool(peak, MemoryQuantity::Total, None).is_some_and(matches_schedule)
+        && usable_pool(manifest, peak, quantity, index).is_some_and(matches_schedule)
 }
 
 pub(super) fn usable_pool<'a>(
@@ -847,11 +879,7 @@ pub(super) fn usable_pool<'a>(
 ) -> Option<&'a PoolReadQuality> {
     let quality = peak.read_quality.as_ref()?;
     let coverage = peak.coverage.as_ref()?;
-    let mut pools = quality
-        .pools
-        .iter()
-        .filter(|pool| pool.quantity() == quantity && pool.gpu_index == index);
-    let pool = pools.next()?;
+    let pool = unique_pool(peak, quantity, index)?;
     let method = match quantity {
         MemoryQuantity::Gpu => MemoryMethod {
             host: HostMemoryMethod::Unspecified.into(),
@@ -863,7 +891,7 @@ pub(super) fn usable_pool<'a>(
         },
         _ => manifest.memory_method,
     };
-    if pools.next().is_some()
+    if peak.interval_ms == 0
         || pool.method.as_ref() != Some(&method)
         || !pool
             .usable_reads
@@ -874,6 +902,7 @@ pub(super) fn usable_pool<'a>(
             .zip(pool.last_usable_offset_ms)
             .is_some_and(|(first, last)| {
                 first <= last
+                    && (pool.usable_reads != Some(1) || first == last)
                     && last
                         < coverage
                             .end_since_launch_ms
@@ -889,4 +918,19 @@ pub(super) fn usable_pool<'a>(
         return None;
     }
     Some(pool)
+}
+
+fn unique_pool(
+    peak: &MemoryPeak,
+    quantity: MemoryQuantity,
+    index: Option<u32>,
+) -> Option<&PoolReadQuality> {
+    let mut pools = peak
+        .read_quality
+        .as_ref()?
+        .pools
+        .iter()
+        .filter(|pool| pool.quantity() == quantity && pool.gpu_index == index);
+    let pool = pools.next()?;
+    pools.next().is_none().then_some(pool)
 }

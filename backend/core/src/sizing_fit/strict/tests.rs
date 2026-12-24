@@ -441,6 +441,191 @@ fn ordinary_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
 }
 
 #[test]
+fn controlled_pool_coverage_must_match_the_schedule_and_total_summary() {
+    let catalog = fixture::catalog();
+    let (manifest, candidate, lines) = unified_case();
+    for defect in [
+        "attempts",
+        "missing span",
+        "sample time",
+        "gap",
+        "total count",
+    ] {
+        let mut lines = lines.clone();
+        let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        let active = memory
+            .scenario
+            .as_mut()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .peak
+            .as_mut()
+            .unwrap();
+        let whole = memory.peak.as_mut().unwrap();
+        whole.highest.as_mut().unwrap().host_used_increase_bytes = Some(SYNCHRONIZED + 1);
+        for (peak, quantity) in [
+            (active, MemoryQuantity::Gpu),
+            (whole, MemoryQuantity::Total),
+        ] {
+            let quality = peak.read_quality.as_mut().unwrap();
+            let pool = quality
+                .pools
+                .iter_mut()
+                .find(|pool| pool.quantity() == quantity)
+                .unwrap();
+            match defect {
+                "attempts" => quality.attempted_reads = Some(peak.reading_count + 1),
+                "missing span" => pool.last_missed_end_offset_ms = Some(1),
+                "sample time" => pool.last_usable_offset_ms = Some(3),
+                "gap" => pool.longest_gap_ms = Some(1),
+                "total count" => {
+                    quality
+                        .pools
+                        .iter_mut()
+                        .find(|pool| pool.quantity() == MemoryQuantity::Total)
+                        .unwrap()
+                        .usable_reads = Some(0)
+                }
+                _ => unreachable!(),
+            }
+        }
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        let row = &report.evidence.cells[0];
+        assert_eq!(
+            row.claims["prediction"].outcome,
+            Verdict::Insufficient,
+            "{defect}"
+        );
+        assert_eq!(
+            row.claims["window_safety"].outcome,
+            Verdict::Insufficient,
+            "{defect}"
+        );
+    }
+
+    let mut lines = lines;
+    let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    memory
+        .peak
+        .as_mut()
+        .unwrap()
+        .read_quality
+        .as_mut()
+        .unwrap()
+        .attempted_reads = Some(5);
+    let report = check_strict(&catalog, &candidate, &manifest, &lines);
+    let row = &report.evidence.cells[0];
+    assert_eq!(row.claims["prediction"].outcome, Verdict::Passed);
+    assert_eq!(row.claims["window_safety"].outcome, Verdict::Contradicted);
+    assert_eq!(
+        row.observations
+            .iter()
+            .find(|sample| sample.phase == "whole_window")
+            .unwrap()
+            .headroom_bytes,
+        Some(-40_218_624)
+    );
+}
+
+#[test]
+fn unified_whole_window_can_be_contradicted_by_either_gpu_without_a_total() {
+    let catalog = fixture::catalog();
+    let (manifest, candidate, mut lines) = unified_case();
+    let Line::Launch(launch) = lines[0].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let devices = &mut launch.machine.as_mut().unwrap().gpus;
+    let mut second = devices[0].clone();
+    second.device_id = "gpu1".into();
+    devices.push(second);
+    let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    memory.scenario.as_mut().unwrap().active = None;
+    let peak = memory.peak.as_mut().unwrap();
+    let make_partial = |bytes: [u64; 2]| {
+        let mut peak = memory_peak(10, 50, &bytes, 0, 0, None);
+        let reading = peak.highest.as_mut().unwrap();
+        reading.total_bytes = None;
+        reading.host_bytes = None;
+        peak.highest_total_offset_ms = 0;
+        peak.reading_count = 0;
+        peak.coverage = Some(SamplingCoverage {
+            start_since_launch_ms: 10,
+            end_since_launch_ms: 50,
+            missing_samples: 4,
+            ..Default::default()
+        });
+        let quality = peak.read_quality.as_mut().unwrap();
+        quality.max_synchronized_skew_ms = None;
+        for pool in quality
+            .pools
+            .iter_mut()
+            .filter(|p| p.quantity() != MemoryQuantity::Gpu)
+        {
+            *pool = PoolReadQuality {
+                quantity: pool.quantity,
+                usable_reads: Some(0),
+                missed_slots: Some(4),
+                late_reads: Some(0),
+                first_missed_offset_ms: Some(0),
+                last_missed_end_offset_ms: Some(40),
+                gaps: vec![ReadGapReason::BytesUnavailable.into()],
+                ..Default::default()
+            };
+        }
+        peak
+    };
+    *peak = make_partial([DEMAND - 1, DEMAND - 1]);
+    let devices_below = lines.clone();
+    let report = check_strict(&catalog, &candidate, &manifest, &devices_below);
+    assert_eq!(
+        report.evidence.cells[0].claims["window_safety"].outcome,
+        Verdict::Insufficient
+    );
+    for (index, bytes) in [[DEMAND + 7, 5], [5, DEMAND + 7]].into_iter().enumerate() {
+        let mut lines = devices_below.clone();
+        let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        let mut peak = make_partial(bytes);
+        if index == 1 {
+            // An invalid aggregate envelope does not undo a verified device acquisition.
+            peak.coverage.as_mut().unwrap().complete = true;
+        }
+        memory.peak = Some(peak);
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        let row = &report.evidence.cells[0];
+        assert_eq!(row.claims["window_safety"].outcome, Verdict::Contradicted);
+        assert_eq!(row.observations[0].headroom_bytes, Some(-7));
+        assert!(!row.observations[0].complete);
+        let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        memory
+            .peak
+            .as_mut()
+            .unwrap()
+            .read_quality
+            .as_mut()
+            .unwrap()
+            .pools[index]
+            .method = None;
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert_eq!(
+            report.evidence.cells[0].claims["window_safety"].outcome,
+            Verdict::Insufficient
+        );
+    }
+}
+
+#[test]
 fn incomplete_activity_cannot_fall_back_to_ready_but_keeps_the_whole_window_overrun() {
     let catalog = fixture::catalog();
     let (manifest, candidate, mut lines) = unified_case();
@@ -491,7 +676,12 @@ fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_wind
         ],
         projection: None,
     };
-    let observations = safety_observations(&manifest, &peak, &evaluation);
+    let observations = safety_observations(
+        &manifest,
+        &peak,
+        &evaluation,
+        peak.highest.as_ref().unwrap().gpus.len(),
+    );
     assert_eq!(
         observations
             .iter()
@@ -508,7 +698,7 @@ fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_wind
     let missing_host = memory_peak(0, 10, &[50, 50], 0, 100, None);
     let mut missing_host = missing_host;
     missing_host.highest.as_mut().unwrap().host_bytes = None;
-    let observations = safety_observations(&manifest, &missing_host, &evaluation);
+    let observations = safety_observations(&manifest, &missing_host, &evaluation, 2);
     assert_eq!(observations.len(), 2);
     assert_eq!(
         safety_verdict(&observations, 3, "host unknown").outcome,
@@ -540,7 +730,12 @@ fn safety_prefers_the_synchronized_total_on_ties_and_never_requires_an_absent_ho
             SYNCHRONIZED,
             host_increase,
         );
-        let observations = safety_observations(&manifest, &peak, &evaluation);
+        let observations = safety_observations(
+            &manifest,
+            &peak,
+            &evaluation,
+            peak.highest.as_ref().unwrap().gpus.len(),
+        );
         assert_eq!(observations[0].source, "synchronized-total");
         assert!(observations[0].complete);
     }
@@ -550,7 +745,7 @@ fn safety_prefers_the_synchronized_total_on_ties_and_never_requires_an_absent_ho
         .as_mut()
         .unwrap()
         .max_synchronized_skew_ms = Some(manifest.maximum_skew_ms + 1);
-    let observations = safety_observations(&manifest, &skewed, &evaluation);
+    let observations = safety_observations(&manifest, &skewed, &evaluation, 1);
     assert_eq!(observations[0].source, "accelerator-bytes");
     assert!(!observations[0].complete);
 }
@@ -610,7 +805,12 @@ fn apple_footprint_is_one_pool_without_a_synchronized_skew_measurement() {
         .pools
         .retain(|pool| pool.quantity() == MemoryQuantity::Total);
     quality.pools[0].method = Some(manifest.memory_method);
-    let comparisons = safety_observations(&manifest, &peak, &evaluation);
+    let comparisons = safety_observations(
+        &manifest,
+        &peak,
+        &evaluation,
+        peak.highest.as_ref().unwrap().gpus.len(),
+    );
     assert_eq!(comparisons.len(), 1);
     assert_eq!(comparisons[0].source, "process-tree-footprint");
     assert_eq!(comparisons[0].observed_bytes, 64);
@@ -664,6 +864,114 @@ fn controlled_startup_passes_on_scoped_samples_and_keeps_ready_separate() {
     let pool = &skewed.evidence.cells[0].startup_pools[0];
     assert_eq!(pool.ready_decision.outcome, Verdict::Insufficient);
     assert!(pool.ready.iter().all(|o| o.source != "synchronized-total"));
+}
+
+#[test]
+fn failed_start_without_a_launch_method_keeps_only_attributed_component_overruns() {
+    use std::time::Duration;
+
+    use crate::hardware::memory_reading::{Acquisition, HostScope, ReadingGpu, ScheduledPeak};
+    use dotcore_proto::dotcore::telemetry::record::v1::{StartupFailure, StartupFailureReason};
+
+    let catalog = fixture::catalog();
+    let (mut manifest, candidate, mut lines) = unified_case();
+    manifest.cells[0].attempt.as_mut().unwrap().scenario = None;
+    manifest.cells[0].claims.startup_safety = true;
+    manifest.cells[0].claims.projection = Some(CapacityPolicy::Total);
+    lines.truncate(1);
+    let Line::Launch(launch) = lines[0].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let device = ReadingGpu {
+        device_id: "gpu0".into(),
+        unified: true,
+    };
+    let ms = Duration::from_millis;
+    let mut sampler = ScheduledPeak::new(&[device], HostScope::Separate, true, ms(0), ms(10));
+    let mut reading = Acquisition::fixture(MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: DEMAND + 9,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    reading.method.host = HostMemoryMethod::Unspecified.into();
+    sampler.add(ms(0), ms(2), None, &reading);
+    let (mut peak, _) = sampler.finish(ms(10));
+    peak.coverage = Some(SamplingCoverage {
+        end_since_launch_ms: 10,
+        missing_samples: 1,
+        ..Default::default()
+    });
+    // A failed sampler never saw host or synchronized bytes, nor verified layer placement.
+    launch.memory_method = None;
+    launch.startup = Some(Startup {
+        outcome: StartupOutcome::Failed.into(),
+        duration_ms: 10,
+        failure: Some(StartupFailure {
+            reason: StartupFailureReason::EngineExit.into(),
+            ..Default::default()
+        }),
+        start_peak: Some(peak),
+        evidence: Some(StartupEvidence::default()),
+        ..Default::default()
+    });
+    let check = |lines: &[RecordLine]| check_strict(&catalog, &candidate, &manifest, lines);
+    let output = check(&lines);
+    let row = &output.evidence.cells[0];
+    assert!(!output.evidence.passed());
+    assert_eq!(row.selection.outcome, Verdict::Insufficient);
+    for claim in ["prediction", "window_safety", "candidate_projection"] {
+        assert_eq!(row.claims[claim].outcome, Verdict::Insufficient);
+    }
+    assert_eq!(row.claims["startup_safety"].outcome, Verdict::Contradicted);
+    assert_eq!(row.observations[0].headroom_bytes, Some(-9));
+    assert!(!row.observations[0].complete);
+    assert_eq!(row.startup_pools[0].observed[0].gpu_index, Some(0));
+
+    for defect in ["component method", "launch method", "build", "identity"] {
+        let mut lines = lines.clone();
+        let record = &mut lines[0];
+        let Line::Launch(launch) = record.line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        match defect {
+            "component method" => {
+                launch
+                    .startup
+                    .as_mut()
+                    .unwrap()
+                    .start_peak
+                    .as_mut()
+                    .unwrap()
+                    .read_quality
+                    .as_mut()
+                    .unwrap()
+                    .pools[0]
+                    .method = None
+            }
+            "launch method" => {
+                launch.memory_method = Some(MemoryMethod {
+                    gpu_source: GpuMemorySource::RuntimeReported.into(),
+                    ..method()
+                })
+            }
+            "build" => launch.build.as_mut().unwrap().node_revision = "other-build".into(),
+            "identity" => record.key.as_mut().unwrap().engine_start += 1,
+            _ => unreachable!(),
+        }
+        let output = check(&lines);
+        let row = &output.evidence.cells[0];
+        assert_eq!(
+            row.claims["startup_safety"].outcome,
+            Verdict::Insufficient,
+            "{defect}"
+        );
+        assert!(row.observations.is_empty(), "{defect}");
+        if defect != "component method" {
+            assert_eq!(row.selection.outcome, Verdict::Contradicted, "{defect}");
+        }
+    }
 }
 
 #[test]
@@ -1122,6 +1430,50 @@ fn span(start: u64, end: u64) -> LaunchTimeSpan {
         end_since_launch_ms: Some(end),
     }
 }
+#[test]
+fn allowance_matches_work_and_source_not_elapsed_durations() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{ScenarioWork, TimingSource};
+
+    let (training, holdout, candidate, mut lines) = allowance_case();
+    let catalog = fixture::catalog();
+    for (index, line) in lines.iter_mut().enumerate() {
+        if let Some(Line::Memory(memory)) = &mut line.line {
+            memory.scenario.as_mut().unwrap().work = Some(ScenarioWork {
+                work_source: EngineFactSource::EngineMetric.into(),
+                uncached_prompt_tokens: Some(6),
+                timing_source: TimingSource::Engine.into(),
+                prefill_ms: Some(5 + (index / 2) as u64 % 2),
+                decode_ms: Some(9 + (index / 2) as u64 % 2),
+                ..Default::default()
+            });
+        }
+    }
+    let compare = |lines: &[RecordLine]| {
+        let result = super::check_strict_with_training(
+            &catalog,
+            &candidate,
+            &holdout,
+            Some(&training),
+            lines,
+        );
+        result.evidence.cells[0].claims["allowance_support"].outcome
+    };
+    assert_eq!(compare(&lines), Verdict::Passed);
+    for change_source in [false, true] {
+        let mut lines = lines.clone();
+        let Some(Line::Memory(memory)) = &mut lines[1].line else {
+            unreachable!()
+        };
+        let work = memory.scenario.as_mut().unwrap().work.as_mut().unwrap();
+        if change_source {
+            work.work_source = EngineFactSource::EngineStatus.into();
+        } else {
+            work.uncached_prompt_tokens = Some(5);
+        }
+        assert_eq!(compare(&lines), Verdict::Insufficient);
+    }
+}
+
 #[test]
 fn allowance_checks_a_controlled_range_and_an_independent_holdout() {
     let (training, mut holdout, candidate, mut lines) = allowance_case();
@@ -1605,6 +1957,7 @@ fn memory_peak(
         }),
         first_usable_offset_ms: Some(2),
         last_usable_offset_ms: Some(end - start - 8),
+        longest_gap_ms: Some(if count == 1 { 8 } else { 10 }),
         ..Default::default()
     };
     let mut pools = gpus
