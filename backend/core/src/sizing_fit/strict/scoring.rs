@@ -43,7 +43,7 @@ pub(super) fn score(
 
     let mut window = Vec::new();
     if let Some(peak) = report.whole_window.as_ref() {
-        window = safety_observations(manifest, peak, &evaluation, false);
+        window = safety_observations(manifest, peak, &evaluation);
         if !selection.window_verified {
             for observation in &mut window {
                 observation.complete = false;
@@ -66,32 +66,35 @@ pub(super) fn score(
         let verdict = safety_verdict(
             &window,
             pool_count,
-            false,
             "missing compatible coverage of the whole window on an applicable pool",
         );
         report.claims.insert("window_safety", verdict);
     }
     report.observations.extend(window);
 
-    let startup = report
-        .startup
-        .as_ref()
-        .and_then(|startup| startup.start_peak.as_ref())
-        .map_or_else(Vec::new, |peak| {
-            safety_observations(manifest, peak, &evaluation, true)
-        });
+    if let Some(launch) = selection.launch {
+        report.startup_pools = super::startup::judge(manifest, launch, &evaluation);
+    }
     if cell.claims.startup_safety {
         report.claims.insert(
             "startup_safety",
-            safety_verdict(
-                &startup,
-                evaluation.pools.len(),
-                true,
-                "startup samples are lower bounds; verified enclosing intervals are required",
-            ),
+            super::startup::verdict(&report.startup_pools),
         );
     }
-    report.observations.extend(startup);
+    for pool in &report.startup_pools {
+        let estimate = &evaluation.pools[pool.pool_index];
+        if let Some(observed) = pool.observed.iter().rev().max_by_key(|o| o.bytes) {
+            report.observations.push(PoolComparison::new(
+                "startup",
+                pool.pool_index,
+                observed.source,
+                observed.bytes,
+                estimate.raw_bytes,
+                pool.demand_bytes,
+                false,
+            ));
+        }
+    }
 
     if cell.claims.allowance_support {
         report.claims.insert(
@@ -205,7 +208,6 @@ fn prediction_observations(
 pub(super) fn safety_verdict(
     observations: &[PoolComparison],
     pool_count: usize,
-    startup: bool,
     insufficient: &'static str,
 ) -> Decision {
     if let Some(overrun) = observations
@@ -215,10 +217,7 @@ pub(super) fn safety_verdict(
         .min()
     {
         Decision::contradicted(format!("observed demand shortfall of {} bytes", -overrun))
-    } else if !startup
-        && pool_count > 0
-        && observations.iter().filter(|o| o.complete).count() == pool_count
-    {
+    } else if pool_count > 0 && observations.iter().filter(|o| o.complete).count() == pool_count {
         Decision::passed()
     } else {
         Decision::insufficient(insufficient)
@@ -229,12 +228,11 @@ pub(super) fn safety_observations(
     manifest: &EvidenceManifest,
     peak: &MemoryPeak,
     evaluation: &CandidateEvaluation,
-    startup: bool,
 ) -> Vec<PoolComparison> {
     let Ok((reading, _)) = sampled_peak(Some(peak)) else {
         return Vec::new();
     };
-    let phase = if startup { "startup" } else { "whole_window" };
+    let phase = "whole_window";
     let unified =
         matches!(evaluation.pools.as_slice(), [pool] if pool.kind == CapacityPoolKind::Host);
     let mut observations = Vec::new();
@@ -245,8 +243,7 @@ pub(super) fn safety_observations(
             if let Some(bytes) = bytes
                 && usable_pool(manifest, peak, quantity, index).is_some()
             {
-                let complete = !startup
-                    && pool_covered(manifest, peak, quantity, index)
+                let complete = pool_covered(manifest, peak, quantity, index)
                     && matches!(
                         quantity,
                         MemoryQuantity::Total | MemoryQuantity::HostUsedIncrease
@@ -270,14 +267,12 @@ pub(super) fn safety_observations(
                 "synchronized-total",
                 reading.total_bytes,
             );
-            if !startup {
-                consider(
-                    MemoryQuantity::HostUsedIncrease,
-                    None,
-                    "host-used-increase",
-                    reading.host_used_increase_bytes,
-                );
-            }
+            consider(
+                MemoryQuantity::HostUsedIncrease,
+                None,
+                "host-used-increase",
+                reading.host_used_increase_bytes,
+            );
             if manifest.memory_method.host() == HostMemoryMethod::CgroupChargedLessPageCache {
                 consider(MemoryQuantity::Host, None, "host-bytes", reading.host_bytes);
             }
@@ -291,14 +286,13 @@ pub(super) fn safety_observations(
             }
         }
         if let Some((source, bytes, complete)) = best {
-            let applicable =
-                if !startup && manifest.memory_method.gpu_scope() == AttributedScope::Accelerator {
-                    pool_covered(manifest, peak, MemoryQuantity::Total, None)
-                        && (reading.host_used_increase_bytes.is_none()
-                            || pool_covered(manifest, peak, MemoryQuantity::HostUsedIncrease, None))
-                } else {
-                    true
-                };
+            let applicable = if manifest.memory_method.gpu_scope() == AttributedScope::Accelerator {
+                pool_covered(manifest, peak, MemoryQuantity::Total, None)
+                    && (reading.host_used_increase_bytes.is_none()
+                        || pool_covered(manifest, peak, MemoryQuantity::HostUsedIncrease, None))
+            } else {
+                true
+            };
             observations.push(PoolComparison::new(
                 phase,
                 0,
@@ -342,7 +336,7 @@ pub(super) fn safety_observations(
                 bytes,
                 pool.raw_bytes,
                 Some(pool.demand_bytes),
-                !startup && pool_covered(manifest, peak, quantity, device),
+                pool_covered(manifest, peak, quantity, device),
             ));
         }
     }

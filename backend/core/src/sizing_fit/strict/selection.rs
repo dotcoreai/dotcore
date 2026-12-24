@@ -100,6 +100,7 @@ pub(super) fn select_cells<'a>(
             observations: Vec::new(),
             whole_window: None,
             startup: None,
+            startup_pools: Vec::new(),
             candidate: None,
         };
         let mut chosen = if cell.id.is_empty()

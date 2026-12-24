@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    CapacityPolicy, DevelopmentLoad, DevelopmentScenario, EngineCacheState, LaunchInputs,
-    LaunchKey, MemoryMethod, MemoryPeak, OptionValues, ParameterValue, RecordLine, StartedContext,
-    Startup,
+    CapacityPolicy, CapacityPoolKind, DevelopmentLoad, DevelopmentScenario, EngineCacheState,
+    LaunchInputs, LaunchKey, LaunchTimeSpan, MemoryMethod, MemoryPeak, MemoryQuantity,
+    OptionValues, ParameterValue, RecordLine, StartedContext, Startup, StartupBound,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ use selection::select_cells;
 
 mod scoring;
 mod selection;
+mod startup;
 
 #[cfg(test)]
 mod tests;
@@ -379,7 +380,46 @@ pub struct CellReport {
     pub observations: Vec<PoolComparison>,
     pub whole_window: Option<MemoryPeak>,
     pub startup: Option<Startup>,
+    pub startup_pools: Vec<StartupPoolReport>,
     pub candidate: Option<CandidateEvaluation>,
+}
+
+/// Startup safety evidence for one physical memory pool. Ready is a separate comparison.
+#[derive(Debug, Serialize)]
+pub struct StartupPoolReport {
+    pub pool_index: usize,
+    pub pool_kind: CapacityPoolKind,
+    pub gpu_index: Option<u32>,
+    pub demand_bytes: Option<u64>,
+    pub coverage: StartupCoverage,
+    pub decision: Decision,
+    pub observed: Vec<StartupObservation>,
+    pub missing_span: Option<LaunchTimeSpan>,
+    pub non_execution: Option<LaunchTimeSpan>,
+    pub bound: Option<StartupBound>,
+    pub bound_status: Option<&'static str>,
+    pub ready: Vec<StartupObservation>,
+    pub ready_decision: Decision,
+}
+
+/// The extent of the established startup evidence, not a claim about unsampled spikes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupCoverage {
+    Insufficient,
+    FullySampled,
+    SampledWithEnclosedGaps,
+    ContinuouslyEnclosed,
+}
+
+/// An admissible observed value. Bounds are reported separately and never count as observations.
+#[derive(Debug, Serialize)]
+pub struct StartupObservation {
+    pub quantity: MemoryQuantity,
+    pub gpu_index: Option<u32>,
+    pub source: &'static str,
+    pub bytes: u64,
+    pub offset_ms: Option<u64>,
 }
 
 /// The measured value of one pool, with no inferred zero when its reading is unavailable.

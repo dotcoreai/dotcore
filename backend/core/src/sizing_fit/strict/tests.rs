@@ -2,9 +2,10 @@ use crate::sizing_fit::candidate::{CandidatePoolEstimate, tests as fixture};
 use dotcore_catalog::CandidateMemoryEquation;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     ActiveLoadEvidence, AttributedScope, CapacityPoolKind, ConcurrentRequest, Eligibility,
-    EngineFactSource, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchSource, LaunchTimeSpan,
-    LlamaCppFigures, MeasurementOutcome, MemoryArchitecture, MemoryLine, MemoryQuantity,
-    MemoryReadQuality, MemoryReading, PoolReadQuality, RequestLoad, SamplingCoverage,
+    EngineFactSource, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchLine, LaunchSource,
+    LaunchTimeSpan, LlamaCppFigures, MeasurementOutcome, MemoryArchitecture, MemoryLine,
+    MemoryQuantity, MemoryReadQuality, MemoryReading, PoolReadQuality, ReadGapReason, RequestLoad,
+    SamplingCoverage, StartupBound, StartupBoundMethod, StartupBoundScope, StartupEvidence,
     StartupOutcome, record_line::Line, startup::EngineFigures,
 };
 
@@ -170,9 +171,10 @@ fn incomplete_activity_cannot_fall_back_to_ready_but_keeps_the_whole_window_over
 }
 
 #[test]
-fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_startup() {
+fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_window() {
     let (manifest, _, _) = unified_case();
-    let peak = memory_peak(0, 10, &[150, 1], 81, 180, None);
+    let mut peak = memory_peak(0, 10, &[150, 1], 81, 180, None);
+    peak.coverage.as_mut().unwrap().complete = false;
     let evaluation = CandidateEvaluation {
         candidate_digest: String::new(),
         raw_accelerator_bytes: Some(200),
@@ -199,7 +201,7 @@ fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_star
         ],
         projection: None,
     };
-    let observations = safety_observations(&manifest, &peak, &evaluation, true);
+    let observations = safety_observations(&manifest, &peak, &evaluation);
     assert_eq!(
         observations
             .iter()
@@ -210,16 +212,16 @@ fn independent_device_and_host_overruns_are_visible_even_with_an_incomplete_star
     assert_eq!(observations[2].residual_bytes, 17);
     assert!(observations.iter().all(|row| !row.complete));
     assert_eq!(
-        safety_verdict(&observations, 3, true, "not sampled").outcome,
+        safety_verdict(&observations, 3, "not sampled").outcome,
         Verdict::Contradicted
     );
     let missing_host = memory_peak(0, 10, &[50, 50], 0, 100, None);
     let mut missing_host = missing_host;
     missing_host.highest.as_mut().unwrap().host_bytes = None;
-    let observations = safety_observations(&manifest, &missing_host, &evaluation, false);
+    let observations = safety_observations(&manifest, &missing_host, &evaluation);
     assert_eq!(observations.len(), 2);
     assert_eq!(
-        safety_verdict(&observations, 3, false, "host unknown").outcome,
+        safety_verdict(&observations, 3, "host unknown").outcome,
         Verdict::Insufficient
     );
 }
@@ -248,7 +250,7 @@ fn safety_prefers_the_synchronized_total_on_ties_and_never_requires_an_absent_ho
             SYNCHRONIZED,
             host_increase,
         );
-        let observations = safety_observations(&manifest, &peak, &evaluation, false);
+        let observations = safety_observations(&manifest, &peak, &evaluation);
         assert_eq!(observations[0].source, "synchronized-total");
         assert!(observations[0].complete);
     }
@@ -258,7 +260,7 @@ fn safety_prefers_the_synchronized_total_on_ties_and_never_requires_an_absent_ho
         .as_mut()
         .unwrap()
         .max_synchronized_skew_ms = Some(manifest.maximum_skew_ms + 1);
-    let observations = safety_observations(&manifest, &skewed, &evaluation, false);
+    let observations = safety_observations(&manifest, &skewed, &evaluation);
     assert_eq!(observations[0].source, "accelerator-bytes");
     assert!(!observations[0].complete);
 }
@@ -318,7 +320,7 @@ fn apple_footprint_is_one_pool_without_a_synchronized_skew_measurement() {
         .pools
         .retain(|pool| pool.quantity() == MemoryQuantity::Total);
     quality.pools[0].method = Some(manifest.memory_method);
-    let comparisons = safety_observations(&manifest, &peak, &evaluation, false);
+    let comparisons = safety_observations(&manifest, &peak, &evaluation);
     assert_eq!(comparisons.len(), 1);
     assert_eq!(comparisons[0].source, "process-tree-footprint");
     assert_eq!(comparisons[0].observed_bytes, 64);
@@ -326,6 +328,510 @@ fn apple_footprint_is_one_pool_without_a_synchronized_skew_measurement() {
     assert!(comparisons[0].complete);
 }
 
+#[test]
+fn controlled_startup_passes_on_scoped_samples_and_keeps_ready_separate() {
+    let (mut manifest, candidate, mut lines) = unified_case();
+    manifest.cells[0].claims = RequiredClaims {
+        startup_safety: true,
+        allowance_support: true,
+        ..Default::default()
+    };
+    let Line::Launch(launch) = lines[0].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let startup = launch.startup.as_mut().unwrap();
+    startup.duration_ms = 10;
+    let peak = recorder_peak(&[GPU], SYNCHRONIZED - GPU, Some(SYNCHRONIZED - 1), false);
+    startup.ready = peak.highest.clone();
+    let ready = startup.ready.as_mut().unwrap();
+    ready.host_used_increase_bytes = Some(CONSERVATIVE);
+    ready.gpus[0].others_bytes = Some(0);
+    startup.ready_acquisition = Some(span(11, 12));
+    startup.ready_memory_method = Some(method());
+    startup.start_peak = Some(peak);
+    startup.evidence = Some(StartupEvidence::default());
+    let report = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+    let cell = &report.evidence.cells[0];
+    assert_eq!(cell.claims["startup_safety"].outcome, Verdict::Passed);
+    assert_eq!(
+        cell.claims["allowance_support"].outcome,
+        Verdict::Insufficient
+    );
+    let serialized = serde_json::to_value(cell).unwrap();
+    let pool = &serialized["startup_pools"][0];
+    assert_eq!(pool["coverage"], "fully_sampled");
+    assert_eq!(pool["demand_bytes"], DEMAND);
+    assert_eq!(pool["observed"][0]["offset_ms"], 2);
+    assert_eq!(pool["observed"][0]["source"], "synchronized-total");
+    assert_eq!(pool["ready"][1]["bytes"], CONSERVATIVE);
+    assert_eq!(pool["ready_decision"]["outcome"], "contradicted");
+
+    let Line::Launch(launch) = lines[0].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    launch.startup.as_mut().unwrap().ready_acquisition = Some(span(11, 15));
+    let skewed = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+    let pool = &skewed.evidence.cells[0].startup_pools[0];
+    assert_eq!(pool.ready_decision.outcome, Verdict::Insufficient);
+    assert!(pool.ready.iter().all(|o| o.source != "synchronized-total"));
+}
+
+#[test]
+fn ordinary_startup_uses_pool_counts_without_generic_coverage() {
+    let (manifest, _, _) = unified_case();
+    let (mut launch, evaluation) = dedicated_startup();
+    let startup = launch.startup.as_ref().unwrap();
+    assert!(startup.start_peak.as_ref().unwrap().coverage.is_none());
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(
+        rows.iter().map(|p| p.coverage).collect::<Vec<_>>(),
+        [StartupCoverage::FullySampled, StartupCoverage::FullySampled,]
+    );
+
+    let startup = launch.startup.as_mut().unwrap();
+    let peak = startup.start_peak.as_mut().unwrap();
+    peak.highest.as_mut().unwrap().gpus[0].bytes = 111;
+    peak.highest.as_mut().unwrap().host_bytes = Some(81);
+    let pools = &mut peak.read_quality.as_mut().unwrap().pools;
+    for pool in pools.iter_mut() {
+        pool.late_reads = Some(1);
+        pool.missed_slots = Some(1);
+        pool.first_missed_offset_ms = Some(0);
+        pool.last_missed_end_offset_ms = Some(10);
+        pool.gaps = vec![ReadGapReason::MissedOrLate.into()];
+    }
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].decision.outcome, Verdict::Contradicted);
+    assert_eq!(rows[1].decision.outcome, Verdict::Contradicted);
+    assert_eq!(rows[0].observed[0].bytes, 111);
+    assert_eq!(rows[1].observed[0].bytes, 81);
+}
+
+#[test]
+fn scoped_host_charge_can_close_a_final_gap_but_not_a_missing_prefix() {
+    let (manifest, _, _) = unified_case();
+    let (mut launch, evaluation) = dedicated_startup();
+    let startup = launch.startup.as_mut().unwrap();
+    startup.duration_ms = 20;
+    startup.ready_acquisition = Some(span(20, 23));
+    startup.ready_memory_method = Some(method());
+    startup.ready = Some(MemoryReading {
+        host_bytes: Some(71),
+        ..Default::default()
+    });
+    let peak = startup.start_peak.as_mut().unwrap();
+    let quality = peak.read_quality.as_mut().unwrap();
+    for pool in &mut quality.pools {
+        pool.missed_slots = Some(1);
+        pool.first_missed_offset_ms = Some(10);
+        pool.last_missed_end_offset_ms = Some(20);
+        pool.longest_gap_ms = Some(18);
+        pool.gaps = vec![ReadGapReason::MissedOrLate.into()];
+    }
+    startup.evidence = Some(StartupEvidence {
+        bounds: vec![
+            StartupBound {
+                quantity: MemoryQuantity::Gpu.into(),
+                gpu_index: Some(0),
+                scope: StartupBoundScope::DedicatedDevice.into(),
+                method: StartupBoundMethod::SampledDeviceUsed.into(),
+                span: Some(span(1, 11)),
+                missed_sample_slots: Some(0),
+                upper_bytes: Some(100),
+            },
+            StartupBound {
+                quantity: MemoryQuantity::Host.into(),
+                scope: StartupBoundScope::WorkloadHost.into(),
+                method: StartupBoundMethod::CgroupChargeHighWater.into(),
+                span: Some(span(3, 21)),
+                upper_bytes: Some(79),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].decision.outcome, Verdict::Insufficient);
+    assert_eq!(
+        rows[0].bound.as_ref().unwrap().method(),
+        StartupBoundMethod::SampledDeviceUsed
+    );
+    assert_eq!(rows[1].coverage, StartupCoverage::SampledWithEnclosedGaps);
+    assert_eq!(rows[1].decision.outcome, Verdict::Passed);
+
+    let mut variant = launch.clone();
+    let startup = variant.startup.as_mut().unwrap();
+    startup.evidence.as_mut().unwrap().bounds[1].upper_bytes = Some(81);
+    let rows = startup::judge(&manifest, &variant, &evaluation);
+    assert_eq!(rows[1].decision.outcome, Verdict::Insufficient);
+    assert_eq!(rows[1].observed[0].bytes, 70);
+
+    let mut variant = launch.clone();
+    variant
+        .startup
+        .as_mut()
+        .unwrap()
+        .evidence
+        .as_mut()
+        .unwrap()
+        .bounds[1]
+        .span = Some(span(3, 19));
+    assert_eq!(
+        startup::judge(&manifest, &variant, &evaluation)[1]
+            .decision
+            .outcome,
+        Verdict::Insufficient
+    );
+
+    let startup = launch.startup.as_mut().unwrap();
+    let pools = &mut startup
+        .start_peak
+        .as_mut()
+        .unwrap()
+        .read_quality
+        .as_mut()
+        .unwrap()
+        .pools;
+    let host = &mut pools[1];
+    host.first_missed_offset_ms = Some(0);
+    host.last_missed_end_offset_ms = Some(10);
+    host.first_usable_offset_ms = Some(12);
+    host.last_usable_offset_ms = Some(12);
+    host.longest_gap_ms = Some(12);
+    host.gaps = vec![ReadGapReason::IdentityPending.into()];
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[1].decision.outcome, Verdict::Insufficient);
+    assert_eq!(rows[1].missing_span, Some(span(0, 10)));
+
+    // Creation alone never proves the prefix inert; only the controlled stopped-workload fact does.
+    let mut controlled = launch;
+    controlled.eligibility.as_mut().unwrap().source = LaunchSource::Development.into();
+    let s = controlled.startup.as_mut().unwrap();
+    let peak = s.start_peak.as_mut().unwrap();
+    peak.highest_total_offset_ms = 12;
+    for pool in &mut peak.read_quality.as_mut().unwrap().pools {
+        pool.first_usable_offset_ms = Some(12);
+        pool.last_usable_offset_ms = Some(12);
+        pool.longest_gap_ms = Some(12);
+        pool.first_missed_offset_ms = Some(0);
+        pool.last_missed_end_offset_ms = Some(10);
+        pool.gaps = vec![ReadGapReason::IdentityPending.into()];
+    }
+    peak.coverage = Some(SamplingCoverage {
+        end_since_launch_ms: 20,
+        first_sample_since_launch_ms: Some(12),
+        last_sample_since_launch_ms: Some(12),
+        longest_gap_ms: Some(12),
+        missing_samples: 1,
+        ..Default::default()
+    });
+    let evidence = s.evidence.as_mut().unwrap();
+    evidence.created_since_launch_ms = Some(9);
+    evidence.non_execution = Some(span(0, 10));
+    evidence.bounds[1].span = Some(span(11, 21));
+    let rows = startup::judge(&manifest, &controlled, &evaluation);
+    assert_eq!(rows[1].non_execution, Some(span(0, 10)));
+    assert_eq!(rows[1].coverage, StartupCoverage::SampledWithEnclosedGaps);
+    assert_eq!(rows[1].decision.outcome, Verdict::Passed);
+
+    // Both rounded-in spans touch. The host charge, unlike the device samples, reaches actual Ready.
+    controlled
+        .startup
+        .as_mut()
+        .unwrap()
+        .evidence
+        .as_mut()
+        .unwrap()
+        .bounds[1]
+        .span = Some(span(10, 21));
+    let rows = startup::judge(&manifest, &controlled, &evaluation);
+    assert_eq!(rows[1].coverage, StartupCoverage::ContinuouslyEnclosed);
+    assert_ne!(rows[0].coverage, StartupCoverage::ContinuouslyEnclosed);
+}
+
+#[test]
+fn startup_rejects_bad_scope_without_discarding_independent_overruns() {
+    let (manifest, _, _) = unified_case();
+    let (launch, evaluation) = dedicated_startup();
+    for bad_scope in [
+        "ownership",
+        "duplicate-quality",
+        "duplicate-bound",
+        "wrong-index",
+        "failure",
+    ] {
+        let mut launch = launch.clone();
+        let startup = launch.startup.as_mut().unwrap();
+        let peak = startup.start_peak.as_mut().unwrap();
+        peak.highest.as_mut().unwrap().host_bytes = Some(81);
+        let pools = &mut peak.read_quality.as_mut().unwrap().pools;
+        match bad_scope {
+            "ownership" => {
+                pools[0].missed_slots = Some(1);
+                pools[0].late_reads = Some(1);
+                pools[0].first_missed_offset_ms = Some(0);
+                pools[0].last_missed_end_offset_ms = Some(10);
+                pools[0].gaps = vec![ReadGapReason::OwnershipLost.into()];
+            }
+            "duplicate-quality" => pools.push(pools[0].clone()),
+            "duplicate-bound" => {
+                let bound = StartupBound {
+                    quantity: MemoryQuantity::Gpu.into(),
+                    gpu_index: Some(0),
+                    scope: StartupBoundScope::DedicatedDevice.into(),
+                    method: StartupBoundMethod::SampledDeviceUsed.into(),
+                    missed_sample_slots: Some(0),
+                    upper_bytes: Some(105),
+                    span: Some(span(1, 1)),
+                };
+                startup.evidence = Some(StartupEvidence {
+                    bounds: vec![bound, bound],
+                    ..Default::default()
+                });
+            }
+            "wrong-index" => pools[0].gpu_index = Some(1),
+            "failure" => startup.outcome = StartupOutcome::Failed.into(),
+            _ => unreachable!(),
+        }
+        let rows = startup::judge(&manifest, &launch, &evaluation);
+        assert_eq!(
+            rows[0].decision.outcome,
+            Verdict::Insufficient,
+            "{bad_scope}"
+        );
+        assert_eq!(
+            rows[1].decision.outcome,
+            Verdict::Contradicted,
+            "{bad_scope}"
+        );
+    }
+}
+
+#[test]
+fn unified_startup_keeps_growth_and_skew_separate_from_the_components() {
+    let (manifest, _, lines) = unified_case();
+    let Some(Line::Launch(mut launch)) = lines[0].line.clone() else {
+        unreachable!()
+    };
+    let evaluation = CandidateEvaluation {
+        raw_accelerator_bytes: Some(GPU),
+        direct_host_prediction: true,
+        pools: vec![CandidatePoolEstimate {
+            kind: CapacityPoolKind::Host,
+            raw_bytes: SYNCHRONIZED,
+            demand_bytes: DEMAND,
+            allowance_delta_bytes: i128::from(DEMAND - SYNCHRONIZED),
+        }],
+        candidate_digest: String::new(),
+        projection: None,
+    };
+    let startup = launch.startup.as_mut().unwrap();
+    startup.duration_ms = 10;
+    let peak = recorder_peak(&[GPU], SYNCHRONIZED - GPU, Some(CONSERVATIVE), false);
+    startup.start_peak = Some(peak);
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].coverage, StartupCoverage::FullySampled);
+    assert_eq!(
+        rows[0].decision.reason.as_deref(),
+        Some("observed startup demand shortfall of 40218624 bytes")
+    );
+
+    let startup = launch.startup.as_mut().unwrap();
+    startup
+        .start_peak
+        .as_mut()
+        .unwrap()
+        .read_quality
+        .as_mut()
+        .unwrap()
+        .max_synchronized_skew_ms = Some(manifest.maximum_skew_ms + 1);
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].decision.outcome, Verdict::Insufficient);
+    assert_eq!(
+        rows[0]
+            .observed
+            .iter()
+            .map(|o| o.source)
+            .collect::<Vec<_>>(),
+        ["host-bytes", "accelerator-bytes"]
+    );
+
+    let startup = launch.startup.as_mut().unwrap();
+    startup
+        .start_peak
+        .as_mut()
+        .unwrap()
+        .read_quality
+        .as_mut()
+        .unwrap()
+        .max_synchronized_skew_ms = Some(2);
+    startup.start_peak.as_mut().unwrap().coverage = None;
+    launch.eligibility.as_mut().unwrap().source = LaunchSource::Deployment.into();
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].decision.outcome, Verdict::Insufficient);
+    assert!(
+        rows[0]
+            .observed
+            .iter()
+            .all(|o| o.source != "host-used-increase")
+    );
+}
+
+#[test]
+fn startup_uses_a_process_tree_once_without_a_synchronized_skew() {
+    let (mut manifest, _, _) = unified_case();
+    let (mut launch, mut evaluation) = dedicated_startup();
+    launch.machine.as_mut().unwrap().gpus[0].memory_architecture =
+        MemoryArchitecture::Unified.into();
+    evaluation.pools.remove(0);
+    evaluation.direct_host_prediction = false;
+    manifest.memory_method = MemoryMethod {
+        gpu_scope: AttributedScope::ProcessTree.into(),
+        gpu_source: GpuMemorySource::RuntimeReported.into(),
+        host: HostMemoryMethod::NotApplicable.into(),
+    };
+    let startup = launch.startup.as_mut().unwrap();
+    let peak = startup.start_peak.as_mut().unwrap();
+    let footprint = MemoryReading {
+        total_bytes: Some(70),
+        ..Default::default()
+    };
+    let quality = peak.read_quality.as_mut().unwrap();
+    quality.max_synchronized_skew_ms = None;
+    quality
+        .pools
+        .retain(|p| p.quantity() == MemoryQuantity::Total);
+    quality.pools[0].method = Some(manifest.memory_method);
+    peak.highest = Some(footprint.clone());
+    startup.ready = Some(footprint);
+    startup.ready_memory_method = Some(manifest.memory_method);
+    startup.ready_acquisition = Some(span(9, 20));
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].coverage, StartupCoverage::FullySampled);
+    assert_eq!(rows[0].observed.len(), 1);
+    assert_eq!(rows[0].observed[0].bytes, 70);
+    assert_eq!(rows[0].ready_decision.outcome, Verdict::Insufficient);
+    launch.startup.as_mut().unwrap().ready_acquisition = Some(span(10, 20));
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[0].ready_decision.outcome, Verdict::Passed);
+    assert_eq!(rows[0].ready[0].source, "process-tree-footprint");
+}
+#[test]
+fn startup_replays_the_shared_sampler_at_an_ordinary_fractional_ready_boundary() {
+    use std::time::Duration;
+
+    use crate::hardware::memory_reading::{Acquisition, HostScope, ReadingGpu, ScheduledPeak};
+
+    let (manifest, _, _) = unified_case();
+    let (mut launch, evaluation) = dedicated_startup();
+    let gpu = ReadingGpu {
+        device_id: "gpu0".into(),
+        unified: false,
+    };
+    let ms = Duration::from_millis;
+    let reading = |bytes| {
+        Acquisition::fixture(MemoryReading {
+            gpus: vec![GpuReading {
+                bytes,
+                ..Default::default()
+            }],
+            host_bytes: Some(70),
+            total_bytes: Some(bytes + 70),
+            ..Default::default()
+        })
+    };
+    let mut sampler = ScheduledPeak::new(&[gpu], HostScope::Separate, false, ms(0), ms(10));
+    sampler.add(ms(0), ms(2), None, &reading(100));
+    sampler.add(ms(10), ms(12), None, &reading(100));
+    let (peak, bounds) = sampler.finish(ms(20) + Duration::from_micros(500));
+    let record = launch.startup.as_mut().unwrap();
+    record.duration_ms = 20;
+    record.start_peak = Some(peak);
+    record.ready_acquisition = Some(span(20, 23));
+    record.evidence = Some(StartupEvidence {
+        bounds,
+        ..Default::default()
+    });
+    let pools = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(pools[0].missing_span, Some(span(20, 20)));
+    assert_eq!(pools[0].decision.outcome, Verdict::Insufficient);
+
+    let record = launch.startup.as_mut().unwrap();
+    record.evidence.as_mut().unwrap().bounds.push(StartupBound {
+        quantity: MemoryQuantity::Host.into(),
+        scope: StartupBoundScope::WorkloadHost.into(),
+        method: StartupBoundMethod::CgroupChargeHighWater.into(),
+        upper_bytes: Some(79),
+        span: Some(span(3, 20)),
+        ..Default::default()
+    });
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[1].decision.outcome, Verdict::Insufficient);
+    launch
+        .startup
+        .as_mut()
+        .unwrap()
+        .evidence
+        .as_mut()
+        .unwrap()
+        .bounds[0]
+        .span = Some(span(3, 21));
+    let rows = startup::judge(&manifest, &launch, &evaluation);
+    assert_eq!(rows[1].missing_span, Some(span(20, 20)));
+    assert_eq!(rows[1].coverage, StartupCoverage::SampledWithEnclosedGaps);
+}
+fn dedicated_startup() -> (LaunchLine, CandidateEvaluation) {
+    let mut launch = fixture::launch(CapacityPolicy::Total, None);
+    launch.eligibility = Some(Eligibility {
+        source: LaunchSource::Deployment.into(),
+        ..Default::default()
+    });
+    launch.startup = Some(Startup {
+        outcome: StartupOutcome::Ready.into(),
+        duration_ms: 10,
+        start_peak: Some(recorder_peak(&[100], 70, None, true)),
+        ..Default::default()
+    });
+    let evaluation = CandidateEvaluation {
+        candidate_digest: String::new(),
+        raw_accelerator_bytes: Some(100),
+        direct_host_prediction: true,
+        pools: vec![
+            CandidatePoolEstimate {
+                kind: CapacityPoolKind::Device,
+                raw_bytes: 100,
+                demand_bytes: 110,
+                allowance_delta_bytes: 10,
+            },
+            CandidatePoolEstimate {
+                kind: CapacityPoolKind::Host,
+                raw_bytes: 70,
+                demand_bytes: 80,
+                allowance_delta_bytes: 10,
+            },
+        ],
+        projection: None,
+    };
+    (launch, evaluation)
+}
+
+fn recorder_peak(gpus: &[u64], host: u64, increase: Option<u64>, ordinary: bool) -> MemoryPeak {
+    let mut peak = memory_peak(0, 10, gpus, host, gpus.iter().sum::<u64>() + host, increase);
+    for pool in &mut peak.read_quality.as_mut().unwrap().pools {
+        pool.longest_gap_ms = Some(8);
+    }
+    if ordinary {
+        peak.coverage = None;
+    }
+    peak
+}
+
+fn span(start: u64, end: u64) -> LaunchTimeSpan {
+    LaunchTimeSpan {
+        start_since_launch_ms: Some(start),
+        end_since_launch_ms: Some(end),
+    }
+}
 fn unified_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
     let mut candidate = fixture::candidate();
     candidate.sizing.accelerator_memory.equation = GPU.to_string();
