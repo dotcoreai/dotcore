@@ -134,28 +134,30 @@ mod tests {
 
     #[test]
     fn a_read_scheduled_before_a_window_or_finishing_at_its_end_does_not_enter_it() {
-        let mut window = Window::new(31);
-        window.add(25, 35, reading(99), 25);
-        window.add(50, 55, reading(5), 25);
-        window.add(75, 100, reading(100), 25);
-        let peak = window.close(100, 25, true);
-        let coverage = peak.coverage.expect("coverage");
-        assert_eq!(peak.highest.as_ref().and_then(|r| r.total_bytes), Some(5));
-        assert_eq!(
-            (
-                coverage.first_sample_since_launch_ms,
-                coverage.last_sample_since_launch_ms
-            ),
-            (Some(55), Some(55))
-        );
-        assert_eq!(
-            (
-                coverage.missing_samples,
-                coverage.late_samples,
-                coverage.complete
-            ),
-            (1, 0, false)
-        );
+        for (end, completed, missing) in [(75, 76, 0), (76, 76, 1), (100, 100, 1)] {
+            let mut window = Window::new(31);
+            window.add(25, 35, reading(99), 25);
+            window.add(50, 55, reading(5), 25);
+            window.add(75, completed, reading(100), 25);
+            let peak = window.close(end, 25, true);
+
+            assert_eq!(peak.reading_count, 1);
+            assert_eq!(peak.highest.as_ref().and_then(|r| r.total_bytes), Some(5));
+            assert_eq!(peak.highest_total_offset_ms, 24);
+            assert_eq!(
+                peak.coverage,
+                Some(SamplingCoverage {
+                    start_since_launch_ms: 31,
+                    end_since_launch_ms: end,
+                    first_sample_since_launch_ms: Some(55),
+                    last_sample_since_launch_ms: Some(55),
+                    longest_gap_ms: Some(24.max(end - 55)),
+                    missing_samples: missing,
+                    late_samples: 0,
+                    complete: missing == 0,
+                })
+            );
+        }
     }
 
     #[test]

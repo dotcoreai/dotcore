@@ -239,7 +239,7 @@ fn underfilled_concurrent_and_incomplete_scenarios_can_only_challenge_the_estima
             "scenario: separate context and concurrency maxima do not verify joint load",
         ),
         (
-            "incomplete",
+            "missing-final-slot",
             "scenario: partial sampling coverage (the window did not complete or readings were missed or late)",
         ),
         (
@@ -267,15 +267,22 @@ fn underfilled_concurrent_and_incomplete_scenarios_can_only_challenge_the_estima
                 requested.parallel_requests = 2;
                 observed.most_at_once = 2;
             }
-            "incomplete" | "late" => {
+            "missing-final-slot" | "late" => {
                 let peak = memory.peak.as_mut().unwrap();
                 peak.reading_count = 1;
                 let coverage = peak.coverage.as_mut().unwrap();
                 coverage.complete = false;
                 coverage.missing_samples = 1;
-                coverage.late_samples = u32::from(case == "late");
-                coverage.first_sample_since_launch_ms = Some(300);
-                coverage.longest_gap_ms = Some(150);
+                if case == "missing-final-slot" {
+                    // The only missed slot opened at 300 ms, one millisecond before close.
+                    coverage.end_since_launch_ms = 301;
+                    coverage.last_sample_since_launch_ms = Some(200);
+                    coverage.longest_gap_ms = Some(101);
+                } else {
+                    coverage.late_samples = 1;
+                    coverage.first_sample_since_launch_ms = Some(300);
+                    coverage.longest_gap_ms = Some(150);
+                }
             }
             "unknown-placement" => {}
             _ => unreachable!(),
@@ -320,7 +327,11 @@ fn underfilled_concurrent_and_incomplete_scenarios_can_only_challenge_the_estima
                 .any(|point| point.record_id == scenario_id)
         );
 
-        reading_mut(&mut lines[1]).gpus[0].bytes = bytes - 1;
+        reading_mut(&mut lines[1]).gpus[0].bytes = if case == "missing-final-slot" {
+            bytes
+        } else {
+            bytes - 1
+        };
         let checked =
             check(&catalog, &estimate_request(), &lines[..2]).expect("checked lower bound");
         assert_eq!(checked.failure().as_deref(), Some("no record was checked"));
@@ -793,15 +804,19 @@ fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
     let checked = check(&catalog, &estimate_request(), &lines).expect("check scenarios");
     assert_eq!(checked.failure(), None);
     assert!(checked.start_peaks.is_empty());
-    assert_eq!(checked.incomplete_start_peaks[0].sampled_peak, incomplete);
     assert_eq!(
-        checked.incomplete_start_peaks[0].above_unified_estimate_by_bytes,
-        None
+        checked.incomplete_start_peaks,
+        [IncompleteStartPeak {
+            record_id: "controlled".to_owned(),
+            sampled_peak: incomplete.clone(),
+            above_unified_estimate_by_bytes: None,
+        }]
     );
     assert_eq!(
         checked_record_ids(&checked.points),
         ["controlled", "scenario-1", "scenario-2"]
     );
+    assert!(checked.skipped.is_empty());
 
     let mut high = incomplete.clone();
     let attributed = high.highest.as_mut().unwrap();
@@ -826,6 +841,16 @@ fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
     let fitted = fit(&catalog, &request, &lines[..2]).expect("fit complete scenarios only");
     assert_eq!(fitted.incomplete_start_peaks[0].sampled_peak, high);
     assert_eq!(fitted_record_ids(&fitted.joint.points), ["scenario-1"]);
+    let loaded = fitted
+        .joint
+        .points
+        .iter()
+        .find(|point| point.fitted)
+        .unwrap();
+    assert_eq!(
+        (loaded.observed, loaded.predicted, loaded.residual),
+        (bytes, bytes, 0)
+    );
     assert_eq!(fitted.proposal.margin, Some(0));
 
     let host_only = MemoryPeak {
@@ -1118,9 +1143,13 @@ fn an_unknown_controlled_run_never_falls_back_to_its_legacy_peak() {
 fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_alone() {
     use record::{AttributedScope, HostMemoryMethod, MemoryMethod};
 
-    let catalog = unified_catalog(HOST_BASE);
+    let allowance = 1_000;
+    let catalog = unified_catalog_with_allowance(HOST_BASE, allowance);
     let context = 8192;
     let bytes = BASE + PER_TOKEN * context;
+    let predicted_total = bytes + HOST_BASE;
+    let synchronized_total = predicted_total - 3;
+    let conservative_total = predicted_total + allowance + 7;
     let mut lines = controlled_records(context, bytes);
     let launch = launch_mut(&mut lines[0]);
     launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
@@ -1132,10 +1161,22 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
     ready.host_bytes = Some(200);
     ready.total_bytes = Some(bytes + 180);
     let first = reading_mut(&mut lines[1]);
-    first.host_bytes = Some(300);
-    first.total_bytes = Some(bytes + 300);
-    first.host_used_increase_bytes = Some(bytes + 310);
+    first.host_bytes = Some(HOST_BASE - 3);
+    first.total_bytes = Some(synchronized_total);
     reading_mut(&mut lines[2]).host_used_increase_bytes = Some(bytes + 1000);
+
+    let synchronized =
+        check(&catalog, &estimate_request(), &lines).expect("check synchronized bytes alone");
+    let loaded = &synchronized.points[1];
+    assert_eq!(loaded.record_id, "scenario-1");
+    assert_eq!(loaded.reading, "total-memory-use");
+    assert_eq!(
+        (loaded.observed, loaded.residual, loaded.headroom),
+        (synchronized_total, -3, 1_003)
+    );
+    assert_eq!(synchronized.failure(), None);
+
+    reading_mut(&mut lines[1]).host_used_increase_bytes = Some(conservative_total);
     let report =
         check(&catalog, &estimate_request(), &lines).expect("check attributed unified memory");
     assert_eq!(
@@ -1156,14 +1197,14 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
                 "total-memory-use",
                 bytes + 180,
                 Some(HOST_BASE),
-                HOST_BASE as i64 - 180
+                (HOST_BASE + allowance) as i64 - 180
             ),
             (
                 "scenario",
                 "host-used-increase",
-                bytes + 310,
+                conservative_total,
                 Some(HOST_BASE),
-                HOST_BASE as i64 - 310
+                -7
             ),
         ]
     );
@@ -1179,7 +1220,16 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
         line.reason
             .contains("unified memory requires valid total memory")
     }));
-    assert_eq!(report.failure(), None);
+    let loaded = &report.points[1];
+    assert_eq!(
+        (loaded.equation, loaded.allowance, loaded.residual),
+        (bytes, allowance, 1_007)
+    );
+    assert_eq!(report.under_predictions, [loaded.clone()]);
+    assert_eq!(
+        report.failure().as_deref(),
+        Some("1 record(s) read above the estimate")
+    );
     let request = FitRequest {
         observed: ObservedQuantity::TotalMemoryUse,
         equation: FitEquation::Inline("${base}".to_owned()),
@@ -1189,7 +1239,7 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
     let total = fit(&catalog, &request, &lines[..2]).expect("fit controlled unified memory");
     assert_eq!(
         total.joint.parameters,
-        BTreeMap::from([("base".to_owned(), bytes + 310)])
+        BTreeMap::from([("base".to_owned(), conservative_total)])
     );
     let attributed = FitRequest {
         observed: ObservedQuantity::AttributedBytes,
@@ -4000,17 +4050,22 @@ profiles:
 
 /// The linear fixture with a host estimate of `host_base` bytes beside its accelerator estimate.
 fn unified_catalog(host_base: u64) -> Catalog {
+    unified_catalog_with_allowance(host_base, 0)
+}
+
+fn unified_catalog_with_allowance(host_base: u64, allowance: u64) -> Catalog {
     let root = temporary_catalog_root();
     create_empty_catalog_source(&root);
     write_sizing_engine(&root);
     write_sizing_model_with(
         &root,
         r#"    sizing:
-      bindingParameters: ["base", "perToken", "hostBase"]
+      bindingParameters: ["base", "perToken", "hostBase", "marginBytes"]
       estimates:
         acceleratorMemory:
           unit: bytes
           equation: "${base} + ${perToken} * ${total-context}"
+          allowance: "${marginBytes}"
         hostMemory:
           unit: bytes
           equation: "${hostBase}"
@@ -4019,9 +4074,9 @@ fn unified_catalog(host_base: u64) -> Catalog {
             r#"        evidence: {{ level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }}
         bindingSizing:
           - bindingId: "sized"
-            parameters: {{ base: {BASE}, perToken: {PER_TOKEN}, hostBase: {host_base} }}
+            parameters: {{ base: {BASE}, perToken: {PER_TOKEN}, hostBase: {host_base}, marginBytes: {allowance} }}
           - bindingId: "second"
-            parameters: {{ base: 1, perToken: 1, hostBase: 1 }}
+            parameters: {{ base: 1, perToken: 1, hostBase: 1, marginBytes: 0 }}
 "#
         ),
         &format!("      values:\n{SIZING_ENGINE_CACHE_DEFAULT}"),
