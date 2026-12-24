@@ -7,6 +7,7 @@ use dotcore_domain::{
         AcceleratorProcessObservation, AcceleratorSample, AcceleratorVendorProcessObservation,
         AcceleratorVendorProcessResult, HardwareSample, HostMemorySample, NodeHardwareObservation,
     },
+    real_time,
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{OciPlatform, StorageBinding, StorageKind, StoragePlacement},
@@ -19,12 +20,17 @@ use dotcore_proto::dotcore::{
         ObservationUnavailable,
     },
     telemetry::record::v1::{
-        ContextValueSource,
-        GpuReading, LaunchInputs, MemoryMode, MemoryPeak, OptionValues, ParameterValue, Stop,
-        StopReason, VllmFigures, parameter_value,
+        ContextValueSource, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchInputs,
+        LaunchTimeSpan, MemoryMethod, MemoryMode, MemoryPeak, MemoryQuantity, MemoryReadQuality,
+        MemoryReading, OptionValues, ParameterValue, ReadGapReason, StartupBound,
+        StartupBoundMethod, StartupBoundScope, StartupEvidence, Stop, StopReason, VllmFigures,
+        parameter_value,
     },
 };
-use dotcore_runtime::{ProcessMemoryUnavailable, RuntimeBackendId, WorkloadCorrelation};
+use dotcore_runtime::{
+    HostMemory, ProcessMemory, ProcessMemoryObservation, ProcessMemoryUnavailable,
+    RuntimeBackendId, WorkloadCorrelation,
+};
 use dotcore_site::node::hardware_inventory::{
     HardwareInventoryEntry, HardwareInventoryPublisher, HardwareInventorySource,
 };
@@ -41,6 +47,394 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// 2026-12-16 23:59:00 UTC.
 const T0_SECONDS: u64 = 1_797_465_540;
+
+#[tokio::test]
+async fn learning_a_root_does_not_retroactively_attribute_an_earlier_read() {
+    let node = Node::new(None);
+    let records = node.records();
+    let mut unknown = engine(41, 700);
+    unknown.host_process = None;
+    node.set_engine((41, 700), 4_000, 500);
+    records.started(node.mark(), &desired(), &docker_target(), &unknown);
+    node.reading(1).await;
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("unattributed pass");
+    records.observed(
+        &node.collection(),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    node.set_engine((41, 700), 1_500, 100);
+    node.advance(Duration::from_millis(250));
+    node.reading(2).await;
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("attributed pass");
+    node.advance(Duration::from_millis(1));
+    records.ready("deployment", None, no_figures);
+    let lines = node.lines(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!()
+    };
+    let peak = line.startup.as_ref().unwrap().start_peak.as_ref().unwrap();
+    assert_eq!(peak.highest, Some(reading(1_500, 100)));
+    assert_eq!(peak.reading_count, 1);
+    assert_eq!(line.workload_instance_id, "workload-a#41-700");
+    for pool in &peak.read_quality.as_ref().unwrap().pools {
+        assert_eq!(pool.first_usable_offset_ms, Some(250));
+        assert_eq!(pool.missed_slots, Some(1));
+        assert!(pool.gaps().any(|gap| gap == ReadGapReason::IdentityPending));
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_during_a_ready_read_cannot_supply_the_previous_launch() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    node.advance(Duration::from_millis(20));
+    records.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.set_engine((41, 701), 3_000, 250);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 701));
+    node.reading(3).await;
+    records.ready("deployment", None, no_figures);
+    release.send(()).unwrap();
+    let mut lines = node.launches(2).await;
+    lines.sort_by_key(|(line, _)| line.key.as_ref().unwrap().engine_start);
+    let [first, second] = lines.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        (first.0.key.clone(), second.0.key.clone()),
+        (Some(key(1)), Some(key(2)))
+    );
+    let Some(Line::Launch(first)) = &first.0.line else {
+        panic!()
+    };
+    let Some(Line::Launch(second)) = &second.0.line else {
+        panic!()
+    };
+    assert_eq!(first.startup.as_ref().unwrap().ready, None);
+    assert_eq!(first.startup.as_ref().unwrap().ready_acquisition, None);
+    assert_eq!(
+        second.startup.as_ref().unwrap().ready,
+        Some(reading(3_000, 250))
+    );
+}
+
+#[tokio::test]
+async fn a_read_in_flight_at_ready_or_stop_cannot_supply_either_peak() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 3_000, 250);
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    node.advance(Duration::from_millis(150));
+    records.ready("deployment", None, no_figures);
+    node.set_engine((41, 700), 1_000, 100);
+    node.advance(Duration::from_millis(50));
+    release.send(()).unwrap();
+    let lines = node.lines(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!()
+    };
+    let startup = line.startup.as_ref().unwrap();
+    assert_eq!(startup.duration_ms, 150);
+    let [device] = startup.evidence.as_ref().unwrap().bounds.as_slice() else {
+        panic!("pre-Ready device read")
+    };
+    assert_eq!(device.upper_bytes, Some(4_000 * MIB));
+    assert_eq!(device.missed_sample_slots, Some(0));
+    let peak = startup.start_peak.as_ref().unwrap();
+    assert_eq!(peak.highest, None);
+    assert_eq!(peak.read_quality.as_ref().unwrap().attempted_reads, Some(1));
+    assert_eq!(startup.ready, Some(reading(1_000, 100)));
+    assert_eq!(
+        startup.ready_acquisition.unwrap().start_since_launch_ms,
+        Some(200)
+    );
+
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    node.set_engine((41, 700), 3_000, 250);
+    node.advance(HOUR - Duration::from_millis(100));
+    node.reading(3).await;
+    records.ended("deployment", LaunchEnd::Stopped);
+    node.advance(Duration::from_millis(100));
+    release.send(()).unwrap();
+    let lines = node.lines(3).await;
+    let hours = memory_lines(&lines);
+    let [(_, stop)] = hours.as_slice() else {
+        panic!("only the original hour")
+    };
+    assert_eq!(stop.stop.as_ref().unwrap().since_ready_ms, Some(3_599_950));
+    let peak = stop.peak.as_ref().unwrap();
+    assert_eq!(peak.highest, Some(reading(1_000, 100)));
+    assert_eq!(peak.read_quality.as_ref().unwrap().attempted_reads, Some(2));
+}
+
+#[tokio::test]
+async fn skew_keeps_components_without_inventing_a_simultaneous_peak() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 3_000, 250);
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    node.advance(Duration::from_millis(301));
+    release.send(()).unwrap();
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("pass recorded");
+    node.advance(Duration::from_millis(1));
+    records.ready("deployment", None, no_figures);
+    let lines = node.lines(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!()
+    };
+    let peak = line.startup.as_ref().unwrap().start_peak.as_ref().unwrap();
+    let highest = peak.highest.as_ref().unwrap();
+    assert_eq!(highest.gpus[0].bytes, 3_000 * MIB);
+    assert_eq!(highest.host_bytes, Some(250 * MIB));
+    assert_eq!(highest.total_bytes, None);
+    assert_eq!(peak.reading_count, 0);
+    let quality = peak.read_quality.as_ref().unwrap();
+    assert_eq!(quality.max_synchronized_skew_ms, None);
+    let [gpu, host, total] = quality.pools.as_slice() else {
+        panic!()
+    };
+    assert_eq!((gpu.late_reads, host.late_reads), (Some(1), Some(1)));
+    assert_eq!(total.missed_slots, Some(2));
+    assert!(total.gaps().any(|reason| reason == ReadGapReason::Skew));
+}
+
+fn method() -> MemoryMethod {
+    MemoryMethod {
+        host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
+        gpu_scope: AttributedScope::Accelerator.into(),
+        gpu_source: GpuMemorySource::ProcessObservations.into(),
+    }
+}
+
+fn start_evidence(last: u64) -> StartupEvidence {
+    StartupEvidence {
+        bounds: vec![StartupBound {
+            quantity: MemoryQuantity::Gpu.into(),
+            gpu_index: Some(0),
+            scope: StartupBoundScope::DedicatedDevice.into(),
+            method: StartupBoundMethod::SampledDeviceUsed.into(),
+            span: Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(0),
+                end_since_launch_ms: Some(last),
+            }),
+            upper_bytes: Some(4_000 * MIB),
+            missed_sample_slots: Some(0),
+        }],
+        ..Default::default()
+    }
+}
+
+fn start_quality(last: u64) -> MemoryReadQuality {
+    let mut quality = no_start_reads();
+    quality.attempted_reads = Some(2);
+    quality.max_synchronized_skew_ms = Some(0);
+    for pool in &mut quality.pools {
+        pool.method = Some(match pool.quantity() {
+            MemoryQuantity::Host => MemoryMethod {
+                host: method().host,
+                ..Default::default()
+            },
+            MemoryQuantity::Gpu => MemoryMethod {
+                host: 0,
+                ..method()
+            },
+            MemoryQuantity::Total => method(),
+            _ => unreachable!(),
+        });
+        pool.usable_reads = Some(2);
+        pool.missed_slots = Some(0);
+        pool.first_usable_offset_ms = Some(0);
+        pool.last_usable_offset_ms = Some(last);
+        pool.longest_gap_ms = Some(last);
+        pool.gaps.clear();
+        pool.first_missed_offset_ms = None;
+        pool.last_missed_end_offset_ms = None;
+    }
+    quality
+}
+
+fn no_start_reads() -> MemoryReadQuality {
+    use dotcore_proto::dotcore::telemetry::record::v1::PoolReadQuality;
+    MemoryReadQuality {
+        attempted_reads: Some(0),
+        max_synchronized_skew_ms: None,
+        pools: [
+            MemoryQuantity::Gpu,
+            MemoryQuantity::Host,
+            MemoryQuantity::Total,
+        ]
+        .into_iter()
+        .map(|quantity| PoolReadQuality {
+            quantity: quantity.into(),
+            gpu_index: (quantity == MemoryQuantity::Gpu).then_some(0),
+            usable_reads: Some(0),
+            missed_slots: Some(2),
+            late_reads: Some(0),
+            gaps: vec![ReadGapReason::MissedOrLate.into()],
+            first_missed_offset_ms: Some(0),
+            last_missed_end_offset_ms: Some(300),
+            ..Default::default()
+        })
+        .collect(),
+    }
+}
+
+/// Check the hourly acquisition counts separately from the exact memory and stop payload.
+fn checked_hours(
+    lines: &[(RecordLine, String)],
+    expected: &[(u32, u32, u32, bool)],
+) -> Vec<(String, MemoryLine)> {
+    let mut hours = memory_lines(lines);
+    let observed = hours
+        .iter_mut()
+        .filter_map(|(_, line)| {
+            let peak = line.peak.as_mut()?;
+            let quality = peak.read_quality.take().expect("hourly sampling evidence");
+            let [gpu, host, total] = quality.pools.as_slice() else {
+                panic!("dedicated device and host")
+            };
+            assert_eq!(total.usable_reads, Some(peak.reading_count));
+            assert_eq!(total.method, Some(method()));
+            assert_eq!(gpu.usable_reads, quality.attempted_reads);
+            assert_eq!(host.usable_reads, total.usable_reads);
+            Some((
+                quality.attempted_reads.unwrap(),
+                total.usable_reads.unwrap(),
+                total.missed_slots.unwrap(),
+                total.gaps().any(|g| g == ReadGapReason::RecorderGap),
+            ))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(observed, expected);
+    hours
+}
+
+#[tokio::test]
+async fn delayed_ready_is_not_startup_and_an_hour_crossing_pass_is_not_a_peak() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    let mark = node.mark();
+    node.advance(Duration::from_millis(600));
+    records.started(mark, &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    node.advance(Duration::from_millis(50));
+    node.set_engine((41, 700), 3_000, 150);
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    records.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.advance(Duration::from_millis(20));
+    release.send(()).unwrap();
+    let lines = node.lines(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!()
+    };
+    let startup = line.startup.as_ref().unwrap();
+    assert_eq!(startup.duration_ms, 650);
+    let peak = startup.start_peak.as_ref().unwrap();
+    assert_eq!(peak.highest, Some(reading(1_000, 100)));
+    assert_eq!(peak.highest_total_offset_ms, 600);
+    let quality = peak.read_quality.as_ref().unwrap();
+    assert_eq!(quality.attempted_reads, Some(1));
+    for pool in &quality.pools {
+        assert_eq!(pool.missed_slots, Some(2));
+        assert_eq!(pool.first_usable_offset_ms, Some(600));
+    }
+    assert_eq!(startup.ready, Some(reading(3_000, 150)));
+    assert_eq!(
+        startup.ready_acquisition,
+        Some(LaunchTimeSpan {
+            start_since_launch_ms: Some(650),
+            end_since_launch_ms: Some(670),
+        })
+    );
+    assert_eq!(startup.ready_memory_method, line.memory_method);
+
+    node.set_engine((41, 700), 4_000, 250);
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    node.advance(HOUR - Duration::from_millis(30));
+    node.reading(3).await;
+    node.advance(Duration::from_millis(20));
+    release.send(()).unwrap();
+    let lines = node.lines(3).await;
+    let hours = memory_lines(&lines);
+    let first = hours[0].1.peak.as_ref().unwrap();
+    assert_eq!(first.highest, Some(reading(3_000, 150)));
+    assert_eq!(first.highest_total_offset_ms, 20);
+    assert_eq!(
+        first.read_quality.as_ref().unwrap().attempted_reads,
+        Some(2)
+    );
+    records.ended("deployment", LaunchEnd::Stopped);
+    let lines = node.lines(4).await;
+    let hours = memory_lines(&lines);
+    assert_eq!(hours[1].1.hour_since_ready, 1);
+    assert!(
+        hours[1]
+            .1
+            .peak
+            .as_ref()
+            .is_none_or(|peak| peak.highest.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_reused_process_loses_attribution_and_mixed_methods_do_not_get_one_label() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    *node.port.process.lock().unwrap() = Some(identity("node-a", 41, 701));
+    *node.port.host.lock().unwrap() = Some(9_000 * MIB);
+    node.advance(Duration::from_millis(250));
+    node.reading(2).await;
+    node.set_engine((41, 700), 1_500, 150);
+    node.port.estimate.store(true, Ordering::SeqCst);
+    node.advance(Duration::from_millis(250));
+    node.reading(3).await;
+    node.advance(Duration::from_millis(10));
+    records.ready("deployment", None, no_figures);
+    let lines = node.lines(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!()
+    };
+    let peak = line.startup.as_ref().unwrap().start_peak.as_ref().unwrap();
+    assert_eq!(peak.reading_count, 2);
+    assert_eq!(peak.highest.as_ref().unwrap().host_bytes, Some(150 * MIB));
+    let quality = peak.read_quality.as_ref().unwrap();
+    assert_eq!(quality.attempted_reads, Some(3));
+    for pool in &quality.pools {
+        assert!(pool.gaps().any(|gap| gap == ReadGapReason::OwnershipLost));
+        if pool.quantity() != MemoryQuantity::Gpu {
+            assert_eq!(pool.method, None);
+            assert!(pool.gaps().any(|gap| gap == ReadGapReason::MethodChanged));
+        }
+    }
+    assert_eq!(line.memory_method, None);
+}
 
 #[tokio::test]
 async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
@@ -83,7 +477,7 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                 memory_method: Some(MemoryMethod {
                     host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
                     gpu_scope: AttributedScope::Accelerator.into(),
-                    ..MemoryMethod::default()
+                    gpu_source: GpuMemorySource::ProcessObservations.into()
                 }),
                 startup: Some(Startup {
                     outcome: StartupOutcome::Ready.into(),
@@ -103,11 +497,17 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                             others_host_bytes: Some(23_900 * MIB),
                         }),
                         highest_total_offset_ms: 250,
-                        reading_count: 3,
+                        reading_count: 2,
                         interval_ms: 250,
-                        ..MemoryPeak::default()
+                        read_quality: Some(start_quality(250)),
                     }),
                     ready: Some(reading(2_000, 150)),
+                    evidence: Some(start_evidence(250)),
+                    ready_acquisition: Some(LaunchTimeSpan {
+                        start_since_launch_ms: Some(350),
+                        end_since_launch_ms: Some(350)
+                    }),
+                    ready_memory_method: Some(method()),
                     started_context: Some(StartedContext {
                         total_context_tokens: Some(32_768),
                         context_tokens_per_request: Some(8_192),
@@ -115,7 +515,6 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                     }),
                     failure: None,
                     engine_figures: None,
-                    ..Startup::default()
                 }),
                 development: None,
                 workload_instance_id: "workload-a#41-700".to_owned(),
@@ -159,8 +558,13 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
         Some(Startup {
             outcome: StartupOutcome::Ready.into(),
             duration_ms: 300,
-            // The engine ended before any reading, so neither is known.
-            start_peak: None,
+            // The engine ended before any reading. Both due slots remain uncovered.
+            start_peak: Some(MemoryPeak {
+                interval_ms: 250,
+                read_quality: Some(no_start_reads()),
+                ..Default::default()
+            }),
+            evidence: Some(StartupEvidence::default()),
             ready: None,
             started_context: Some(StartedContext {
                 total_context_tokens: Some(32_768),
@@ -287,7 +691,7 @@ async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
         (
             StartupOutcome::Ready,
             Some(reading(2_000, 150)),
-            Some(2),
+            Some(1),
             Some(EngineFigures::Vllm(VllmFigures {
                 extractor_version: 1,
                 kv_cache_token_capacity: Some(172_480),
@@ -502,13 +906,17 @@ async fn a_context_read_that_completes_after_restart_cannot_label_the_replacemen
     let desired = desired();
     let before = engine(41, 700);
     records.started(node.mark(), &desired, &docker_target(), &before);
-    let old = records.startup_attempt(&desired, &before).expect("first start");
+    let old = records
+        .startup_attempt(&desired, &before)
+        .expect("first start");
     node.reading(1).await;
 
     let after = engine(41, 900);
     node.set_engine((41, 900), 2_000, 150);
     records.started(node.mark(), &desired, &docker_target(), &after);
-    let current = records.startup_attempt(&desired, &after).expect("replacement start");
+    let current = records
+        .startup_attempt(&desired, &after)
+        .expect("replacement start");
     let report = |tokens| StartupReport {
         context: Some(StartedContext {
             total_context_tokens: Some(tokens),
@@ -523,8 +931,13 @@ async fn a_context_read_that_completes_after_restart_cannot_label_the_replacemen
 
     let launches = node.launches(2).await;
     let completed = |index| {
-        let line = launches.iter().find(|(line, _)| line.key == Some(key(index))).unwrap();
-        let Some(Line::Launch(launch)) = &line.0.line else { panic!("expected launch") };
+        let line = launches
+            .iter()
+            .find(|(line, _)| line.key == Some(key(index)))
+            .unwrap();
+        let Some(Line::Launch(launch)) = &line.0.line else {
+            panic!("expected launch")
+        };
         launch.startup.as_ref().expect("startup")
     };
     let old = completed(1);
@@ -573,8 +986,9 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
                 highest_total_offset_ms: 0,
                 reading_count: 2,
                 interval_ms: 250,
-                ..MemoryPeak::default()
+                read_quality: Some(start_quality(400)),
             }),
+            evidence: Some(start_evidence(400)),
             ready: None,
             started_context: None,
             failure: Some(StartupFailure {
@@ -820,16 +1234,15 @@ async fn an_unavailable_reading_is_recorded_as_empty_never_as_zero() {
         panic!("launch line expected");
     };
     let startup = launch.startup.clone().expect("startup");
-    assert_eq!(startup.ready, Some(MemoryReading::default()));
-    assert_eq!(startup.start_peak.map(|peak| peak.reading_count), Some(2));
-    assert_eq!(
-        launch.memory_method,
-        Some(MemoryMethod {
-            host: HostMemoryMethod::Unspecified.into(),
-            gpu_scope: AttributedScope::Accelerator.into(),
-            ..MemoryMethod::default()
-        })
-    );
+    assert_eq!(startup.ready, None);
+    assert_eq!(startup.ready_memory_method, None);
+    let peak = startup.start_peak.unwrap();
+    assert_eq!(peak.highest, None);
+    assert_eq!(peak.reading_count, 0);
+    let quality = peak.read_quality.unwrap();
+    assert_eq!(quality.attempted_reads, Some(1));
+    assert!(quality.pools.iter().all(|p| p.usable_reads == Some(0)));
+    assert_eq!(launch.memory_method, None);
 }
 
 #[tokio::test]
@@ -884,7 +1297,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
 
     assert_eq!(hour[1], lines[1], "the hour is written when it closes");
     assert_eq!(
-        memory_lines(&lines),
+        checked_hours(&lines, &[(4, 3, 3597, false), (3, 3, 2398, false)]),
         [
             (
                 "2026-12-17".to_owned(),
@@ -906,7 +1319,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
                             others_host_bytes: Some(23_900 * MIB),
                         }),
                         highest_total_offset_ms: 2_000,
-                        reading_count: 4,
+                        reading_count: 3,
                         interval_ms: 1_000,
                         ..MemoryPeak::default()
                     }),
@@ -967,7 +1380,7 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
         let lines = node.lines(2).await;
 
         assert_eq!(
-            memory_lines(&lines),
+            checked_hours(&lines, &[(2, 2, 4, false)]),
             [(
                 "2026-12-17".to_owned(),
                 MemoryLine {
@@ -1034,7 +1447,10 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
 
     assert_eq!(continued.ready_at, Some(t0() + Duration::from_secs(120)));
     assert_eq!(
-        memory_lines(&lines),
+        checked_hours(
+            &lines,
+            &[(1, 1, 3599, false), (1, 1, 3599, true), (1, 1, 0, false)]
+        ),
         [
             (
                 "2026-12-17".to_owned(),
@@ -1133,7 +1549,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
 
     assert_eq!(written[0].1, "2026-12-17");
     assert_eq!(
-        memory_lines(&node.written()),
+        checked_hours(&node.written(), &[(1, 1, 3599, false)]),
         [
             (
                 "2026-12-17".to_owned(),
@@ -1672,6 +2088,7 @@ impl Node {
         let before_start = self.memory.sample_memory();
         self.memory.reads.fetch_sub(1, Ordering::SeqCst);
         EngineStartMark {
+            instant: self.clock.now(),
             at: self.clock.wall_now(),
             collection: self.collection(),
             before_start: Some(before_start),
@@ -1686,6 +2103,7 @@ impl Node {
     /// The engine process `(id, start token)` holds `gpu` MiB on its GPU and `host` MiB of
     /// host memory.
     fn set_engine(&self, engine: (u32, u64), gpu: u64, host: u64) {
+        *self.port.process.lock().unwrap() = Some(identity("node-a", engine.0, engine.1));
         *self.memory.sample.lock().expect("sample") = sample(engine, Some(gpu * MIB));
         *self.port.host.lock().expect("host") = Some(host * MIB);
     }
@@ -1886,6 +2304,9 @@ impl HardwareSnapshotSource for FakeMemory {
 /// The runtime's host memory answer: a control group figure, or unavailable without one.
 #[derive(Default)]
 struct FakePort {
+    process: Mutex<Option<HostProcessIdentity>>,
+    block: Mutex<Option<oneshot::Receiver<()>>>,
+    estimate: AtomicBool,
     host: Mutex<Option<u64>>,
 }
 
@@ -1904,18 +2325,26 @@ impl ProcessMemoryPort for FakePort {
         _: &'a str,
         _: &'a WorkloadId,
     ) -> Pin<Box<dyn Future<Output = Option<ProcessMemoryObservation>> + Send + 'a>> {
+        let process = self.process.lock().unwrap().clone();
+        let block = self.block.lock().unwrap().take();
         let host = match *self.host.lock().expect("host") {
+            Some(bytes) if self.estimate.load(Ordering::SeqCst) => HostMemory::Estimate { bytes },
             Some(bytes) => HostMemory::ControlGroup { bytes },
             None => HostMemory::Unavailable(ProcessMemoryUnavailable::Read(anyhow::anyhow!(
                 "unreadable"
             ))),
         };
-        Box::pin(std::future::ready(Some(ProcessMemoryObservation {
-            observed_at: UNIX_EPOCH,
-            memory: ProcessMemory::NotReported,
-            host,
-            process: None,
-        })))
+        Box::pin(async move {
+            if let Some(block) = block {
+                block.await.unwrap();
+            }
+            Some(ProcessMemoryObservation {
+                observed_at: UNIX_EPOCH,
+                memory: ProcessMemory::NotReported,
+                host,
+                process,
+            })
+        })
     }
 }
 

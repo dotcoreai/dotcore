@@ -18,13 +18,14 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
     LaunchKey, MemoryLine, RecordLine, Stop, StopReason, record_line::Line,
 };
 
-use super::{LaunchEnd, PeakReadings, Reading, WorkloadInstance, offset, ready_at};
+use super::{Capture, LaunchEnd, LaunchFacts, ScheduledPeak, WorkloadInstance, ready_at};
 use crate::telemetry::{RecordedLine, new_record_id};
 
 /// The hours of one ready launch: the open hour's highest readings, and the hours an earlier
 /// backend already wrote lines for.
 pub(super) struct MemoryHours {
-    ready_at: SystemTime,
+    ready: tokio::time::Instant,
+    resumed: bool,
     timing: TelemetryTiming,
 
     /// Highest hour a line of the launch is already on disk for.
@@ -35,82 +36,115 @@ pub(super) struct MemoryHours {
 
 impl MemoryHours {
     pub(super) fn new(
-        ready_at: SystemTime,
+        ready: tokio::time::Instant,
         timing: TelemetryTiming,
         written_through: Option<u32>,
     ) -> Self {
         Self {
-            ready_at,
+            ready,
+            resumed: false,
             timing,
             written_through,
             open: None,
         }
     }
 
-    /// Adds a reading taken at `at` to its hour, returning the line of the hour it closes.
-    pub(super) fn add(&mut self, reading: &Reading, at: SystemTime) -> Option<MemoryLine> {
-        let closed = self.close_before(at);
-        let hour = self.hour_of(at);
-        let start = self.hour_start(hour);
-        self.open
-            .get_or_insert_with(|| OpenHour {
-                hour,
-                peak: PeakReadings::default(),
-            })
-            .peak
-            .add(reading, offset(Some(start), at));
-        closed
+    /// A pass belongs to the hour it started in only if it completed there too.
+    /// The first pass after a restart cannot recover the lost part of the open hour.
+    pub(super) fn add(&mut self, facts: &LaunchFacts, capture: &Capture) -> Option<MemoryLine> {
+        let started = capture.started.checked_duration_since(self.ready)?;
+        let completed = capture.completed.checked_duration_since(self.ready)?;
+        let hour = self.hour_of(started);
+        let closed = self.close_before(hour);
+        if Some(hour) <= self.written_through {
+            return closed;
+        }
+        let interval = self.timing.ready_reading_interval;
+        let crossed = self.hour_of(completed) != hour;
+        let open = self.open.get_or_insert_with(|| {
+            let mut peak = facts.peak(interval);
+            if std::mem::take(&mut self.resumed) {
+                peak.recorder_gap();
+            }
+            OpenHour { hour, peak }
+        });
+        if crossed || capture.interrupted {
+            open.peak.omit_attempt();
+        } else {
+            capture.add(
+                &mut open.peak,
+                self.ready + self.timing.memory_line_interval * hour,
+                interval,
+            );
+        }
+        // A terminal signal can precede the return of a blocked read. Only the signal
+        // can close that last hour; the late return cannot move it into a later one.
+        if capture.interrupted {
+            closed
+        } else {
+            closed.or_else(|| self.close_before(self.hour_of(completed)))
+        }
     }
 
-    /// The stop line of an engine that stopped at `at`, after the line of an hour the stop
-    /// closes. A stop line holds only its own hour's readings, and no peak when none was taken.
-    pub(super) fn stop(&mut self, stop: Stop, at: SystemTime) -> (Option<MemoryLine>, MemoryLine) {
-        let closed = self.close_before(at);
-        let hour = self.hour_of(at);
+    pub(super) fn since_ready(&self, at: tokio::time::Instant) -> Duration {
+        at.saturating_duration_since(self.ready)
+    }
+
+    /// The stop line holds only its own hour's observations, never a previous hour's peak.
+    pub(super) fn stop(
+        &mut self,
+        stop: Stop,
+        elapsed: Duration,
+    ) -> (Option<MemoryLine>, MemoryLine) {
+        let hour = self.hour_of(elapsed);
+        let closed = self.close_before(hour);
         let peak = self
             .open
             .take()
             .filter(|open| open.hour == hour)
-            .and_then(|open| open.peak.peak(self.timing.ready_reading_interval));
-        let line = MemoryLine {
-            scenario: None,
-            hour_since_ready: hour,
-            peak,
-            stop: Some(stop),
-        };
-        (closed, line)
+            .map(|open| {
+                open.peak
+                    .finish(elapsed - self.timing.memory_line_interval * hour)
+                    .0
+            });
+        (
+            closed,
+            MemoryLine {
+                scenario: None,
+                hour_since_ready: hour,
+                peak,
+                stop: Some(stop),
+            },
+        )
     }
 
-    /// Closes the open hour when `at` falls in a later one; its line is returned unless an
-    /// earlier backend already wrote that hour.
-    fn close_before(&mut self, at: SystemTime) -> Option<MemoryLine> {
-        if self.open.as_ref()?.hour >= self.hour_of(at) {
+    fn close_before(&mut self, hour: u32) -> Option<MemoryLine> {
+        if self.open.as_ref()?.hour >= hour {
             return None;
         }
         let open = self.open.take()?;
-        (Some(open.hour) > self.written_through).then(|| MemoryLine {
+        self.written_through = Some(open.hour);
+        Some(MemoryLine {
             scenario: None,
             hour_since_ready: open.hour,
-            peak: open.peak.peak(self.timing.ready_reading_interval),
+            peak: Some(open.peak.finish(self.timing.memory_line_interval).0),
             stop: None,
         })
     }
 
-    fn hour_of(&self, at: SystemTime) -> u32 {
-        let elapsed = at.duration_since(self.ready_at).unwrap_or_default();
-        u32::try_from(elapsed.as_nanos() / self.timing.memory_line_interval.as_nanos().max(1))
-            .unwrap_or(u32::MAX)
-    }
-
-    fn hour_start(&self, hour: u32) -> SystemTime {
-        self.ready_at + self.timing.memory_line_interval * hour
+    fn hour_of(&self, elapsed: Duration) -> u32 {
+        hour_of(elapsed, self.timing)
     }
 }
 
-/// The hour being read and its highest readings so far.
+fn hour_of(elapsed: Duration, timing: TelemetryTiming) -> u32 {
+    u32::try_from(elapsed.as_nanos() / timing.memory_line_interval.as_nanos().max(1))
+        .unwrap_or(u32::MAX)
+}
+
 struct OpenHour {
     hour: u32,
-    peak: PeakReadings,
+    peak: ScheduledPeak,
 }
 
 /// Why a launch's engine stopped, as its end says, with the time from ready until the stop was
@@ -254,8 +288,16 @@ pub(super) struct OpenLaunch {
 
 impl OpenLaunch {
     /// The hours of the launch a continuing task records from.
-    pub(super) fn hours(&self, timing: TelemetryTiming) -> MemoryHours {
-        MemoryHours::new(self.ready_at, timing, self.written_through)
+    pub(super) fn hours(
+        &self,
+        timing: TelemetryTiming,
+        clock: &dyn dotcore_domain::clock::Clock,
+    ) -> Option<MemoryHours> {
+        let elapsed = clock.wall_now().duration_since(self.ready_at).ok()?;
+        let ready = clock.now().checked_sub(elapsed)?;
+        let mut hours = MemoryHours::new(ready, timing, self.written_through);
+        hours.resumed = true;
+        Some(hours)
     }
 
     /// Whether `closing` ends this launch, and how. A launch whose engine this backend never saw
@@ -314,7 +356,15 @@ impl OpenLaunch {
     /// first hour no line on disk covers, since the engine still ran when that line was written.
     fn stop_line(&self, stop: Stop, at: SystemTime, timing: TelemetryTiming) -> RecordLine {
         let line = if stop.since_ready_ms.is_some() {
-            self.hours(timing).stop(stop, at).1
+            MemoryLine {
+                scenario: None,
+                hour_since_ready: hour_of(
+                    at.duration_since(self.ready_at).unwrap_or_default(),
+                    timing,
+                ),
+                peak: None,
+                stop: Some(stop),
+            }
         } else {
             MemoryLine {
                 scenario: None,

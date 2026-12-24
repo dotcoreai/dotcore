@@ -211,9 +211,7 @@ impl Acquisition {
     ) -> Self {
         let mut measured = Self::measure(pass);
         if let Err(reason) = ownership {
-            measured.reading = MemoryReading::default();
-            measured.devices.fill(None);
-            measured.gap = Some(reason);
+            measured.omit_workload(reason);
         } else if pass.host_scope == HostScope::Separate {
             if skew.is_some_and(|s| s <= max_skew) {
                 if measured.reading.total_bytes.is_some() {
@@ -235,6 +233,14 @@ impl Acquisition {
             reading.host_used_increase_bytes = None;
         }
         measured
+    }
+
+    /// Retains independent device counters when the workload acquisition is inadmissible.
+    pub(crate) fn omit_workload(&mut self, reason: ReadGapReason) {
+        self.reading = MemoryReading::default();
+        self.devices.fill(None);
+        self.skew = None;
+        self.gap = Some(reason);
     }
 
     fn measure(pass: &ReadingPass<'_>) -> Self {
@@ -604,6 +610,13 @@ impl ScheduledPeak {
     /// The scheduled slot remains missing when the window closes.
     pub(crate) fn omit_attempt(&mut self) {
         increment(&mut self.quality.attempted_reads, 1);
+    }
+
+    /// Marks a resumed window whose earlier measurements were lost with the recorder.
+    pub(crate) fn recorder_gap(&mut self) {
+        for pool in &mut self.quality.pools {
+            note_gap(pool, ReadGapReason::RecorderGap);
+        }
     }
 
     /// Closes through the final partial slot. Only a window starting at launch uses the
