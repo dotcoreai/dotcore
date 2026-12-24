@@ -1230,7 +1230,7 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
         (loaded.equation, loaded.allowance, loaded.residual),
         (bytes, allowance, 1_007)
     );
-    assert_eq!(report.under_predictions, [loaded.clone()]);
+    assert_eq!(report.under_predictions, std::slice::from_ref(loaded));
     assert_eq!(
         report.failure().as_deref(),
         Some("1 record(s) read above the estimate")

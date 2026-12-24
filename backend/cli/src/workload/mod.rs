@@ -64,7 +64,7 @@ enum DevSubcommand {
     Workload(WorkloadCommand),
 
     /// Fit and check sizing constants against recorded telemetry.
-    Telemetry(crate::telemetry::TelemetryCommand),
+    Telemetry(Box<crate::telemetry::TelemetryCommand>),
 
     /// Read the catalog's sizing work.
     Sizing(crate::sizing::SizingCommand),

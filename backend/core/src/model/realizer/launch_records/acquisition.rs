@@ -17,7 +17,10 @@ use super::{
     HostScope, LaunchFacts, LaunchPlan, LaunchShared, Origin, READ_TIMEOUT, RecordedLaunch,
     RecordingContext, ScheduledPeak, StartupCharge,
 };
-use crate::hardware::memory_reading::{Acquisition, ReadingPass};
+use crate::hardware::{
+    attribution::AttributionSource,
+    memory_reading::{Acquisition, ReadingPass},
+};
 
 /// The span includes attribution. A pass overtaken by an engine transition never moves into
 /// the next window, even if the same workload name is reused.
@@ -186,7 +189,9 @@ pub(super) async fn read(
     };
     let deadline = Instant::now() + READ_TIMEOUT;
     let hardware = async {
-        if plan.facts.host_scope == HostScope::WithinGpu {
+        if plan.facts.host_scope == HostScope::WithinGpu
+            && plan.facts.source == AttributionSource::RuntimeReported
+        {
             return None;
         }
         let memory = Arc::clone(&context.recording.memory);

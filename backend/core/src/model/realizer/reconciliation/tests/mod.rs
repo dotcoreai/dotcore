@@ -7322,11 +7322,10 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
 
 #[tokio::test]
 async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_stops_retrying() {
-    use dotcore_proto::dotcore::telemetry::record::v1::{
-        ContextValueSource, StartupOutcome, VllmFigures, record_line::Line,
-        startup::EngineFigures,
-    };
     use crate::telemetry::TelemetrySink as _;
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        ContextValueSource, StartupOutcome, VllmFigures, record_line::Line, startup::EngineFigures,
+    };
 
     let mut site = test_site();
     site.execution_targets[0].runtime_binding = Some(
@@ -7360,12 +7359,16 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
     );
 
     let directory = tempfile::tempdir().expect("records directory");
-    let sink = Arc::new(crate::telemetry::FileTelemetrySink::new(directory.path().to_owned()));
+    let sink = Arc::new(crate::telemetry::FileTelemetrySink::new(
+        directory.path().to_owned(),
+    ));
     let (_publisher, inventory) =
         dotcore_site::node::hardware_inventory::HardwareInventoryPublisher::new();
     let (release, probe) = std::sync::mpsc::channel();
     drop(release);
-    Arc::get_mut(&mut controller.inner).expect("sole controller").accelerator_attribution = Some(
+    Arc::get_mut(&mut controller.inner)
+        .expect("sole controller")
+        .accelerator_attribution = Some(
         crate::model::realizer::AcceleratorAttribution::new(Arc::new(inventory))
             .with_launch_recording(Some(crate::model::realizer::LaunchRecording {
                 sink: sink.clone(),
@@ -7412,12 +7415,15 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
 
     let launch = dotcore_domain::real_time::bound(Duration::from_secs(5), async {
         loop {
-            if let Some(launch) = sink.recorded_launches_and_memory().lines.into_iter().find_map(
-                |record| match record.line.line {
+            if let Some(launch) = sink
+                .recorded_launches_and_memory()
+                .lines
+                .into_iter()
+                .find_map(|record| match record.line.line {
                     Some(Line::Launch(launch)) => Some(launch),
                     _ => None,
-                },
-            ) {
+                })
+            {
                 break launch;
             }
             dotcore_domain::real_time::pause(Duration::from_millis(10)).await;

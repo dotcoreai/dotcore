@@ -1865,6 +1865,7 @@ mod controlled_measurement {
 
     #[tokio::test]
     async fn controlled_activity_requires_fresh_engine_progress_after_acknowledgement() {
+        let depth = u32::try_from(MeasurementControl::MAXIMUM_ACTIVITY_REQUESTS).unwrap();
         for fresh in [true, false] {
             let (port, server) = engine_server(true, 90_112).await;
             let runtime = Arc::new(RecordingDevelopmentRuntime {
@@ -1900,7 +1901,7 @@ mod controlled_measurement {
                         number: 1,
                         requested: DevelopmentLoad {
                             context_tokens: 100,
-                            parallel_requests: 2,
+                            parallel_requests: depth,
                         },
                     }))
                     .await
@@ -1915,7 +1916,7 @@ mod controlled_measurement {
                         source: EngineFactSource::EngineStatus,
                         timing_uncertainty_ms: 1,
                         observed_since_launch_ms: began + 3,
-                        requests: (1..=2)
+                        requests: (1..=depth)
                             .map(|request_index| ConcurrentRequest {
                                 request_index,
                                 progress_before_tokens: 2,
@@ -1956,12 +1957,12 @@ mod controlled_measurement {
                 let baseline = if fresh { elapsed() } else { closed_marker + 2 };
                 clock.advance(Duration::from_millis(5));
                 let observed = RequestLoad {
-                    started: 2,
-                    succeeded: 2,
-                    most_at_once: 2,
+                    started: depth,
+                    succeeded: depth,
+                    most_at_once: depth,
                     largest_context_tokens: 120,
-                    prompt_tokens: 200,
-                    completion_tokens: 40,
+                    prompt_tokens: 100 * u64::from(depth),
+                    completion_tokens: 20 * u64::from(depth),
                     ..Default::default()
                 };
                 let proof = MeasurementControl::end_with_activity(
@@ -1974,7 +1975,7 @@ mod controlled_measurement {
                         end_since_launch_ms: Some(elapsed() - 1),
                     },
                     began + 1,
-                    (1..=2)
+                    (1..=depth)
                         .map(|request_index| ConcurrentRequest {
                             request_index,
                             progress_after_tokens: 3,
@@ -2008,7 +2009,29 @@ mod controlled_measurement {
                 "{}",
                 result.reason
             );
+            let path = result.record_path.expect("encoded controlled records");
+            let bytes = std::fs::read(path).expect("record file");
             let lines = read_measurement(directory);
+            if fresh {
+                let [scenario, launch, b""] =
+                    bytes.split(|byte| *byte == b'\n').collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected two terminated JSON records");
+                };
+                assert!(
+                    scenario.len() <= 8 * 1024,
+                    "scenario encoded to {} bytes",
+                    scenario.len()
+                );
+                assert_eq!(
+                    serde_json::from_slice::<RecordLine>(scenario).unwrap(),
+                    lines[0]
+                );
+                assert_eq!(
+                    serde_json::from_slice::<RecordLine>(launch).unwrap(),
+                    lines[1]
+                );
+            }
             let [scenario, _] = lines.as_slice() else {
                 panic!("one scenario and one launch");
             };
@@ -2041,7 +2064,9 @@ mod controlled_measurement {
                             )
                         })
                         .collect::<Vec<_>>(),
-                    [(1, 2, 3, Some(100)), (2, 2, 3, Some(100))]
+                    (1..=depth)
+                        .map(|index| (index, 2, 3, Some(100)))
+                        .collect::<Vec<_>>()
                 );
                 let peak = activity.peak.as_ref().unwrap();
                 assert_eq!(peak.highest.as_ref().unwrap().total_bytes, Some(15 * GIB));

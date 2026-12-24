@@ -18,8 +18,8 @@ use dotcore_domain::{
     background_loop::log_unexpected_loop_end, clock::Clock, real_time, timing::TelemetryTiming,
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    DraftCounts, LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad, RequestOutcome,
-    RequestSample, TimingSource, record_line::Line,
+    DraftCounts, LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad,
+    RequestOutcome, RequestSample, TimingSource, record_line::Line,
 };
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::{info, warn};
@@ -619,6 +619,80 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_full_production_batch_bounds_encoded_samples_without_losing_load() {
+        use crate::telemetry::{FileTelemetrySink, RecordLines};
+
+        let limits = SampleLimits::PRODUCTION;
+        let fixture = Fixture::start(limits, vec![limits.per_batch as u64]).await;
+        let launch = fixture.launch(READY_SECONDS);
+        let sample = RequestSample {
+            prompt_tokens: Some(u32::MAX),
+            cached_tokens: Some(u32::MAX),
+            completion_tokens: Some(u32::MAX),
+            images: u32::MAX,
+            prefill_ms: Some(u32::MAX),
+            decode_ms: Some(u32::MAX),
+            most_at_once: u32::MAX,
+            outcome: RequestOutcome::Success.into(),
+            ..Default::default()
+        };
+        for _ in 0..=limits.per_batch {
+            fixture.records.request_started(&launch, 1);
+            fixture.records.request_finished(
+                &launch,
+                1,
+                UNIX_EPOCH,
+                sample,
+                Some(DraftCounts {
+                    proposed_tokens: 2,
+                    accepted_tokens: 1,
+                }),
+            );
+        }
+        write_open_batches(&fixture.records.shared, true).await;
+        let [(line, day)] = fixture.next_lines(1).await.try_into().unwrap();
+        let Some(Line::Requests(batch)) = &line.line else {
+            panic!("expected a request batch");
+        };
+        assert_eq!(batch.samples.len(), limits.per_batch);
+        assert_eq!(batch.dropped_samples, 1);
+        let attempts = u32::try_from(limits.per_batch + 1).unwrap();
+        let load = batch.load.as_ref().unwrap();
+        assert_eq!((load.started, load.succeeded), (attempts, attempts));
+        assert_eq!(
+            load.prompt_tokens,
+            u64::from(attempts) * u64::from(u32::MAX)
+        );
+        assert_eq!(
+            load.drafts.as_ref().unwrap().accepted_tokens,
+            u64::from(attempts)
+        );
+        assert_eq!(batch.clock_uncertainty_ms, None);
+        let sequence = batch.continuity.unwrap();
+        assert_eq!(sequence.first_attempt_sequence, Some(2));
+        assert_eq!(
+            sequence.next_attempt_sequence,
+            Some(2 + u64::from(attempts))
+        );
+        assert_eq!(sequence.lost_attempts, Some(0));
+
+        let directory = tempfile::tempdir().unwrap();
+        let sink = FileTelemetrySink::new(directory.path().to_owned());
+        let path = sink.append(&line, &day).unwrap();
+        let bytes = std::fs::metadata(path).unwrap().len();
+        assert!(
+            bytes <= 256 * 1024,
+            "full request batch encoded to {bytes} bytes"
+        );
+        let [record] = RecordLines::read(&[directory.path().to_owned()])
+            .unwrap()
+            .lines
+            .try_into()
+            .unwrap();
+        assert_eq!(record.line, line);
+    }
+
+    #[tokio::test]
     async fn missing_edges_interior_loss_and_router_restart_never_prove_continuity() {
         let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
         let launch = fixture.launch(READY_SECONDS);
@@ -663,7 +737,9 @@ mod tests {
     async fn an_unscoped_attempt_leaves_loss_unknown_and_breaks_the_chain() {
         let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
         let launch = fixture.launch(READY_SECONDS);
-        fixture.records.request_left_out(&launch.key.deployment_id, None);
+        fixture
+            .records
+            .request_left_out(&launch.key.deployment_id, None);
         let uncertain = write_attempt(&fixture, &launch).await;
         assert_eq!(uncertain.unmatched_attempts, None);
         assert_eq!(uncertain.lost_attempts, None);
@@ -712,7 +788,15 @@ mod tests {
         let Some(Line::Requests(batch_line)) = &mut lines[0].0.line else {
             panic!("not a request batch");
         };
-        assert!(batch_line.continuity.as_mut().unwrap().epoch.take().is_some());
+        assert!(
+            batch_line
+                .continuity
+                .as_mut()
+                .unwrap()
+                .epoch
+                .take()
+                .is_some()
+        );
 
         assert_eq!(
             lines,

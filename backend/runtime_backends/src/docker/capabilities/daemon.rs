@@ -92,14 +92,19 @@ mod tests {
 
     #[test]
     fn daemon_platform_uses_destination_os_and_normalizes_supported_architectures() {
-        for (architecture, expected) in [
-            ("x86_64", ExecutionPlatform::linux_amd64()),
-            ("amd64", ExecutionPlatform::linux_amd64()),
-            ("aarch64", ExecutionPlatform::linux_arm64()),
-            ("arm64", ExecutionPlatform::linux_arm64()),
+        for (operating_system, architecture, expected) in [
+            ("Linux", "x86_64", ExecutionPlatform::linux_amd64()),
+            ("Linux", "amd64", ExecutionPlatform::linux_amd64()),
+            ("Linux", "aarch64", ExecutionPlatform::linux_arm64()),
+            ("Linux", "arm64", ExecutionPlatform::linux_arm64()),
+            (
+                "Docker Desktop",
+                "aarch64",
+                ExecutionPlatform::linux_arm64(),
+            ),
         ] {
             let information = SystemInfo {
-                operating_system: Some("NixOS 26.05 (Yarara)".to_owned()),
+                operating_system: Some(operating_system.to_owned()),
                 os_type: Some("linux".to_owned()),
                 architecture: Some(architecture.to_owned()),
                 ..Default::default()

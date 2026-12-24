@@ -2621,6 +2621,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn docker_stats_without_a_host_process_do_not_supply_a_local_group_scope() {
+        let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        client.stats = Some(stats(Some(10_000), &[("file", 6_000), ("shmem", 500)]));
+        let adapter = known_adapter(client);
+
+        // A Docker Desktop guest PID does not supply a local host process identity.
+        let host = adapter
+            .container_host_memory("owned", None, |_, _| Ok(123))
+            .await;
+        assert!(
+            matches!(host, HostMemory::ControlGroup { bytes: 4_500 }),
+            "{host:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn host_memory_without_a_complete_figure_is_unavailable() {
         let observe = |stats: Option<DockerContainerStats>, stopped: bool| async move {
             let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));

@@ -369,8 +369,8 @@ mod tests {
         for inputs in [
             vec![],
             known[..1].to_vec(),
-            vec![known[1].clone(), known[0].clone()],
-            vec![known[1].clone(), known[1].clone()],
+            vec![known[1], known[0]],
+            vec![known[1], known[1]],
             unknown_kind,
         ] {
             assert_eq!(

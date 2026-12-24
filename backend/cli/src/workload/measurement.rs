@@ -690,8 +690,8 @@ enum ControlField {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::Write,
-        os::{fd::AsRawFd, unix::net::UnixStream},
+        io::{BufRead as _, BufReader, Write as _},
+        os::fd::AsRawFd,
     };
 
     use super::*;
@@ -733,31 +733,105 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_jsonl_control_pipe_delivers_two_numbered_scenarios_then_finish() {
-        let (mut writer, reader) = UnixStream::pair().expect("control pipe");
+    async fn real_control_pipes_deliver_scenarios_between_flushed_acknowledgements() {
+        let (stdin, mut caller_input) = io::pipe().expect("stdin pipe");
+        let (stdout, boundary_output) = io::pipe().expect("stdout pipe");
+        let stdout_probe = boundary_output.try_clone().expect("stdout probe");
         let (commands, mut input) = mpsc::channel(INPUT_QUEUE);
-        let thread = std::thread::spawn(move || {
+        let (events, boundaries) = mpsc::channel(1);
+        let (writer, writes) = mpsc::channel(1);
+        let input_thread = std::thread::spawn(move || {
             read_controls(
-                reader.as_raw_fd(),
-                -1,
+                stdin.as_raw_fd(),
+                stdout_probe.as_raw_fd(),
                 commands,
                 CancellationToken::new(),
                 CancellationToken::new(),
             );
         });
-        let fixture = concat!(
-            "{\"command\":\"begin\",\"number\":1,\"requested\":{\"contextTokens\":\"4096\",\"parallelRequests\":2}}\n",
-            "{\"command\":\"end\",\"number\":1,\"observed\":{\"started\":2,\"succeeded\":2,\"mostAtOnce\":2,\"largestContextTokens\":4050,\"promptTokens\":7700,\"completionTokens\":350,\"drafts\":{\"proposedTokens\":400,\"acceptedTokens\":320}},\"outcome\":\"finished\",\"work\":{\"uncachedPromptTokens\":\"0\",\"processedImages\":0,\"workSource\":\"ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE\",\"decodeMs\":\"22\",\"timingSource\":\"TIMING_SOURCE_ENGINE\"}}\n",
-            "{\"command\":\"begin\",\"number\":2,\"requested\":{\"contextTokens\":4096,\"parallelRequests\":4}}\n",
-            "{\"command\":\"end\",\"number\":2,\"observed\":{\"started\":3,\"succeeded\":1,\"cancelled\":1,\"mostAtOnce\":3},\"outcome\":\"interrupted\"}\n",
-            "{\"command\":\"finish\"}\n",
-        );
-        writer.write_all(fixture.as_bytes()).expect("send fixture");
-        drop(writer);
-        real_time::bound(Duration::from_secs(2), async {
+        let output_thread = std::thread::spawn(move || {
+            write_events(boundary_output.as_raw_fd(), writes);
+        });
+        let caller = std::thread::spawn(move || {
+            let mut caller_output = BufReader::new(stdout);
+            let mut expect = |name, payload| {
+                let mut line = String::new();
+                caller_output.read_line(&mut line).expect("flushed event");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"format_version": 2, "operation": "measure", "event": name, "payload": payload}),
+                );
+            };
+            expect("ready", json!({"loopback_endpoints": []}));
+            for (number, report) in [
+                (
+                    1,
+                    r#"{"command":"end","number":1,"observed":{"started":2,"succeeded":2,"mostAtOnce":2,"largestContextTokens":4150,"promptTokens":7700,"completionTokens":350,"drafts":{"proposedTokens":400,"acceptedTokens":320}},"outcome":"finished","work":{"uncachedPromptTokens":"0","processedImages":0,"workSource":"ENGINE_FACT_SOURCE_ENGINE_RESPONSE_USAGE","decodeMs":"22","timingSource":"TIMING_SOURCE_ENGINE"},"activity":{"baselineSinceLaunchMs":44,"observedSinceLaunchMs":47,"heldSinceLaunchMs":31,"requests":[{"requestIndex":1,"progressAfterTokens":3,"contextTokens":4096}]}}"#,
+                ),
+                (
+                    2,
+                    r#"{"command":"end","number":2,"observed":{"started":3,"succeeded":1,"cancelled":1,"mostAtOnce":3},"outcome":"interrupted"}"#,
+                ),
+            ] {
+                writeln!(caller_input, "{}", json!({"command": "begin", "number": number, "requested": {"contextTokens": "4096", "parallelRequests": number * 2}})).expect("send begin");
+                expect(
+                    "began",
+                    json!({"number": number, "since_launch_ms": number * 30}),
+                );
+                if number == 1 {
+                    writeln!(caller_input, "{}", json!({
+                        "command": "open_activity", "number": 1, "source": "engine_status",
+                        "timingUncertaintyMs": 1, "observedSinceLaunchMs": 33,
+                        "requests": [{"requestIndex": 1, "progressBeforeTokens": 2, "contextTokens": 4096}]
+                    })).expect("send open activity");
+                    expect(
+                        "activity_opened",
+                        json!({"number": 1, "since_launch_ms": 35}),
+                    );
+                    writeln!(caller_input, r#"{{"command":"close_activity","number":1}}"#)
+                        .expect("send close activity");
+                    expect(
+                        "activity_closed",
+                        json!({"number": 1, "since_launch_ms": 40}),
+                    );
+                }
+                writeln!(caller_input, "{report}").expect("send end");
+                expect("ended", json!({"number": number}));
+            }
+            let mut finish = br#"{"command":"finish"}"#.to_vec();
+            finish.resize(MAXIMUM_LINE_BYTES, b' ');
+            finish.push(b'\n');
+            caller_input
+                .write_all(&finish)
+                .expect("send finish at the line limit");
+            // Finishing closes the caller's input, not its event stream.
+            caller_output
+        });
+        let publish = |event| async {
+            let (flushed, ack) = oneshot::channel();
+            events.send((event, flushed)).await.expect("publish event");
+            ack.await.expect("event written to stdout");
+        };
+        let forwarder = tokio::spawn(forward_boundaries(boundaries, writer));
+        real_time::bound(Duration::from_secs(5), async {
+            publish(MeasurementEvent::Ready(Vec::new())).await;
             for number in 1..=2 {
                 assert!(matches!(input.recv().await, Some(Some(MeasurementControl::Begin { number: value, requested })) if value == number && requested.context_tokens == 4096 && requested.parallel_requests == number * 2));
-                let Some(Some(MeasurementControl::End { number: value, observed, outcome, work, active_proof: None })) = input.recv().await else { panic!("scenario end") };
+                publish(MeasurementEvent::Began(number, u64::from(number) * 30)).await;
+                if number == 1 {
+                    assert!(matches!(
+                        input.recv().await,
+                        Some(Some(MeasurementControl::OpenActivity {
+                            number: 1, source: EngineFactSource::EngineStatus,
+                            observed_since_launch_ms: 33, requests, ..
+                        })) if requests.len() == 1 && requests[0].progress_before_tokens == 2
+                    ));
+                    publish(MeasurementEvent::ActivityOpened(1, 35)).await;
+                    assert!(matches!(input.recv().await, Some(Some(MeasurementControl::CloseActivity { number: 1 }))));
+                    publish(MeasurementEvent::ActivityClosed(1, 40)).await;
+                }
+                let Some(Some(MeasurementControl::End { number: value, observed, outcome, work, active_proof })) = input.recv().await else { panic!("scenario end") };
+                assert_eq!(active_proof.is_some(), number == 1);
                 assert_eq!((value, observed.started, observed.most_at_once), (number, number + 1, number + 1));
                 if number == 1 {
                     assert_eq!(observed.drafts.expect("draft usage").accepted_tokens, 320);
@@ -772,11 +846,16 @@ mod tests {
                     assert_eq!(outcome, MeasurementOutcome::Interrupted);
                     assert_eq!(work, None);
                 }
+                publish(MeasurementEvent::Ended(number)).await;
             }
             assert!(matches!(input.recv().await, Some(Some(MeasurementControl::Finish))));
             assert!(input.recv().await.is_none());
-        }).await.expect("bounded fixture delivery");
-        thread.join().expect("control reader finished");
+        }).await.expect("bounded pipe exchange");
+        drop(events);
+        forwarder.await.expect("boundary forwarding finished");
+        drop(caller.join().expect("caller finished"));
+        input_thread.join().expect("control reader finished");
+        output_thread.join().expect("boundary writer finished");
     }
 
     #[test]
@@ -864,26 +943,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unfinished_line_is_invalid_rather_than_finish() {
-        let (mut writer, reader) = UnixStream::pair().expect("control pipe");
+    async fn an_oversized_or_unterminated_control_is_invalid_on_the_pipe() {
+        let finish = br#"{"command":"finish"}"#.to_vec();
+        let mut oversized = finish.clone();
+        oversized.resize(MAXIMUM_LINE_BYTES + 1, b' ');
+        for bytes in [finish, oversized] {
+            let (reader, mut writer) = io::pipe().expect("control pipe");
+            let (commands, mut input) = mpsc::channel(INPUT_QUEUE);
+            let thread = std::thread::spawn(move || {
+                read_controls(
+                    reader.as_raw_fd(),
+                    -1,
+                    commands,
+                    CancellationToken::new(),
+                    CancellationToken::new(),
+                );
+            });
+            writer.write_all(&bytes).expect("send invalid control");
+            drop(writer);
+            real_time::bound(Duration::from_secs(2), async {
+                assert!(matches!(input.recv().await, Some(None)));
+                assert!(input.recv().await.is_none());
+            })
+            .await
+            .expect("invalid control reported and pipe closed");
+            thread.join().expect("control reader finished");
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_stdout_cancels_a_measurement_even_if_stdin_remains_open() {
+        let (stdin, _caller_input) = io::pipe().expect("stdin pipe");
+        let (caller_output, stdout) = io::pipe().expect("stdout pipe");
         let (commands, mut input) = mpsc::channel(INPUT_QUEUE);
+        let cancellation = CancellationToken::new();
+        let signal = cancellation.clone();
         let thread = std::thread::spawn(move || {
             read_controls(
-                reader.as_raw_fd(),
-                -1,
+                stdin.as_raw_fd(),
+                stdout.as_raw_fd(),
                 commands,
                 CancellationToken::new(),
-                CancellationToken::new(),
+                signal,
             );
         });
-        writer
-            .write_all(br#"{"command":"finish"}"#)
-            .expect("send partial fixture");
-        drop(writer);
-        assert!(matches!(
-            real_time::bound(Duration::from_secs(2), input.recv()).await,
-            Ok(Some(None))
-        ));
+        drop(caller_output);
+        real_time::bound(Duration::from_secs(2), async {
+            cancellation.cancelled().await;
+            assert!(input.recv().await.is_none());
+        })
+        .await
+        .expect("output closure cancels the measurement");
         thread.join().expect("control reader finished");
     }
 }

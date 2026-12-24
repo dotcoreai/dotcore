@@ -1465,8 +1465,8 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
     use dotcore_proto::dotcore::{
         inference::v1::{ChatFinishReason, ChatStreamFinished},
         telemetry::record::v1::{
-            LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad, RequestOutcome as RecordedOutcome,
-            RequestSample, TimingSource, record_line::Line,
+            LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad,
+            RequestOutcome as RecordedOutcome, RequestSample, TimingSource, record_line::Line,
         },
     };
 

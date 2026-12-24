@@ -64,7 +64,10 @@ use dotcore_proto::dotcore::{
         host_observation,
     },
     site::v1::{Site, execution_target, model_runtime_binding},
-    telemetry::record::v1::{HostMemoryMethod, LaunchLine, StartupOutcome, record_line::Line},
+    telemetry::record::v1::{
+        AttributedScope, GpuMemorySource, HostMemoryMethod, LaunchLine, StartupOutcome,
+        record_line::Line,
+    },
     watch::v1::{
         KeyedResource, ResourceSubscription, WatchResourcesRequest, WatchResourcesResponse,
         keyed_resource::Payload, resource_subscription,
@@ -257,8 +260,14 @@ async fn a_declared_mac_runs_darwin_simulated_models_without_downloading_engine_
     // The footprint holds the engine's host memory, so host memory doesn't apply on the Mac.
     let launch = wait_for_ready_launch(&root, &deployment_id).await;
     assert_eq!(
-        launch.memory_method.map(|method| method.host()),
-        Some(HostMemoryMethod::NotApplicable)
+        launch
+            .memory_method
+            .map(|method| (method.host(), method.gpu_scope(), method.gpu_source())),
+        Some((
+            HostMemoryMethod::NotApplicable,
+            AttributedScope::ProcessTree,
+            GpuMemorySource::Simulated,
+        ))
     );
     let ready = launch
         .startup
