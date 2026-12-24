@@ -28,11 +28,12 @@ use dotcore_domain::{ExecutionPlatform, MemoryArchitecture, timing::Timing};
 use dotcore_proto::dotcore::catalog::v1::catalog_service_server::CatalogService as CatalogServiceContract;
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        EngineLine, EngineRelease, HardwareSupport, HuggingFaceSnapshotArtifact,
-        HuggingFaceSnapshotFile, IntelligenceScore, License, ListEngineLinesRequest,
-        ListEngineReleasesRequest, ListModelsRequest, ListUpstreamModelTemplatesRequest, Model,
-        NixSystemStorePath, OciPlatform, ParameterValue, ParameterVisibility, Selector,
-        UpstreamModelTemplate, UpstreamWireProtocol, engine_artifact::Kind as EngineArtifactKind,
+        EngineLine, EngineParameterSchema, EngineRelease, HardwareSupport,
+        HuggingFaceSnapshotArtifact, HuggingFaceSnapshotFile, IntelligenceScore, License,
+        ListEngineLinesRequest, ListEngineReleasesRequest, ListModelsRequest,
+        ListUpstreamModelTemplatesRequest, Model, ModelEngineConfiguration, NixSystemStorePath,
+        OciPlatform, ParameterValue, ParameterVisibility, Selector, UpstreamModelTemplate,
+        UpstreamWireProtocol, engine_artifact::Kind as EngineArtifactKind,
         hugging_face_artifact_source::Content as HuggingFaceContent, parameter_value,
     },
     deployment::v1::ArtifactPreparationPolicy,
@@ -547,14 +548,19 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// hold to what launch does: the starting values and every answered bound launch, the largest fits
 /// are whole 1024-token steps unless at their floor, overcommitted holds exactly when the total is
 /// below the derived total, a context per request above its hard bound is rejected, and so is one
-/// above a total the operator set. Every profile also launches in full GPU, leaving the context
-/// values it isn't given to the engine, except a context per request its engine can't pick, which
-/// starts at the release default, and rejects a total context there. A profile whose memory modes don't offer by context is refused by
-/// context for lacking sizing, and only its full GPU launch is checked.
+/// above a total the operator set. Every profile also launches in full GPU, where a supplied limit
+/// stays as given, an engine that needs a limit starts at its release default if none is given,
+/// and fixed request shares determine the total. No profile accepts a supplied total in full GPU.
+/// A profile that needs sizing to run by context is checked only in full GPU.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     use dotcore::testing::{by_context_needs_sizing, estimate_on_target, profile_compatibility};
+    use dotcore_catalog::context_behavior::ContextValues;
     use dotcore_node_hardware::MachineDescription;
+    use dotcore_proto::dotcore::engine::{
+        strata::v1::strata_fixed_model_settings::EnginePath,
+        v1::engine_model_configuration::Configuration,
+    };
     use dotcore_proto::dotcore::model::v1::{
         ByContextMemoryMode, ContextBoundReason, DeploymentMemoryMode,
         EstimateLocalModelResourcesResponse, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
@@ -669,36 +675,57 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         .collect::<Vec<_>>();
                     (derived, response.derived_total_context_tokens)
                 };
-                // Basalt, ninfer and oMLX can't pick each request's context themselves, so their
-                // full GPU launch starts at the release default; every other engine launches the
-                // defaults with none.
-                let picks_no_context_per_request = models[0]
-                    .profiles
+                let configuration = models[0]
+                    .configurations
                     .iter()
-                    .filter(|profile| profile.profile_id == entry.profile_id)
-                    .flat_map(|profile| &profile.configuration_ids)
-                    .filter_map(|id| {
-                        models[0]
-                            .configurations
-                            .iter()
-                            .find(|configuration| &configuration.configuration_id == id)
-                    })
-                    .find_map(|configuration| {
-                        configuration
-                            .engine_configuration
-                            .as_ref()
-                            .map(|engine| engine.engine_kind())
-                            .filter(|kind| {
-                                matches!(
-                                    kind,
-                                    EngineKind::Basalt | EngineKind::Ninfer | EngineKind::Omlx
-                                )
-                            })
-                    });
+                    .find(|configuration| configuration.configuration_id == entry.configuration_id)
+                    .expect("the target's configuration");
+                let engine = configuration
+                    .engine_configuration
+                    .as_ref()
+                    .expect("the target's engine configuration");
+                let engine_kind = engine.engine_kind();
+                let glimmer = matches!(
+                    engine.configuration.as_ref(),
+                    Some(Configuration::Strata(strata)) if strata.fixed_settings.as_ref().is_some_and(
+                        |fixed| matches!(fixed.engine_path, Some(EnginePath::GlimmerEngine(_)))
+                    )
+                );
+                let schema = configuration_release(&catalog, configuration)
+                    .parameter_schema
+                    .expect("the engine release's parameter schema");
                 let (per_request_minimum, per_request_default) =
-                    context_per_request_range(&catalog, &models[0], &entry.profile_id);
+                    context_per_request_range(&schema, &models[0], configuration);
                 let (derived, derived_total) = full_gpu_values(&[]);
-                if let Some(engine_kind) = picks_no_context_per_request {
+                if glimmer {
+                    let defaults = models[0]
+                        .profiles
+                        .iter()
+                        .find(|profile| profile.profile_id == entry.profile_id)
+                        .expect("the target's profile")
+                        .engine_parameter_defaults
+                        .clone()
+                        .unwrap_or_default();
+                    let parallel = ContextValues::read(&schema, &defaults).parallel_requests;
+                    let total = per_request_default * parallel;
+                    assert_eq!(
+                        derived,
+                        [
+                            ("context-per-request".to_owned(), per_request_default),
+                            ("total-context".to_owned(), total)
+                        ],
+                        "{label}: full GPU derives the default limit and one share per request"
+                    );
+                    assert_eq!(
+                        derived_total,
+                        Some(total),
+                        "{label}: full GPU default total"
+                    );
+                    defaulted_full_gpu.insert(engine_kind.as_str_name());
+                } else if matches!(
+                    engine_kind,
+                    EngineKind::Basalt | EngineKind::Ninfer | EngineKind::Omlx
+                ) {
                     let per_request = ("context-per-request".to_owned(), per_request_default);
                     assert!(
                         derived == [per_request.clone()]
@@ -710,14 +737,35 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 } else {
                     assert_eq!(derived, [], "{label}: full GPU");
                 }
-                let (derived, derived_total) =
-                    full_gpu_values(&[("context-per-request", per_request_minimum)]);
-                assert!(
-                    derived.is_empty()
-                        || derived_total
-                            .is_some_and(|total| derived == [("total-context".to_owned(), total)]),
-                    "{label}: full GPU with a context per request derives {derived:?}"
-                );
+
+                if glimmer {
+                    let parallel = 2;
+                    let (derived, derived_total) = full_gpu_values(&[
+                        ("context-per-request", per_request_minimum),
+                        ("parallel-requests", parallel),
+                    ]);
+                    let total = per_request_minimum * parallel;
+                    assert_eq!(
+                        derived,
+                        [("total-context".to_owned(), total)],
+                        "{label}: full GPU keeps a supplied limit and derives only the total"
+                    );
+                    assert_eq!(
+                        derived_total,
+                        Some(total),
+                        "{label}: full GPU supplied-limit total"
+                    );
+                } else {
+                    let (derived, derived_total) =
+                        full_gpu_values(&[("context-per-request", per_request_minimum)]);
+                    assert!(
+                        derived.is_empty()
+                            || derived_total.is_some_and(
+                                |total| derived == [("total-context".to_owned(), total)]
+                            ),
+                        "{label}: full GPU with a context per request derives {derived:?}"
+                    );
+                }
                 assert!(
                     estimate_in(
                         Mode::FullGpu(FullGpuMemoryMode {}),
@@ -870,7 +918,8 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
         [
             "ENGINE_KIND_BASALT",
             "ENGINE_KIND_NINFER",
-            "ENGINE_KIND_OMLX"
+            "ENGINE_KIND_OMLX",
+            "ENGINE_KIND_STRATA"
         ]
         .into(),
         "engines whose profiles ran full GPU at the release default context per request"
@@ -3063,30 +3112,22 @@ fn lowest_total_context(catalog: &Catalog, model: &Model, profile_id: &str) -> (
     (lowest, context_per_request)
 }
 
-/// Returns a profile's context per request range: its engine release's minimum, and the value a
-/// launch that gives none starts at, the release default capped by the maximum context of the
-/// profile's first configuration.
-fn context_per_request_range(catalog: &Catalog, model: &Model, profile_id: &str) -> (u64, u64) {
+/// Returns the release minimum and the default limit capped by the target configuration's maximum.
+fn context_per_request_range(
+    schema: &EngineParameterSchema,
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+) -> (u64, u64) {
     use dotcore_catalog::shared_parameters::{
         CONTEXT_PER_REQUEST_PARAMETER_ID, maximum_context_tokens,
     };
     use dotcore_proto::dotcore::catalog::v1::parameter_definition::ParameterType;
 
-    let (profile, schema) = profile_engine_schema(catalog, model, profile_id);
-    let configuration = model
-        .configurations
-        .iter()
-        .find(|configuration| {
-            profile
-                .configuration_ids
-                .contains(&configuration.configuration_id)
-        })
-        .expect("the profile's configuration");
     let range = schema
         .parameters
-        .into_iter()
+        .iter()
         .find(|parameter| parameter.parameter_id == CONTEXT_PER_REQUEST_PARAMETER_ID)
-        .and_then(|parameter| match parameter.parameter_type {
+        .and_then(|parameter| match parameter.parameter_type.as_ref() {
             Some(ParameterType::UnsignedInteger(range)) => Some(range),
             _ => None,
         })

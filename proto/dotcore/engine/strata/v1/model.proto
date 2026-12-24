@@ -21,8 +21,7 @@ message StrataResolvedModelState {
   repeated StrataOptionRealization option_realizations = 2;
 }
 
-// Maps one generic model option to its Strata realization. Only Strata's Inkling engine realizes
-// options.
+// Maps one generic model option to its realization on Strata's Inkling or Glimmer engine.
 message StrataOptionRealization {
   // Stable model-local option identifier.
   string option_id = 1;
@@ -69,6 +68,9 @@ message StrataFixedModelSettings {
 
     // Strata's Inkling engine, for one native Inkling model file: a ready-made pack or a GGUF.
     StrataInklingEngine inkling_engine = 2;
+
+    // Strata's Glimmer engine for a GGUF carrying the model, tokenizer and chat template.
+    StrataGlimmerEngine glimmer_engine = 3;
   }
 }
 
@@ -106,6 +108,8 @@ message StrataInklingEngine {
   string tokenizer_auxiliary_artifact_id = 1;
 }
 
+// Selects the Strata Glimmer engine for a single GGUF bound directly as a file.
+message StrataGlimmerEngine {}
 // A model artifact that is one GGUF file holding the whole model and its MTP head.
 message StrataSingleGguf {}
 

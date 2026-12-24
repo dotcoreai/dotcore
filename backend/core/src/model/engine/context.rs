@@ -32,6 +32,7 @@ pub(crate) struct EngineContext {
     schema: EngineParameterSchema,
     maximum_context_tokens: u32,
     grows_after_ready: bool,
+    sizes_context_per_request: bool,
 }
 
 impl EngineContext {
@@ -53,6 +54,9 @@ impl EngineContext {
             schema: schema.clone(),
             maximum_context_tokens: maximum_context_tokens(model, configuration),
             grows_after_ready: Self::configuration_grows_after_ready(kind, configuration),
+            sizes_context_per_request: definition::definition(kind).is_none_or(|engine| {
+                engine.sizes_context_per_request(EngineSettings::Configuration(configuration))
+            }),
         })
     }
 
@@ -65,11 +69,6 @@ impl EngineContext {
         definition::definition(kind).is_some_and(|engine| {
             engine.grows_after_ready(EngineSettings::Configuration(configuration))
         })
-    }
-
-    /// Whether the engine picks each request's context limit itself in full GPU.
-    pub(crate) fn sizes_context_per_request(&self) -> bool {
-        definition::definition(self.kind).is_none_or(|engine| engine.sizes_context_per_request())
     }
 
     /// Whether a by-context launch on the engine needs the catalog's sizing.
@@ -117,7 +116,7 @@ impl EngineContext {
             values,
             self.maximum_context_tokens,
             &self.behavior,
-            self.sizes_context_per_request(),
+            self.sizes_context_per_request,
         )
     }
 

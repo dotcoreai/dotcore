@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/engine/strata/v1/model.proto.
  */
 export const file_dotcore_engine_strata_v1_model: GenFile = /*@__PURE__*/
-  fileDesc("CiRkb3Rjb3JlL2VuZ2luZS9zdHJhdGEvdjEvbW9kZWwucHJvdG8SGGRvdGNvcmUuZW5naW5lLnN0cmF0YS52MSK2AQoYU3RyYXRhTW9kZWxDb25maWd1cmF0aW9uEkoKDmZpeGVkX3NldHRpbmdzGAEgASgLMjIuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YUZpeGVkTW9kZWxTZXR0aW5ncxJOChNvcHRpb25fcmVhbGl6YXRpb25zGAIgAygLMjEuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YU9wdGlvblJlYWxpemF0aW9uIrYBChhTdHJhdGFSZXNvbHZlZE1vZGVsU3RhdGUSSgoOZml4ZWRfc2V0dGluZ3MYASABKAsyMi5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhRml4ZWRNb2RlbFNldHRpbmdzEk4KE29wdGlvbl9yZWFsaXphdGlvbnMYAiADKAsyMS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhT3B0aW9uUmVhbGl6YXRpb24isgIKF1N0cmF0YU9wdGlvblJlYWxpemF0aW9uEhEKCW9wdGlvbl9pZBgBIAEoCRJJCgZ2aXNpb24YAiABKAsyNy5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhVmlzaW9uT3B0aW9uUmVhbGl6YXRpb25IABJfChJrdl9jYWNoZV9wcmVjaXNpb24YAyABKAsyQS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhS3ZDYWNoZVByZWNpc2lvbk9wdGlvblJlYWxpemF0aW9uSAASSQoGZGZsYXNoGAQgASgLMjcuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YURmbGFzaE9wdGlvblJlYWxpemF0aW9uSABCDQoLcmVhbGl6YXRpb24iXAodU3RyYXRhVmlzaW9uT3B0aW9uUmVhbGl6YXRpb24SHAoUZW5hYmxlZF9wYXJhbWV0ZXJfaWQYASABKAkSHQoVYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAIgASgJIikKJ1N0cmF0YUt2Q2FjaGVQcmVjaXNpb25PcHRpb25SZWFsaXphdGlvbiI+Ch1TdHJhdGFEZmxhc2hPcHRpb25SZWFsaXphdGlvbhIdChVhdXhpbGlhcnlfYXJ0aWZhY3RfaWQYASABKAkitQEKGFN0cmF0YUZpeGVkTW9kZWxTZXR0aW5ncxJBCgttYWluX2VuZ2luZRgBIAEoCzIqLmRvdGNvcmUuZW5naW5lLnN0cmF0YS52MS5TdHJhdGFNYWluRW5naW5lSAASRwoOaW5rbGluZ19lbmdpbmUYAiABKAsyLS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhSW5rbGluZ0VuZ2luZUgAQg0KC2VuZ2luZV9wYXRoIukCChBTdHJhdGFNYWluRW5naW5lEiQKHGV4cGVydF92cmFtX21pYl9wYXJhbWV0ZXJfaWQYASABKAkSKwojZXhwZXJ0X2hvc3RfbWVtb3J5X21pYl9wYXJhbWV0ZXJfaWQYAiABKAkSFAoMYXJjaGl0ZWN0dXJlGAMgASgJEhgKEG10cF9kcmFmdF90b2tlbnMYBCABKA0SQQoLc2luZ2xlX2dndWYYBSABKAsyKi5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhU2luZ2xlR2d1ZkgAEj8KCnNwbGl0X2dndWYYBiABKAsyKS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhU3BsaXRHZ3VmSAASPwoKcmVhZHlfcGFjaxgHIAEoCzIpLmRvdGNvcmUuZW5naW5lLnN0cmF0YS52MS5TdHJhdGFSZWFkeVBhY2tIAEINCgttb2RlbF9maWxlcyI+ChNTdHJhdGFJbmtsaW5nRW5naW5lEicKH3Rva2VuaXplcl9hdXhpbGlhcnlfYXJ0aWZhY3RfaWQYASABKAkiEgoQU3RyYXRhU2luZ2xlR2d1ZiI8Cg9TdHJhdGFTcGxpdEdndWYSKQohZHJhZnRfbGF5ZXJfYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJIqsBCg9TdHJhdGFSZWFkeVBhY2sSKQohZHJhZnRfbGF5ZXJfYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJEhEKCXBhY2tfcGF0aBgCIAEoCRIXCg9kZW5zZV9nZ3VmX3BhdGgYAyABKAkSHgoWbG9va3VwX3RhYmxlX2dndWZfcGF0aBgEIAEoCRIhChl0b2tlbl9lbWJlZGRpbmdfZ2d1Zl9wYXRoGAUgASgJYgZwcm90bzM");
+  fileDesc("CiRkb3Rjb3JlL2VuZ2luZS9zdHJhdGEvdjEvbW9kZWwucHJvdG8SGGRvdGNvcmUuZW5naW5lLnN0cmF0YS52MSK2AQoYU3RyYXRhTW9kZWxDb25maWd1cmF0aW9uEkoKDmZpeGVkX3NldHRpbmdzGAEgASgLMjIuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YUZpeGVkTW9kZWxTZXR0aW5ncxJOChNvcHRpb25fcmVhbGl6YXRpb25zGAIgAygLMjEuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YU9wdGlvblJlYWxpemF0aW9uIrYBChhTdHJhdGFSZXNvbHZlZE1vZGVsU3RhdGUSSgoOZml4ZWRfc2V0dGluZ3MYASABKAsyMi5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhRml4ZWRNb2RlbFNldHRpbmdzEk4KE29wdGlvbl9yZWFsaXphdGlvbnMYAiADKAsyMS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhT3B0aW9uUmVhbGl6YXRpb24isgIKF1N0cmF0YU9wdGlvblJlYWxpemF0aW9uEhEKCW9wdGlvbl9pZBgBIAEoCRJJCgZ2aXNpb24YAiABKAsyNy5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhVmlzaW9uT3B0aW9uUmVhbGl6YXRpb25IABJfChJrdl9jYWNoZV9wcmVjaXNpb24YAyABKAsyQS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhS3ZDYWNoZVByZWNpc2lvbk9wdGlvblJlYWxpemF0aW9uSAASSQoGZGZsYXNoGAQgASgLMjcuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YURmbGFzaE9wdGlvblJlYWxpemF0aW9uSABCDQoLcmVhbGl6YXRpb24iXAodU3RyYXRhVmlzaW9uT3B0aW9uUmVhbGl6YXRpb24SHAoUZW5hYmxlZF9wYXJhbWV0ZXJfaWQYASABKAkSHQoVYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAIgASgJIikKJ1N0cmF0YUt2Q2FjaGVQcmVjaXNpb25PcHRpb25SZWFsaXphdGlvbiI+Ch1TdHJhdGFEZmxhc2hPcHRpb25SZWFsaXphdGlvbhIdChVhdXhpbGlhcnlfYXJ0aWZhY3RfaWQYASABKAki/gEKGFN0cmF0YUZpeGVkTW9kZWxTZXR0aW5ncxJBCgttYWluX2VuZ2luZRgBIAEoCzIqLmRvdGNvcmUuZW5naW5lLnN0cmF0YS52MS5TdHJhdGFNYWluRW5naW5lSAASRwoOaW5rbGluZ19lbmdpbmUYAiABKAsyLS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhSW5rbGluZ0VuZ2luZUgAEkcKDmdsaW1tZXJfZW5naW5lGAMgASgLMi0uZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YUdsaW1tZXJFbmdpbmVIAEINCgtlbmdpbmVfcGF0aCLpAgoQU3RyYXRhTWFpbkVuZ2luZRIkChxleHBlcnRfdnJhbV9taWJfcGFyYW1ldGVyX2lkGAEgASgJEisKI2V4cGVydF9ob3N0X21lbW9yeV9taWJfcGFyYW1ldGVyX2lkGAIgASgJEhQKDGFyY2hpdGVjdHVyZRgDIAEoCRIYChBtdHBfZHJhZnRfdG9rZW5zGAQgASgNEkEKC3NpbmdsZV9nZ3VmGAUgASgLMiouZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YVNpbmdsZUdndWZIABI/CgpzcGxpdF9nZ3VmGAYgASgLMikuZG90Y29yZS5lbmdpbmUuc3RyYXRhLnYxLlN0cmF0YVNwbGl0R2d1ZkgAEj8KCnJlYWR5X3BhY2sYByABKAsyKS5kb3Rjb3JlLmVuZ2luZS5zdHJhdGEudjEuU3RyYXRhUmVhZHlQYWNrSABCDQoLbW9kZWxfZmlsZXMiPgoTU3RyYXRhSW5rbGluZ0VuZ2luZRInCh90b2tlbml6ZXJfYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJIhUKE1N0cmF0YUdsaW1tZXJFbmdpbmUiEgoQU3RyYXRhU2luZ2xlR2d1ZiI8Cg9TdHJhdGFTcGxpdEdndWYSKQohZHJhZnRfbGF5ZXJfYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJIqsBCg9TdHJhdGFSZWFkeVBhY2sSKQohZHJhZnRfbGF5ZXJfYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAEgASgJEhEKCXBhY2tfcGF0aBgCIAEoCRIXCg9kZW5zZV9nZ3VmX3BhdGgYAyABKAkSHgoWbG9va3VwX3RhYmxlX2dndWZfcGF0aBgEIAEoCRIhChl0b2tlbl9lbWJlZGRpbmdfZ2d1Zl9wYXRoGAUgASgJYgZwcm90bzM");
 
 /**
  * Engine-owned Strata configuration embedded in one catalog model
@@ -70,8 +70,7 @@ export const StrataResolvedModelStateSchema: GenMessage<StrataResolvedModelState
   messageDesc(file_dotcore_engine_strata_v1_model, 1);
 
 /**
- * Maps one generic model option to its Strata realization. Only Strata's Inkling engine realizes
- * options.
+ * Maps one generic model option to its realization on Strata's Inkling or Glimmer engine.
  *
  * @generated from message dotcore.engine.strata.v1.StrataOptionRealization
  */
@@ -214,6 +213,14 @@ export type StrataFixedModelSettings = Message<"dotcore.engine.strata.v1.StrataF
      */
     value: StrataInklingEngine;
     case: "inklingEngine";
+  } | {
+    /**
+     * Strata's Glimmer engine for a GGUF carrying the model, tokenizer and chat template.
+     *
+     * @generated from field: dotcore.engine.strata.v1.StrataGlimmerEngine glimmer_engine = 3;
+     */
+    value: StrataGlimmerEngine;
+    case: "glimmerEngine";
   } | { case: undefined; value?: undefined };
 };
 
@@ -320,6 +327,21 @@ export const StrataInklingEngineSchema: GenMessage<StrataInklingEngine> = /*@__P
   messageDesc(file_dotcore_engine_strata_v1_model, 8);
 
 /**
+ * Selects the Strata Glimmer engine for a single GGUF bound directly as a file.
+ *
+ * @generated from message dotcore.engine.strata.v1.StrataGlimmerEngine
+ */
+export type StrataGlimmerEngine = Message<"dotcore.engine.strata.v1.StrataGlimmerEngine"> & {
+};
+
+/**
+ * Describes the message dotcore.engine.strata.v1.StrataGlimmerEngine.
+ * Use `create(StrataGlimmerEngineSchema)` to create a new message.
+ */
+export const StrataGlimmerEngineSchema: GenMessage<StrataGlimmerEngine> = /*@__PURE__*/
+  messageDesc(file_dotcore_engine_strata_v1_model, 9);
+
+/**
  * A model artifact that is one GGUF file holding the whole model and its MTP head.
  *
  * @generated from message dotcore.engine.strata.v1.StrataSingleGguf
@@ -332,7 +354,7 @@ export type StrataSingleGguf = Message<"dotcore.engine.strata.v1.StrataSingleGgu
  * Use `create(StrataSingleGgufSchema)` to create a new message.
  */
 export const StrataSingleGgufSchema: GenMessage<StrataSingleGguf> = /*@__PURE__*/
-  messageDesc(file_dotcore_engine_strata_v1_model, 9);
+  messageDesc(file_dotcore_engine_strata_v1_model, 10);
 
 /**
  * A model artifact that is one complete set of split GGUF shards in one folder.
@@ -353,7 +375,7 @@ export type StrataSplitGguf = Message<"dotcore.engine.strata.v1.StrataSplitGguf"
  * Use `create(StrataSplitGgufSchema)` to create a new message.
  */
 export const StrataSplitGgufSchema: GenMessage<StrataSplitGguf> = /*@__PURE__*/
-  messageDesc(file_dotcore_engine_strata_v1_model, 10);
+  messageDesc(file_dotcore_engine_strata_v1_model, 11);
 
 /**
  * A model artifact holding a ready-made Strata pack and the GGUF files it reads beside it.
@@ -402,5 +424,5 @@ export type StrataReadyPack = Message<"dotcore.engine.strata.v1.StrataReadyPack"
  * Use `create(StrataReadyPackSchema)` to create a new message.
  */
 export const StrataReadyPackSchema: GenMessage<StrataReadyPack> = /*@__PURE__*/
-  messageDesc(file_dotcore_engine_strata_v1_model, 11);
+  messageDesc(file_dotcore_engine_strata_v1_model, 12);
 

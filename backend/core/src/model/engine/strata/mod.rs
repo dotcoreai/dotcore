@@ -1,13 +1,8 @@
-//! The Strata engine: catalog declaration validation, launch-plan translation, OCI workload
-//! materialization, loopback readiness probing, and loopback inference binding.
+//! Strata's engine definition for model deployments and inference.
 //!
-//! Strata serves one mixture-of-experts model on one NVIDIA GPU, keeping the experts that don't fit
-//! on the GPU in host memory, through an OpenAI-compatible HTTP server started by Dotcore's keyless
-//! start wrapper. Its main engine runs a single GGUF read in place, split GGUF shards Strata packs
-//! on first start, or a ready-made pack, the last two with a separate draft layer; its Inkling
-//! engine runs one native Inkling model file, a ready-made pack or a GGUF, with a separate tokenizer
-//! and, while drafting is on, a separate drafter. Callers reach it only through its engine
-//! definition.
+//! Strata serves one model on one NVIDIA accelerator through a keyless OpenAI-compatible endpoint.
+//! The main engine runs GGUFs and expert packs, Inkling uses a separate tokenizer and Glimmer
+//! extracts the tokenizer from its GGUF. Each path uses the same readiness and inference transport.
 
 mod binding;
 mod declaration;
@@ -65,6 +60,9 @@ const SERVICE_PORT: u16 = 8080;
 /// Largest MTP draft depth Strata's start wrapper accepts.
 const MAXIMUM_MTP_DRAFT_TOKENS: u32 = 8;
 
+/// The release that ships the pinned Glimmer executable and launcher.
+const GLIMMER_RELEASE_ID: &str = "strata-0-2-41";
+
 /// File extensions of the native model files Strata's Inkling engine reads: a pack and a GGUF.
 const INKLING_MODEL_EXTENSIONS: [&str; 2] = [".strata", ".gguf"];
 
@@ -117,6 +115,11 @@ impl EngineDefinition for Strata {
     /// The Inkling engine takes more memory as its context grows after it is ready.
     fn grows_after_ready(&self, settings: EngineSettings<'_>) -> bool {
         declaration::runs_inkling_engine(settings)
+    }
+
+    /// Glimmer needs a context limit at startup; it does not choose one from free memory.
+    fn sizes_context_per_request(&self, settings: EngineSettings<'_>) -> bool {
+        !declaration::runs_glimmer_engine(settings)
     }
 
     fn realize_model(
@@ -180,7 +183,7 @@ impl EngineDefinition for Strata {
         ))
     }
 
-    /// Strata reports the context per request it fit in free memory, which it needs to serve.
+    /// Reads the started context per request from the loaded Strata model's health response.
     fn started_context<'a>(
         &'a self,
         endpoint: LoopbackEndpoint,
@@ -202,6 +205,7 @@ impl EngineDefinition for Strata {
 fn valid_fixed_settings(fixed: &StrataFixedModelSettings) -> bool {
     match fixed.engine_path.as_ref() {
         Some(EnginePath::MainEngine(main)) => valid_main_engine(main),
+        Some(EnginePath::GlimmerEngine(_)) => true,
         Some(EnginePath::InklingEngine(inkling)) => {
             !inkling.tokenizer_auxiliary_artifact_id.is_empty()
         }
@@ -221,7 +225,7 @@ fn bound_auxiliary_artifact_id(fixed: &StrataFixedModelSettings) -> Option<&str>
 fn main_engine(fixed: &StrataFixedModelSettings) -> Option<&StrataMainEngine> {
     match fixed.engine_path.as_ref()? {
         EnginePath::MainEngine(main) => Some(main),
-        EnginePath::InklingEngine(_) => None,
+        _ => None,
     }
 }
 
@@ -229,7 +233,7 @@ fn main_engine(fixed: &StrataFixedModelSettings) -> Option<&StrataMainEngine> {
 fn inkling_engine(fixed: &StrataFixedModelSettings) -> Option<&StrataInklingEngine> {
     match fixed.engine_path.as_ref()? {
         EnginePath::InklingEngine(inkling) => Some(inkling),
-        EnginePath::MainEngine(_) => None,
+        _ => None,
     }
 }
 

@@ -418,6 +418,7 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
                     expert_host_memory_mib_parameter_id: EXPERT_HOST_MEMORY_MIB_PARAMETER_ID
                         .to_owned(),
                     expert_slot_count: 0,
+                    dense_pack: false,
                 }),
                 option_realizations: vec![
                     realization(

@@ -1,21 +1,8 @@
 //! Translation and validation of the portable Strata launch plan for a resolved deployment.
 //!
-//! From a resolved deployment snapshot it builds the canonical command line of Dotcore's Strata
-//! start wrapper, run under the image's init: the model's files mounted read-only, the deployment's
-//! model identity as the served name, the context per request and the parallel requests. For the
-//! main engine it adds the draft layer and a ready-made pack's file roles when the model has them,
-//! the configuration's architecture and MTP draft depth, the expert memory budgets, whether the
-//! pack path runs on unified memory, and the tokens of each request's context kept in accelerator
-//! memory when that is set; for the Inkling engine it names the model artifact's single
-//! native model file and the tokenizer instead, with the resolved KV cache precision and, while
-//! their options are on, the vision file and the drafter file. The wrapper takes no other
-//! arguments, so custom arguments are refused. It also checks that a retained plan exactly matches
-//! the plan its resolved state would produce, that the selected auxiliary artifacts are the bound
-//! ones in the plan's order, and that image input is offered exactly while a vision file loads.
-//!
-//! In full GPU mode the engine sizes itself: the main engine gets no expert memory budgets, and a
-//! deployment without a context per request asks for the configuration's maximum context, which
-//! the engine lowers to what fits.
+//! A retained snapshot produces the same command and read-only file mounts each time. The main
+//! engine takes expert budgets, Inkling takes its own tokenizer and Glimmer uses its pinned
+//! launcher. Vision and DFlash options mount their files only while enabled.
 
 use dotcore_catalog::{
     options::{
@@ -58,6 +45,11 @@ pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["fp16", "fp8"];
 /// workload's executable; it reaps the engine process and forwards stop signals to the server.
 const INIT_BINARY: &str = "/usr/bin/tini";
 const START_WRAPPER: &str = "/usr/local/bin/dotcore-strata-start";
+const GLIMMER_START_WRAPPER: &str = "/usr/local/bin/dotcore-strata-glimmer-start";
+pub(super) const GLIMMER_VISION_BINDING_ID: &str = "glimmer-vision";
+pub(super) const GLIMMER_DFLASH_BINDING_ID: &str = "glimmer-dflash";
+pub(super) const PREFILL_CHUNK_PARAMETER_ID: &str = "prefill-chunk";
+pub(super) const GLIMMER_KV_CACHE_PRECISIONS: [&str; 2] = ["q8_0", "fp16"];
 /// Engine parameter keeping each request's context in host memory with only this many tokens in
 /// accelerator memory; 0 leaves it off.
 pub(super) const KV_RESIDENT_PARAMETER_ID: &str = "kv-resident-tokens";
@@ -89,10 +81,22 @@ pub(crate) fn translate(
         ));
     }
 
+    let glimmer = matches!(fixed.engine_path, Some(EnginePath::GlimmerEngine(_)));
+    if let Some(artifact) = &snapshot.engine_artifact
+        && glimmer != (artifact.engine_release_id == super::GLIMMER_RELEASE_ID)
+    {
+        return Err(StrataPlanError::IncompatibleRelease(
+            artifact.engine_release_id.clone(),
+        ));
+    }
     let mut arguments = vec![
         literal(INIT_BINARY),
         literal("--"),
-        literal(START_WRAPPER),
+        literal(if glimmer {
+            GLIMMER_START_WRAPPER
+        } else {
+            START_WRAPPER
+        }),
         literal("--model"),
         binding(MODEL_BINDING_ID),
     ];
@@ -138,33 +142,59 @@ pub(crate) fn translate(
                 StrataPlanError::TokenizerNotResolved,
             )?);
             arguments.extend(inkling_arguments(snapshot, model_path)?);
-            let options = inkling_options(snapshot, state)?;
-            if let Some(precision) = options.kv_cache_precision {
-                arguments.extend(literals(["--kv", precision]));
+        }
+        Some(EnginePath::GlimmerEngine(_)) => {
+            if !matches!(
+                model.source.as_ref().and_then(|source| source.content.as_ref()),
+                Some(dotcore_proto::dotcore::catalog::v1::hugging_face_artifact_source::Content::File(file))
+                    if file.path.ends_with(".gguf")
+            ) {
+                return Err(StrataPlanError::NoGlimmerModel);
             }
-            // Option files follow the realization's order, vision first, then the drafter.
-            if let Some(artifact_id) = options.vision {
-                artifact_bindings.push(auxiliary_binding(
-                    snapshot,
-                    VISION_BINDING_ID,
-                    artifact_id,
-                    StrataPlanError::VisionNotResolved,
-                )?);
-                arguments.extend([literal("--vision"), binding(VISION_BINDING_ID)]);
-            }
-            if let Some(artifact_id) = options.drafter {
-                artifact_bindings.push(auxiliary_binding(
-                    snapshot,
-                    DFLASH_BINDING_ID,
-                    artifact_id,
-                    StrataPlanError::DrafterNotResolved,
-                )?);
-                arguments.extend([literal("--dflash"), binding(DFLASH_BINDING_ID)]);
-            }
+            arguments.extend(glimmer_arguments(snapshot)?);
         }
         None => return Err(StrataPlanError::InvalidResolvedState),
     }
-    arguments.extend(literals(["--port", &SERVICE_PORT.to_string()]));
+    if matches!(
+        fixed.engine_path,
+        Some(EnginePath::InklingEngine(_) | EnginePath::GlimmerEngine(_))
+    ) {
+        let (precisions, vision_binding, dflash_binding) = if glimmer {
+            (
+                &GLIMMER_KV_CACHE_PRECISIONS,
+                GLIMMER_VISION_BINDING_ID,
+                GLIMMER_DFLASH_BINDING_ID,
+            )
+        } else {
+            (&KV_CACHE_PRECISIONS, VISION_BINDING_ID, DFLASH_BINDING_ID)
+        };
+        let options = separate_file_options(snapshot, state, precisions)?;
+        if let Some(precision) = options.kv_cache_precision {
+            arguments.extend(literals(["--kv", precision]));
+        }
+        // Option files follow the realization's order, vision first, then the drafter.
+        if let Some(artifact_id) = options.vision {
+            artifact_bindings.push(auxiliary_binding(
+                snapshot,
+                vision_binding,
+                artifact_id,
+                StrataPlanError::VisionNotResolved,
+            )?);
+            arguments.extend([literal("--vision"), binding(vision_binding)]);
+        }
+        if let Some(artifact_id) = options.drafter {
+            artifact_bindings.push(auxiliary_binding(
+                snapshot,
+                dflash_binding,
+                artifact_id,
+                StrataPlanError::DrafterNotResolved,
+            )?);
+            arguments.extend([literal("--dflash"), binding(dflash_binding)]);
+        }
+    }
+    if !glimmer {
+        arguments.extend(literals(["--port", &SERVICE_PORT.to_string()]));
+    }
     Ok(PortableModelLaunchPlan {
         arguments,
         format_version: PLAN_FORMAT_VERSION,
@@ -187,10 +217,12 @@ pub(crate) fn validate_snapshot(
     }
     let expected = translate(snapshot)?;
     // Image input is offered exactly while the plan loads a vision file.
-    let vision_bound = expected
-        .artifact_bindings
-        .iter()
-        .any(|binding| binding.binding_id == VISION_BINDING_ID);
+    let vision_bound = expected.artifact_bindings.iter().any(|binding| {
+        matches!(
+            binding.binding_id.as_str(),
+            VISION_BINDING_ID | GLIMMER_VISION_BINDING_ID
+        )
+    });
     let image_capable = snapshot
         .input_capabilities
         .as_ref()
@@ -324,8 +356,38 @@ fn inkling_arguments(
     Ok(arguments)
 }
 
+fn glimmer_arguments(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<Vec<PortableModelLaunchArgumentToken>, StrataPlanError> {
+    let parameter_error = |id: &str| StrataPlanError::ParameterNotConfigured(id.to_owned());
+    let context = unsigned_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
+    if !(512..=1_048_576).contains(&context) {
+        return Err(parameter_error(CONTEXT_PER_REQUEST_PARAMETER_ID));
+    }
+    let parallel = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
+    let prefill = unsigned_parameter(snapshot, PREFILL_CHUNK_PARAMETER_ID)?;
+    if parallel > 8 {
+        return Err(parameter_error(PARALLEL_REQUESTS_PARAMETER_ID));
+    }
+    if !(64..=4096).contains(&prefill) {
+        return Err(parameter_error(PREFILL_CHUNK_PARAMETER_ID));
+    }
+    Ok(literals([
+        "--model-name",
+        &snapshot.model_id,
+        "--context",
+        &context.to_string(),
+        "--parallel",
+        &parallel.to_string(),
+        "--prefill-chunk",
+        &prefill.to_string(),
+        "--draft-tokens",
+        "15",
+    ]))
+}
+
 /// Options of Strata's Inkling engine as resolved for one deployment.
-struct InklingOptions<'a> {
+struct SeparateFileOptions<'a> {
     /// KV cache precision to launch with, or none to keep the wrapper's default.
     kv_cache_precision: Option<&'a str>,
     /// Vision file to load, or none while vision is off.
@@ -337,11 +399,12 @@ struct InklingOptions<'a> {
 /// Reads each realized option's resolved values: the KV cache precision, which must be one Strata
 /// launches, the vision file while the vision option is on, and the drafter file while the DFlash
 /// switch is on.
-fn inkling_options<'a>(
+fn separate_file_options<'a>(
     snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
     state: &'a StrataResolvedModelState,
-) -> Result<InklingOptions<'a>, StrataPlanError> {
-    let mut options = InklingOptions {
+    precisions: &[&str],
+) -> Result<SeparateFileOptions<'a>, StrataPlanError> {
+    let mut options = SeparateFileOptions {
         kv_cache_precision: None,
         vision: None,
         drafter: None,
@@ -361,7 +424,7 @@ fn inkling_options<'a>(
             }
             Some(Realization::KvCachePrecision(_)) => {
                 let precision = string_value(values, KV_CACHE_PRECISION_PARAMETER_ID)
-                    .filter(|precision| KV_CACHE_PRECISIONS.contains(precision))
+                    .filter(|precision| precisions.contains(precision))
                     .ok_or(StrataPlanError::InvalidResolvedState)?;
                 options.kv_cache_precision = Some(precision);
             }
@@ -524,6 +587,12 @@ pub(crate) enum StrataPlanError {
 
     #[error("Strata launch plan's model artifact holds no single Inkling model file")]
     NoInklingModel,
+
+    #[error("Strata Glimmer requires a single GGUF model artifact")]
+    NoGlimmerModel,
+
+    #[error("Strata release {0:?} does not support the selected model path; use {glimmer_release} only for Glimmer", glimmer_release = super::GLIMMER_RELEASE_ID)]
+    IncompatibleRelease(String),
 
     #[error("Strata launch plan has no selected target memory architecture")]
     NoMemoryArchitecture,
@@ -973,6 +1042,88 @@ mod tests {
     }
 
     #[test]
+    fn glimmer_selects_only_enabled_gguf_sidecars_and_the_pinned_launcher() {
+        use dotcore_proto::dotcore::{
+            catalog::v1::{HuggingFaceFileArtifact, ParameterValue},
+            engine::strata::v1::StrataGlimmerEngine,
+        };
+
+        for (vision, dflash) in [(false, true), (true, true), (true, false), (false, false)] {
+            let Some(Source::Local(mut local)) =
+                inkling_model_snapshot("fixture-inkling-pack", vision, dflash).source
+            else {
+                panic!("local Strata snapshot");
+            };
+            local.model_id = "glimmer".to_owned();
+            local
+                .engine_artifact
+                .as_mut()
+                .expect("engine")
+                .engine_release_id = super::super::GLIMMER_RELEASE_ID.to_owned();
+            let Some(State::Strata(state)) =
+                local.resolved_engine_state.as_mut().unwrap().state.as_mut()
+            else {
+                panic!("Strata engine state");
+            };
+            state.fixed_settings = Some(StrataFixedModelSettings {
+                engine_path: Some(EnginePath::GlimmerEngine(StrataGlimmerEngine {})),
+            });
+            let source = local
+                .model_artifact
+                .as_mut()
+                .unwrap()
+                .source
+                .as_mut()
+                .unwrap();
+            source.content = Some(HuggingFaceContent::File(HuggingFaceFileArtifact {
+                path: "glimmer.gguf".to_owned(),
+                ..Default::default()
+            }));
+            local.auxiliary_artifacts.remove(0);
+            local
+                .engine_parameter_values
+                .as_mut()
+                .unwrap()
+                .values
+                .extend([ParameterValue {
+                    parameter_id: PREFILL_CHUNK_PARAMETER_ID.to_owned(),
+                    value: Some(EngineParameterValueKind::UnsignedInteger(2048)),
+                }]);
+            let options = local
+                .resolved_options
+                .iter_mut()
+                .filter_map(|option| option.values.as_mut())
+                .find(|values| values.option_id == "kv-cache")
+                .unwrap();
+            options.values[0].value = Some(OptionValue::String("q8_0".to_owned()));
+
+            let plan = translate(&local).expect("Glimmer plan");
+            assert_eq!(argv(&plan)[2], GLIMMER_START_WRAPPER);
+            let mut expected = vec![
+                "--prefill-chunk",
+                "2048",
+                "--draft-tokens",
+                "15",
+                "--kv",
+                "q8_0",
+            ];
+            if vision {
+                expected.extend(["--vision", "<glimmer-vision>"]);
+            }
+            if dflash {
+                expected.extend(["--dflash", "<glimmer-dflash>"]);
+            }
+            assert_eq!(argv(&plan)[11..], expected);
+            local.desired_launch_plan = Some(plan);
+            validate_snapshot(&local).expect("canonical Glimmer plan");
+            local.engine_artifact.as_mut().unwrap().engine_release_id = "other-release".to_owned();
+            assert!(matches!(
+                translate(&local),
+                Err(StrataPlanError::IncompatibleRelease(_))
+            ));
+        }
+    }
+    #[test]
     fn snapshot_validation_requires_the_auxiliary_artifacts_in_the_plan_order() {
         let Some(Source::Local(mut swapped)) =
             inkling_model_snapshot("fixture-inkling-pack", true, true).source
@@ -1387,6 +1538,32 @@ mod tests {
             ]
         );
         validate_snapshot(&local).expect("canonical Inkling full GPU plan");
+    }
+
+    #[test]
+    fn glimmer_launch_requires_a_resolved_context_in_both_memory_modes() {
+        for mode in [MemoryMode::FullGpu, MemoryMode::ByContext] {
+            let mut local = local("glimmer");
+            local.memory_mode = Some(mode.to_proto());
+            local.engine_parameter_values = Some(parameter_values([
+                (PARALLEL_REQUESTS_PARAMETER_ID, 1),
+                (PREFILL_CHUNK_PARAMETER_ID, 4096),
+            ]));
+            assert!(matches!(
+                glimmer_arguments(&local),
+                Err(StrataPlanError::ParameterNotConfigured(id)) if id == CONTEXT_PER_REQUEST_PARAMETER_ID
+            ));
+
+            local.engine_parameter_values = Some(parameter_values([
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+                (PARALLEL_REQUESTS_PARAMETER_ID, 1),
+                (PREFILL_CHUNK_PARAMETER_ID, 4096),
+            ]));
+            assert_eq!(
+                glimmer_arguments(&local).unwrap()[2..4],
+                literals(["--context", "65536"])
+            );
+        }
     }
 
     fn local(model_id: &str) -> ResolvedLocalModelDeploymentSnapshot {

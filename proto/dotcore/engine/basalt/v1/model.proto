@@ -67,4 +67,7 @@ message BasaltFixedModelSettings {
 
   // Expert slots the pack holds, one per routed expert of every layer; set exactly when no accelerator expert budget is named, so the cache holds them all.
   uint64 expert_slot_count = 5;
+
+  // The pack has no routed experts, so it declares no expert cache settings.
+  bool dense_pack = 6;
 }

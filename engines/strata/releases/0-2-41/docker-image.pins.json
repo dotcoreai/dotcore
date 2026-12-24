@@ -1,0 +1,8 @@
+{
+  "AMD64_IMAGE": "ghcr.io/niko1221/strata@sha256:c68fb8aff36cdc62dd0691d28fbf1c1b915db94ee6d9d6b860740c8484df8a65",
+  "CONTROL_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.41/strata-control-0.1.93-linux-aarch64.tar.gz",
+  "CONTROL_CHECKSUM": "sha256:980438f0fad4d227d0da08faa80fa511e3156cb9fd8d4069debc2849b52f3541",
+  "GLIMMER_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.41/strata-glimmer-0.1.93-linux-aarch64-cuda-cuda13.tar.gz",
+  "GLIMMER_CHECKSUM": "sha256:3a4776ad327aa36b285e4a4f24661a2564f3db6d584f767e27636459b3d53f90",
+  "GLIMMER_VERSION": "0.1.93"
+}

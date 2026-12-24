@@ -1,12 +1,9 @@
 //! Strata-specific validation of catalog engine releases and model engine configurations.
 //!
-//! A release must declare well-formed unsigned-integer or secret parameters, Linux artifacts only,
-//! and the deployment's data folder Strata's start wrapper writes to. A configuration must bind
-//! model artifacts shaped as its engine path says, with the draft layer or tokenizer it names, run
-//! on exactly one NVIDIA accelerator, keep exactly the release parameters its engine path
-//! launches with, and leave out the expert host memory and KV resident settings on unified memory. Only the Inkling engine realizes options: a vision option with its vision file,
-//! which alone makes image input available, a DFlash switch with its drafter file, and a KV cache
-//! precision option.
+//! A release declares its parameters, Linux artifacts and a deployment data folder. A configuration
+//! binds the right files for its engine path, runs on one NVIDIA accelerator and offers only the
+//! settings its launcher accepts. Inkling and Glimmer can select vision and DFlash files separately
+//! and let operators choose the KV cache precision.
 
 use std::collections::BTreeSet;
 
@@ -44,7 +41,13 @@ use dotcore_proto::dotcore::{
 
 use dotcore_proto::dotcore::observation::v1::AcceleratorMemoryArchitecture;
 
-use super::plan::{KV_CACHE_PRECISIONS, KV_RESIDENT_PARAMETER_ID};
+use super::{
+    GLIMMER_RELEASE_ID,
+    plan::{
+        GLIMMER_KV_CACHE_PRECISIONS, KV_CACHE_PRECISIONS, KV_RESIDENT_PARAMETER_ID,
+        PREFILL_CHUNK_PARAMETER_ID,
+    },
+};
 use crate::model::engine::{
     EngineSettings,
     declaration::{classes_outside_vendors, offered_kv_cache_precisions, release_declares},
@@ -226,6 +229,13 @@ fn validate_payload(
         ));
     }
 
+    let glimmer = matches!(fixed.engine_path, Some(EnginePath::GlimmerEngine(_)));
+    if glimmer != (configuration.pinned_engine_release_id.as_deref() == Some(GLIMMER_RELEASE_ID)) {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} must pin {GLIMMER_RELEASE_ID:?} exactly when it selects the Strata Glimmer engine",
+            configuration.configuration_id,
+        ));
+    }
     validate_parameters(configuration, engine, fixed, errors);
     validate_artifacts(model, configuration, fixed, errors);
     validate_execution_shape(configuration, errors);
@@ -278,6 +288,13 @@ fn validate_parameters(
                 ));
             }
             return;
+        }
+        Some(EnginePath::GlimmerEngine(_)) => {
+            // The catalog also checks older releases on the line. Those schemas only retain the
+            // controls they declare; the launch plan refuses selecting their image for Glimmer.
+            if engine.engine_release_id == GLIMMER_RELEASE_ID {
+                launched.insert(PREFILL_CHUNK_PARAMETER_ID);
+            }
         }
         None => return,
     }
@@ -448,6 +465,10 @@ fn artifact_shape(
                 "a snapshot holding the ready-made pack and the GGUF files its fixed settings name",
             ),
         },
+        EnginePath::GlimmerEngine(_) => (
+            matches!(content, Some(HuggingFaceContent::File(file)) if file.path.ends_with(MODEL_FILE_EXTENSION)),
+            "a single Glimmer GGUF file",
+        ),
         EnginePath::InklingEngine(_) => (
             super::inkling_model_path(content).is_some(),
             "a snapshot holding exactly one Inkling model file, a .strata pack or a .gguf",
@@ -489,10 +510,19 @@ fn validate_inputs_and_options(
     fixed: &StrataFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let inkling = matches!(fixed.engine_path, Some(EnginePath::InklingEngine(_)));
-    if !inkling && (!configuration.options.is_empty() || !payload.option_realizations.is_empty()) {
+    let glimmer = matches!(fixed.engine_path, Some(EnginePath::GlimmerEngine(_)));
+    let supports_options =
+        glimmer || matches!(fixed.engine_path, Some(EnginePath::InklingEngine(_)));
+    let precisions_for_engine = if glimmer {
+        &GLIMMER_KV_CACHE_PRECISIONS
+    } else {
+        &KV_CACHE_PRECISIONS
+    };
+    if !supports_options
+        && (!configuration.options.is_empty() || !payload.option_realizations.is_empty())
+    {
         errors.push(anyhow::anyhow!(
-            "configuration {:?} declares options, which Strata realizes only on its Inkling engine",
+            "configuration {:?} declares options, which Strata realizes only on its Inkling and Glimmer engines",
             configuration.configuration_id
         ));
     }
@@ -503,7 +533,11 @@ fn validate_inputs_and_options(
     let mut vision_count = 0;
     let mut speculative_count = 0;
     let mut kv_cache_precision_count = 0;
-    for realization in payload.option_realizations.iter().filter(|_| inkling) {
+    for realization in payload
+        .option_realizations
+        .iter()
+        .filter(|_| supports_options)
+    {
         let option = configuration
             .options
             .iter()
@@ -524,6 +558,7 @@ fn validate_inputs_and_options(
                                 model,
                                 configuration,
                                 &vision.auxiliary_artifact_id,
+                                glimmer,
                             )
                     }
                     (
@@ -538,6 +573,7 @@ fn validate_inputs_and_options(
                                 model,
                                 configuration,
                                 &dflash.auxiliary_artifact_id,
+                                glimmer,
                             )
                     }
                     (
@@ -548,7 +584,7 @@ fn validate_inputs_and_options(
                         offered_kv_cache_precisions(configuration, &option.option_id).is_some_and(
                             |precisions| {
                                 precisions.iter().all(|precision| {
-                                    KV_CACHE_PRECISIONS.contains(&precision.as_str())
+                                    precisions_for_engine.contains(&precision.as_str())
                                 })
                             },
                         )
@@ -564,7 +600,7 @@ fn validate_inputs_and_options(
             ));
         }
     }
-    if inkling
+    if supports_options
         && (configuration
             .options
             .iter()
@@ -607,13 +643,17 @@ fn valid_option_file(
     model: &Model,
     configuration: &ModelEngineConfiguration,
     artifact_id: &str,
+    requires_gguf: bool,
 ) -> bool {
     let single_file = model
         .auxiliary_artifacts
         .iter()
         .find(|artifact| artifact.auxiliary_artifact_id == artifact_id)
         .and_then(|artifact| artifact.source.as_ref())
-        .is_some_and(|source| matches!(source.content, Some(HuggingFaceContent::File(_))));
+        .is_some_and(|source| {
+            matches!(source.content.as_ref(), Some(HuggingFaceContent::File(file))
+                if !requires_gguf || file.path.ends_with(MODEL_FILE_EXTENSION))
+        });
     let unbound = configuration.artifact_bindings.iter().all(|binding| {
         !binding
             .auxiliary_artifact_ids
@@ -690,14 +730,23 @@ fn valid_inkling_tokenizer(source: &HuggingFaceArtifactSource) -> bool {
 /// Whether the settings run Strata's Inkling engine, which plans its memory against what is free
 /// and keeps growing its context after it is ready.
 pub(super) fn runs_inkling_engine(settings: EngineSettings<'_>) -> bool {
+    matches!(engine_path(settings), Some(EnginePath::InklingEngine(_)))
+}
+
+/// Whether the settings run Strata's Glimmer engine, which takes a context limit at startup.
+pub(super) fn runs_glimmer_engine(settings: EngineSettings<'_>) -> bool {
+    matches!(engine_path(settings), Some(EnginePath::GlimmerEngine(_)))
+}
+
+fn engine_path(settings: EngineSettings<'_>) -> Option<&EnginePath> {
     let fixed = match settings {
         EngineSettings::Configuration(configuration) => configured_fixed_settings(configuration),
         EngineSettings::Resolved(state) => match state.state.as_ref() {
             Some(ResolvedState::Strata(state)) => state.fixed_settings.as_ref(),
             _ => None,
         },
-    };
-    fixed.is_some_and(|fixed| matches!(fixed.engine_path, Some(EnginePath::InklingEngine(_))))
+    }?;
+    fixed.engine_path.as_ref()
 }
 
 /// Returns the fixed Strata settings of a configuration's engine payload, if it has them.
@@ -792,6 +841,58 @@ mod tests {
                 "fixture-strata-model"
             )
         ));
+    }
+
+    #[test]
+    fn full_gpu_derives_a_capped_context_default_for_glimmer_only() {
+        use dotcore_proto::dotcore::engine::strata::v1::StrataGlimmerEngine;
+
+        let schema = release().parameter_schema.expect("Strata schema");
+        let mut model = model();
+        let mut glimmer = configuration();
+        fixed_settings(&mut glimmer).engine_path =
+            Some(EnginePath::GlimmerEngine(StrataGlimmerEngine {}));
+        let without_context = unsigned_parameter_values([(PARALLEL_REQUESTS_PARAMETER_ID, 2)]);
+
+        for (configuration, maximum, expected) in [
+            (&glimmer, 1_048_576, Some((32_768, 65_536))),
+            (&glimmer, 16_384, Some((16_384, 32_768))),
+            (&configuration(), 1_048_576, None),
+            (&inkling_configuration(), 1_048_576, None),
+        ] {
+            model.maximum_context_tokens = maximum;
+            let context = crate::model::engine::EngineContext::for_configuration(
+                EngineKind::Strata as i32,
+                &model,
+                configuration,
+                &schema,
+            )
+            .expect("Strata context");
+            let expected = expected.map_or_else(Vec::new, |(per_request, total)| {
+                unsigned_parameter_values([
+                    (CONTEXT_PER_REQUEST_PARAMETER_ID, per_request),
+                    (TOTAL_CONTEXT_PARAMETER_ID, total),
+                ])
+                .values
+            });
+            assert_eq!(context.full_gpu_context_values(&without_context), expected);
+        }
+
+        let context = crate::model::engine::EngineContext::for_configuration(
+            EngineKind::Strata as i32,
+            &model,
+            &glimmer,
+            &schema,
+        )
+        .expect("Glimmer context");
+        let explicit = unsigned_parameter_values([
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 2),
+        ]);
+        assert_eq!(
+            context.full_gpu_context_values(&explicit),
+            unsigned_parameter_values([(TOTAL_CONTEXT_PARAMETER_ID, 131_072)]).values
+        );
     }
 
     #[test]
@@ -1237,7 +1338,7 @@ mod tests {
         assert_eq!(
             messages(validate_model_configuration(&model(), &options, &release())),
             [
-                "configuration \"strata-nvidia\" declares options, which Strata realizes only on its Inkling engine"
+                "configuration \"strata-nvidia\" declares options, which Strata realizes only on its Inkling and Glimmer engines"
             ]
         );
 

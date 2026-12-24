@@ -4,28 +4,26 @@
 
 * Each release is a pin folder, `releases/<key>/`, named after its catalog release (`strata-<key>`)
   and built as `engines.strata-<key>.docker`. Its `docker-image.pins.json` holds the release's pins,
-  which the build passes to the shared [`Dockerfile`](Dockerfile) as build arguments, and its
-  `docker-image.stored.json` the stored image records.
-* The [`Dockerfile`](Dockerfile) uses upstream's digest-pinned CUDA 13 image on linux/amd64 and
-  signed release packages on Ubuntu on linux/arm64. Bump both platforms against the same upstream
-  release. Check the bundled main engine version on each platform: it can differ from the control
-  package and from the other platform. Keep older pin folders without Nano and Glimmer buildable.
-  Every release shares the `Dockerfile` and [`start.py`](start.py), so a change to either makes
-  every stored record stale.
-* Upstream's entrypoint always turns an API key on, so the deployment's command is our wrapper,
-  `start.py` (`dotcore-strata-start --help`). The adapter owns which arguments it gets.
-* The wrapper has three engine paths, picked by its arguments, never guessed from the files. On
-  the main engine: a single GGUF read in place, and a pack with a separate draft layer. With
-  `--inkling`, the Inkling engine (`strata-inkling`) reads one Inkling model file in place, a
-  ready-made pack or a GGUF, the same way; the main engine's options are refused there.
-* The Inkling engine drafts only with DFlash 2, a separate drafter file the adapter passes while
-  the deployment's switch is on. The server finds it through `STRATA_INK_DFLASH2` in its own
-  environment, so the wrapper sets that before it starts the server; without the file, drafting is
-  off.
-* It packs split GGUF shards with upstream's `terminal/tools/iq_pack.py` without converting
-  tensors, so it only takes files that store them as the engine reads them (ISTA-DASLab's GSQ-RCO
-  files do, Unsloth's don't). It doesn't use upstream's converting mode, which needs the GGUF
-  library both images ship in `terminal/third_party/strata-gguf-py`.
+  passed as build arguments, and its `docker-image.stored.json` holds the per-platform records.
+* [`docker-image.nix`](docker-image.nix) selects the build context. The Glimmer-only release uses
+  [`Glimmer.Dockerfile`](Glimmer.Dockerfile) and [`start_glimmer.py`](start_glimmer.py). The other
+  releases use [`Dockerfile`](Dockerfile) and [`start.py`](start.py). Keep these contexts separate:
+  a change to either pair makes only the records for releases that use that pair stale.
+* Both contexts use a digest-pinned upstream CUDA image on amd64 and install packages from the
+  signed release feed on arm64. The Glimmer-only arm64 image needs only the control and Glimmer
+  packages. The bundled engine version can differ from the control package and across platforms.
+* Dotcore launches its own wrapper to start a keyless server. For Glimmer, use
+  `dotcore-strata-glimmer-start`: it exports the target GGUF's tokenizer into deployment storage
+  and takes separate read-only files for DFlash 2 and the vision projector when enabled. Check
+  context, parallel requests, prefill chunk, KV precision and the draft window against the
+  [adapter and release declarations](../AGENTS.md). The Glimmer path does not grow the request
+  limit to fill free memory in full GPU.
+* The shared `dotcore-strata-start` wrapper selects the engine from its arguments. The main engine
+  reads a GGUF in place or uses a pack with a separate draft layer. The Inkling engine reads a
+  single pack or GGUF and refuses main-engine options. The wrapper passes the optional DFlash 2
+  drafter through the server environment; without a drafter, drafting is off.
+* The shared wrapper packs split GGUF shards with upstream's `terminal/tools/iq_pack.py` without
+  converting tensors. Use only files that store tensors as the engine reads them.
 * Each Inkling binding selects a separate tokenizer artifact. The wrapper builds the tokenizer from
   its `tokenizer.json` and `chat_template.jinja`, not from the model file or the files next to it.
 * The Inkling engine lowers its context to what fits in free GPU memory without failing, and its
@@ -33,13 +31,6 @@
   turns its host-RAM KV spill and its smaller-chunk start retry off, so an undersized estimate
   shrinks the context or fails. The engine's own lines, such as its auto-sizing line, go to the
   engine log (`/data/strata-engine.log` in the container), not to the container output.
-* Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
-
-## Release roles
-
-* Each release has a role in the `strata` engine line (`catalog/engine-lines/strata.yaml`, which
-  owns the roles); the `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
 
 ## Update
 
@@ -50,45 +41,34 @@
    `.sig` JSON. Prepend hex `302a300506032b6570032100` to the matching decoded public key for DER.
    Verify with `openssl pkeyutl -verify -pubin -keyform DER -rawin`. Stop if verification fails.
    Take the arm64 package URLs and checksums from that feed only.
-3. Review the upstream changes the wrapper depends on: the run configuration `setup.py` and
-   `terminal/strata_control/setup_config.py` write for each engine path (`install_inkling2` for
-   Inkling), `terminal/serve/server.py`'s arguments and `/health`, `terminal/serve/inkling_kind.py`,
-   `terminal/tools/strata_tokenizer.py`, `terminal/tools/inkling_tokenizer.py`,
-   `terminal/tools/iq_pack.py` and its `native_experts.txt`, the image's paths, data files and
-   environment, and the pinned model files, including the Inkling packs' Hugging Face revision (a
-   changed digest means a new artifact).
-4. Add a release folder keyed like the release id (`0-2-31`). In `docker-image.pins.json`, pin
-   the amd64 image digest and the arm64 control, main and Inkling packages. For a release with
-   Nano and Glimmer, verify both binaries are in the pinned amd64 image and pin both signed arm64
-   packages. Use each package's URL, checksum and engine version as applicable. The engine
-   versions name the arm64 folders under `components/`, using the same layout as the amd64 image.
-5. Run `just image-store <key>` on an x86_64 Linux host and on a GB10 host and commit both records;
-   see [Dockerfile images](../../docs/development/images.md#dockerfile-images) for remote runs. A
-   `Dockerfile` or `start.py` change does the same for every release. A remote
-   `just dev::remote::run` leaves its record in the remote workspace, and the next run's sync
-   overwrites it: copy its `linux/arm64` entry into the local file right away, then run
-   `just dev::docker-images-check`.
-6. Declare the release in `catalog/engines/strata-<key>.yaml`, with its package path, and make it
-   the candidate of the `strata` engine line (`catalog/engine-lines/`); the `bump-engines` skill
-   promotes it.
-
-## Sizing
-
-For a promotion sample, load the candidate with `just engines::strata::image-load <key>` on the host
-before measuring. When DFlash 2 is enabled, check it during one of the two requests:
-* Read `GET /metrics` on the engine endpoint before the request. Use a predictable prompt such
-  as counting from 1 to 60 separated by spaces, temperature zero and bounded output.
-* After the response, wait within the deadline for `totals.drafts_accepted` to increase.
-  Require `engine.drafting` to be `dflash2` and reject a `DFlash 2 not loaded` note.
-  See `assert_strata_drafts_accepted` in the backend's NVIDIA Docker tests.
-
-To measure idle conversation memory, switch conversations and verify parking in metrics before attributing growth.
+3. Review the upstream run configuration, server arguments and `/health` against the wrapper that
+   the release uses. For the shared wrapper, also check upstream's tokenizer and pack tools and the
+   pinned model files. For Glimmer, check tokenizer export from the target GGUF and the loading of
+   the optional drafter and projector.
+4. In `docker-image.pins.json`, pin the amd64 image digest and verify that image has the expected
+   binaries. Use the signed feed's URLs and checksums for the arm64 control and engine packages the
+   selected Dockerfile actually installs. Record component versions used in their install paths;
+   don't add package pins just to match another release's pin file.
+5. Run `just image-store <key>` on x86_64 Linux and GB10 for every release whose selected image
+   inputs changed. [Dockerfile images](../../docs/development/images.md#dockerfile-images) explains
+   how to collect remote records before the next sync. Run `just dev::docker-images-check` with both
+   records present.
+6. Declare `catalog/engines/strata-<key>.yaml` with the package path. Follow `bump-engines` for a
+   candidate and promotion; keep a Glimmer-only release pinned to its model, not the line default.
 
 ## Validate
 
-1. Bump: run `just image-test <key>` on native x86_64 and arm64 Linux. It checks the expected
-   engine binaries and libraries, the wrapper's refusals and run configurations, and a keyless
-   server with the mock engine. Run it for every release whose image inputs changed.
-2. Promotion: [Switch the default before the suites](../../.agents/skills/bump-engines/SKILL.md#switch-the-default-before-the-suites).
-   From the root, through `just dev::remote::run`: `just backend::test-nvidia-5090 strata` and
-   `just backend::test-gb10 strata`. Check the host's free memory first; the tests need it.
+1. Run `just image-test <key>` on native x86_64 and arm64 Linux for each release with changed image
+   inputs. It checks binaries and libraries, the selected wrapper, and a keyless mock server. For
+   Glimmer it also verifies the bundled component version and manifest on each platform.
+2. Follow `hardware-runs` to qualify the pinned Glimmer release on RTX 5090 and GB10. Check started
+   context, reasoning, tool calls, vision with the projector, and actual DFlash 2 draft acceptance.
+   Verify each optional file is omitted when its option is off. A passing suite on the line default
+   does not qualify the pinned release.
+3. For a promotion sample, load the candidate with `just image-load <key>` before measuring. On the
+   shared wrapper's Inkling path, verify DFlash 2 is active and the engine's accepted-draft counter
+   increases after a bounded request, as in `assert_strata_drafts_accepted` in the NVIDIA Docker
+   tests. Confirm conversation parking before attributing growth to idle conversations.
+4. For promotion suites, [switch the default before testing](../../.agents/skills/bump-engines/SKILL.md#switch-the-default-before-the-suites).
+   Run `just backend::test-nvidia-5090 strata` and `just backend::test-gb10 strata` from the root
+   on the matching hosts. Check free memory first.

@@ -26,6 +26,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
+    EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
@@ -107,7 +108,7 @@ impl EngineDefinition for Ninfer {
 
     // ninfer has no automatic per-request limit: left empty, it would fit one request at the
     // model's maximum context and fail to start when that doesn't fit beside the weights.
-    fn sizes_context_per_request(&self) -> bool {
+    fn sizes_context_per_request(&self, _settings: EngineSettings<'_>) -> bool {
         false
     }
 

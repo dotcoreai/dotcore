@@ -8,8 +8,8 @@ An engine is the program that runs a model. Each model in the catalog lists the 
 | [oMLX](#omlx)          | Chat models running natively on a Mac                                   | Apple Silicon Macs on macOS 26 or newer                          |
 | [vLLM](#vllm)          | Many requests at once                                                   | NVIDIA GPUs on x86_64 and arm64 Linux                            |
 | [ninfer](#ninfer)      | Speed, tuned for the RTX 5090 and RTX PRO 6000                          | RTX 5090, RTX PRO 6000 on x86_64 Linux                           |
-| [Strata](#strata)      | Mixture-of-experts models larger than your GPU, spilling to host memory | NVIDIA GPUs on x86_64 Linux                                      |
-| [Basalt](#basalt)      | Strata's approach, tuned for Blackwell GPUs                             | RTX 50 series, RTX PRO 6000 on x86_64 Linux; GB10 on arm64 Linux |
+| [Strata](#strata)      | Large mixture-of-experts models and supported GGUF models              | NVIDIA GPUs on x86_64 Linux, GB10 on arm64 Linux                 |
+| [Basalt](#basalt)      | Models packed for Blackwell GPUs                                       | RTX 50 series, RTX PRO 6000 on x86_64 Linux, GB10 on arm64 Linux |
 
 ## Memory modes
 
@@ -62,6 +62,7 @@ Upstream: [Strata](https://github.com/Niko1221/Strata).
 
 - It keeps the most used experts on the GPU and the rest in host memory, or on disk for models that support it. **Advanced** settings change the split; a smaller host memory share saves memory but makes long prompts and replies slower.
 - Inkling models place their experts themselves: the GPU takes as many as fit.
+- Muse Glimmer 1.5 30B uses the context per request you set, or the engine default if you leave it blank. Full GPU does not raise that limit to fill available memory.
 - Inkling models keep a conversation cache on disk, up to 8 GB per deployment, so a returning conversation skips reprocessing its prompt.
 - On a GPU with its own memory, the **KV resident tokens** advanced setting keeps the context in host memory and only that many tokens of it on the GPU. It frees GPU memory at long context but uses host memory for every request's full context. To give the freed memory to experts, also raise their GPU share.
 - It has no API key: anything that can reach its port can use the model.
@@ -70,7 +71,7 @@ Upstream: [Strata](https://github.com/Niko1221/Strata).
 
 Upstream: [Basalt](https://github.com/jesdga95/basalt), a fork of Strata.
 
-- It runs only models packed for it, such as Qwen4.
+- It runs only models packed for it, such as Qwen4 and Muse Glimmer 1.5 30B.
 - NVIDIA driver 615 before 615.71.09 makes replies loop; use another version.
 - It reads the model pack from disk as it runs, so keep model files on a fast local disk.
 - On a GPU with its own memory, the **KV resident tokens** advanced setting keeps the context in host memory and only that many tokens of it on the GPU. It frees GPU memory at long context but uses host memory for every request's full context. It works only when the memory mode is by context.

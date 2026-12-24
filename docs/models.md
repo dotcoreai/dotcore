@@ -1,6 +1,6 @@
 # Models
 
-The models you run come from a vetted catalog. Each is measured on real hardware, so Dotcore knows how much memory it takes and what fits on each of your machines before it loads anything. You can also use models served from somewhere else: a provider, or a friend's Dotcore site. Your tools call all of them through the same endpoint.
+You can run models from the catalog on your machines or connect to models served by a provider or a friend's Dotcore site. Your tools call all of them through the same endpoint.
 
 | You want to                           | Start here                                              |
 | ------------------------------------- | ------------------------------------------------------- |
@@ -13,11 +13,13 @@ The models you run come from a vetted catalog. Each is measured on real hardware
 
 Open **Models**, then **Catalog**, and pick a model. From a terminal, use `dotc model catalog` and `dotc model deploy`.
 
-Each catalog model comes with the engine settings to run it. Its measurements show which of your machines it runs on and the largest context that fits each one. A model marked as not sized hasn't been measured yet: it still deploys, but Dotcore can't tell you beforehand whether it fits.
+Each catalog model comes with the settings to run it on one or more engines. A sized profile shows what fits on each machine and the largest context you can use. A profile marked **Not sized** still deploys, but Dotcore cannot estimate what fits before loading it. Use **Full GPU** to let the engine size itself to free memory.
 
 The catalog hides older, deprecated models by default and says how many it hides. Remove the **Deprecated: No** filter to show them; a deprecated model carries a **Deprecated** badge and still deploys. In a terminal, `dotc model catalog --all` lists them.
 
 When you deploy, you pick an engine and a memory mode. [Engines](engines.md) helps you choose.
+
+For Muse Glimmer 1.5 30B on Blackwell, choose **Meta NVFP4** for the sized vLLM profile. **NVFP4 on Basalt** and **Meta Q4_K on Strata** are not sized. Both let you turn on **Vision** for images or turn off **DFlash 2** to run without the assistant. If your client requires a tool call with no accompanying text, use the vLLM profile. Basalt and Strata can return text alongside the call.
 
 The models you deployed are under **Models**. Open one to see its state, change its settings, or pause it to free its memory. To have that happen on its own, see [Scheduling](scheduling.md).
 

@@ -1,7 +1,5 @@
-# One Basalt release's image: upstream publishes only source, and its own Dockerfile builds the image
-# at the commit the release's pin folder names. The only addition is `tini` in the final stage,
-# appended to that Dockerfile while fetching, so the context's store path (and the recipe hash) is
-# the same on every system. See AGENTS.md.
+# Build the upstream Dockerfile at the release's source pin and add an init process.
+# A release can run Basalt as the owner of its bind-mounted deployment storage.
 release:
 { fetchFromGitHub, lib }:
 
@@ -14,13 +12,44 @@ in
       owner = "jesdga95";
       repo = "basalt";
       inherit (pins) rev hash;
-      postFetch = ''
+      postFetch = lib.optionalString (pins ? models) ''
+        substituteInPlace "$out/Dockerfile" \
+          --replace-fail 'ARG BASALT_MODELS=all' ${lib.escapeShellArg "ARG BASALT_MODELS=${pins.models}"} \
+          --replace-fail '-j"$(nproc)"' '-j2' \
+          --replace-fail 'compileall -q -j 0' 'compileall -q -j 2'
+      '' + lib.optionalString (pins.useStorageOwner or false) ''
+        printf '\nUSER root\n' >> "$out/Dockerfile"
+      '' + ''
         cat >> $out/Dockerfile <<'DOCKERFILE'
 
         # Added by Dotcore: the init process the deployment's command runs under.
         RUN apt-get update \
             && apt-get install -y --no-install-recommends tini \
             && rm -rf /var/lib/apt/lists/*
+        DOCKERFILE
+      '' + lib.optionalString (pins.useStorageOwner or false) ''
+        cat >> "$out/Dockerfile" <<'DOCKERFILE'
+
+        # Dotcore bind-mounts this directory with the node user's numeric ownership.
+        RUN <<'INSTALL_LAUNCHER'
+        set -eu
+        command -v setpriv
+        cat > /usr/local/bin/dotcore-basalt <<'LAUNCHER'
+        #!/bin/sh
+        set -eu
+        owner=$(stat -c '%u:%g' /data)
+        exec setpriv --reuid="''${owner%:*}" --regid="''${owner#*:}" --clear-groups \
+          --bounding-set=-all --inh-caps=-all --no-new-privs sh -ec '
+            if [ ! -w /data ]; then
+              printf "%s\n" "Basalt cannot write to its deployment storage at /data" >&2
+              exit 1
+            fi
+            exec tini -- /opt/basalt/bin/basalt "$@"
+          ' basalt "$@"
+        LAUNCHER
+        chmod 0755 /usr/local/bin/dotcore-basalt
+        INSTALL_LAUNCHER
+        ENTRYPOINT ["dotcore-basalt", "serve", "--config", "/data/basalt_config.json", "--host", "0.0.0.0"]
         DOCKERFILE
       '';
     };

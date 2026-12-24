@@ -4,12 +4,29 @@ import '../../nix/docker-images/dockerfile-releases.just'
 help:
     @just --list
 
-# Load release <key>'s image, then check that basalt and tini run without a GPU (the engine itself needs libcuda, so no model launch).
+# Load release <key>'s image, then check the launcher and binary dependencies without a GPU.
 [group('image')]
 image-test key:
     #!/usr/bin/env sh
     set -eu
-    image=$(cd ../.. && nix run .#engines.{{engine}}-{{key}}.docker | jq -r .reference)
+    loaded=$(cd ../.. && nix run .#engines.{{engine}}-{{key}}.docker)
+    image=$(printf '%s\n' "$loaded" | jq -er .reference)
     docker run --rm --entrypoint tini "$image" --version
-    docker run --rm --entrypoint tini "$image" -- basalt serve --help | head -n 5
-    echo "basalt runs under tini"
+    if jq -e '.useStorageOwner == true' releases/{{key}}/docker-image.pins.json >/dev/null; then
+        data=$(mktemp -d)
+        trap 'rmdir "$data"' EXIT
+        help=$(docker run --rm --network none --mount "type=bind,source=$data,target=/data" \
+            --entrypoint dotcore-basalt "$image" serve --help)
+    else
+        help=$(docker run --rm --entrypoint tini "$image" -- basalt serve --help)
+    fi
+    printf '%s\n' "$help" | head -n 5
+    docker run --rm --entrypoint sh "$image" -ec '
+        for binary in /opt/basalt/bin/*; do
+            dependencies=$(ldd "$binary")
+            printf "%s\n%s\n" "$binary" "$dependencies"
+            if printf "%s\n" "$dependencies" | grep "not found" | grep -qvE "^[[:space:]]*libcuda\.so\.1[[:space:]]+=>[[:space:]]+not found$"; then
+                exit 1
+            fi
+        done
+    '

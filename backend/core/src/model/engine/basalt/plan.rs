@@ -1,20 +1,13 @@
 //! Translation and validation of the portable Basalt launch plan for a resolved deployment.
 //!
-//! From a resolved deployment snapshot it builds the canonical command line of Basalt's server, run
-//! under the image's init: the model artifact mounted read-only with its pack, the deployment's
-//! model identity as the served name, the listen address, the context per request and the parallel
-//! requests, then the realized options: vision on or off, the KV cache precision, and the drafter
-//! or none. On unified memory, full GPU leaves the whole-pool claim's engine margin free, since
-//! Basalt reserves nothing there by default.
+//! The plan binds a model pack and translates context, memory and the selected options into
+//! arguments for Basalt's server. By context it holds each request's full context from the start
+//! and bounds any expert cache. In full GPU the shared pool grows within the available memory,
+//! except that dense packs with multiple slots hold each slot's full context from the start.
+//! Full GPU leaves room for the whole-pool margin on unified memory.
 //!
-//! By context the plan bounds Basalt's memory: the expert cache gets exactly the whole slots its
-//! accelerator budget holds, the experts' host copy gets its budget where the configuration keeps
-//! one, and every request holds its whole context from the start, so the total context is the
-//! derived total and no other. Keeping context in host memory, which turns off the pool Basalt
-//! grows, runs by context only. In full GPU Basalt sizes its cache and grows one context pool
-//! itself, so it takes no total context there. Custom arguments are refused, since the server hands
-//! unknown words to its engine. It also checks that a retained plan exactly matches the plan its
-//! resolved state would produce, and that image input is offered exactly while vision is on.
+//! Every argument is owned by the plan, since the server hands unknown arguments to the engine.
+//! The retained plan must match the resolved state, and only vision-enabled plans offer images.
 
 use dotcore_catalog::{
     options::{
@@ -52,11 +45,14 @@ pub(super) const MODEL_BINDING_ID: &str = "model";
 /// KV cache precisions a KV cache precision option may offer, as Basalt names its KV cache types.
 /// The engine takes others with their own accuracy and attention trade-offs.
 pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["int8", "fp16"];
+/// KV cache types the dense Glimmer pack can use.
+pub(super) const DENSE_KV_CACHE_PRECISIONS: [&str; 4] = ["int8", "fp16", "fp8", "nvfp4"];
+/// Release whose image carries the Glimmer engine.
+pub(super) const GLIMMER_RELEASE_ID: &str = "basalt-0-11-0";
 /// Most draft tokens an MTP window holds: Basalt verifies at most 8 tokens a step, the last accepted
 /// one and up to 7 drafts.
 pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
-/// The image's init, run explicitly because the runtime replaces the image's entrypoint with the
-/// workload's executable; it reaps the engine process and forwards stop signals to the server.
+/// Initializes the server process tree for images without a dedicated launcher.
 const INIT_BINARY: &str = "tini";
 /// Engine parameter bounding the host conversation cache, in MiB. At 0 the cache keeps no extra
 /// conversations, but each idle parallel request still keeps its last one in host memory.
@@ -81,6 +77,15 @@ pub(crate) fn translate(
     if !valid_fixed_settings(fixed) {
         return Err(BasaltPlanError::InvalidResolvedState);
     }
+    let release_id = snapshot
+        .engine_artifact
+        .as_ref()
+        .map_or("", |artifact| artifact.engine_release_id.as_str());
+    if fixed.dense_pack != (release_id == GLIMMER_RELEASE_ID) {
+        return Err(BasaltPlanError::IncompatibleRelease {
+            release_id: release_id.to_owned(),
+        });
+    }
     let model = snapshot
         .model_artifact
         .as_ref()
@@ -101,9 +106,13 @@ pub(crate) fn translate(
     let context_per_request = positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
     let parallel_requests = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
     check_total_context(snapshot, mode, context_per_request, parallel_requests)?;
-    let options = selected_options(snapshot, state)?;
+    let options = selected_options(snapshot, state, fixed.dense_pack)?;
 
-    let mut arguments = literals([INIT_BINARY, "--", SERVER_BINARY, "serve", "--model"]);
+    let mut arguments = if fixed.dense_pack {
+        literals(["dotcore-basalt", "serve", "--model"])
+    } else {
+        literals([INIT_BINARY, "--", SERVER_BINARY, "serve", "--model"])
+    };
     arguments.push(binding(MODEL_BINDING_ID));
     arguments.extend(literals([
         "--alias",
@@ -132,6 +141,8 @@ pub(crate) fn translate(
             "--spec",
             &(draft_tokens + 1).to_string(),
         ])),
+        // The dense pack's only drafter is embedded, and the engine selects it from the window.
+        Some(Drafting::Dflash2) if fixed.dense_pack => arguments.extend(literals(["--spec", "16"])),
         Some(Drafting::Dflash2) => arguments.extend(literals(["--drafter", "dflash2"])),
     }
     if mode == MemoryMode::FullGpu
@@ -158,13 +169,22 @@ pub(crate) fn translate(
     {
         // The setting turns off the pool Basalt grows in full GPU, whose size is the only report
         // of the total context there.
+        if fixed.dense_pack {
+            return Err(BasaltPlanError::InvalidResolvedState);
+        }
         if mode == MemoryMode::FullGpu {
             return Err(BasaltPlanError::KvResidentFullGpu);
         }
         arguments.extend(literals(["--kv-resident", &tokens.to_string()]));
     }
-    if mode == MemoryMode::ByContext {
-        arguments.extend(memory_bound_arguments(snapshot, fixed)?);
+    match select_context_pool(snapshot, fixed, mode)? {
+        ContextPool::Dense { full_floor: true } => {
+            arguments.extend(literals(["--kv-pool", "full"]));
+        }
+        ContextPool::Bounded(cache) => {
+            arguments.extend(memory_bound_arguments(snapshot, fixed, cache)?);
+        }
+        ContextPool::Dense { full_floor: false } | ContextPool::Elastic => {}
     }
 
     Ok(PortableModelLaunchPlan {
@@ -193,7 +213,12 @@ pub(crate) fn validate_snapshot(
     }
     let expected = translate(snapshot)?;
     // Image input is offered exactly while vision is on.
-    let vision = selected_options(snapshot, resolved_state(snapshot)?)?.vision;
+    let state = resolved_state(snapshot)?;
+    let dense_pack = state
+        .fixed_settings
+        .as_ref()
+        .is_some_and(|fixed| fixed.dense_pack);
+    let vision = selected_options(snapshot, state, dense_pack)?.vision;
     let image_capable = snapshot
         .input_capabilities
         .as_ref()
@@ -208,29 +233,65 @@ pub(crate) fn validate_snapshot(
     Ok(())
 }
 
-/// The expert cache a by-context launch asks Basalt for: the whole slots its accelerator budget
-/// holds, or every slot of the pack without a budget. None in full GPU, where Basalt sizes its
-/// cache itself.
-pub(super) fn expert_cache(
+/// Selects the context pool the launch plan starts, so readiness checks the same guarantee.
+pub(super) fn context_pool(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
-) -> Result<Option<ExpertCache>, BasaltPlanError> {
-    if MemoryMode::of_snapshot(snapshot)? == MemoryMode::FullGpu {
-        return Ok(None);
-    }
+) -> Result<ContextPool, BasaltPlanError> {
     let fixed = resolved_state(snapshot)?
         .fixed_settings
         .as_ref()
         .ok_or(BasaltPlanError::NoFixedSettings)?;
+    select_context_pool(snapshot, fixed, MemoryMode::of_snapshot(snapshot)?)
+}
+
+/// How Basalt backs the context it can serve.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ContextPool {
+    /// A shared pool that grows into free memory after the expert cache; Basalt reports its ceiling.
+    Elastic,
+
+    /// Every request's whole context held from the start beside a configured expert cache.
+    Bounded(ExpertCache),
+
+    /// A shared pool for a dense pack. It guarantees one full context, or one per serving slot
+    /// when the full floor is held.
+    Dense { full_floor: bool },
+}
+
+fn select_context_pool(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    fixed: &BasaltFixedModelSettings,
+    mode: MemoryMode,
+) -> Result<ContextPool, BasaltPlanError> {
+    if fixed.dense_pack {
+        // The growing dense pool guarantees one full request but doesn't report what can fit
+        // across multiple slots. Hold the full floor when multiple slots need to be backed.
+        let full_floor = mode == MemoryMode::ByContext
+            || positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)? > 1;
+        return Ok(ContextPool::Dense { full_floor });
+    }
+    match mode {
+        MemoryMode::FullGpu => Ok(ContextPool::Elastic),
+        MemoryMode::ByContext => Ok(ContextPool::Bounded(expert_cache(snapshot, fixed)?)),
+    }
+}
+
+/// The whole expert slots a by-context launch's accelerator budget holds, or every slot of the
+/// pack without a budget.
+fn expert_cache(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    fixed: &BasaltFixedModelSettings,
+) -> Result<ExpertCache, BasaltPlanError> {
     let parameter_id = &fixed.expert_vram_mib_parameter_id;
     let slot_bytes = fixed.expert_slot_bytes;
     if parameter_id.is_empty() {
         if fixed.expert_slot_count == 0 {
             return Err(BasaltPlanError::InvalidResolvedState);
         }
-        return Ok(Some(ExpertCache {
+        return Ok(ExpertCache {
             slots: fixed.expert_slot_count,
             slot_bytes,
-        }));
+        });
     }
     let budget_mib = positive_parameter(snapshot, parameter_id)?;
     let slots = budget_mib.saturating_mul(BYTES_PER_MIB) / slot_bytes.max(1);
@@ -247,7 +308,7 @@ pub(super) fn expert_cache(
             budget_mib,
         });
     }
-    Ok(Some(ExpertCache { slots, slot_bytes }))
+    Ok(ExpertCache { slots, slot_bytes })
 }
 
 /// An expert cache of whole slots, as Basalt holds it.
@@ -264,9 +325,8 @@ impl ExpertCache {
     }
 }
 
-/// Rejects a total context the mode doesn't run: full GPU takes none, since Basalt grows its pool
-/// itself, and by context takes only the derived total, since every request holds its whole
-/// context from the start.
+/// Full GPU takes no total context. By context takes only the derived total because each request
+/// holds its whole context from the start.
 fn check_total_context(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     mode: MemoryMode,
@@ -292,8 +352,8 @@ fn check_total_context(
 fn memory_bound_arguments(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     fixed: &BasaltFixedModelSettings,
+    cache: ExpertCache,
 ) -> Result<Vec<PortableModelLaunchArgumentToken>, BasaltPlanError> {
-    let cache = expert_cache(snapshot)?.ok_or(BasaltPlanError::InvalidResolvedState)?;
     // The elastic setting also turns off the context pool that grows into free memory after the
     // start, so the memory at ready holds every request's whole context.
     let mut arguments = literals(["--expert-cache", &cache.slots.to_string(), "--vram-elastic"]);
@@ -369,7 +429,13 @@ enum Drafting {
 fn selected_options<'a>(
     snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
     state: &'a BasaltResolvedModelState,
+    dense_pack: bool,
 ) -> Result<SelectedOptions<'a>, BasaltPlanError> {
+    let precisions = if dense_pack {
+        &DENSE_KV_CACHE_PRECISIONS[..]
+    } else {
+        &KV_CACHE_PRECISIONS[..]
+    };
     let mut options = SelectedOptions {
         vision: false,
         kv_cache_precision: None,
@@ -389,7 +455,7 @@ fn selected_options<'a>(
             }
             Some(Realization::KvCachePrecision(_)) => {
                 let precision = string_value(values, KV_CACHE_PRECISION_PARAMETER_ID)
-                    .filter(|precision| KV_CACHE_PRECISIONS.contains(precision))
+                    .filter(|precision| precisions.contains(precision))
                     .ok_or(BasaltPlanError::InvalidResolvedState)?;
                 options.kv_cache_precision = Some(precision);
             }
@@ -399,7 +465,7 @@ fn selected_options<'a>(
                 } else if let Some(draft_tokens) =
                     unsigned_value(values, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID)
                 {
-                    if draft_tokens > MAXIMUM_MTP_DRAFT_TOKENS {
+                    if dense_pack || draft_tokens > MAXIMUM_MTP_DRAFT_TOKENS {
                         return Err(BasaltPlanError::InvalidResolvedState);
                     }
                     Drafting::Mtp { draft_tokens }
@@ -484,6 +550,11 @@ fn binding(binding_id: &str) -> PortableModelLaunchArgumentToken {
 pub(crate) enum BasaltPlanError {
     #[error("Basalt launch plan has invalid resolved engine state")]
     InvalidResolvedState,
+
+    #[error(
+        "Basalt engine release {release_id:?} does not support this kind of pack; select the configuration's catalog release"
+    )]
+    IncompatibleRelease { release_id: String },
 
     #[error("Basalt launch plan is not canonical for its resolved state")]
     NonCanonicalPlan,
@@ -574,6 +645,113 @@ mod tests {
         local_model_snapshot_with, option_values, parameter_values, refresh_launch_plan,
     };
 
+    #[test]
+    fn dense_pack_uses_its_embedded_drafter_and_only_the_applicable_memory_flags() {
+        for (mode, parallel, vision, drafting, expected) in [
+            (
+                MemoryMode::FullGpu,
+                1,
+                false,
+                Drafting::Dflash,
+                &["--vision", "off", "--kv", "fp8", "--spec", "16"][..],
+            ),
+            (
+                MemoryMode::FullGpu,
+                4,
+                false,
+                Drafting::Dflash,
+                &[
+                    "--vision",
+                    "off",
+                    "--kv",
+                    "fp8",
+                    "--spec",
+                    "16",
+                    "--kv-pool",
+                    "full",
+                ][..],
+            ),
+            (
+                MemoryMode::ByContext,
+                1,
+                true,
+                Drafting::Off,
+                &[
+                    "--vision",
+                    "dynamic",
+                    "--kv",
+                    "fp8",
+                    "--spec",
+                    "0",
+                    "--kv-pool",
+                    "full",
+                ][..],
+            ),
+        ] {
+            let mut local = dense_snapshot(vision, drafting);
+            local.memory_mode = Some(mode.to_proto());
+            local.engine_parameter_values = Some(parameter_values([
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+                (PARALLEL_REQUESTS_PARAMETER_ID, parallel),
+            ]));
+            refresh_launch_plan(&mut local);
+
+            let plan = local.desired_launch_plan.as_ref().expect("dense plan");
+            let command = argv(plan);
+            assert_eq!(command[..3], ["dotcore-basalt", "serve", "--model"]);
+            assert_eq!(command[14..], *expected);
+            validate_snapshot(&local).expect("canonical dense plan");
+        }
+    }
+
+    #[test]
+    fn a_dense_pack_cannot_run_under_the_older_release_override() {
+        let mut local = dense_snapshot(false, Drafting::Dflash);
+        local.engine_artifact.as_mut().unwrap().engine_release_id = "basalt-0-7-3".to_owned();
+
+        assert!(matches!(
+            translate(&local),
+            Err(BasaltPlanError::IncompatibleRelease { .. })
+        ));
+    }
+
+    fn dense_snapshot(vision: bool, drafting: Drafting) -> ResolvedLocalModelDeploymentSnapshot {
+        let configuration = configuration();
+        let mut local = local(local_model_snapshot_with(
+            "muse-glimmer-1-5-30b",
+            &option_values(&configuration, vision, "int8", drafting),
+        ));
+        local.engine_artifact.as_mut().unwrap().engine_release_id = GLIMMER_RELEASE_ID.to_owned();
+        let Some(State::Basalt(state)) =
+            local.resolved_engine_state.as_mut().unwrap().state.as_mut()
+        else {
+            panic!("Basalt state");
+        };
+        state.fixed_settings = Some(BasaltFixedModelSettings {
+            pack_path: "Muse-Glimmer-1.5-30B-NVFP4.basalt".to_owned(),
+            dense_pack: true,
+            ..Default::default()
+        });
+        for (option, values) in local.resolved_options.iter_mut().zip(option_values(
+            &configuration,
+            vision,
+            "fp8",
+            drafting,
+        )) {
+            option.values = Some(values);
+        }
+        local
+            .resolved_options
+            .retain(|option| option.values.as_ref().unwrap().option_id != "mtp");
+        state
+            .option_realizations
+            .retain(|option| option.option_id != "mtp");
+        local.engine_parameter_values = Some(parameter_values([
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+        ]));
+        local
+    }
     #[test]
     fn full_gpu_runs_the_server_under_init_with_its_context_and_option_defaults() {
         let local = local(local_model_snapshot("qwen4-35b-a3b"));
@@ -822,8 +1000,8 @@ mod tests {
         local.desired_launch_plan = Some(plan);
         validate_snapshot(&local).expect("canonical by-context plan");
         assert_eq!(
-            expert_cache(&local).expect("expert cache"),
-            Some(ExpertCache {
+            context_pool(&local).expect("context pool"),
+            ContextPool::Bounded(ExpertCache {
                 slots: 10_240,
                 slot_bytes: EXPERT_SLOT_BYTES,
             })
@@ -886,8 +1064,8 @@ mod tests {
         local.desired_launch_plan = Some(plan);
         validate_snapshot(&local).expect("canonical by-context plan");
         assert_eq!(
-            expert_cache(&local).expect("expert cache"),
-            Some(ExpertCache {
+            context_pool(&local).expect("context pool"),
+            ContextPool::Bounded(ExpertCache {
                 slots: 10_240,
                 slot_bytes: EXPERT_SLOT_BYTES,
             })
@@ -903,7 +1081,10 @@ mod tests {
         for flag in ["--expert-cache", "--vram-elastic", "--resident-budget-gib"] {
             assert!(!argv.iter().any(|argument| argument == flag), "{flag}");
         }
-        assert_eq!(expert_cache(&local).expect("expert cache"), None);
+        assert_eq!(
+            context_pool(&local).expect("context pool"),
+            ContextPool::Elastic
+        );
     }
 
     #[test]
