@@ -71,6 +71,12 @@ sequenceDiagram
   crashed or was replaced: unknown stays absent, never zero.
 - Readings start at engine start, so the highest memory before ready is kept. GPU and host memory
   are read together, so a total is one instant's sum.
+- The recorder tracks when each reading was taken, which workload and memory pools it covers,
+  and gaps in the sampling schedule. A reading must belong to the same engine start throughout
+  acquisition. A late result cannot move a reading across readiness, a memory hour or a restart.
+- Startup coverage begins before the first attributable reading. A gap is closed only for pools
+  and times covered by verified non-execution or a measured upper bound with known scope and
+  lifetime. A complete sampling schedule does not rule out a spike between samples.
 - The launch line is written when startup ends: ready, failed or stopped. A failed start keeps its
   typed reason and figures, never log text, a crash restart's included.
 - The memory free before start is read just before the engine starts. An engine found already
@@ -87,6 +93,8 @@ sequenceDiagram
   running engine's lines.
 - Request batches carry a load summary of every request and a sample of each, thinned at random past
   a budget. The summary is never thinned.
+  The router distinguishes discarded samples from lost or unmatched attempts. Each batch keeps
+  its interval, sequence and clock uncertainty where known. A router restart breaks continuity.
 - A request an engine refused for lack of memory is told apart from other engine errors only where
   the engine says so. No refusals recorded never means memory was enough. Requests refused as the
   caller's mistake, and those that waited past the wake limit, are never engine errors.
@@ -110,6 +118,10 @@ sequenceDiagram
     C->>D: Begin scenario
     D->>C: Scenario began
     C->>W: Scenario requests
+    opt Engine progress can be verified
+      C->>D: Open and close an activity interval during requests
+      D->>C: Acknowledge each boundary
+    end
     C->>D: Actual load and outcome summary
     D->>C: Scenario ended
   end
@@ -129,6 +141,12 @@ sequenceDiagram
 - It samples memory frequently during startup and records the startup peak separately from each
   numbered scenario's peak. Scenario intervals are disjoint, so a reading belongs to at most one
   scenario. Peaks are sampled observations, not claims about unobserved instants.
+- Ending a scenario fixes the cutoff for its last sample. The caller's end time stays separate.
+  The recorder can wait briefly for a reading already taken, never extend the cutoff to fill a gap.
+  Closing samples count toward the whole scenario's memory use, not proof of active load.
+- To show simultaneous work, the caller must establish progress on the same executing requests
+  across an acknowledged interval and the context held throughout it. Only readings wholly inside
+  that interval qualify. Overlapping calls and queued requests do not establish engine activity.
 - An external caller supplies the actual load and outcome summary for each scenario. Development
   tooling doesn't generate traffic or record request content, and the router writes no batches for
   these requests.
@@ -147,6 +165,10 @@ sequenceDiagram
 - The sizing tools read the same lines on every machine, with no engine log and no access to the
   machine. Lines from several folders join by launch key; repeated or copied lines are one by
   record identity.
+  Conflicting copies cannot establish a match. A strict comparison accounts for every expected
+  launch and scenario, including missing attempts. It checks the selected artifact binding,
+  builds, machine, settings, measurement method and source of each observation. Requested,
+  derived and engine-reported values are distinct.
 - A reading that can't show what a configuration needs is never fitted, and the tools name it with
   the reason: a simulated launch, a start that left layers off the GPU, or a full GPU start that
   stopped at the maximum context.
@@ -170,6 +192,17 @@ sequenceDiagram
   The order of records never settles an ambiguous choice. Separate peaks in context and
   concurrency do not show that a workload reached both at once.
 - A request batch whose launch line was removed is counted as unmatched, never an error.
+- A batch establishes completions in a memory interval only when its timing, including clock
+  uncertainty, places it there. It cannot identify which request caused a peak. Missing batches
+  never prove inactivity. Gaps in traffic evidence do not invalidate an independent measurement
+  of memory reserved at readiness. Repeated hours are not independent launches.
+- The tools judge comparability, prediction accuracy and demand including allowances separately.
+  A measured overrun can disprove safety even with missing samples. An upper bound above demand
+  is inconclusive. A bound is never a measured peak.
+- A proposed equation stays outside the catalog. The tools compare it unchanged against training
+  launches and independent launches held out of the fit. Support is limited to the settings and
+  phases tested. Replaying a capacity decision uses recorded pool inputs and the same capacity
+  rules as placement. Missing claims cannot establish free capacity. A projection is not an offer.
 
 ## Resources
 
@@ -184,6 +217,8 @@ sequenceDiagram
   estimate, the whole-pool claim and the memory free before start), the Dotcore and catalog
   revisions, the machine, how memory is measured, the startup readings and outcome, and the facts
   that decide whether it may ever leave the machine.
+  When a capacity comparison is requested, it keeps the policy and the pool inputs available
+  at that decision, not a later reading of free memory.
 - Host memory counts what the host can't take back, and each launch names how it was measured.
   Values are bytes and milliseconds.
 - Records keep local values as they are: identities, start times and launch argument tokens with

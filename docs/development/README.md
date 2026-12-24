@@ -60,6 +60,9 @@ sending the next control:
 1. Wait for the ready event. Use its loopback endpoint for requests to this launch.
 2. Begin a scenario with its target context and concurrency. Number scenarios consecutively from one.
    Wait for the began event before sending requests. Supply your own traffic; the command sends none.
+   If the engine can verify progress and held context for the same requests, use the activity
+   controls in the command help while those requests run. Wait for both acknowledgements and
+   check for fresh progress after closing the interval. Otherwise omit the activity proof.
 3. Once requests end, send the end control with actual counts, peak concurrent requests and largest
    achieved context. Include prompt and completion token counts consistent with that context. Wait
    for the ended event before beginning another scenario. For fitting, all started requests must
@@ -76,6 +79,28 @@ summaries, never request content. Use `dotc dev telemetry fit --help` and
 launch; inspect the report for skipped evidence and compare achieved load to your intended scenario.
 Missing or late samples and incomplete attribution can make a measurement unusable. On unified
 memory, choose the observed quantity described in telemetry help for the memory method used.
+
+### Checking a proposed sizing equation
+
+Use the original record files and the matching catalog. For ordinary deployments, copy memory
+records from the hosting node and request batches from the site manager. Keep separate directories
+for each source. To replay capacity on a controlled launch, choose the comparison policy with
+`--capacity-comparison` when recording. A standalone measurement may lack site claims needed
+to calculate what fits now.
+
+1. List the training settings and independent test settings in separate manifests before measuring.
+   Add the actual launch keys and record identities to their expected entries. Keep failed and
+   missing attempts visible. See the [manifest types](../../backend/core/src/sizing_fit/strict/mod.rs)
+   and [command examples](../../backend/cli/tests/command_contract.rs) for the JSON format.
+2. Run `dotc dev telemetry fit --manifest training.json` with the training records and equation
+   inputs. Choose the equation and allowances before looking at the test measurements.
+3. Run `dotc dev telemetry check --candidate candidate.json --print-candidate-digest --training-manifest training.json`.
+   Pin both digests in the test manifest. To check support for the allowances, request
+   `allowanceSupport` on the relevant test entries.
+4. Run `dotc dev telemetry check --candidate candidate.json --manifest holdouts.json --training-manifest training.json`
+   with both sets of records. Read the exclusions, prediction errors and remaining bytes per
+   memory pool separately. A missing measurement is not spare memory. A passing comparison
+   does not change the catalog or qualify untested settings.
 
 ## Workspaces
 
