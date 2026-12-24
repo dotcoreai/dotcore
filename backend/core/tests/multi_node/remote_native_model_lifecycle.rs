@@ -34,7 +34,6 @@ use dotcore_proto::dotcore::{
 use prost::Message as _;
 use support::{ProcessTestControls, TwoProcessObservationHarness, WorkerModelTarget};
 use tokio::io::AsyncReadExt as _;
-use tonic::transport::Channel;
 
 use crate::support;
 
