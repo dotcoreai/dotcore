@@ -9,6 +9,7 @@
 //! and unknown or stale facts give an unknown answer rather than a guess.
 
 mod conversion;
+pub(crate) mod decision_inputs;
 mod evaluation;
 mod management;
 mod node;
@@ -880,6 +881,7 @@ mod vocabulary {
     fn capacity_sources_have_no_controller_vocabulary() {
         for (name, source) in [
             ("mod.rs", include_str!("mod.rs")),
+            ("decision_inputs.rs", include_str!("decision_inputs.rs")),
             ("evaluation.rs", include_str!("evaluation.rs")),
             ("node.rs", include_str!("node.rs")),
             ("snapshot.rs", include_str!("snapshot.rs")),

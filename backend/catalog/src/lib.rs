@@ -49,8 +49,9 @@ mod validation;
 pub use selector::{SelectorRelation, selector_relation};
 pub use sensitive_names::{is_sensitive_name, may_carry_secret};
 pub use sizing::{
-    ACCELERATOR_MEMORY_RESOURCE, HOST_MEMORY_RESOURCE, ScalarResourceEstimate, SizingError,
-    SizingFitModel, SizingLevel, SizingRecord, SizingStatus,
+    ACCELERATOR_MEMORY_RESOURCE, CandidateMemoryEquation, CandidateResourceEstimate,
+    CandidateSizingEquations, CompiledCandidateSizing, HOST_MEMORY_RESOURCE,
+    ScalarResourceEstimate, SizingError, SizingFitModel, SizingLevel, SizingRecord, SizingStatus,
 };
 use sizing::{CompiledSizing, SizingKey};
 use source::{CatalogSourceRecords, CatalogSourceRole, load_catalog_source};

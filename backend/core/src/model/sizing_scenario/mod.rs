@@ -43,7 +43,8 @@ use crate::inference::memory_mode::MemoryMode;
 use crate::{
     capacity::{
         Estimate, LargestTotalContext, Policy, StartingContext, StartingContextRequest,
-        combined_minimums, demand, fit, largest_total_context, starting_context, steps_within,
+        TargetCapacity, combined_minimums, demand, fit, largest_total_context, starting_context,
+        steps_within,
     },
     hardware::selection::SelectedTargetCapabilities,
     inference::unsigned_parameter_value,
@@ -319,7 +320,7 @@ pub(crate) fn size_profile(
         sizing.set_unsupported_reason(SizingScenarioUnsupportedReason::DerivedParameterOutOfRange);
     } else {
         let values = with_derived_context_values(
-            shared,
+            &shared.context,
             configuration
                 .engine_parameter_values
                 .clone()
@@ -360,7 +361,7 @@ pub(crate) fn default_context_per_request(
 ) -> Option<u64> {
     let (defaults, variants) = profile_defaults(catalog, model, profile)?;
     let values = with_derived_context_values(
-        &variants[0],
+        &variants[0].context,
         defaults.engine_parameter_values.unwrap_or_default(),
     );
     unsigned_parameter_value(&values, CONTEXT_PER_REQUEST_PARAMETER_ID)
@@ -616,7 +617,7 @@ fn one_request_configuration(
     configuration: &LocalModelDeploymentConfiguration,
 ) -> Option<LocalModelDeploymentConfiguration> {
     let values = with_derived_context_values(
-        declarations,
+        &declarations.context,
         configuration
             .engine_parameter_values
             .clone()
@@ -811,9 +812,9 @@ fn all_at_once_context_per_request(
             .engine_parameter_values
             .unwrap_or_default();
         accepts_context_values(
-            declarations,
+            &declarations.context,
             schema,
-            &with_derived_context_values(declarations, values),
+            &with_derived_context_values(&declarations.context, values),
         ) == Some(true)
     })?;
 
@@ -860,7 +861,7 @@ fn starting_context_on_target(
 ) -> Option<StartingContext> {
     let declarations = base.declarations;
     let values = with_derived_context_values(
-        declarations,
+        &declarations.context,
         base.configuration
             .engine_parameter_values
             .clone()
@@ -907,114 +908,151 @@ fn largest_fitting_total_context(
     minimums: Option<&HardwareRequirements>,
 ) -> Option<u64> {
     let capacity = &selected_target.capacity;
-    let ContextFitBase {
-        model_id,
-        profile_id,
-        configuration,
-        declarations,
-    } = *base;
-    let schema = engine_parameter_schema(declarations)?;
-    let total_range = unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID)?;
-    let supplied_context_per_request = configuration
-        .engine_parameter_values
-        .as_ref()
-        .and_then(|values| unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID));
-
-    // A supplied context per request stays fixed and bounds the total from below; an omitted one
-    // floats with the total context.
-    let with_total = |total_context: u64| {
-        let mut configuration = configuration.clone();
-        set_unsigned_value(
-            configuration
-                .engine_parameter_values
-                .get_or_insert_with(ParameterValues::default),
-            TOTAL_CONTEXT_PARAMETER_ID,
-            total_context,
-        );
-        configuration
+    let schema = engine_parameter_schema(base.declarations)?;
+    let values = base.configuration.engine_parameter_values.as_ref();
+    let evaluate = |values: ParameterValues| {
+        let configuration = LocalModelDeploymentConfiguration {
+            engine_parameter_values: Some(values),
+            ..base.configuration.clone()
+        };
+        match resolve_local_values_for_target(
+            catalog,
+            base.model_id,
+            base.profile_id,
+            &configuration,
+            selected_target,
+        ) {
+            Ok(resolved) => Ok((
+                Estimate {
+                    accelerator_bytes: estimate(&resolved, ACCELERATOR_MEMORY_RESOURCE),
+                    host_bytes: estimate(&resolved, HOST_MEMORY_RESOURCE),
+                },
+                resolved.derived_engine_parameter_values,
+            )),
+            Err(ModelLaunchResolutionError::DerivedParameterOutOfRange { .. }) => {
+                Err(ContextProbeError::DerivedOutOfRange)
+            }
+            Err(error) => Err(ContextProbeError::Evaluation(error)),
+        }
     };
-    let accepts = |total_context: u64| {
-        let values = with_total(total_context)
-            .engine_parameter_values
-            .unwrap_or_default();
+    match solve_total_context(
+        &base.declarations.context,
+        schema,
+        values.unwrap_or(&ParameterValues::default()),
+        capacity,
+        minimums,
+        Policy::FREE_NOW,
+        evaluate,
+    )
+    .ok()?
+    {
+        Some(LargestTotalContext::Bounded(tokens)) => Some(tokens),
+        _ => None,
+    }
+}
+
+/// Why an estimate for an engine-accepted context could not be produced.
+pub(crate) enum ContextProbeError<E> {
+    DerivedOutOfRange,
+    Evaluation(E),
+}
+
+/// Finds the rounded total accepted by the engine under a capacity policy and a supplied estimator.
+/// The estimator receives the validated base values with only the total changed, before derivation.
+pub(crate) fn solve_total_context<E>(
+    context: &EngineContext,
+    schema: &EngineParameterSchema,
+    values: &ParameterValues,
+    capacity: &TargetCapacity,
+    minimums: Option<&HardwareRequirements>,
+    policy: Policy,
+    evaluate: impl Fn(ParameterValues) -> Result<(Estimate, ParameterValues), ContextProbeError<E>>,
+) -> Result<Option<LargestTotalContext>, E> {
+    let Some(total_range) = unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID) else {
+        return Ok(None);
+    };
+    let with_total = |total_context| {
+        let mut values = values.clone();
+        set_unsigned_value(&mut values, TOTAL_CONTEXT_PARAMETER_ID, total_context);
+        values
+    };
+    let accepts = |total_context| {
         accepts_context_values(
-            declarations,
+            context,
             schema,
-            &with_derived_context_values(declarations, values),
+            &with_derived_context_values(context, with_total(total_context)),
         ) == Some(true)
     };
-    let lowest = match supplied_context_per_request {
+    let lowest = match unsigned_parameter_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID) {
         Some(context_tokens) => context_tokens.max(total_range.minimum),
-        // An engine that splits the total among the parallel requests, such as Strata, accepts
-        // nothing below what its smallest context per request derives for them.
+        // An engine that splits the total among the parallel requests can require more than
+        // the schema's minimum when each request takes a share.
         None if !accepts(total_range.minimum) => {
-            smallest_floating_total(declarations, schema, configuration)?.max(total_range.minimum)
+            let Some(per_request) =
+                unsigned_parameter_range(schema, CONTEXT_PER_REQUEST_PARAMETER_ID)
+            else {
+                return Ok(None);
+            };
+            context
+                .behavior()
+                .derived_total(
+                    per_request.minimum,
+                    context.values(values).parallel_requests,
+                    context.maximum_context_tokens(),
+                )
+                .max(total_range.minimum)
         }
         None => total_range.minimum,
     };
     if !accepts(lowest) {
-        return None;
+        return Ok(None);
     }
     let highest = highest_accepted(lowest, total_range.maximum, accepts);
 
-    let evaluate = |total_context| {
-        resolve_local_values_for_target(
-            catalog,
-            model_id,
-            profile_id,
-            &with_total(total_context),
-            selected_target,
-        )
-        .map(|resolved| {
-            let demand = demand(
-                &Estimate {
-                    accelerator_bytes: estimate(&resolved, ACCELERATOR_MEMORY_RESOURCE),
-                    host_bytes: estimate(&resolved, HOST_MEMORY_RESOURCE),
-                },
-                capacity,
-            );
-            (demand, resolved.derived_engine_parameter_values)
-        })
+    let (first, first_derived) = match evaluate(with_total(lowest)) {
+        Ok(first) => first,
+        Err(ContextProbeError::Evaluation(error)) => return Err(error),
+        Err(_) => return Ok(None),
     };
-    let (Some(first), first_derived) = evaluate(lowest).ok()? else {
-        return None;
+    let Some(first) = demand(&first, capacity) else {
+        return Ok(None);
     };
-    if fit(Some(&first), capacity, minimums, Policy::FREE_NOW) != MemoryFit::Fits {
-        return None;
+    if fit(Some(&first), capacity, minimums, policy) != MemoryFit::Fits {
+        return Ok(None);
     }
     if highest == Some(lowest) {
-        return Some(lowest);
+        return Ok(Some(LargestTotalContext::Bounded(lowest)));
     }
-    // An engine may refuse some totals just above the smallest, so the second estimate is at the
-    // next total it accepts; the largest accepted total ends the search.
+    // The second probe must also be a total the engine can launch.
     let Some(second_total) =
         (lowest.saturating_add(1)..=highest.unwrap_or(u64::MAX)).find(|total| accepts(*total))
     else {
-        return Some(lowest);
+        return Ok(Some(LargestTotalContext::Bounded(lowest)));
     };
-    let (second, second_derived) = match evaluate(second_total) {
-        Ok((Some(second), derived)) => (second, derived),
-        // The next total pushes a derived value out of range, so the smallest is the largest.
-        Err(ModelLaunchResolutionError::DerivedParameterOutOfRange { .. }) => {
-            return Some(lowest);
+    let (second, second_derived) = match evaluate(with_total(second_total)) {
+        Ok(second) => second,
+        Err(ContextProbeError::DerivedOutOfRange) => {
+            return Ok(Some(LargestTotalContext::Bounded(lowest)));
         }
-        _ => return None,
+        Err(ContextProbeError::Evaluation(error)) => return Err(error),
     };
 
-    // Without a memory or engine bound, only a derived value's maximum can still bound the total.
+    let Some(second) = demand(&second, capacity) else {
+        return Ok(None);
+    };
     let mut largest = match largest_total_context(
         capacity,
         minimums,
-        Policy::FREE_NOW,
+        policy,
         highest,
         (lowest, &first),
         (second_total, &second),
-    )? {
-        LargestTotalContext::Bounded(largest) => Some(largest),
-        LargestTotalContext::Unbounded => None,
+    ) {
+        Some(LargestTotalContext::Bounded(largest)) => Some(largest),
+        Some(LargestTotalContext::Unbounded) => None,
+        None => return Ok(None),
     };
-    // Derived values only add non-negative terms, so no slope is negative; a zero slope leaves the
-    // bound to the others.
+    // A derived parameter can bind the context even when neither memory nor the engine does.
     for value in &first_derived.values {
         if is_shared_parameter(&value.parameter_id) {
             continue;
@@ -1026,7 +1064,9 @@ fn largest_fitting_total_context(
         ) else {
             continue;
         };
-        let derived_growth = second_value.checked_sub(first_value)?;
+        let Some(derived_growth) = second_value.checked_sub(first_value) else {
+            return Ok(None);
+        };
         if let Some(steps) = steps_within(
             maximum.saturating_sub(first_value),
             second_total - lowest,
@@ -1036,28 +1076,21 @@ fn largest_fitting_total_context(
             largest = Some(largest.map_or(bound, |largest| largest.min(bound)));
         }
     }
-    // An engine may refuse some totals below the memory bound, so the largest fit steps down
-    // whole steps to the nearest total it accepts, and a deployment starting from it always
-    // resolves.
-    let behavior = declarations.context.behavior();
-    let parallel_requests = declarations
-        .context
-        .values(
-            &configuration
-                .engine_parameter_values
-                .clone()
-                .unwrap_or_default(),
-        )
-        .parallel_requests;
+    let behavior = context.behavior();
+    let parallel_requests = context.values(values).parallel_requests;
     let round =
         |total| behavior.round_total_fit(total, parallel_requests, CONTEXT_FIT_STEP_TOKENS, lowest);
-    largest.map(|largest| {
-        std::iter::successors(round(largest), |total| {
-            round(total - 1).filter(|next| next < total)
-        })
-        .find(|total| accepts(*total))
-        .unwrap_or(lowest)
-    })
+    Ok(Some(largest.map_or(
+        LargestTotalContext::Unbounded,
+        |largest| {
+            let total = std::iter::successors(round(largest), |total| {
+                round(total - 1).filter(|next| next < total)
+            })
+            .find(|total| accepts(*total))
+            .unwrap_or(lowest);
+            LargestTotalContext::Bounded(total)
+        },
+    )))
 }
 
 /// A local selection's catalog declarations, with its configuration's context behavior read once.
@@ -1165,8 +1198,8 @@ fn with_scenario_values(
     if let Some(parallel_requests) = scenario.parallel_requests() {
         set_unsigned_value(values, PARALLEL_REQUESTS_PARAMETER_ID, parallel_requests);
     }
-    let complete = with_derived_context_values(declarations, values.clone());
-    if !accepts_context_values(declarations, schema, &complete)? {
+    let complete = with_derived_context_values(&declarations.context, values.clone());
+    if !accepts_context_values(&declarations.context, schema, &complete)? {
         return Some(Err(SizingScenarioUnsupportedReason::ParameterOutOfRange));
     }
     Some(Ok(configuration))
@@ -1175,10 +1208,10 @@ fn with_scenario_values(
 /// Adds the context values resolution derives when the values leave them out, so the reported
 /// values are the ones a launch would resolve before sizing derivations.
 fn with_derived_context_values(
-    declarations: &SizingDeclarations,
+    context: &EngineContext,
     mut values: ParameterValues,
 ) -> ParameterValues {
-    let derived = declarations.context.derived_context_values(&values);
+    let derived = context.derived_context_values(&values);
     values.values.extend(derived);
     values
 }
@@ -1187,7 +1220,7 @@ fn with_derived_context_values(
 /// their ranges that the engine accepts together with the other values. Returns none when one is
 /// set without an unsigned definition to check it against.
 fn accepts_context_values(
-    declarations: &SizingDeclarations,
+    context: &EngineContext,
     schema: &EngineParameterSchema,
     complete: &ParameterValues,
 ) -> Option<bool> {
@@ -1209,7 +1242,7 @@ fn accepts_context_values(
         };
         in_range &= unsigned_range_contains(unsigned_parameter_range(schema, parameter_id)?, value);
     }
-    Some(in_range && declarations.context.check_launch(complete).is_ok())
+    Some(in_range && context.check_launch(complete).is_ok())
 }
 
 /// Returns the largest total between `lowest`, which `accepts` holds for, and `highest` that it
@@ -1260,27 +1293,8 @@ fn without_context_values(
     configuration
 }
 
-/// Derived total of the engine's smallest context per request at the configuration's parallel
-/// requests.
-fn smallest_floating_total(
-    declarations: &SizingDeclarations,
-    schema: &EngineParameterSchema,
-    configuration: &LocalModelDeploymentConfiguration,
-) -> Option<u64> {
-    let minimum = unsigned_parameter_range(schema, CONTEXT_PER_REQUEST_PARAMETER_ID)?.minimum;
-    let values = configuration
-        .engine_parameter_values
-        .clone()
-        .unwrap_or_default();
-    Some(declarations.context.behavior().derived_total(
-        minimum,
-        declarations.context.values(&values).parallel_requests,
-        declarations.context.maximum_context_tokens(),
-    ))
-}
-
 /// Replaces the value of one parameter, or adds it when the values leave it out.
-fn set_unsigned_value(values: &mut ParameterValues, parameter_id: &str, value: u64) {
+pub(crate) fn set_unsigned_value(values: &mut ParameterValues, parameter_id: &str, value: u64) {
     let value = ParameterValue {
         parameter_id: parameter_id.to_owned(),
         value: Some(EngineParameterValueKind::UnsignedInteger(value)),

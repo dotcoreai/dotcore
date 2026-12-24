@@ -12,7 +12,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::StoragePlacement,
     engine::v1::EngineKind,
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
-    telemetry::record::v1::startup::EngineFigures,
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{
     ExecutionTarget, LoopbackEndpoint, WorkloadServiceAccess, WorkloadServiceBinding, WorkloadSpec,
@@ -218,6 +218,25 @@ impl EngineIntegrationRegistry {
                 .definition
                 .started_context(endpoint, snapshot, output),
             Err(error) => unavailable(error.into()),
+        }
+    }
+
+    /// Identifies the source of a total supplied by the adapter, before any shared context fill.
+    pub(super) fn reported_total_context_source(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        service: &WorkloadServiceAccess,
+    ) -> ContextValueSource {
+        match service {
+            WorkloadServiceAccess::Native => ContextValueSource::EngineReported,
+            WorkloadServiceAccess::Loopback(_) => self.snapshot_integration(snapshot).map_or(
+                ContextValueSource::Unspecified,
+                |integration| {
+                    integration
+                        .definition
+                        .reported_total_context_source(snapshot)
+                },
+            ),
         }
     }
 

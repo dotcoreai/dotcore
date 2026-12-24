@@ -30,6 +30,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    ops::Range,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -49,7 +50,6 @@ use dotcore_domain::{
 use dotcore_proto::dotcore::{
     model::v1::{
         ModelCatalogSource, ModelDeploymentDeclaration, ResolvedLocalModelDeploymentSnapshot,
-        StartedContext as DeploymentStartedContext,
     },
     observation::v1::{
         AcceleratorFacts, AcceleratorMemoryArchitecture, HardwareSnapshot, HostFacts,
@@ -57,17 +57,17 @@ use dotcore_proto::dotcore::{
     },
     site::v1::ExecutionTarget,
     telemetry::record::v1::{
-        AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState, Gpu,
-        HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
-        MemoryLine, MemoryMethod, MemoryReading, PoolBytes, RecordLine, StartedContext, Startup,
-        StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
-        startup::EngineFigures,
+        AttributedScope, Build, CatalogOrigin, Eligibility, EngineCacheState,
+        Gpu, GpuMemorySource, HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine,
+        MemoryArchitecture, MemoryLine, MemoryMethod, MemoryReading, PoolBytes, RecordLine,
+        StartedContext, Startup, StartupFailure, StartupFailureReason, StartupOutcome,
+        record_line::Line, startup::EngineFigures,
     },
 };
 use dotcore_runtime::{
     HostMemory, ObservedWorkload, ProcessMemory, ProcessMemoryObservation, RuntimeLogHistory,
     RuntimeLogQuery, RuntimeLogSource, RuntimeWorkloadLogQuery, WorkloadId, WorkloadObservation,
-    WorkloadServiceAccess, WorkloadStartObserver, WorkloadStorageAttachment, WorkloadStorageKey,
+    WorkloadStartObserver, WorkloadStorageAttachment, WorkloadStorageKey,
 };
 use dotcore_site::node::hardware_inventory::HardwareCollection;
 use tokio::sync::{Notify, OnceCell, Semaphore, mpsc, oneshot};
@@ -263,32 +263,86 @@ impl LaunchRecords {
         self.begin(None, collection, desired, target, workload);
     }
 
-    /// Tells the deployment's launch its engine is ready, with the context it started with; only
-    /// the first signal of a launch counts, and `figures` is built only then.
-    pub(super) fn ready(
+    /// Captures the recorded start before reading from the engine. A replacement never inherits
+    /// the result, even when it reuses the same workload and deployment generation.
+    pub(super) fn startup_attempt(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        workload: &ObservedWorkload,
+    ) -> Option<StartupAttempt> {
+        let instance = WorkloadInstance::of(workload);
+        let launches = self.lock();
+        let tracked = launches.get(&desired.model_deployment_id)?;
+        (tracked.generation == desired.lifecycle_generation && tracked.instance == instance)
+            .then(|| StartupAttempt {
+                shared: Arc::clone(&tracked.shared),
+                started_at: tracked.started_at,
+            })
+    }
+
+    /// Keeps a completed read for the exact start. A context rejection closes startup recording
+    /// without implying that the runtime stopped the engine.
+    pub(super) fn record_startup(
         &self,
         deployment_id: &str,
-        started_context: Option<DeploymentStartedContext>,
-        figures: impl FnOnce() -> EngineFiguresFuture,
+        attempt: &StartupAttempt,
+        report: StartupReport,
+        rejected: bool,
     ) {
-        let launches = self.lock();
-        let Some(tracked) = launches.get(deployment_id) else {
+        let mut launches = self.lock();
+        let Some(tracked) = launches
+            .get(deployment_id)
+            .filter(|tracked| Arc::ptr_eq(&tracked.shared, &attempt.shared))
+        else {
             return;
         };
         let mut signals = tracked.shared.signals();
         if signals.ready.is_some() || signals.end.is_some() {
             return;
         }
+        if rejected {
+            drop(signals);
+            let tracked = launches.remove(deployment_id).expect("matched launch");
+            drop(launches);
+            tracked.end(
+                LaunchEnd::ReadinessRejected(report),
+                self.context.recording.clock.wall_now(),
+                None,
+            );
+            self.context.notify_changed();
+        } else {
+            signals.startup.get_or_insert(report);
+        }
+    }
+
+    /// Tells the matching launch that its engine can serve. Immutable startup output is only
+    /// read for a start whose bounds are known and whose immediate report had no figures.
+    pub(super) fn ready_for(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        workload: &ObservedWorkload,
+        figures: impl FnOnce(SystemTime, SystemTime) -> Option<EngineFiguresFuture>,
+    ) {
+        let Some(attempt) = self.startup_attempt(desired, workload) else {
+            return;
+        };
+        let mut signals = attempt.shared.signals();
+        if signals.ready.is_some() || signals.end.is_some() {
+            return;
+        }
+        let at = self.context.recording.clock.wall_now();
+        let report = signals.startup.take().unwrap_or_default();
         signals.ready = Some(ReadySignal {
-            at: self.context.recording.clock.wall_now(),
-            started_context: started_context.map(|context| StartedContext {
-                total_context_tokens: context.total_context_tokens,
-                context_tokens_per_request: context.context_tokens_per_request,
+            at,
+            report,
+            figures: attempt.started_at.and_then(|start| {
+                (start < at && report.figures.is_none())
+                    .then(|| figures(start, at))
+                    .flatten()
             }),
-            figures: Some(figures()),
         });
         drop(signals);
-        tracked.shared.changed.notify_one();
+        attempt.shared.changed.notify_one();
     }
 
     /// Ends the deployment's launch, which then writes how its startup ended, or its stop line
@@ -428,6 +482,7 @@ impl LaunchRecords {
         let replaced = self.lock().insert(
             desired.model_deployment_id.clone(),
             TrackedLaunch {
+                started_at: mark.map(|mark| mark.at),
                 generation: desired.lifecycle_generation,
                 instance,
                 shared: Arc::clone(&shared),
@@ -530,6 +585,35 @@ impl LaunchRecords {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(observer);
     }
+
+    #[cfg(test)]
+    fn ready(
+        &self,
+        deployment_id: &str,
+        context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
+        figures: impl FnOnce() -> EngineFiguresFuture,
+    ) {
+        let launches = self.lock();
+        let tracked = launches.get(deployment_id).expect("recorded launch");
+        let mut signals = tracked.shared.signals();
+        if signals.ready.is_some() || signals.end.is_some() {
+            return;
+        }
+        signals.ready = Some(ReadySignal {
+            at: self.context.recording.clock.wall_now(),
+            report: StartupReport {
+                context: context.map(|context| StartedContext {
+                    total_context_tokens: context.total_context_tokens,
+                    context_tokens_per_request: context.context_tokens_per_request,
+                    ..StartedContext::default()
+                }),
+                figures: None,
+            },
+            figures: Some(figures()),
+        });
+        drop(signals);
+        tracked.shared.changed.notify_one();
+    }
 }
 
 impl Drop for LaunchRecords {
@@ -624,6 +708,9 @@ pub(super) enum LaunchEnd {
         refusal: Option<StartupRefusal>,
     },
 
+    /// The engine reported less context than the deployment needs to serve.
+    ReadinessRejected(StartupReport),
+
     /// Another engine of the deployment took its place before its end was seen, so how it ended
     /// is unknown.
     Unknown,
@@ -638,9 +725,22 @@ pub(super) struct LaunchIdentity {
     pub(super) ready_at: Option<SystemTime>,
 }
 
+/// Identifies a recorded start while its engine is being queried.
+pub(super) struct StartupAttempt {
+    shared: Arc<LaunchShared>,
+    pub(super) started_at: Option<SystemTime>,
+}
+
+/// Evidence the engine supplied when its started context was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct StartupReport {
+    pub(super) context: Option<StartedContext>,
+    pub(super) figures: Option<EngineFigures>,
+}
 /// One tracked engine start of a deployment.
 struct TrackedLaunch {
     generation: u64,
+    started_at: Option<SystemTime>,
     instance: WorkloadInstance,
     shared: Arc<LaunchShared>,
 
@@ -671,6 +771,7 @@ impl LaunchShared {
             signals: Mutex::new(Signals {
                 process,
                 ready: None,
+                startup: None,
                 end: None,
                 identity: None,
             }),
@@ -689,6 +790,7 @@ struct Signals {
     /// The engine's main process, once the runtime names it.
     process: Option<HostProcessIdentity>,
     ready: Option<ReadySignal>,
+    startup: Option<StartupReport>,
     end: Option<EndSignal>,
     identity: Option<LaunchIdentity>,
 }
@@ -702,7 +804,7 @@ struct EndSignal {
 
 struct ReadySignal {
     at: SystemTime,
-    started_context: Option<StartedContext>,
+    report: StartupReport,
 
     /// Taken by the task when it writes the launch line.
     figures: Option<EngineFiguresFuture>,
@@ -714,10 +816,10 @@ impl ReadySignal {
         &mut self,
     ) -> (
         SystemTime,
-        Option<StartedContext>,
+        StartupReport,
         Option<EngineFiguresFuture>,
     ) {
-        (self.at, self.started_context, self.figures.take())
+        (self.at, self.report, self.figures.take())
     }
 }
 
@@ -1061,7 +1163,7 @@ async fn record_launch_until_ended(
                 .flatten();
             (signals.end.take(), ready)
         };
-        if let Some((ready_at, started_context, figures)) = ready {
+        if let Some((ready_at, report, figures)) = ready {
             launch.ready_at = launch
                 .started_at
                 .map(|started_at| recorded_ready_at(started_at, ready_at));
@@ -1094,9 +1196,12 @@ async fn record_launch_until_ended(
                         .started_at
                         .and_then(|_| launch.peak.peak(timing.startup_reading_interval)),
                     ready: reading,
-                    started_context,
+                    started_context: report.context,
                     failure: None,
-                    engine_figures: None,
+                    engine_figures: report.figures,
+                    evidence: None,
+                    ready_acquisition: None,
+                    ready_memory_method: None,
                 },
                 at: clock.wall_now(),
                 figures: figures.map(|figures| {
@@ -1207,7 +1312,7 @@ async fn write_ready(
     figures: Option<EngineFigures>,
 ) {
     let startup = Startup {
-        engine_figures: figures,
+        engine_figures: ready.startup.engine_figures.or(figures),
         ..ready.startup
     };
     let line = launch_line(plan, launch, shared, startup);
@@ -1484,9 +1589,14 @@ fn ended_startup(
     ended_at: SystemTime,
     interval: Duration,
 ) -> Startup {
+    let report = match end {
+        LaunchEnd::ReadinessRejected(report) => *report,
+        _ => StartupReport::default(),
+    };
     let (outcome, failure) = match end {
         LaunchEnd::Stopped => (StartupOutcome::Stopped, None),
         LaunchEnd::Unknown => (StartupOutcome::Unknown, None),
+        LaunchEnd::ReadinessRejected(_) => (StartupOutcome::Failed, None),
         LaunchEnd::Exited {
             exit_status,
             out_of_memory_killed,
@@ -1505,9 +1615,12 @@ fn ended_startup(
         duration_ms: offset(launch.started_at, ended_at),
         start_peak: launch.started_at.and_then(|_| launch.peak.peak(interval)),
         ready: None,
-        started_context: None,
+        started_context: report.context,
         failure,
-        engine_figures: None,
+        engine_figures: report.figures,
+        evidence: None,
+        ready_acquisition: None,
+        ready_memory_method: None,
     }
 }
 
@@ -1586,6 +1699,7 @@ fn launch_line(
                     .unwrap_or(HostMemoryMethod::Unspecified)
                     .into(),
                 gpu_scope: facts.gpu_scope.into(),
+                gpu_source: GpuMemorySource::Unspecified.into(),
             }),
             startup: Some(startup),
             development: None,
@@ -1848,30 +1962,34 @@ fn unix_ms(at: SystemTime) -> u64 {
     offset(Some(UNIX_EPOCH), at)
 }
 
-/// Reads an engine's startup figures: those it printed, from its deployment's workload output
-/// through its execution target's runtime, else those its `service` reports; none for an engine
-/// with neither.
+/// Extracts startup figures from output dated within this engine's start and readiness window.
 pub(super) fn engine_figures_future(
     registry: Arc<EngineIntegrationRegistry>,
     runtimes: RuntimeTargetMap,
     snapshot: ResolvedLocalModelDeploymentSnapshot,
-    service: Option<WorkloadServiceAccess>,
     execution_target_id: String,
     workload_id: WorkloadId,
+    window: Range<SystemTime>,
 ) -> EngineFiguresFuture {
     Box::pin(async move {
-        let Some(extractor) = registry.startup_fact_extractor(&snapshot) else {
-            let reported =
-                service.and_then(|service| registry.reported_figures(&snapshot, &service));
-            return reported?.await;
-        };
+        let extractor = registry.startup_fact_extractor(&snapshot)?;
         let output = WorkloadOutput {
             runtimes,
             execution_target_id,
             workload_id,
         };
         let (execution_target_id, workload_id) = (&output.execution_target_id, &output.workload_id);
-        let read = read_startup_facts(extractor, |query| output.read_page(query))
+        let read = read_startup_facts(extractor, |query| {
+            let output = &output;
+            let window = &window;
+            async move {
+                let before = query.before_timestamp().unwrap_or(window.end).min(window.end);
+                let query = RuntimeLogQuery::new(query.maximum_entries(), Some(before))?;
+                let mut history = output.read_page(query).await?;
+                history.entries.retain(|entry| window.contains(&entry.timestamp));
+                Ok::<_, anyhow::Error>(history)
+            }
+        })
             .await
             .inspect_err(|error| {
                 warn!(
@@ -1907,6 +2025,37 @@ pub(super) struct WorkloadOutput {
     pub(super) workload_id: WorkloadId,
 }
 
+/// Observes whether a readiness read used output outside this start, without changing what the
+/// engine can read for serving. A report built from ambiguous output is not launch evidence.
+pub(super) struct AuditedStartupOutput<'a> {
+    output: &'a WorkloadOutput,
+    window: Option<Range<SystemTime>>,
+    scoped: AtomicBool,
+}
+
+impl<'a> AuditedStartupOutput<'a> {
+    pub(super) fn new(output: &'a WorkloadOutput, window: Option<Range<SystemTime>>) -> Self {
+        Self { output, window, scoped: AtomicBool::new(true) }
+    }
+
+    pub(super) fn is_scoped(&self) -> bool {
+        self.scoped.load(Ordering::Relaxed)
+    }
+}
+
+impl StartupOutput for AuditedStartupOutput<'_> {
+    fn read_page(&self, query: RuntimeLogQuery) -> InferenceFuture<'_, anyhow::Result<RuntimeLogHistory>> {
+        Box::pin(async move {
+            let history = self.output.read_page(query).await?;
+            if history.entries.iter().any(|entry| {
+                !self.window.as_ref().is_some_and(|window| window.contains(&entry.timestamp))
+            }) {
+                self.scoped.store(false, Ordering::Relaxed);
+            }
+            Ok(history)
+        })
+    }
+}
 impl StartupOutput for WorkloadOutput {
     fn read_page<'a>(
         &'a self,

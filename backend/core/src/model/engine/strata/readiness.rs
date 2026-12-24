@@ -84,8 +84,10 @@ pub(super) async fn started_context(
     Ok(ReportedContext {
         total_context_tokens: None,
         context_tokens_per_request: Some(health.max_context),
-        engine_figures: Some(EngineFigures::Strata(StrataFigures {
+        engine_figures: (health.max_context > 0).then_some(EngineFigures::Strata(StrataFigures {
             reported_maximum_context_tokens: Some(health.max_context),
+            // The Glimmer health report does not expose runtime chunks or physical page layout.
+            ..StrataFigures::default()
         })),
     })
 }
@@ -233,7 +235,22 @@ mod tests {
                 context_tokens_per_request: Some(32_768),
                 engine_figures: Some(EngineFigures::Strata(StrataFigures {
                     reported_maximum_context_tokens: Some(32_768),
+                    ..StrataFigures::default()
                 })),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn health_with_a_zero_context_preserves_the_serving_report_without_telemetry_figures() {
+        let port = serve(200, &LOADED.replace("32768", "0")).await;
+        assert_eq!(
+            started_context(loopback_endpoint(port), MODEL)
+                .await
+                .expect("started context"),
+            ReportedContext {
+                context_tokens_per_request: Some(0),
+                ..ReportedContext::default()
             }
         );
     }

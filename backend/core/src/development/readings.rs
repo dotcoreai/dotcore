@@ -201,6 +201,7 @@ mod tests {
                 reading_count: 2,
                 interval_ms: 25,
                 coverage: None,
+                ..MemoryPeak::default()
             })
         );
         assert_eq!(

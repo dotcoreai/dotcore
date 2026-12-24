@@ -41,7 +41,7 @@ use tracing::debug;
 
 use super::launch_records::{
     ChangeObserver, EngineFiguresFuture, EngineStartMark, LaunchEnd, LaunchIdentity,
-    LaunchRecording, LaunchRecords,
+    LaunchRecording, LaunchRecords, StartupAttempt, StartupReport,
 };
 use crate::{
     dispatch::model::RuntimeTargetMap,
@@ -182,16 +182,37 @@ impl AcceleratorAttribution {
         }
     }
 
-    /// Tells the deployment's launch its engine is ready with the context it started with;
-    /// `figures` reads the engine's startup figures and is built only for the first signal.
-    pub(super) fn engine_ready(
+    /// Captures the launch receiving a started context read, if this engine start is recorded.
+    pub(super) fn startup_attempt(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        workload: &ObservedWorkload,
+    ) -> Option<StartupAttempt> {
+        self.launches.as_ref()?.startup_attempt(desired, workload)
+    }
+
+    /// Keeps a completed context report on its own start, including a context rejection.
+    pub(super) fn record_startup(
         &self,
         deployment_id: &str,
-        started_context: Option<dotcore_proto::dotcore::model::v1::StartedContext>,
-        figures: impl FnOnce() -> EngineFiguresFuture,
+        attempt: &StartupAttempt,
+        report: StartupReport,
+        rejected: bool,
     ) {
         if let Some(launches) = &self.launches {
-            launches.ready(deployment_id, started_context, figures);
+            launches.record_startup(deployment_id, attempt, report, rejected);
+        }
+    }
+
+    /// Marks the matching launch ready; optional output is read off the serving path.
+    pub(super) fn engine_ready(
+        &self,
+        desired: &ModelDeploymentDeclaration,
+        workload: &ObservedWorkload,
+        figures: impl FnOnce(SystemTime, SystemTime) -> Option<EngineFiguresFuture>,
+    ) {
+        if let Some(launches) = &self.launches {
+            launches.ready_for(desired, workload, figures);
         }
     }
 

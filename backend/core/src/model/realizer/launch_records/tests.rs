@@ -11,7 +11,7 @@ use dotcore_domain::{
 use dotcore_proto::dotcore::{
     catalog::v1::{OciPlatform, StorageBinding, StorageKind, StoragePlacement},
     model::v1::{
-        ModelDeploymentDesiredState,
+        ModelDeploymentDesiredState, StartedContext as DeploymentStartedContext,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
     observation::v1::{
@@ -19,6 +19,7 @@ use dotcore_proto::dotcore::{
         ObservationUnavailable,
     },
     telemetry::record::v1::{
+        ContextValueSource,
         GpuReading, LaunchInputs, MemoryMode, MemoryPeak, OptionValues, ParameterValue, Stop,
         StopReason, VllmFigures, parameter_value,
     },
@@ -82,6 +83,7 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                 memory_method: Some(MemoryMethod {
                     host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
                     gpu_scope: AttributedScope::Accelerator.into(),
+                    ..MemoryMethod::default()
                 }),
                 startup: Some(Startup {
                     outcome: StartupOutcome::Ready.into(),
@@ -103,14 +105,17 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
                         highest_total_offset_ms: 250,
                         reading_count: 3,
                         interval_ms: 250,
+                        ..MemoryPeak::default()
                     }),
                     ready: Some(reading(2_000, 150)),
                     started_context: Some(StartedContext {
                         total_context_tokens: Some(32_768),
                         context_tokens_per_request: Some(8_192),
+                        ..StartedContext::default()
                     }),
                     failure: None,
                     engine_figures: None,
+                    ..Startup::default()
                 }),
                 development: None,
                 workload_instance_id: "workload-a#41-700".to_owned(),
@@ -160,9 +165,11 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
             started_context: Some(StartedContext {
                 total_context_tokens: Some(32_768),
                 context_tokens_per_request: Some(8_192),
+                ..StartedContext::default()
             }),
             failure: None,
             engine_figures: None,
+            ..Startup::default()
         })
     );
 }
@@ -372,7 +379,23 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    let mut declaration = desired();
+    let Some(ModelDeploymentSnapshotSource::Local(local)) = declaration
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        panic!("local snapshot expected");
+    };
+    local.model_artifact_binding_id = Some("selected-binding".to_owned());
+    let persisted = dotcore_proto::yaml::to_string(&declaration).expect("serialize declaration");
+
+    records.started(
+        node.mark(),
+        &declaration,
+        &docker_target(),
+        &engine(41, 700),
+    );
     node.reading(1).await;
     records.ready("deployment", Some(context(32_768, 8_192)), vllm_figures);
     node.lines(1).await;
@@ -389,7 +412,13 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let after_crash = records.identity("deployment", 3);
     node.advance(Duration::from_secs(5));
     node.set_engine((42, 900), 1_000, 100);
-    records.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
+    let declaration = dotcore_proto::yaml::from_str(&persisted).expect("read retained declaration");
+    records.started(
+        node.mark(),
+        &declaration,
+        &docker_target(),
+        &engine(42, 900),
+    );
     node.reading(3).await;
     node.advance(Duration::from_millis(400));
     records.ready("deployment", Some(context(16_384, 4_096)), no_figures);
@@ -416,6 +445,12 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
             let Some(Line::Launch(launch)) = &line.line else {
                 panic!("launch line expected: {line:?}");
             };
+            let inputs = launch.inputs.as_ref().expect("launch inputs");
+            assert_eq!(
+                inputs.model_artifact_binding_id.as_deref(),
+                Some("selected-binding")
+            );
+            assert_eq!(inputs.model_artifact_id, "fixture-artifact");
             let startup = launch.startup.clone().expect("startup");
             (
                 line.key.clone().expect("key"),
@@ -436,6 +471,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
                 Some(StartedContext {
                     total_context_tokens: Some(32_768),
                     context_tokens_per_request: Some(8_192),
+                    ..StartedContext::default()
                 }),
                 Some(EngineFigures::Vllm(VllmFigures {
                     extractor_version: 1,
@@ -450,12 +486,53 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
                 Some(StartedContext {
                     total_context_tokens: Some(16_384),
                     context_tokens_per_request: Some(4_096),
+                    ..StartedContext::default()
                 }),
                 None,
             ),
         ]
     );
     assert_ne!(lines[0].0.record_id, lines[1].0.record_id);
+}
+
+#[tokio::test]
+async fn a_context_read_that_completes_after_restart_cannot_label_the_replacement() {
+    let node = Node::new(None);
+    let records = node.records();
+    let desired = desired();
+    let before = engine(41, 700);
+    records.started(node.mark(), &desired, &docker_target(), &before);
+    let old = records.startup_attempt(&desired, &before).expect("first start");
+    node.reading(1).await;
+
+    let after = engine(41, 900);
+    node.set_engine((41, 900), 2_000, 150);
+    records.started(node.mark(), &desired, &docker_target(), &after);
+    let current = records.startup_attempt(&desired, &after).expect("replacement start");
+    let report = |tokens| StartupReport {
+        context: Some(StartedContext {
+            total_context_tokens: Some(tokens),
+            total_source: ContextValueSource::EngineReported.into(),
+            ..StartedContext::default()
+        }),
+        figures: None,
+    };
+    records.record_startup(&desired.model_deployment_id, &old, report(16384), true);
+    records.record_startup(&desired.model_deployment_id, &current, report(32768), false);
+    records.ready_for(&desired, &after, |_, _| None);
+
+    let launches = node.launches(2).await;
+    let completed = |index| {
+        let line = launches.iter().find(|(line, _)| line.key == Some(key(index))).unwrap();
+        let Some(Line::Launch(launch)) = &line.0.line else { panic!("expected launch") };
+        launch.startup.as_ref().expect("startup")
+    };
+    let old = completed(1);
+    assert_eq!(old.outcome(), StartupOutcome::Unknown);
+    assert_eq!(old.started_context, None);
+    let replacement = completed(2);
+    assert_eq!(replacement.outcome(), StartupOutcome::Ready);
+    assert_eq!(replacement.started_context, report(32768).context);
 }
 
 #[tokio::test]
@@ -496,6 +573,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
                 highest_total_offset_ms: 0,
                 reading_count: 2,
                 interval_ms: 250,
+                ..MemoryPeak::default()
             }),
             ready: None,
             started_context: None,
@@ -507,6 +585,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
                 exit_code: Some(1),
             }),
             engine_figures: None,
+            ..Startup::default()
         })
     );
     assert_eq!(records.identity("deployment", 3), None, "the launch ended");
@@ -748,6 +827,7 @@ async fn an_unavailable_reading_is_recorded_as_empty_never_as_zero() {
         Some(MemoryMethod {
             host: HostMemoryMethod::Unspecified.into(),
             gpu_scope: AttributedScope::Accelerator.into(),
+            ..MemoryMethod::default()
         })
     );
 }
@@ -828,6 +908,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
                         highest_total_offset_ms: 2_000,
                         reading_count: 4,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: None,
                 },
@@ -843,6 +924,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
                         highest_total_offset_ms: 0,
                         reading_count: 3,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: Some(Stop {
                         reason: StopReason::Stopped.into(),
@@ -897,6 +979,7 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
                         highest_total_offset_ms: 0,
                         reading_count: 2,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: Some(Stop {
                         reason: reason.into(),
@@ -964,6 +1047,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
                         highest_total_offset_ms: 0,
                         reading_count: 1,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: None,
                 },
@@ -979,6 +1063,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
                         highest_total_offset_ms: 30 * 60 * 1_000,
                         reading_count: 1,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: None,
                 },
@@ -994,6 +1079,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
                         highest_total_offset_ms: 0,
                         reading_count: 1,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: Some(Stop {
                         reason: StopReason::Stopped.into(),
@@ -1060,6 +1146,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
                         highest_total_offset_ms: 0,
                         reading_count: 1,
                         interval_ms: 1_000,
+                        ..MemoryPeak::default()
                     }),
                     stop: None,
                 },
@@ -2004,6 +2091,7 @@ fn inputs() -> LaunchInputs {
         .map(str::to_owned)
         .to_vec(),
         custom_argument_tokens: Vec::new(),
+        ..LaunchInputs::default()
     }
 }
 

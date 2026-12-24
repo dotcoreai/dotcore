@@ -18,8 +18,8 @@ use dotcore_domain::{
     background_loop::log_unexpected_loop_end, clock::Clock, real_time, timing::TelemetryTiming,
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    DraftCounts, LaunchKey, RecordLine, RequestBatch, RequestLoad, RequestOutcome, RequestSample,
-    TimingSource, record_line::Line,
+    DraftCounts, LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad, RequestOutcome,
+    RequestSample, TimingSource, record_line::Line,
 };
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::{info, warn};
@@ -68,9 +68,11 @@ impl RequestRecords {
             limits,
             state: Mutex::new(State {
                 open: BTreeMap::new(),
+                previous: BTreeMap::new(),
                 windows: HashMap::new(),
                 buffered: 0,
                 left_out: BTreeMap::new(),
+                unscoped: Default::default(),
                 draw,
             }),
             writing: tokio::sync::Mutex::new(()),
@@ -138,22 +140,30 @@ impl RequestRecords {
         batch.offer(sample, draw.as_mut(), buffered, &limits, windows);
     }
 
-    /// Counts a request of `deployment_id` that no batch holds, because the engine start that
-    /// served it can't be told; the count is logged with the next write.
-    pub(crate) fn request_left_out(&self, deployment_id: &str) {
-        *self
-            .shared
-            .state()
-            .left_out
-            .entry(deployment_id.to_owned())
-            .or_default() += 1;
+    /// Records an attempt whose serving engine could not be confirmed. A known endpoint
+    /// scopes the uncertainty without contributing a completion to its load.
+    pub(crate) fn request_left_out(&self, deployment_id: &str, scope: Option<&RequestLaunch>) {
+        let mut state = self.shared.state();
+        if let Some(launch) = scope {
+            let batch = state.batch(
+                launch,
+                self.shared.clock.now(),
+                self.shared.clock.wall_now(),
+                &self.shared.timing,
+                &self.shared.limits,
+            );
+            batch.unmatched = batch.unmatched.saturating_add(1);
+        } else {
+            state.unscoped.insert(deployment_id.to_owned());
+        }
+        *state.left_out.entry(deployment_id.to_owned()).or_default() += 1;
     }
 
     /// Writes the open batches, waiting at most a short bound for the disk, and stops the
     /// periodic writes.
     pub(crate) async fn close(&self) {
         self.flusher.0.abort();
-        if real_time::bound(CLOSE_WRITE_BOUND, write_open_batches(&self.shared))
+        if real_time::bound(CLOSE_WRITE_BOUND, write_open_batches(&self.shared, false))
             .await
             .is_err()
         {
@@ -270,6 +280,8 @@ impl Shared {
 
 struct State {
     open: BTreeMap<BatchKey, OpenBatch>,
+    /// Only consecutive active intervals share an epoch. An idle interval drops its state.
+    previous: BTreeMap<BatchKey, (u64, u64)>,
 
     /// Each deployment's current budget window.
     windows: HashMap<String, BudgetWindow>,
@@ -279,6 +291,7 @@ struct State {
 
     /// Requests no batch holds since the last write, by deployment.
     left_out: BTreeMap<String, u64>,
+    unscoped: std::collections::BTreeSet<String>,
     draw: Box<dyn SampleDraw>,
 }
 
@@ -341,6 +354,7 @@ fn open_batch<'a>(
             load: RequestLoad::default(),
             samples: Vec::new(),
             finished: 0,
+            unmatched: 0,
             offered: 0,
             keep_one_in: keep_one_in(window.kept, limits.hourly_budget),
             capacity: None,
@@ -375,6 +389,7 @@ struct OpenBatch {
 
     /// Requests that finished in the batch.
     finished: u32,
+    unmatched: u32,
 
     /// Samples that passed thinning.
     offered: u64,
@@ -462,7 +477,7 @@ impl OpenBatch {
         }
     }
 
-    fn into_line(mut self) -> RecordLine {
+    fn into_line(mut self, continuity: RequestContinuity) -> RecordLine {
         self.samples.sort_by_key(|sample| sample.offset_ms);
         let dropped = self
             .finished
@@ -477,6 +492,8 @@ impl OpenBatch {
                 load: Some(self.load),
                 dropped_samples: dropped,
                 samples: self.samples,
+                clock_uncertainty_ms: (!self.launch.via_peer).then_some(0),
+                continuity: Some(continuity),
             })),
         }
     }
@@ -498,15 +515,15 @@ async fn flush_every_interval(shared: Arc<Shared>) {
             .clock
             .sleep(shared.timing.request_batch_interval)
             .await;
-        write_open_batches(&shared).await;
+        write_open_batches(&shared, true).await;
     }
 }
 
 /// Closes every open batch and writes it to the day file of now.
-async fn write_open_batches(shared: &Arc<Shared>) {
+async fn write_open_batches(shared: &Arc<Shared>, periodic: bool) {
     let _writing = shared.writing.lock().await;
     let now = shared.clock.now();
-    let (batches, left_out) = {
+    let (batches, left_out, previous, unscoped, closed_at) = {
         let mut state = shared.state();
         let batches = std::mem::take(&mut state.open);
         state.buffered = 0;
@@ -514,7 +531,13 @@ async fn write_open_batches(shared: &Arc<Shared>) {
         state
             .windows
             .retain(|_, budget| now.saturating_duration_since(budget.started) < window);
-        (batches, std::mem::take(&mut state.left_out))
+        (
+            batches,
+            std::mem::take(&mut state.left_out),
+            std::mem::take(&mut state.previous),
+            std::mem::take(&mut state.unscoped),
+            periodic.then(|| shared.clock.wall_now()),
+        )
     };
     for (deployment_id, requests) in left_out {
         info!(
@@ -527,10 +550,39 @@ async fn write_open_batches(shared: &Arc<Shared>) {
     if batches.is_empty() {
         return;
     }
-    let lines = batches
-        .into_values()
-        .map(OpenBatch::into_line)
-        .collect::<Vec<_>>();
+    let mut next = BTreeMap::new();
+    let mut lines = Vec::with_capacity(batches.len());
+    for (key, batch) in batches {
+        // Only completions consume sequence numbers, even when dispatch was in another batch.
+        // The router never witnesses opening, so sequence one stays reserved.
+        let (epoch, first) = previous
+            .get(&key)
+            .map(|&(epoch, first)| (Some(epoch), first))
+            .unwrap_or_else(|| (getrandom::u64().ok(), 2));
+        let end = closed_at.filter(|time| *time > batch.opened_at);
+        let after = first
+            .checked_add(u64::from(batch.finished) + u64::from(batch.unmatched))
+            .filter(|_| {
+                !unscoped.contains(&key.0)
+                    && batch.finished < u32::MAX
+                    && batch.unmatched < u32::MAX
+                    && batch.load.started < u32::MAX
+            });
+        let continuity = RequestContinuity {
+            epoch,
+            first_attempt_sequence: Some(first),
+            next_attempt_sequence: after,
+            end_since_ready_ms: end.map(|time| signed_ms(time, batch.launch.ready_at)),
+            terminal: None,
+            lost_attempts: after.map(|_| 0),
+            unmatched_attempts: after.map(|_| batch.unmatched),
+        };
+        if let (Some(epoch), Some(after), Some(_)) = (epoch, after, end) {
+            next.insert(key, (epoch, after));
+        }
+        lines.push(batch.into_line(continuity));
+    }
+    shared.state().previous = next;
     let day = record_day(shared.clock.wall_now());
     let sink = Arc::clone(&shared.sink);
     if let Err(error) = tokio::task::spawn_blocking(move || {
@@ -567,6 +619,62 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn missing_edges_interior_loss_and_router_restart_never_prove_continuity() {
+        let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
+        let launch = fixture.launch(READY_SECONDS);
+        let first = write_attempt(&fixture, &launch).await;
+        let missing = write_attempt(&fixture, &launch).await;
+        let last = write_attempt(&fixture, &launch).await;
+
+        assert_eq!(first.first_attempt_sequence, Some(2));
+        assert_eq!(first.next_attempt_sequence, Some(3));
+        assert_eq!(first.epoch, missing.epoch);
+        assert_eq!(first.epoch, last.epoch);
+        assert_eq!(last.first_attempt_sequence, Some(4));
+        assert_eq!(last.next_attempt_sequence, Some(5));
+        assert_eq!(first.terminal, None);
+        assert_eq!(missing.terminal, None);
+        assert_eq!(last.terminal, None);
+
+        let restarted = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
+        let resumed = write_attempt(&restarted, &launch).await;
+        assert_ne!(resumed.epoch, last.epoch);
+        assert_eq!(resumed.first_attempt_sequence, Some(2));
+    }
+
+    #[tokio::test]
+    async fn idle_flush_and_changes_to_either_launch_number_break_the_chain() {
+        let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
+        let mut launch = fixture.launch(READY_SECONDS);
+        let first = write_attempt(&fixture, &launch).await;
+        write_open_batches(&fixture.records.shared, true).await;
+        let resumed = write_attempt(&fixture, &launch).await;
+        assert_ne!(resumed.epoch, first.epoch);
+
+        launch.key.engine_start += 1;
+        let replacement = write_attempt(&fixture, &launch).await;
+        assert_ne!(replacement.epoch, resumed.epoch);
+        launch.key.lifecycle_generation += 1;
+        let next = write_attempt(&fixture, &launch).await;
+        assert_ne!(next.epoch, replacement.epoch);
+    }
+
+    #[tokio::test]
+    async fn an_unscoped_attempt_leaves_loss_unknown_and_breaks_the_chain() {
+        let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
+        let launch = fixture.launch(READY_SECONDS);
+        fixture.records.request_left_out(&launch.key.deployment_id, None);
+        let uncertain = write_attempt(&fixture, &launch).await;
+        assert_eq!(uncertain.unmatched_attempts, None);
+        assert_eq!(uncertain.lost_attempts, None);
+        assert_eq!(uncertain.next_attempt_sequence, None);
+
+        let resumed = write_attempt(&fixture, &launch).await;
+        assert_ne!(resumed.epoch, uncertain.epoch);
+        assert_eq!(resumed.first_attempt_sequence, Some(2));
+    }
+
+    #[tokio::test]
     async fn a_batch_counts_every_request_and_keeps_each_sample_at_its_offset() {
         let fixture = Fixture::start(SampleLimits::PRODUCTION, Vec::new()).await;
         let launch = fixture.launch(READY_SECONDS);
@@ -600,7 +708,11 @@ mod tests {
             None,
         );
 
-        let lines = fixture.flush().await;
+        let mut lines = fixture.flush().await;
+        let Some(Line::Requests(batch_line)) = &mut lines[0].0.line else {
+            panic!("not a request batch");
+        };
+        assert!(batch_line.continuity.as_mut().unwrap().epoch.take().is_some());
 
         assert_eq!(
             lines,
@@ -738,6 +850,8 @@ mod tests {
             panic!("not a request batch");
         };
         assert_eq!(batch.start_since_ready_ms, -3_500);
+        assert_eq!(batch.clock_uncertainty_ms, None);
+        assert_eq!(batch.continuity.unwrap().end_since_ready_ms, Some(56_500));
     }
 
     #[tokio::test]
@@ -771,6 +885,12 @@ mod tests {
                 panic!("not a request batch");
             };
             let load = batch.load.unwrap_or_default();
+            let facts = batch.continuity.as_ref().unwrap();
+            assert_eq!(facts.lost_attempts, Some(0));
+            assert_eq!(
+                facts.next_attempt_sequence.unwrap() - facts.first_attempt_sequence.unwrap(),
+                u64::from(requests)
+            );
             kept.push((
                 load.started,
                 load.succeeded,
@@ -925,6 +1045,23 @@ mod tests {
 
     /// One minute before the router started, when the engines became ready.
     const READY_SECONDS: u64 = START_SECONDS - 60;
+
+    async fn write_attempt(fixture: &Fixture, launch: &RequestLaunch) -> RequestContinuity {
+        fixture.records.request_started(launch, 1);
+        fixture.records.request_finished(
+            launch,
+            1,
+            fixture.clock.wall_now(),
+            sample(None, None, None, 1, RequestOutcome::Success),
+            None,
+        );
+        fixture.clock.advance_to_next_wake().await;
+        let lines = fixture.next_lines(1).await;
+        let Some(Line::Requests(batch)) = &lines[0].0.line else {
+            panic!("not a request batch");
+        };
+        batch.continuity.unwrap()
+    }
 
     struct Fixture {
         records: RequestRecords,
@@ -1100,6 +1237,16 @@ mod tests {
                 load: Some(expected.load),
                 dropped_samples: expected.dropped_samples,
                 samples: expected.samples,
+                continuity: Some(RequestContinuity {
+                    epoch: None,
+                    first_attempt_sequence: Some(2),
+                    next_attempt_sequence: Some(4),
+                    end_since_ready_ms: Some(120_000),
+                    terminal: None,
+                    lost_attempts: Some(0),
+                    unmatched_attempts: Some(0),
+                }),
+                clock_uncertainty_ms: None,
             })),
         }
     }

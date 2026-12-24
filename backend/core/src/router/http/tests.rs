@@ -1465,7 +1465,7 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
     use dotcore_proto::dotcore::{
         inference::v1::{ChatFinishReason, ChatStreamFinished},
         telemetry::record::v1::{
-            LaunchKey, RecordLine, RequestBatch, RequestLoad, RequestOutcome as RecordedOutcome,
+            LaunchKey, RecordLine, RequestBatch, RequestContinuity, RequestLoad, RequestOutcome as RecordedOutcome,
             RequestSample, TimingSource, record_line::Line,
         },
     };
@@ -1514,8 +1514,13 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
     client.read_to_end().await;
     router.finish(client).await;
 
+    let mut batches = router.request_batches().await;
+    let Some(Line::Requests(batch)) = &mut batches[0].line else {
+        panic!("not a request batch");
+    };
+    assert!(batch.continuity.as_mut().unwrap().epoch.take().is_some());
     assert_eq!(
-        router.request_batches().await,
+        batches,
         vec![RecordLine {
             record_id: String::new(),
             key: Some(LaunchKey {
@@ -1548,6 +1553,16 @@ async fn a_streamed_attempt_on_a_node_reports_its_exact_sample_to_its_engine_sta
                     most_at_once: 1,
                     outcome: RecordedOutcome::Success as i32,
                 }],
+                clock_uncertainty_ms: Some(0),
+                continuity: Some(RequestContinuity {
+                    epoch: None,
+                    first_attempt_sequence: Some(2),
+                    next_attempt_sequence: Some(3),
+                    end_since_ready_ms: None,
+                    terminal: None,
+                    lost_attempts: Some(0),
+                    unmatched_attempts: Some(0),
+                }),
             })),
         }]
     );

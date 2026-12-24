@@ -13,10 +13,11 @@ use dotcore_domain::real_time;
 use dotcore_proto::dotcore::{
     model::v1::ResolvedLocalModelDeploymentSnapshot,
     telemetry::record::v1::{
-        AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun,
-        DevelopmentScenario, HostMemoryMethod, LaunchLine, MeasurementOutcome, MemoryLine,
-        MemoryMethod, RecordLine, RequestLoad, StartedContext, Startup, StartupOutcome,
-        record_line::Line,
+        ActiveLoadEvidence, AttributedScope, CapacityPolicy, ConcurrentRequest, ContextValueSource,
+        ControlledDevelopmentRun, DevelopmentLoad, DevelopmentRun, DevelopmentScenario,
+        EngineFactSource, GpuMemorySource, HostMemoryMethod, LaunchLine, LaunchTimeSpan,
+        MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak, RecordLine, RequestLoad,
+        StartedContext, Startup, StartupOutcome, record_line::Line,
     },
 };
 use dotcore_runtime::{ObservedWorkload, WorkloadId, WorkloadObservation, WorkloadServiceAccess};
@@ -24,9 +25,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    DevelopmentLaunchFacts, DevelopmentLaunchProgress, DevelopmentLoopbackEndpoint,
-    DirectWorkloadFacade, DirectWorkloadLaunchRequest, LaunchCustody, OwnershipHandleFile,
-    development_endpoints, matches_handle_identity, note_ready, sampler::Sampler, telemetry,
+    ControlledLaunch, DevelopmentLaunchFacts, DevelopmentLaunchProgress,
+    DevelopmentLoopbackEndpoint, DirectWorkloadFacade, DirectWorkloadLaunchRequest, LaunchCustody,
+    OwnershipHandleFile,
+    coverage::ceil_millis,
+    development_endpoints, matches_handle_identity, note_ready,
+    sampler::{Sampler, ScenarioClose},
+    telemetry,
 };
 use crate::{
     hardware::memory_reading::HostScope,
@@ -59,6 +64,9 @@ pub struct ControlledMeasurement {
     pub input: mpsc::Receiver<Option<MeasurementControl>>,
     pub output: mpsc::Sender<(MeasurementEvent, oneshot::Sender<()>)>,
     pub cancellation: CancellationToken,
+
+    /// Opts into recording local comparison inputs under this policy, without calculating an offer.
+    pub capacity_comparison: Option<CapacityPolicy>,
 }
 
 /// A typed request to change the active measurement window.
@@ -69,13 +77,62 @@ pub enum MeasurementControl {
         requested: DevelopmentLoad,
     },
 
+    OpenActivity {
+        number: u32,
+        source: EngineFactSource,
+        timing_uncertainty_ms: u32,
+        observed_since_launch_ms: u64,
+        requests: Vec<ConcurrentRequest>,
+    },
+
+    CloseActivity {
+        number: u32,
+    },
+
     End {
         number: u32,
         observed: RequestLoad,
         outcome: MeasurementOutcome,
+        active_proof: Option<AfterActivity>,
     },
 
     Finish,
+}
+
+impl MeasurementControl {
+    /// Maximum number of distinct requests in one joint engine observation.
+    pub const MAXIMUM_ACTIVITY_REQUESTS: usize = 16;
+
+    /// Ends a scenario with two scoped engine observations made after the inner close acknowledgement.
+    /// The observations attest new progress and an uninterrupted common context floor for the same
+    /// requests that supplied the opening proof.
+    pub fn end_with_activity(
+        number: u32,
+        observed: RequestLoad,
+        outcome: MeasurementOutcome,
+        observations: LaunchTimeSpan,
+        held_since_launch_ms: u64,
+        requests: Vec<ConcurrentRequest>,
+    ) -> Self {
+        Self::End {
+            number,
+            observed,
+            outcome,
+            active_proof: Some(AfterActivity {
+                observations,
+                held_since_launch_ms,
+                requests,
+            }),
+        }
+    }
+}
+
+/// Engine-backed continuity and fresh progress reported for a marked interval.
+#[derive(Debug)]
+pub struct AfterActivity {
+    observations: LaunchTimeSpan,
+    held_since_launch_ms: u64,
+    requests: Vec<ConcurrentRequest>,
 }
 
 /// A boundary or endpoint published only after it has been observed or applied.
@@ -83,7 +140,11 @@ pub enum MeasurementControl {
 pub enum MeasurementEvent {
     Ready(Vec<DevelopmentLoopbackEndpoint>),
 
-    Began(u32),
+    Began(u32, u64),
+
+    ActivityOpened(u32, u64),
+
+    ActivityClosed(u32, u64),
 
     Ended(u32),
 }
@@ -106,6 +167,7 @@ impl DirectWorkloadFacade {
         control: ControlledMeasurement,
     ) -> MeasurementResult {
         let ControlledMeasurement {
+            capacity_comparison,
             interval_ms,
             deadline,
             directory,
@@ -117,6 +179,8 @@ impl DirectWorkloadFacade {
         let mut session = Session::default();
         let mut cause = if !(20..=50).contains(&interval_ms) {
             End::Failed("invalid_interval")
+        } else if capacity_comparison == Some(CapacityPolicy::Unspecified) {
+            End::Failed("invalid_capacity_comparison")
         } else {
             let launch_cancel = CancellationToken::new();
             let mut launch = Box::pin(self.launch_owned(
@@ -124,7 +188,10 @@ impl DirectWorkloadFacade {
                 launch_cancel.clone(),
                 DevelopmentLaunchProgress::default(),
                 &mut custody,
-                Some(interval_ms),
+                Some(ControlledLaunch {
+                    interval_ms,
+                    capacity_comparison,
+                }),
             ));
             let result = tokio::select! {
                 biased;
@@ -162,8 +229,11 @@ impl DirectWorkloadFacade {
                             sampler,
                             &mut session,
                             facts,
-                            &mut input,
-                            &output,
+                            ControlPipe {
+                                deadline,
+                                input: &mut input,
+                                output: &output,
+                            },
                         ),
                     )
                     .await
@@ -223,6 +293,7 @@ impl DirectWorkloadFacade {
                 controlled: Some(ControlledDevelopmentRun {
                     outcome: cause.outcome().into(),
                     end_since_launch_ms: cleanup_confirmed.then(|| sampler.elapsed()),
+                    capacity_decision: custody.capacity_decision.take(),
                 }),
                 ..DevelopmentRun::default()
             });
@@ -267,8 +338,11 @@ impl DirectWorkloadFacade {
         sampler: &Sampler,
         session: &mut Session,
         facts: DevelopmentLaunchFacts,
-        input: &mut mpsc::Receiver<Option<MeasurementControl>>,
-        output: &mpsc::Sender<(MeasurementEvent, oneshot::Sender<()>)>,
+        ControlPipe {
+            deadline,
+            input,
+            output,
+        }: ControlPipe<'_>,
     ) -> End {
         let observed = loop {
             let workload = tokio::select! {
@@ -341,22 +415,95 @@ impl DirectWorkloadFacade {
                 biased;
                 end = &mut ended => return end,
                 control = input.recv() => control,
+                () = output.closed() => return End::Interrupted("output_closed"),
             };
+            let mut end_outcome = None;
             let event = match control {
                 Some(Some(MeasurementControl::Begin { number, requested })) => {
                     if !session.begin(sampler, number, requested) {
                         return End::Failed("invalid_begin");
                     }
-                    MeasurementEvent::Began(number)
+                    MeasurementEvent::Began(number, sampler.elapsed())
+                }
+                Some(Some(MeasurementControl::OpenActivity {
+                    number,
+                    source,
+                    timing_uncertainty_ms,
+                    observed_since_launch_ms,
+                    requests,
+                })) => {
+                    let opening = OpeningActivity {
+                        source,
+                        uncertainty: Duration::from_millis(u64::from(timing_uncertainty_ms)),
+                        observed_since_launch_ms,
+                        requests,
+                    };
+                    let Some(mark) = session.open_activity(sampler, number, opening) else {
+                        return End::Failed("invalid_activity_open");
+                    };
+                    MeasurementEvent::ActivityOpened(number, ceil_millis(mark))
+                }
+                Some(Some(MeasurementControl::CloseActivity { number })) => {
+                    if !session.matches_open(number) || session.activity.is_none() {
+                        return End::Failed("invalid_activity_close");
+                    }
+                    let Some(mark) = sampler.close_activity() else {
+                        return End::Failed("invalid_activity_close");
+                    };
+                    MeasurementEvent::ActivityClosed(number, ceil_millis(mark))
                 }
                 Some(Some(MeasurementControl::End {
                     number,
                     observed,
                     outcome,
+                    active_proof,
                 })) => {
-                    if !session.end(sampler, number, observed, outcome) {
-                        return End::Failed("invalid_end");
+                    let (drain, verified) = match session.accept_end(
+                        sampler,
+                        deadline,
+                        number,
+                        observed,
+                        outcome,
+                        active_proof,
+                    ) {
+                        Ok(accepted) => accepted,
+                        Err(end) => return end,
+                    };
+                    if let Some(drain) = drain {
+                        let peaks = tokio::select! {
+                            biased;
+                            end = &mut ended => return end,
+                            () = output.closed() => return End::Interrupted("output_closed"),
+                            next = input.recv() => return match next {
+                                None => End::Interrupted("input_closed"),
+                                Some(None) => End::Failed("invalid_control"),
+                                Some(Some(_)) => End::Failed("control_during_close"),
+                            },
+                            peaks = drain.seal() => peaks,
+                        };
+                        let Some(peaks) = peaks else {
+                            return End::Interrupted("deadline");
+                        };
+                        let scenario = session.open.as_mut().expect("open scenario");
+                        scenario.active = verified.and_then(|mut activity| {
+                            let samples = peaks.activity?;
+                            if !samples
+                                .peak
+                                .coverage
+                                .as_ref()
+                                .is_some_and(|coverage| coverage.complete)
+                            {
+                                return None;
+                            }
+                            activity.acquisitions = Some(samples.acquisitions?);
+                            activity.peak = Some(samples.peak);
+                            Some(activity)
+                        });
+                        session.pending_peak = Some(peaks.whole);
+                    } else {
+                        session.pending_peak = Some(sampler.end(false));
                     }
+                    end_outcome = Some(outcome);
                     MeasurementEvent::Ended(number)
                 }
                 Some(Some(MeasurementControl::Finish)) if session.open.is_none() => {
@@ -368,8 +515,27 @@ impl DirectWorkloadFacade {
                 Some(None) => return End::Failed("invalid_control"),
                 None => return End::Interrupted("input_closed"),
             };
-            if publish(output, event).await.is_err() {
-                return End::Interrupted("output_closed");
+
+            let activity_closed = matches!(event, MeasurementEvent::ActivityClosed(..));
+            tokio::select! {
+                biased;
+                end = &mut ended => return end,
+                result = publish(output, event) => {
+                    if result.is_err() {
+                        return End::Interrupted("output_closed");
+                    }
+                }
+            }
+            if activity_closed {
+                session
+                    .activity
+                    .as_mut()
+                    .expect("marked activity")
+                    .close_ack = Some(sampler.elapsed_exact());
+            }
+            if let Some(outcome) = end_outcome {
+                let peak = session.pending_peak.take().expect("sealed scenario");
+                session.record_open(outcome, peak);
             }
         }
     }
@@ -492,6 +658,9 @@ struct Session {
     ready_since: Option<u64>,
     startup: Startup,
     open: Option<DevelopmentScenario>,
+    began_at: Duration,
+    activity: Option<MarkedActivity>,
+    pending_peak: Option<MemoryPeak>,
     scenarios: Vec<MemoryLine>,
 }
 
@@ -519,6 +688,7 @@ impl Session {
             return false;
         }
         sampler.begin();
+        self.began_at = sampler.elapsed_exact();
         self.open = Some(DevelopmentScenario {
             number,
             requested: Some(requested),
@@ -527,17 +697,51 @@ impl Session {
         true
     }
 
-    fn end(
+    fn matches_open(&self, number: u32) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|scenario| scenario.number == number)
+    }
+
+    fn open_activity(
         &mut self,
         sampler: &Sampler,
         number: u32,
+        opening: OpeningActivity,
+    ) -> Option<Duration> {
+        if !self.matches_open(number)
+            || self.activity.is_some()
+            || opening.uncertainty > sampler.interval()
+            || !matches!(
+                opening.source,
+                EngineFactSource::EngineStatus
+                    | EngineFactSource::EngineMetric
+                    | EngineFactSource::EngineDiagnostic
+            )
+            || !valid_progress(&opening.requests, true)
+        {
+            return None;
+        }
+        let mark = sampler.open_activity()?;
+        self.activity = Some(MarkedActivity {
+            opening,
+            mark,
+            close_ack: None,
+        });
+        Some(mark)
+    }
+
+    fn accept_end<'a>(
+        &mut self,
+        sampler: &'a Sampler,
+        deadline: Instant,
+        number: u32,
         observed: RequestLoad,
         outcome: MeasurementOutcome,
-    ) -> bool {
-        if self
-            .open
-            .as_ref()
-            .is_none_or(|scenario| scenario.number != number)
+        proof: Option<AfterActivity>,
+    ) -> Result<(Option<ScenarioClose<'a>>, Option<ActiveLoadEvidence>), End> {
+        let finished = outcome == MeasurementOutcome::Finished;
+        if !self.matches_open(number)
             || !matches!(
                 outcome,
                 MeasurementOutcome::Finished
@@ -545,25 +749,206 @@ impl Session {
                     | MeasurementOutcome::Interrupted
             )
             || !valid_load(&observed, outcome)
+            || (proof.is_some() && !finished)
         {
-            return false;
+            return Err(End::Failed("invalid_end"));
         }
-        self.open.as_mut().expect("open scenario").observed = Some(observed);
-        self.close_open(sampler, outcome);
-        true
+        if finished
+            && self
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.close_ack.is_none())
+        {
+            return Err(End::Failed("activity_still_open"));
+        }
+
+        let drain = if finished {
+            Some(
+                sampler
+                    .start_close(deadline.into())
+                    .ok_or(End::Interrupted("deadline"))?,
+            )
+        } else {
+            None
+        };
+        let received = drain
+            .as_ref()
+            .map_or_else(|| sampler.elapsed(), ScenarioClose::received_ms);
+        let verified = if let Some(proof) = proof {
+            let activity = self
+                .activity
+                .as_ref()
+                .ok_or(End::Failed("invalid_activity_proof"))?;
+            activity.verify(
+                proof,
+                &observed,
+                self.began_at,
+                drain.as_ref().expect("finished scenario").received_exact(),
+            )?
+        } else {
+            None
+        };
+
+        let scenario = self.open.as_mut().expect("open scenario");
+        scenario.observed = Some(observed);
+        scenario.end_received_since_launch_ms = Some(received);
+        Ok((drain, verified))
     }
 
     fn close_open(&mut self, sampler: &Sampler, outcome: MeasurementOutcome) {
-        if let Some(mut scenario) = self.open.take() {
-            scenario.outcome = outcome.into();
-            self.scenarios.push(MemoryLine {
-                hour_since_ready: 0,
-                peak: Some(sampler.end(outcome == MeasurementOutcome::Finished)),
-                stop: None,
-                scenario: Some(scenario),
-            });
+        if let Some(scenario) = &mut self.open {
+            scenario.active = None;
+            let mut peak = self
+                .pending_peak
+                .take()
+                .unwrap_or_else(|| sampler.end(false));
+            if let Some(coverage) = &mut peak.coverage {
+                coverage.complete = false;
+            }
+            self.record_open(outcome, peak);
         }
     }
+
+    fn record_open(&mut self, outcome: MeasurementOutcome, peak: MemoryPeak) {
+        let mut scenario = self.open.take().expect("open scenario");
+        self.activity = None;
+        scenario.outcome = outcome.into();
+        self.scenarios.push(MemoryLine {
+            hour_since_ready: 0,
+            peak: Some(peak),
+            stop: None,
+            scenario: Some(scenario),
+        });
+    }
+}
+
+struct ControlPipe<'a> {
+    deadline: Instant,
+    input: &'a mut mpsc::Receiver<Option<MeasurementControl>>,
+    output: &'a mpsc::Sender<(MeasurementEvent, oneshot::Sender<()>)>,
+}
+
+struct MarkedActivity {
+    opening: OpeningActivity,
+    mark: Duration,
+    close_ack: Option<Duration>,
+}
+
+impl MarkedActivity {
+    fn verify(
+        &self,
+        proof: AfterActivity,
+        observed: &RequestLoad,
+        began: Duration,
+        received: Duration,
+    ) -> Result<Option<ActiveLoadEvidence>, End> {
+        let before = &self.opening.requests;
+        let after = &proof.requests;
+        if !valid_progress(after, false) || before.len() != after.len() {
+            return Err(End::Failed("invalid_activity_proof"));
+        }
+
+        let mut requests = Vec::with_capacity(before.len());
+        for (before, after) in before.iter().zip(after) {
+            if before.request_index != after.request_index
+                || before.request_index > observed.started
+                || before.context_tokens > Some(observed.largest_context_tokens)
+                || after.context_tokens > Some(observed.largest_context_tokens)
+            {
+                return Err(End::Failed("invalid_activity_proof"));
+            }
+            requests.push(ConcurrentRequest {
+                request_index: before.request_index,
+                progress_before_tokens: before.progress_before_tokens,
+                progress_after_tokens: after.progress_after_tokens,
+                context_tokens: before.context_tokens.min(after.context_tokens),
+            });
+        }
+        let progress: u128 = requests
+            .iter()
+            .map(|request| {
+                u128::from(request.progress_before_tokens)
+                    + u128::from(request.progress_after_tokens)
+            })
+            .sum();
+        if requests.len() > observed.most_at_once as usize
+            || requests.len() > observed.succeeded as usize
+            || progress > u128::from(observed.completion_tokens)
+        {
+            return Err(End::Failed("invalid_activity_proof"));
+        }
+        let (Some(baseline), Some(progress)) = (
+            proof.observations.start_since_launch_ms,
+            proof.observations.end_since_launch_ms,
+        ) else {
+            return Err(End::Failed("invalid_activity_proof"));
+        };
+        if baseline >= progress {
+            return Err(End::Failed("invalid_activity_proof"));
+        }
+
+        // Aggregates cannot identify which requests failed. Do not attribute activity unless
+        // all named indices necessarily belong to successful requests.
+        if observed.succeeded != observed.started {
+            return Ok(None);
+        }
+
+        let uncertainty = self.opening.uncertainty;
+        let before = Duration::from_millis(self.opening.observed_since_launch_ms);
+        let baseline = Duration::from_millis(baseline);
+        let progress = Duration::from_millis(progress);
+        let held_since = Duration::from_millis(proof.held_since_launch_ms);
+        let acknowledged = self
+            .close_ack
+            .ok_or(End::Failed("invalid_activity_proof"))?;
+        // Only intervals proven to lie on the right side of the acknowledged boundaries qualify.
+        // Taking the acknowledgement's observed time is conservative if its wake was delayed.
+        if before
+            .checked_sub(uncertainty)
+            .is_none_or(|first| first < began || held_since + uncertainty > first)
+            || before + uncertainty > self.mark
+            || baseline
+                .checked_sub(uncertainty)
+                .is_none_or(|first| first <= acknowledged)
+            || progress
+                .checked_sub(uncertainty)
+                .is_none_or(|first| first <= baseline + uncertainty)
+            || progress + uncertainty > received
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(ActiveLoadEvidence {
+            source: self.opening.source.into(),
+            timing_uncertainty_ms: Some(ceil_millis(uncertainty)),
+            requests,
+            ..Default::default()
+        }))
+    }
+}
+
+struct OpeningActivity {
+    source: EngineFactSource,
+    uncertainty: Duration,
+    observed_since_launch_ms: u64,
+    requests: Vec<ConcurrentRequest>,
+}
+
+fn valid_progress(requests: &[ConcurrentRequest], opening: bool) -> bool {
+    !requests.is_empty()
+        && requests.len() <= MeasurementControl::MAXIMUM_ACTIVITY_REQUESTS
+        && requests
+            .windows(2)
+            .all(|pair| pair[0].request_index < pair[1].request_index)
+        && requests.iter().all(|request| {
+            request.request_index > 0
+                && request.context_tokens.is_some_and(|tokens| tokens > 0)
+                && if opening {
+                    request.progress_before_tokens > 0 && request.progress_after_tokens == 0
+                } else {
+                    request.progress_after_tokens > 0 && request.progress_before_tokens == 0
+                }
+        })
 }
 
 #[derive(Debug)]
@@ -616,6 +1001,8 @@ async fn read_controlled_context(
         startup.started_context = Some(StartedContext {
             total_context_tokens: context.total_context_tokens,
             context_tokens_per_request: context.context_tokens_per_request,
+            total_source: ContextValueSource::Unspecified.into(),
+            per_request_source: ContextValueSource::Unspecified.into(),
         });
         if check_started_context(snapshot, context).is_err() {
             // A smaller context shows the launch fell short, but does not identify why.
@@ -752,6 +1139,7 @@ fn controlled_launch(
         memory_method: Some(MemoryMethod {
             host: host.into(),
             gpu_scope: gpu_scope.into(),
+            gpu_source: GpuMemorySource::Unspecified.into(),
         }),
         startup: Some(std::mem::take(startup)),
         development: None,
@@ -920,6 +1308,7 @@ mod tests {
                     expert_slots: Some(2427),
                     expert_cache_bytes: Some(4_096 << 20),
                     elastic_memory: Some(true),
+                    ..BasaltFigures::default()
                 }))
             );
         }
@@ -963,6 +1352,7 @@ mod tests {
                 startup.engine_figures,
                 Some(EngineFigures::Strata(StrataFigures {
                     reported_maximum_context_tokens: Some(tokens),
+                    ..StrataFigures::default()
                 }))
             );
             assert_eq!(
@@ -978,6 +1368,130 @@ mod tests {
                 assert_eq!(session.startup_outcome(&end), StartupOutcome::Failed);
             }
         }
+    }
+
+    #[test]
+    fn inconsistent_activity_indices_or_counts_are_invalid_controls() {
+        let (activity, proof, load) = joint_activity();
+        let verify = |proof, load: &RequestLoad| {
+            activity.verify(
+                proof,
+                load,
+                Duration::from_millis(10),
+                Duration::from_millis(70),
+            )
+        };
+        let verified = verify(proof, &load)
+            .expect("valid proof")
+            .expect("activity");
+        assert_eq!(verified.requests[0].context_tokens, Some(100));
+        assert_eq!(verified.requests[1].progress_after_tokens, 3);
+        for (indices, completion, largest) in [
+            ([1, 1], 40, 120),
+            ([2, 1], 40, 120),
+            ([1, 3], 40, 120),
+            ([1, 2], 9, 120),
+            ([1, 2], 40, 99),
+        ] {
+            let (_, mut proof, mut load) = joint_activity();
+            proof.requests[0].request_index = indices[0];
+            proof.requests[1].request_index = indices[1];
+            load.completion_tokens = completion;
+            load.largest_context_tokens = largest;
+            assert!(matches!(
+                verify(proof, &load),
+                Err(End::Failed("invalid_activity_proof"))
+            ));
+        }
+    }
+
+    #[test]
+    fn queued_or_stale_observations_do_not_prove_joint_activity() {
+        for (before, held_since, baseline, progress) in [
+            (8, 6, 62, 66),   // Before the scenario.
+            (20, 16, 62, 66), // Uncertainty reaches past the opening mark.
+            (18, 23, 62, 66), // Engine says the common context began after the opening mark.
+            (18, 16, 60, 66), // A buffered pre-acknowledgement observation.
+            (18, 16, 62, 64), // The two post-acknowledgement observations may overlap.
+            (18, 16, 62, 71), // Completes after caller End.
+        ] {
+            let (mut activity, mut proof, load) = joint_activity();
+            activity.opening.observed_since_launch_ms = before;
+            proof.held_since_launch_ms = held_since;
+            proof.observations.start_since_launch_ms = Some(baseline);
+            proof.observations.end_since_launch_ms = Some(progress);
+            assert_eq!(
+                activity
+                    .verify(
+                        proof,
+                        &load,
+                        Duration::from_millis(10),
+                        Duration::from_millis(70)
+                    )
+                    .expect("well-formed observations"),
+                None
+            );
+        }
+
+        let (activity, proof, mut load) = joint_activity();
+        load.started += 1;
+        load.cancelled = 1;
+        assert_eq!(
+            activity
+                .verify(
+                    proof,
+                    &load,
+                    Duration::from_millis(10),
+                    Duration::from_millis(70)
+                )
+                .expect("ambiguous success membership"),
+            None
+        );
+    }
+
+    fn joint_activity() -> (MarkedActivity, AfterActivity, RequestLoad) {
+        let activity = MarkedActivity {
+            opening: OpeningActivity {
+                source: EngineFactSource::EngineMetric,
+                uncertainty: Duration::from_millis(1),
+                observed_since_launch_ms: 18,
+                requests: (1..=2)
+                    .map(|request_index| ConcurrentRequest {
+                        request_index,
+                        progress_before_tokens: 2,
+                        context_tokens: Some(110),
+                        ..Default::default()
+                    })
+                    .collect(),
+            },
+            mark: Duration::from_millis(20),
+            close_ack: Some(Duration::from_millis(60)),
+        };
+        let proof = AfterActivity {
+            observations: LaunchTimeSpan {
+                start_since_launch_ms: Some(62),
+                end_since_launch_ms: Some(66),
+            },
+            held_since_launch_ms: 16,
+            requests: (1..=2)
+                .map(|request_index| ConcurrentRequest {
+                    request_index,
+                    progress_after_tokens: 3,
+                    context_tokens: Some(100),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let load = RequestLoad {
+            started: 2,
+            succeeded: 2,
+            most_at_once: 2,
+            largest_context_tokens: 120,
+            prompt_tokens: 200,
+            completion_tokens: 40,
+            ..Default::default()
+        };
+        (activity, proof, load)
     }
 
     #[tokio::test]
@@ -1043,6 +1557,7 @@ mod tests {
         StartedContext {
             total_context_tokens: Some(total),
             context_tokens_per_request: Some(per_request),
+            ..StartedContext::default()
         }
     }
 

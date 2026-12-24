@@ -440,8 +440,9 @@ mod controlled_measurement {
     use dotcore_catalog::ACCELERATOR_MEMORY_RESOURCE;
     use dotcore_domain::clock::{Clock, VirtualClock};
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        DevelopmentLoad, MeasurementOutcome, RecordLine, RequestLoad, SamplingCoverage,
-        StartupOutcome, record_line::Line,
+        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, EngineFactSource, LaunchTimeSpan,
+        MeasurementOutcome, RecordLine, RequestLoad, SamplingCoverage, StartupOutcome,
+        parameter_value, record_line::Line,
     };
     use tokio::sync::{mpsc, oneshot};
 
@@ -450,6 +451,220 @@ mod controlled_measurement {
         sizing_fit::{self, FitEquation, FitError, FitRequest, ObservedQuantity, SeriesSelection},
         telemetry::RecordLines,
     };
+
+    #[tokio::test]
+    async fn controlled_capacity_comparison_freezes_inputs_before_image_identity() {
+        use crate::{
+            capacity::{TargetCapacity, decision_inputs::CapacityReplayError},
+            model::{
+                engine::test_support::TAG_ONLY_ENGINE_REFERENCE, resolution::EngineLaunchIdentity,
+            },
+        };
+
+        const IMAGE_ID: &str =
+            "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+        let root = crate::test_support::canonical_tempdir().expect("workload root");
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let oci = Arc::new(RecordingOciPreparer {
+            local_images: Mutex::new(
+                [(TAG_ONLY_ENGINE_REFERENCE.to_owned(), IMAGE_ID.to_owned())].into(),
+            ),
+            identity_clock: Some(clock.clone()),
+            ..RecordingOciPreparer::default()
+        });
+        let artifacts =
+            ArtifactManager::new(root.path().to_path_buf(), Some(oci)).expect("artifact manager");
+        let catalog = crate::test_support::tag_only_engine_catalog()
+            .with_test_model_artifact_digests_omitted("fixture-model");
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let profile_id = "fixture-profile";
+        let mut configuration = crate::test_support::local_model_configuration();
+        configuration
+            .engine_parameter_values
+            .as_mut()
+            .expect("launch values")
+            .values
+            .retain(|value| value.parameter_id != "prompt-cache-memory-mib");
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let snapshot = resolve_local_launch(
+            &catalog,
+            &model_id,
+            profile_id,
+            &configuration,
+            &target,
+            &inventory,
+            Some(&EngineLaunchIdentity {
+                reference: TAG_ONLY_ENGINE_REFERENCE.to_owned(),
+                image_id: IMAGE_ID.to_owned(),
+            }),
+        )
+        .and_then(|resolution| resolution.into_snapshot())
+        .expect("portable launch plan");
+        let resolved = ResolvedModelLaunch::from_local_snapshot(&snapshot).expect("resolved model");
+        for path in artifacts
+            .expected_model_paths(&resolved.artifacts)
+            .expect("paths")
+            .artifacts
+            .values()
+        {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("artifact parent");
+            std::fs::write(path, b"development artifact").expect("cached artifact");
+        }
+        let (port, server) = engine_server_for("fixture-model", true, 90_112, None).await;
+        let mut facade = DirectWorkloadFacade::new(
+            catalog,
+            artifacts,
+            Arc::new(RecordingDevelopmentRuntime::listening_on(port)),
+            DevelopmentRuntimeNamespace::derive("controlled-capacity").expect("namespace"),
+        );
+        facade.sample_clock = Arc::new(clock);
+        facade.hardware = controlled_hardware();
+
+        for (case, policy) in [
+            None,
+            Some(CapacityPolicy::Total),
+            Some(CapacityPolicy::FreeNow),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let directory = root.path().join(format!("case-{case}"));
+            let request = DirectWorkloadLaunchRequest {
+                handle_path: directory.with_extension("json"),
+                owner_id: "development-run-one".to_owned(),
+                model_id: model_id.clone(),
+                profile_id: profile_id.to_owned(),
+                configuration: configuration.clone(),
+                execution_target: ExecutionTarget {
+                    managed_node_id: SiteNodeId::for_test("development-node"),
+                    accelerator_device_ids: vec!["0".to_owned()],
+                },
+            };
+            let ControlFixture {
+                mut control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            control.capacity_comparison = policy;
+            let driver = async {
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            };
+            let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+            assert_eq!(
+                (result.outcome, result.reason, result.cleanup_confirmed),
+                (MeasurementOutcome::Finished, "finished", true)
+            );
+            let lines = read_measurement(directory);
+            let [
+                RecordLine {
+                    line: Some(Line::Launch(launch)),
+                    ..
+                },
+            ] = lines.as_slice()
+            else {
+                panic!("expected one controlled launch line");
+            };
+            let decision = launch
+                .development
+                .as_ref()
+                .and_then(|run| run.controlled.as_ref())
+                .expect("controlled metadata")
+                .capacity_decision
+                .as_ref();
+            let Some(policy) = policy else {
+                assert!(decision.is_none());
+                continue;
+            };
+            let decision = decision.expect("requested capacity comparison");
+            assert_eq!(
+                (decision.policy(), decision.since_launch_ms),
+                (policy, Some(-6))
+            );
+            assert_eq!(
+                decision
+                    .pools
+                    .iter()
+                    .map(|pool| (
+                        pool.kind(),
+                        pool.total_bytes,
+                        pool.measured_used_bytes,
+                        pool.known_claimed_bytes,
+                        pool.has_unknown_claims,
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        CapacityPoolKind::Device,
+                        Some(34_190_917_632),
+                        None,
+                        None,
+                        None
+                    ),
+                    (CapacityPoolKind::Host, Some(64 * GIB), Some(0), None, None),
+                ]
+            );
+            let inputs = launch.inputs.as_ref().expect("launch inputs");
+            assert_eq!(
+                inputs
+                    .free_before_start
+                    .as_ref()
+                    .and_then(|free| free.host_bytes),
+                Some(41_000 * MIB)
+            );
+            assert!(
+                inputs
+                    .engine_parameter_values
+                    .iter()
+                    .any(|value| value.parameter_id == "context-per-request")
+            );
+            let before = &decision
+                .scenario
+                .as_ref()
+                .expect("comparison settings")
+                .engine_parameter_values;
+            assert!(
+                before
+                    .windows(2)
+                    .all(|values| values[0].parameter_id < values[1].parameter_id)
+            );
+            assert!(
+                !before
+                    .iter()
+                    .any(|value| value.parameter_id == "context-per-request")
+            );
+            assert!(
+                before
+                    .iter()
+                    .any(|value| value.parameter_id == "prompt-cache-memory-mib"
+                        && value.value == Some(parameter_value::Value::UnsignedInteger(0)))
+            );
+            let replay = TargetCapacity::replay_pool_inputs(&decision.pools, policy);
+            if policy == CapacityPolicy::Total {
+                assert_eq!(
+                    replay
+                        .expect("standalone total comparison")
+                        .0
+                        .accelerator_total_bytes(),
+                    Some(34_190_917_632)
+                );
+            } else {
+                assert!(matches!(
+                    replay,
+                    Err(CapacityReplayError::InsufficientPool { index: 0, .. })
+                ));
+            }
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn controlled_launches_record_only_verified_catalog_revisions() {
@@ -550,7 +765,7 @@ mod controlled_measurement {
                     .expect("begin");
                 assert!(matches!(
                     event(&mut events).await,
-                    MeasurementEvent::Began(1)
+                    MeasurementEvent::Began(1, _)
                 ));
                 real_time::bound(Duration::from_secs(4), async {
                     for _ in 0..3 {
@@ -574,9 +789,11 @@ mod controlled_measurement {
                             ..RequestLoad::default()
                         },
                         outcome: MeasurementOutcome::Finished,
+                        active_proof: None,
                     }))
                     .await
                     .expect("end");
+                advance_through_end(&commands, &clock).await;
                 assert!(matches!(
                     event(&mut events).await,
                     MeasurementEvent::Ended(1)
@@ -625,6 +842,11 @@ mod controlled_measurement {
                 panic!("expected a controlled launch");
             };
             assert_eq!(launch.build.as_ref(), Some(&build));
+            let inputs = launch.inputs.as_ref().expect("launch inputs");
+            assert_eq!(
+                inputs.model_artifact_binding_id.as_deref(),
+                Some("fixture-artifact"),
+            );
             if build.node_revision.is_empty() {
                 expected_skips
                     .insert((scenario.record_id.as_str(), "record has no build revision"));
@@ -789,7 +1011,7 @@ mod controlled_measurement {
                     .await
                     .expect("begin");
                 assert!(
-                    matches!(event(&mut events).await, MeasurementEvent::Began(value) if value == number)
+                    matches!(event(&mut events).await, MeasurementEvent::Began(value, offset) if value == number && offset == start)
                 );
                 let (first, last) = real_time::bound(Duration::from_secs(4), async {
                     let first = clock.advance_to_next_wake().await;
@@ -819,9 +1041,11 @@ mod controlled_measurement {
                         number,
                         observed,
                         outcome: MeasurementOutcome::Finished,
+                        active_proof: None,
                     }))
                     .await
                     .expect("end");
+                advance_through_end(&commands, &clock).await;
                 assert!(
                     matches!(event(&mut events).await, MeasurementEvent::Ended(value) if value == number)
                 );
@@ -831,7 +1055,7 @@ mod controlled_measurement {
                     gpu_gib,
                     SamplingCoverage {
                         start_since_launch_ms: start,
-                        end_since_launch_ms: last + 1,
+                        end_since_launch_ms: last + 25,
                         first_sample_since_launch_ms: Some(first),
                         last_sample_since_launch_ms: Some(last),
                         longest_gap_ms: Some(25),
@@ -944,6 +1168,10 @@ mod controlled_measurement {
             assert_eq!(scenario.outcome(), MeasurementOutcome::Finished);
             assert_eq!(scenario.requested.as_ref(), Some(&requested));
             assert_eq!(scenario.observed.as_ref(), Some(&observed));
+            assert_eq!(
+                scenario.end_received_since_launch_ms,
+                coverage.last_sample_since_launch_ms.map(|last| last + 1)
+            );
             let peak = memory.peak.as_ref().expect("peak");
             assert_eq!((peak.interval_ms, peak.reading_count), (25, 3));
             assert_eq!(peak.coverage.as_ref(), Some(&coverage));
@@ -1291,7 +1519,7 @@ mod controlled_measurement {
             commands.send(Some(begin(1))).await.expect("begin");
             assert!(matches!(
                 event(&mut events).await,
-                MeasurementEvent::Began(1)
+                MeasurementEvent::Began(1, _)
             ));
             drop(commands);
         };
@@ -1366,6 +1594,325 @@ mod controlled_measurement {
     }
 
     #[tokio::test]
+    async fn controlled_activity_requires_fresh_engine_progress_after_acknowledgement() {
+        for fresh in [true, false] {
+            let (port, server) = engine_server(true, 90_112).await;
+            let runtime = Arc::new(RecordingDevelopmentRuntime {
+                measurement_bytes: Some((Some(3 * GIB), 0)),
+                loopback_port: Some(port),
+                ..RecordingDevelopmentRuntime::default()
+            });
+            let (mut facade, mut request, root, _) =
+                direct_fixture(runtime, "controlled-activity", true);
+            let hardware = controlled_hardware();
+            facade.hardware = hardware.clone();
+            request.configuration.custom_argument_tokens.clear();
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            let origin = clock.now();
+            let elapsed = || (clock.now() - origin).as_millis() as u64;
+            facade.sample_clock = Arc::new(clock.clone());
+            let directory = root.join("records");
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+
+            let driver = async {
+                assert!(matches!(
+                    clocked_event(&mut events, &clock).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Begin {
+                        number: 1,
+                        requested: DevelopmentLoad {
+                            context_tokens: 100,
+                            parallel_requests: 2,
+                        },
+                    }))
+                    .await
+                    .expect("begin");
+                let MeasurementEvent::Began(1, began) = event(&mut events).await else {
+                    panic!("began");
+                };
+                clock.advance(Duration::from_millis(5));
+                commands
+                    .send(Some(MeasurementControl::OpenActivity {
+                        number: 1,
+                        source: EngineFactSource::EngineStatus,
+                        timing_uncertainty_ms: 1,
+                        observed_since_launch_ms: began + 3,
+                        requests: (1..=2)
+                            .map(|request_index| ConcurrentRequest {
+                                request_index,
+                                progress_before_tokens: 2,
+                                context_tokens: Some(110),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }))
+                    .await
+                    .expect("open activity");
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::ActivityOpened(1, at) if at == elapsed())
+                );
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::CloseActivity { number: 1 }))
+                    .await
+                    .expect("close activity");
+                let (marker, ack) = events.recv().await.expect("closing marker");
+                assert!(
+                    matches!(marker, MeasurementEvent::ActivityClosed(1, at) if at == elapsed())
+                );
+                let closed_marker = elapsed();
+                clock.advance(Duration::from_millis(5));
+                ack.send(()).expect("flush closing marker");
+                // The biased join polls the recorder's acknowledgement before advancing again.
+                tokio::task::yield_now().await;
+
+                hardware.samples.lock().unwrap()[0] = memory_sample(
+                    32 * GIB,
+                    Some(24 * GIB),
+                    &[(42, 1, 20 * GIB), (77, 3, 4 * GIB)],
+                );
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                let baseline = if fresh { elapsed() } else { closed_marker + 2 };
+                clock.advance(Duration::from_millis(5));
+                let observed = RequestLoad {
+                    started: 2,
+                    succeeded: 2,
+                    most_at_once: 2,
+                    largest_context_tokens: 120,
+                    prompt_tokens: 200,
+                    completion_tokens: 40,
+                    ..Default::default()
+                };
+                let proof = MeasurementControl::end_with_activity(
+                    1,
+                    observed,
+                    MeasurementOutcome::Finished,
+                    LaunchTimeSpan {
+                        start_since_launch_ms: Some(baseline),
+                        end_since_launch_ms: Some(elapsed() - 1),
+                    },
+                    began + 1,
+                    (1..=2)
+                        .map(|request_index| ConcurrentRequest {
+                            request_index,
+                            progress_after_tokens: 3,
+                            context_tokens: Some(100),
+                            ..Default::default()
+                        })
+                        .collect(),
+                );
+                let received = elapsed();
+                commands.send(Some(proof)).await.expect("end");
+                advance_through_end(&commands, &clock).await;
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ended(1)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+                received
+            };
+            let (result, received) = tokio::join!(
+                biased;
+                facade.measure(request, control),
+                async { real_time::bound(Duration::from_secs(4), driver).await.expect("activity driver") },
+            );
+            server.abort();
+            assert_eq!(
+                (result.outcome, result.scenarios, result.cleanup_confirmed),
+                (MeasurementOutcome::Finished, 1, true),
+                "{}",
+                result.reason
+            );
+            let lines = read_measurement(directory);
+            let [scenario, _] = lines.as_slice() else {
+                panic!("one scenario and one launch");
+            };
+            let Some(Line::Memory(memory)) = &scenario.line else {
+                panic!("scenario record")
+            };
+            let whole = memory.peak.as_ref().unwrap();
+            assert_eq!(whole.highest.as_ref().unwrap().total_bytes, Some(23 * GIB));
+            assert!(whole.coverage.as_ref().unwrap().complete);
+            let scenario = memory.scenario.as_ref().unwrap();
+            assert_eq!(scenario.end_received_since_launch_ms, Some(received));
+            assert_eq!(
+                whole.coverage.as_ref().unwrap().end_since_launch_ms,
+                received.next_multiple_of(25)
+            );
+            if fresh {
+                let activity = scenario.active.as_ref().expect("verified active evidence");
+                assert_eq!(activity.source(), EngineFactSource::EngineStatus);
+                assert_eq!(activity.timing_uncertainty_ms, Some(1));
+                assert_eq!(
+                    activity
+                        .requests
+                        .iter()
+                        .map(|request| {
+                            (
+                                request.request_index,
+                                request.progress_before_tokens,
+                                request.progress_after_tokens,
+                                request.context_tokens,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    [(1, 2, 3, Some(100)), (2, 2, 3, Some(100))]
+                );
+                let peak = activity.peak.as_ref().unwrap();
+                assert_eq!(peak.highest.as_ref().unwrap().total_bytes, Some(15 * GIB));
+                assert!(peak.coverage.as_ref().unwrap().complete);
+                assert_eq!(peak.reading_count, 1);
+                let span = activity.acquisitions.as_ref().unwrap();
+                assert_eq!(
+                    span.start_since_launch_ms,
+                    peak.coverage.as_ref().unwrap().first_sample_since_launch_ms
+                );
+                assert_eq!(
+                    span.end_since_launch_ms,
+                    peak.coverage.as_ref().unwrap().last_sample_since_launch_ms
+                );
+            } else {
+                assert_eq!(scenario.active, None);
+            }
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_end_or_lost_acknowledgement_never_records_a_successful_scenario() {
+        for (failure, reason, outcome) in [
+            ("invalid", "invalid_control", MeasurementOutcome::Failed),
+            ("queued", "control_during_close", MeasurementOutcome::Failed),
+            ("output", "output_closed", MeasurementOutcome::Interrupted),
+            ("cancel", "cancelled", MeasurementOutcome::Interrupted),
+            ("unacked", "cancelled", MeasurementOutcome::Interrupted),
+            ("engine", "engine_exited", MeasurementOutcome::Failed),
+        ] {
+            let (port, server) = engine_server(true, 90_112).await;
+            let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+            let (mut facade, mut request, root, _) =
+                direct_fixture(runtime.clone(), "controlled-close-interrupted", true);
+            facade.hardware = controlled_hardware();
+            request.configuration.custom_argument_tokens.clear();
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            facade.sample_clock = Arc::new(clock.clone());
+            let directory = root.join("records");
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            let cancellation = control.cancellation.clone();
+
+            let driver = async {
+                assert!(matches!(
+                    // No memory reading is available. Let Ready's real I/O bound expire
+                    // without advancing the sampler past the scenario deadline.
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands.send(Some(begin(1))).await.expect("begin");
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Began(1, _)
+                ));
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number: 1,
+                        observed: RequestLoad::default(),
+                        outcome: MeasurementOutcome::Finished,
+                        active_proof: None,
+                    }))
+                    .await
+                    .expect("end");
+                drop(commands.reserve().await.expect("End handled"));
+                let ack = match failure {
+                    "invalid" => {
+                        commands.send(None).await.expect("bad command");
+                        None
+                    }
+                    "queued" => {
+                        commands
+                            .send(Some(MeasurementControl::Finish))
+                            .await
+                            .expect("early command");
+                        None
+                    }
+                    "output" => {
+                        events.close();
+                        None
+                    }
+                    "cancel" => {
+                        cancellation.cancel();
+                        None
+                    }
+                    "unacked" => {
+                        clock.advance_to_next_wake().await;
+                        let (event, ack) = events.recv().await.expect("ended event");
+                        assert!(matches!(event, MeasurementEvent::Ended(1)));
+                        cancellation.cancel();
+                        Some(ack)
+                    }
+                    "engine" => {
+                        *runtime.running.lock().unwrap() = false;
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                (commands, events, ack)
+            };
+            let (result, pipes) = tokio::join!(facade.measure(request, control), async {
+                real_time::bound(Duration::from_secs(4), driver)
+                    .await
+                    .expect("interruption driver")
+            },);
+            drop(pipes);
+            server.abort();
+            assert_eq!(
+                (result.outcome, result.reason, result.cleanup_confirmed),
+                (outcome, reason, true),
+                "{failure}"
+            );
+            let lines = read_measurement(directory);
+            let Some(Line::Memory(memory)) = &lines[0].line else {
+                panic!("scenario record")
+            };
+            let scenario = memory.scenario.as_ref().unwrap();
+            assert!(scenario.end_received_since_launch_ms.is_some(), "{failure}");
+            assert_eq!(scenario.outcome(), outcome);
+            assert_eq!(scenario.active, None);
+            assert!(
+                !memory
+                    .peak
+                    .as_ref()
+                    .unwrap()
+                    .coverage
+                    .as_ref()
+                    .unwrap()
+                    .complete
+            );
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
     async fn blocked_sampling_and_output_ack_do_not_hold_cleanup() {
         let (port, server) = engine_server(true, 90_112).await;
         let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
@@ -1437,13 +1984,14 @@ mod controlled_measurement {
             commands.send(Some(begin(1))).await.expect("begin");
             assert!(matches!(
                 event(&mut events).await,
-                MeasurementEvent::Began(1)
+                MeasurementEvent::Began(1, _)
             ));
             commands
                 .send(Some(MeasurementControl::End {
                     number: 2,
                     observed: RequestLoad::default(),
                     outcome: MeasurementOutcome::Finished,
+                    active_proof: None,
                 }))
                 .await
                 .expect("mismatched end");
@@ -1473,6 +2021,37 @@ mod controlled_measurement {
             (1, MeasurementOutcome::Failed, None)
         );
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    async fn advance_through_end(
+        commands: &mpsc::Sender<Option<MeasurementControl>>,
+        clock: &VirtualClock,
+    ) {
+        real_time::bound(Duration::from_secs(4), async {
+            // This channel has one slot. On the joined driver, a freed slot means End has
+            // been processed through its first wait, before we advance to the sampling cutoff.
+            drop(commands.reserve().await.expect("End received"));
+            clock.advance_to_next_wake().await;
+        })
+        .await
+        .expect("advance through End");
+    }
+
+    async fn clocked_event(
+        events: &mut mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+        clock: &VirtualClock,
+    ) -> MeasurementEvent {
+        real_time::bound(Duration::from_secs(4), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    event = event(events) => break event,
+                    _ = clock.advance_to_next_wake() => {}
+                }
+            }
+        })
+        .await
+        .expect("clocked measurement event")
     }
 
     fn read_measurement(directory: PathBuf) -> Vec<RecordLine> {
@@ -1507,6 +2086,7 @@ mod controlled_measurement {
             let (output, events) = mpsc::channel(1);
             let control = ControlledMeasurement {
                 interval_ms: 25,
+                capacity_comparison: None,
                 deadline: Instant::now() + Duration::from_secs(8),
                 directory,
                 input,
@@ -3800,6 +4380,15 @@ async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::Joi
 async fn gated_engine_server(
     ready: bool,
     slot_context: u64,
+    ready_gate: Option<Arc<Notify>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    engine_server_for(FIXTURE_MODEL_ID, ready, slot_context, ready_gate).await
+}
+
+async fn engine_server_for(
+    model_id: &'static str,
+    ready: bool,
+    slot_context: u64,
     mut ready_gate: Option<Arc<Notify>>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3828,7 +4417,7 @@ async fn gated_engine_server(
                 ),
                 "/v1/models" => (
                     "200 OK",
-                    format!(r#"{{"object":"list","data":[{{"id":"{FIXTURE_MODEL_ID}"}}]}}"#),
+                    format!(r#"{{"object":"list","data":[{{"id":"{model_id}"}}]}}"#),
                 ),
                 // llama.cpp answers its properties before the model is loaded.
                 _ => (
@@ -3863,6 +4452,7 @@ fn temporary_cache_root() -> PathBuf {
 struct RecordingOciPreparer {
     requests: Mutex<Vec<OciPreparationRequest>>,
     local_images: Mutex<std::collections::BTreeMap<String, String>>,
+    identity_clock: Option<dotcore_domain::clock::VirtualClock>,
 }
 
 impl RecordingOciPreparer {
@@ -3901,7 +4491,14 @@ impl dotcore_artifact::LocalImageIdentityResolver for RecordingOciPreparer {
             .get(&reference)
             .cloned()
             .ok_or(dotcore_artifact::LocalImageIdentityResolutionError::LocalImageMissing);
-        Box::pin(ready(identity))
+        let clock = self.identity_clock.clone();
+        Box::pin(async move {
+            if let Some(clock) = clock {
+                tokio::task::yield_now().await;
+                clock.advance(Duration::from_micros(5_125));
+            }
+            identity
+        })
     }
 }
 

@@ -109,7 +109,7 @@ pub trait AcceleratorVendorPoller: Send {
 pub trait AcceleratorMemoryReader: Send + Sync {
     /// Returns every device's memory and the process rows on every device, or why the rows can't
     /// be read; a device whose memory fails to read is left out of the memory only.
-    fn read(&self) -> Result<AcceleratorMemoryRead, UnavailableReason>;
+    fn read(&self) -> AcceleratorMemoryRead;
 }
 
 /// One vendor's device memory and process rows from one light read.
@@ -117,7 +117,7 @@ pub struct AcceleratorMemoryRead {
     /// Each device's memory; other signals absent.
     pub devices: Vec<AcceleratorSample>,
 
-    pub processes: Vec<ObservedAcceleratorProcess>,
+    pub processes: Result<Vec<ObservedAcceleratorProcess>, UnavailableReason>,
 }
 
 /// Reads the current dedicated memory, utilization, temperature and power of one fixed discovered
@@ -484,11 +484,13 @@ impl AcceleratorRegistration {
             }
             Some(VendorMemory::Reader(reader)) => {
                 match catch_unwind(AssertUnwindSafe(|| reader.read())) {
-                    Ok(Ok(read)) => (
+                    Ok(read) => (
                         read.devices,
-                        AcceleratorVendorProcessResult::Observed(read.processes),
+                        read.processes.map_or_else(
+                            unavailable_rows,
+                            AcceleratorVendorProcessResult::Observed,
+                        ),
                     ),
-                    Ok(Err(reason)) => (Vec::new(), unavailable_rows(reason)),
                     Err(_) => (
                         Vec::new(),
                         unavailable_rows(UnavailableReason::CollectionFailed),
@@ -818,6 +820,7 @@ impl AcceleratorVendorPoller for NvidiaAcceleratorPoller {
                 self.inventory.as_ref(),
                 self.processes.as_ref(),
                 device_id,
+                false,
             )?);
         }
         Ok(AcceleratorVendorObservation { facts, processes })
@@ -856,9 +859,9 @@ struct NvidiaMemoryReader {
 }
 
 impl AcceleratorMemoryReader for NvidiaMemoryReader {
-    fn read(&self) -> Result<AcceleratorMemoryRead, UnavailableReason> {
+    fn read(&self) -> AcceleratorMemoryRead {
         let mut devices = Vec::with_capacity(self.device_ids.len());
-        let mut processes = Vec::new();
+        let mut processes = Ok(Vec::new());
         for device_id in &self.device_ids {
             match self.inventory.device_memory_by_uuid(device_id) {
                 Ok(memory) => {
@@ -871,13 +874,19 @@ impl AcceleratorMemoryReader for NvidiaMemoryReader {
                 }
                 Err(error) => debug!(device_id, error = %error, "accelerator memory unavailable"),
             }
-            processes.extend(nvidia_device_processes(
-                self.inventory.as_ref(),
-                self.processes.as_ref(),
-                device_id,
-            )?);
+            if let Ok(rows) = &mut processes {
+                match nvidia_device_processes(
+                    self.inventory.as_ref(),
+                    self.processes.as_ref(),
+                    device_id,
+                    true,
+                ) {
+                    Ok(device_rows) => rows.extend(device_rows),
+                    Err(reason) => processes = Err(reason),
+                }
+            }
         }
-        Ok(AcceleratorMemoryRead { devices, processes })
+        AcceleratorMemoryRead { devices, processes }
     }
 }
 
@@ -907,11 +916,12 @@ fn cuda_driver_version(inventory: &dyn NvidiaObservationSource) -> String {
 }
 
 /// Returns the compute process rows of one NVIDIA device whose process lifetime holds across the
-/// read: a process that exited or whose PID was reused meanwhile is left out.
+/// read. A workload sample needs every row; inventory can still describe the stable processes.
 fn nvidia_device_processes(
     inventory: &dyn NvidiaObservationSource,
     processes: &dyn ProcessTable,
     device_id: &str,
+    require_complete: bool,
 ) -> Result<Vec<ObservedAcceleratorProcess>, UnavailableReason> {
     let start_token = |process_id: u32| {
         processes
@@ -929,15 +939,14 @@ fn nvidia_device_processes(
         })
         .collect::<BTreeMap<_, _>>();
     for process in inventory.device_compute_processes_by_uuid(device_id)? {
-        let Some(process_start_token) = candidate_start_tokens.get(&process.process_id) else {
+        let Some(validated_start_token) = start_token(process.process_id)
+            .filter(|token| candidate_start_tokens.get(&process.process_id) == Some(token))
+        else {
+            if require_complete {
+                return Err(UnavailableReason::CollectionFailed);
+            }
             continue;
         };
-        let Some(validated_start_token) = start_token(process.process_id) else {
-            continue;
-        };
-        if validated_start_token != *process_start_token {
-            continue;
-        }
         let leaf = ProcessLifetime {
             process_id: process.process_id,
             start_token: validated_start_token,

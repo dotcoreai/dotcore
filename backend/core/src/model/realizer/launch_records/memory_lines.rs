@@ -123,7 +123,7 @@ pub(super) fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
             since_ready_ms,
             exit_code: None,
         },
-        LaunchEnd::Unknown => Stop {
+        LaunchEnd::Unknown | LaunchEnd::ReadinessRejected(_) => Stop {
             reason: StopReason::Unknown.into(),
             since_ready_ms,
             exit_code: None,

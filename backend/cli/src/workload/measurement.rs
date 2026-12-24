@@ -17,7 +17,8 @@ use dotcore::development::{
 };
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    DevelopmentLoad, MeasurementOutcome, RequestLoad,
+    CapacityPolicy, ConcurrentRequest, DevelopmentLoad, EngineFactSource, LaunchTimeSpan,
+    MeasurementOutcome, RequestLoad,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -46,6 +47,15 @@ Number scenarios from 1 without gaps. Send your own requests only after began. W
 
 Sizing needs uninterrupted memory readings and successful requests. The largest single request (prompt plus completion tokens) and the peak number of requests in flight must each reach the requested target. Report actual counts using protobuf JSON field names. No request content is accepted.
 
+Optional engine-backed activity:
+  {"command":"open_activity","number":1,"source":"engine_status","timingUncertaintyMs":1,"observedSinceLaunchMs":100,"requests":[{"requestIndex":1,"progressBeforeTokens":2,"contextTokens":4096}]}
+  {"command":"close_activity","number":1}
+Wait for activity_opened and activity_closed before sending the next control. Use the monotonic launch offsets in the acknowledgements to align engine observations, including transport delay in your timing uncertainty. Only send a source that verifies the same executing requests and their continuously held context. Queued requests, buffered responses and final token counts alone are not evidence.
+
+After activity_closed is received, take a fresh scoped engine observation and then observe new progress. Include both times and the start of the continuously held context in End's optional activity field:
+  {"baselineSinceLaunchMs":200,"observedSinceLaunchMs":250,"heldSinceLaunchMs":80,"requests":[{"requestIndex":1,"progressAfterTokens":3,"contextTokens":4096}]}
+Use ordered, one-based local request indices. Omit the activity controls if you cannot establish these facts. The full window still records closing samples separately.
+
 Finish emits a terminal result after cleanup and recording."#
 )]
 pub(super) struct MeasureArgs {
@@ -59,8 +69,21 @@ pub(super) struct MeasureArgs {
     /// Scheduled time between memory readings.
     #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u64).range(20..=50))]
     interval_ms: u64,
+
+    /// Record inputs for a local capacity comparison, not a product offer. Use total to compare
+    /// against total memory. A free-now comparison also needs competing claims, which this command
+    /// cannot read; the record leaves them unknown.
+    #[arg(long, value_parser = parse_capacity_policy)]
+    capacity_comparison: Option<CapacityPolicy>,
 }
 
+fn parse_capacity_policy(value: &str) -> Result<CapacityPolicy, &'static str> {
+    match value {
+        "free-now" => Ok(CapacityPolicy::FreeNow),
+        "total" => Ok(CapacityPolicy::Total),
+        _ => Err("use free-now or total"),
+    }
+}
 pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<()> {
     let deadline = Instant::now() + Duration::from_millis(args.duration_ms);
     let cancellation = CancellationToken::new();
@@ -129,6 +152,7 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
                         request,
                         ControlledMeasurement {
                             interval_ms: args.interval_ms,
+                            capacity_comparison: args.capacity_comparison,
                             deadline,
                             directory,
                             input,
@@ -211,7 +235,18 @@ async fn forward_boundaries(
                 "port_name": endpoint.port_name, "host": endpoint.host, "host_port": endpoint.host_port,
             })).collect::<Vec<_>>() }),
             ),
-            MeasurementEvent::Began(number) => envelope("began", json!({"number": number})),
+            MeasurementEvent::Began(number, offset) => envelope(
+                "began",
+                json!({"number": number, "since_launch_ms": offset}),
+            ),
+            MeasurementEvent::ActivityOpened(number, offset) => envelope(
+                "activity_opened",
+                json!({"number": number, "since_launch_ms": offset}),
+            ),
+            MeasurementEvent::ActivityClosed(number, offset) => envelope(
+                "activity_closed",
+                json!({"number": number, "since_launch_ms": offset}),
+            ),
             MeasurementEvent::Ended(number) => envelope("ended", json!({"number": number})),
         };
         if writer.send((line, ack)).await.is_err() {
@@ -345,10 +380,26 @@ enum Wire {
         requested: Value,
     },
 
+    OpenActivity {
+        number: u32,
+        source: WireActivitySource,
+        #[serde(rename = "timingUncertaintyMs")]
+        timing_uncertainty_ms: u32,
+        #[serde(rename = "observedSinceLaunchMs")]
+        observed_since_launch_ms: u64,
+        requests: Vec<WireOpeningRequest>,
+    },
+
+    CloseActivity {
+        number: u32,
+    },
+
     End {
         number: u32,
         observed: Value,
         outcome: WireOutcome,
+        #[serde(default, deserialize_with = "present_proof")]
+        activity: Option<WireActivityProof>,
     },
 
     Finish {},
@@ -364,7 +415,59 @@ enum WireOutcome {
     Failed,
 }
 
+#[derive(Deserialize)]
+enum WireActivitySource {
+    #[serde(rename = "engine_status")]
+    Status,
+
+    #[serde(rename = "engine_metric")]
+    Metric,
+
+    #[serde(rename = "engine_diagnostic")]
+    Diagnostic,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireOpeningRequest {
+    request_index: u32,
+    progress_before_tokens: u64,
+    context_tokens: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireActivityProof {
+    baseline_since_launch_ms: u64,
+    observed_since_launch_ms: u64,
+    held_since_launch_ms: u64,
+    requests: Vec<WireAfterRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireAfterRequest {
+    request_index: u32,
+    progress_after_tokens: u64,
+    context_tokens: u64,
+}
+
+fn present_proof<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<WireActivityProof>, D::Error> {
+    WireActivityProof::deserialize(value).map(Some)
+}
+
+fn bounded_requests(len: usize) -> Option<()> {
+    (1..=MeasurementControl::MAXIMUM_ACTIVITY_REQUESTS)
+        .contains(&len)
+        .then_some(())
+}
+
 fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
+    if line.len() > MAXIMUM_LINE_BYTES {
+        return None;
+    }
     match serde_json::from_slice(line).ok()? {
         Wire::Begin { number, requested } => Some(MeasurementControl::Begin {
             number,
@@ -374,13 +477,42 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                 false,
             )?,
         }),
+        Wire::OpenActivity {
+            number,
+            source,
+            timing_uncertainty_ms,
+            observed_since_launch_ms,
+            requests,
+        } => {
+            bounded_requests(requests.len())?;
+            Some(MeasurementControl::OpenActivity {
+                number,
+                source: match source {
+                    WireActivitySource::Status => EngineFactSource::EngineStatus,
+                    WireActivitySource::Metric => EngineFactSource::EngineMetric,
+                    WireActivitySource::Diagnostic => EngineFactSource::EngineDiagnostic,
+                },
+                timing_uncertainty_ms,
+                observed_since_launch_ms,
+                requests: requests
+                    .into_iter()
+                    .map(|request| ConcurrentRequest {
+                        request_index: request.request_index,
+                        progress_before_tokens: request.progress_before_tokens,
+                        context_tokens: Some(request.context_tokens),
+                        ..ConcurrentRequest::default()
+                    })
+                    .collect(),
+            })
+        }
+        Wire::CloseActivity { number } => Some(MeasurementControl::CloseActivity { number }),
         Wire::End {
             number,
             observed,
             outcome,
-        } => Some(MeasurementControl::End {
-            number,
-            observed: numeric_fields::<RequestLoad>(
+            activity,
+        } => {
+            let observed = numeric_fields::<RequestLoad>(
                 observed,
                 &[
                     "started",
@@ -396,13 +528,43 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                     "completionTokens",
                 ],
                 true,
-            )?,
-            outcome: match outcome {
+            )?;
+            let outcome = match outcome {
                 WireOutcome::Finished => MeasurementOutcome::Finished,
                 WireOutcome::Interrupted => MeasurementOutcome::Interrupted,
                 WireOutcome::Failed => MeasurementOutcome::Failed,
-            },
-        }),
+            };
+            if let Some(activity) = activity {
+                bounded_requests(activity.requests.len())?;
+                Some(MeasurementControl::end_with_activity(
+                    number,
+                    observed,
+                    outcome,
+                    LaunchTimeSpan {
+                        start_since_launch_ms: Some(activity.baseline_since_launch_ms),
+                        end_since_launch_ms: Some(activity.observed_since_launch_ms),
+                    },
+                    activity.held_since_launch_ms,
+                    activity
+                        .requests
+                        .into_iter()
+                        .map(|request| ConcurrentRequest {
+                            request_index: request.request_index,
+                            progress_after_tokens: request.progress_after_tokens,
+                            context_tokens: Some(request.context_tokens),
+                            ..ConcurrentRequest::default()
+                        })
+                        .collect(),
+                ))
+            } else {
+                Some(MeasurementControl::End {
+                    number,
+                    observed,
+                    outcome,
+                    active_proof: None,
+                })
+            }
+        }
         Wire::Finish {} => Some(MeasurementControl::Finish),
     }
 }
@@ -439,6 +601,42 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn capacity_comparison_requires_an_explicit_supported_policy() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct MeasureCommand {
+            #[command(flatten)]
+            measure: MeasureArgs,
+        }
+
+        let parse = |comparison: Option<&str>| {
+            let mut args = vec![
+                "measure",
+                "--model-id",
+                "fixture",
+                "--profile-id",
+                "default",
+            ];
+            if let Some(comparison) = comparison {
+                args.extend(["--capacity-comparison", comparison]);
+            }
+            MeasureCommand::try_parse_from(args).map(|command| command.measure.capacity_comparison)
+        };
+        assert_eq!(parse(None).expect("legacy measurement arguments"), None);
+        for (name, policy) in [
+            ("free-now", CapacityPolicy::FreeNow),
+            ("total", CapacityPolicy::Total),
+        ] {
+            assert_eq!(parse(Some(name)).expect("supported policy"), Some(policy));
+        }
+        assert_eq!(
+            parse(Some("unknown")).unwrap_err().kind(),
+            clap::error::ErrorKind::ValueValidation
+        );
+    }
+
     #[tokio::test]
     async fn a_jsonl_control_pipe_delivers_two_numbered_scenarios_then_finish() {
         let (mut writer, reader) = UnixStream::pair().expect("control pipe");
@@ -464,7 +662,7 @@ mod tests {
         real_time::bound(Duration::from_secs(2), async {
             for number in 1..=2 {
                 assert!(matches!(input.recv().await, Some(Some(MeasurementControl::Begin { number: value, requested })) if value == number && requested.context_tokens == 4096 && requested.parallel_requests == number * 2));
-                let Some(Some(MeasurementControl::End { number: value, observed, outcome })) = input.recv().await else { panic!("scenario end") };
+                let Some(Some(MeasurementControl::End { number: value, observed, outcome, active_proof: None })) = input.recv().await else { panic!("scenario end") };
                 assert_eq!((value, observed.started, observed.most_at_once), (number, number + 1, number + 1));
                 if number == 1 {
                     assert_eq!(observed.drafts.expect("draft usage").accepted_tokens, 320);
@@ -490,6 +688,58 @@ mod tests {
         ] {
             assert!(parse_control(invalid.as_bytes()).is_none(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn parser_requires_bounded_typed_activity_without_record_fields_or_caller_text() {
+        let open = json!({
+            "command":"open_activity","number":1,"source":"engine_status",
+            "timingUncertaintyMs":1,"observedSinceLaunchMs":20,
+            "requests":[{"requestIndex":1,"progressBeforeTokens":2,"contextTokens":100}]
+        });
+        let decode = |value: &Value| parse_control(&serde_json::to_vec(value).unwrap());
+        assert!(
+            matches!(decode(&open), Some(MeasurementControl::OpenActivity {
+            number: 1, source: EngineFactSource::EngineStatus, timing_uncertainty_ms: 1, requests, ..
+        }) if requests[0].progress_before_tokens == 2 && requests[0].context_tokens == Some(100))
+        );
+        assert!(matches!(
+            parse_control(br#"{"command":"close_activity","number":1}"#),
+            Some(MeasurementControl::CloseActivity { number: 1 })
+        ));
+
+        let mut final_usage = open.clone();
+        final_usage["source"] = json!("engine_response_usage");
+        let mut free_text = open.clone();
+        free_text["requests"][0]["requestId"] = json!("not a local index");
+        let mut negative = open.clone();
+        negative["requests"][0]["progressBeforeTokens"] = json!(-1);
+        let mut oversized = open;
+        oversized["requests"] = Value::Array(vec![
+            oversized["requests"][0].clone();
+            MeasurementControl::MAXIMUM_ACTIVITY_REQUESTS + 1
+        ]);
+        for invalid in [final_usage, free_text, negative, oversized] {
+            assert!(decode(&invalid).is_none(), "{invalid}");
+        }
+        assert!(parse_control(&vec![b' '; MAXIMUM_LINE_BYTES + 1]).is_none());
+
+        let mut end = json!({
+            "command":"end","number":1,"outcome":"finished","observed":{},
+            "activity":{"baselineSinceLaunchMs":30,"observedSinceLaunchMs":40,"heldSinceLaunchMs":10,
+                "requests":[{"requestIndex":1,"progressAfterTokens":3,"contextTokens":100}]}
+        });
+        assert!(matches!(
+            decode(&end),
+            Some(MeasurementControl::End {
+                active_proof: Some(_),
+                ..
+            })
+        ));
+        end["activity"]["peak"] = json!({"highest":{"totalBytes":1}});
+        assert!(decode(&end).is_none());
+        end["activity"] = Value::Null;
+        assert!(decode(&end).is_none());
     }
 
     #[tokio::test]

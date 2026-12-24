@@ -18,10 +18,11 @@ use dotcore_node_hardware::vram::{VramGpuMemory, VramObservation};
 use dotcore_proto::dotcore::{
     model::v1::StartedContext as ModelStartedContext,
     telemetry::record::v1::{
-        AttributedScope, CatalogOrigin, DevelopmentObservation, DevelopmentRun, Eligibility, Gpu,
-        HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MemoryArchitecture,
-        MemoryLine, MemoryMethod, MemoryPeak, RecordLine, StartedContext, Startup, StartupFailure,
-        StartupOutcome, record_line::Line, startup::EngineFigures,
+        AttributedScope, CatalogOrigin, ContextValueSource, DevelopmentObservation, DevelopmentRun,
+        Eligibility, Gpu, GpuMemorySource, HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource,
+        Machine, MemoryArchitecture, MemoryLine, MemoryMethod, MemoryPeak, RecordLine,
+        StartedContext, Startup, StartupFailure, StartupOutcome, record_line::Line,
+        startup::EngineFigures,
     },
 };
 use sysinfo::System;
@@ -241,6 +242,8 @@ fn launch_line(
             started_context: measurement.started_context.map(|started| StartedContext {
                 total_context_tokens: started.total_context_tokens,
                 context_tokens_per_request: started.context_tokens_per_request,
+                total_source: ContextValueSource::Unspecified.into(),
+                per_request_source: ContextValueSource::Unspecified.into(),
             }),
             engine_figures: measurement.engine_figures,
             ..Startup::default()
@@ -255,6 +258,7 @@ fn launch_line(
         memory_method: Some(MemoryMethod {
             host: host_method.into(),
             gpu_scope: AttributedScope::Accelerator.into(),
+            gpu_source: GpuMemorySource::Unspecified.into(),
         }),
         startup,
         development: Some(DevelopmentRun {
@@ -470,12 +474,14 @@ mod tests {
                 memory_method: Some(MemoryMethod {
                     host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
                     gpu_scope: AttributedScope::Accelerator.into(),
+                    ..MemoryMethod::default()
                 }),
                 startup: Some(Startup {
                     outcome: StartupOutcome::Ready.into(),
                     started_context: Some(StartedContext {
                         total_context_tokens: Some(172_480),
                         context_tokens_per_request: Some(43_120),
+                        ..StartedContext::default()
                     }),
                     engine_figures: Some(figures),
                     ..Startup::default()
@@ -498,6 +504,7 @@ mod tests {
                         reading_count: 2,
                         interval_ms: 25,
                         coverage: None,
+                        ..MemoryPeak::default()
                     }),
                     load: None,
                     controlled: None,
@@ -558,6 +565,7 @@ mod tests {
                 reading_count: 1,
                 interval_ms: 25,
                 coverage: None,
+                ..MemoryPeak::default()
             })
         );
     }

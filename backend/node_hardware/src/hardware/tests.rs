@@ -747,6 +747,11 @@ fn nvidia_adapter_reports_canonical_device_and_lifetime_safe_process_memory() {
     let AcceleratorDiscovery::Detected(poller) = adapter.discover() else {
         panic!("fixture GPU must be detected");
     };
+    // Unresolved lifetimes invalidate a workload sample, not the independent device counter.
+    let sample = poller.memory_reader().unwrap().read();
+    assert_eq!(sample.devices[0].memory_used_bytes, Some(400));
+    assert_eq!(sample.processes, Err(UnavailableReason::CollectionFailed));
+
     let observation = poller.poll().expect("NVIDIA observation");
 
     assert_eq!(observation.facts[0].device_id, "GPU-stable");
@@ -1344,16 +1349,10 @@ fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendo
                         total_bytes: 1_000,
                         used_bytes: 400,
                     })],
-                    processes: vec![vec![
-                        dotcore_nvml::ComputeProcessMemory {
-                            process_id: 1275,
-                            used_memory_bytes: Some(123),
-                        },
-                        dotcore_nvml::ComputeProcessMemory {
-                            process_id: 4242,
-                            used_memory_bytes: Some(77),
-                        },
-                    ]],
+                    processes: vec![vec![dotcore_nvml::ComputeProcessMemory {
+                        process_id: 1275,
+                        used_memory_bytes: Some(123),
+                    }]],
                     device_count_calls: Arc::new(AtomicUsize::new(0)),
                     indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
                     uuid_poll_calls: Arc::new(AtomicUsize::new(0)),

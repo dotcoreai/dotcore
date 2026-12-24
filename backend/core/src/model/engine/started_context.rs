@@ -1,10 +1,9 @@
 //! The context an engine holds once it started, read once before its deployment is ready.
 //!
-//! Each engine reports only the figures it knows about itself. This read fills the one it leaves
-//! out from the release's context behavior the deployment retains, so no engine rule lives in an
-//! adapter, then applies the failure rule: a deployment that sets a context per request can't be
-//! served by an engine that started below it, while one that leaves it empty takes what the engine
-//! started with. It also says whether what the engine started with is overcommitted.
+//! The adapter interprets the engine's report, and the deployment's retained context behavior
+//! fills any missing value for serving. The deployment fails if the engine starts below its
+//! configured context per request. Records keep the source of each usable value separately
+//! from that decision.
 
 use dotcore_catalog::context_behavior::{ContextValues, FullPool};
 use dotcore_proto::dotcore::{
@@ -12,7 +11,9 @@ use dotcore_proto::dotcore::{
         ContextOvercommit, ContextOvercommitConsequence, ResolvedLocalModelDeploymentSnapshot,
         StartedContext,
     },
-    telemetry::record::v1::startup::EngineFigures,
+    telemetry::record::v1::{
+        ContextValueSource, StartedContext as RecordStartedContext, startup::EngineFigures,
+    },
 };
 use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 use tracing::warn;
@@ -52,36 +53,27 @@ pub(crate) async fn read_context_report(
     service: &WorkloadServiceAccess,
     output: &dyn StartupOutput,
 ) -> StartedContextRead {
-    let reported = match registry
-        .report_started_context(snapshot, service, output)
-        .await
-    {
-        Ok(reported) => Ok(reported),
-        Err(error @ StartedContextReadError::Required(_)) => {
-            return StartedContextRead::Pending(anyhow::Error::new(error));
-        }
-        Err(StartedContextReadError::Unavailable(error)) => Err(error),
+    read_context(registry, snapshot, service, output).await.0
+}
+
+/// Reads the context once for readiness and for records. The latter keeps each value's source
+/// and preserves values the engine reported even if the release could not fill the rest.
+pub(crate) async fn read_context_report_with_evidence(
+    registry: &EngineIntegrationRegistry,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    service: &WorkloadServiceAccess,
+    output: &dyn StartupOutput,
+) -> (StartedContextRead, Option<RecordStartedContext>) {
+    let (read, reported) = read_context(registry, snapshot, service, output).await;
+    let evidence = match (&read, reported) {
+        (StartedContextRead::Started { context, .. }, Some(reported)) => record_context(
+            reported,
+            *context,
+            registry.reported_total_context_source(snapshot, service),
+        ),
+        _ => None,
     };
-    let engine_figures = reported
-        .as_ref()
-        .ok()
-        .and_then(|reported| reported.engine_figures);
-    let started = reported
-        .and_then(|reported| started_context(snapshot, reported))
-        .unwrap_or_else(|error| {
-            warn!(
-                event_kind = "model_started_context_unavailable",
-                model_id = %snapshot.model_id,
-                configuration_id = %snapshot.configuration_id,
-                error = %format!("{error:#}"),
-                "engine started context could not be read; the deployment serves without it"
-            );
-            None
-        });
-    StartedContextRead::Started {
-        context: started,
-        engine_figures,
-    }
+    (read, evidence)
 }
 
 /// What the engine does when its active requests fill the context it `started` with, when that
@@ -163,8 +155,45 @@ pub(crate) enum StartedBelowDeployment {
     },
 }
 
-/// The started context from what the engine reported: a value it leaves out is filled from the
-/// other by the release's context behavior. None when it reported neither.
+async fn read_context(
+    registry: &EngineIntegrationRegistry,
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    service: &WorkloadServiceAccess,
+    output: &dyn StartupOutput,
+) -> (StartedContextRead, Option<ReportedContext>) {
+    let reported = match registry
+        .report_started_context(snapshot, service, output)
+        .await
+    {
+        Ok(reported) => Ok(reported),
+        Err(error @ StartedContextReadError::Required(_)) => {
+            return (StartedContextRead::Pending(anyhow::Error::new(error)), None);
+        }
+        Err(StartedContextReadError::Unavailable(error)) => Err(error),
+    };
+    let raw = reported.as_ref().ok().copied();
+    let context = reported
+        .and_then(|reported| started_context(snapshot, reported))
+        .unwrap_or_else(|error| {
+            warn!(
+                event_kind = "model_started_context_unavailable",
+                model_id = %snapshot.model_id,
+                configuration_id = %snapshot.configuration_id,
+                error = %format!("{error:#}"),
+                "engine started context could not be read; the deployment serves without it"
+            );
+            None
+        });
+    (
+        StartedContextRead::Started {
+            context,
+            engine_figures: raw.and_then(|reported| reported.engine_figures),
+        },
+        raw,
+    )
+}
+
+/// The operational context, with each missing value filled by the release's context behavior.
 fn started_context(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     reported: ReportedContext,
@@ -198,6 +227,49 @@ fn started_context(
         }),
         overcommit: None,
     }))
+}
+
+/// Keeps positive reported counts even if the operational fill failed. A zero is not sizing
+/// evidence and cannot support a derived value, even if serving generated one from it.
+fn record_context(
+    reported: ReportedContext,
+    started: Option<StartedContext>,
+    reported_total_source: ContextValueSource,
+) -> Option<RecordStartedContext> {
+    let (total_context_tokens, total_source) = recorded_value(
+        reported.total_context_tokens,
+        reported_total_source,
+        started.and_then(|context| context.total_context_tokens),
+        reported.context_tokens_per_request,
+    );
+    let (context_tokens_per_request, per_request_source) = recorded_value(
+        reported.context_tokens_per_request,
+        ContextValueSource::EngineReported,
+        started.and_then(|context| context.context_tokens_per_request),
+        reported.total_context_tokens,
+    );
+
+    (total_context_tokens.is_some() || context_tokens_per_request.is_some()).then_some(
+        RecordStartedContext {
+            total_context_tokens,
+            context_tokens_per_request,
+            total_source: total_source.into(),
+            per_request_source: per_request_source.into(),
+        },
+    )
+}
+
+fn recorded_value(
+    reported: Option<u64>,
+    source: ContextValueSource,
+    filled: Option<u64>,
+    basis: Option<u64>,
+) -> (Option<u64>, ContextValueSource) {
+    match (reported, filled, basis) {
+        (Some(value @ 1..), _, _) => (Some(value), source),
+        (None, Some(value @ 1..), Some(1..)) => (Some(value), ContextValueSource::Derived),
+        _ => (None, ContextValueSource::Unspecified),
+    }
 }
 
 /// Applies the failure rule: a deployment that sets a context per request fails when the engine
@@ -301,10 +373,150 @@ mod tests {
         );
     }
 
+    #[test]
+    fn record_context_distinguishes_an_engine_value_from_a_release_derivation() {
+        let mut request_shares_snapshot = snapshot();
+        request_shares(&mut request_shares_snapshot);
+        let mut missing_maximum = snapshot();
+        missing_maximum.maximum_context_tokens = 0;
+
+        for (snapshot, report, total, per_request) in [
+            (
+                request_shares_snapshot,
+                per_request(8_192).expect("report"),
+                (Some(32_768), ContextValueSource::Derived),
+                (Some(8_192), ContextValueSource::EngineReported),
+            ),
+            (
+                snapshot(),
+                total(65_536).expect("report"),
+                (Some(65_536), ContextValueSource::EngineReported),
+                (Some(32_768), ContextValueSource::Derived),
+            ),
+            (
+                missing_maximum,
+                total(65_536).expect("report"),
+                (Some(65_536), ContextValueSource::EngineReported),
+                (None, ContextValueSource::Unspecified),
+            ),
+        ] {
+            let operational = started_context(&snapshot, report);
+            assert_eq!(operational.is_ok(), snapshot.maximum_context_tokens > 0);
+            let evidence = record_context(
+                report,
+                operational.ok().flatten(),
+                ContextValueSource::EngineReported,
+            )
+            .expect("reported context");
+            assert_eq!(
+                (evidence.total_context_tokens, evidence.total_source()),
+                total
+            );
+            assert_eq!(
+                (
+                    evidence.context_tokens_per_request,
+                    evidence.per_request_source()
+                ),
+                per_request
+            );
+        }
+        assert_eq!(
+            record_context(
+                ReportedContext::default(),
+                None,
+                ContextValueSource::EngineReported
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zero_report_keeps_the_operational_check_but_produces_no_context_evidence() {
+        let mut no_required_context = snapshot();
+        leave_out(&mut no_required_context, "context-per-request");
+
+        for report in [per_request(0).unwrap(), total(0).unwrap()] {
+            let (read, evidence) = read_context_report_with_evidence(
+                &fixed_registry(Ok(report)),
+                &snapshot(),
+                &WorkloadServiceAccess::Native,
+                &NoOutput,
+            )
+            .await;
+            let StartedContextRead::Started {
+                context: Some(context),
+                ..
+            } = read
+            else {
+                panic!("expected the legacy operational context, got {read:?}");
+            };
+            assert_eq!(context, started(0, 0));
+            assert_eq!(evidence, None);
+            assert_eq!(
+                check_started_context(&snapshot(), context),
+                Err(StartedBelowDeployment::PerRequest {
+                    started: 0,
+                    context_per_request: 32_768,
+                }),
+            );
+            assert_eq!(check_started_context(&no_required_context, context), Ok(()));
+        }
+    }
+
+    #[test]
+    fn context_evidence_keeps_a_positive_peer_but_does_not_fill_from_zero() {
+        let report = per_request(0).unwrap();
+        assert_eq!(
+            record_context(
+                report,
+                Some(started(65_536, 0)),
+                ContextValueSource::EngineReported,
+            ),
+            None,
+        );
+
+        let report = ReportedContext {
+            total_context_tokens: Some(65_536),
+            ..report
+        };
+        let evidence = record_context(
+            report,
+            Some(started(65_536, 0)),
+            ContextValueSource::EngineReported,
+        )
+        .expect("the independent total is still reported");
+        assert_eq!(evidence.total_context_tokens, Some(65_536));
+        assert_eq!(evidence.total_source(), ContextValueSource::EngineReported);
+        assert_eq!(evidence.context_tokens_per_request, None);
+        assert_eq!(
+            evidence.per_request_source(),
+            ContextValueSource::Unspecified
+        );
+    }
+
     #[tokio::test]
     async fn a_set_context_per_request_fails_when_the_engine_started_below_it() {
-        let error = read(&snapshot(), per_request(16_384))
-            .await
+        let (observation, evidence) = read_context_report_with_evidence(
+            &fixed_registry(per_request(16_384)),
+            &snapshot(),
+            &WorkloadServiceAccess::Native,
+            &NoOutput,
+        )
+        .await;
+        let StartedContextRead::Started {
+            context: Some(context),
+            ..
+        } = observation
+        else {
+            panic!("expected a context observation before the check, got {observation:?}");
+        };
+        let evidence = evidence.expect("below-request context evidence");
+        assert_eq!(evidence.context_tokens_per_request, Some(16_384));
+        assert_eq!(
+            evidence.per_request_source(),
+            ContextValueSource::EngineReported
+        );
+        let error = check_started_context(&snapshot(), context)
             .expect_err("a context per request below the deployment's");
         assert_eq!(
             error,
@@ -401,28 +613,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_engine_figures_come_with_the_started_context_even_when_it_cant_be_filled() {
+    async fn the_record_keeps_reported_context_and_figures_when_context_cannot_be_filled() {
         let figures = EngineFigures::Strata(
             dotcore_proto::dotcore::telemetry::record::v1::StrataFigures {
-                reported_maximum_context_tokens: Some(317_504),
+                reported_maximum_context_tokens: Some(32_768),
+                ..dotcore_proto::dotcore::telemetry::record::v1::StrataFigures::default()
             },
         );
         let mut unfillable = snapshot();
         unfillable.maximum_context_tokens = 0;
 
         for (snapshot, context) in [
-            (snapshot(), Some(started(65_536, 32_768))),
+            (snapshot(), Some(started(131_072, 32_768))),
             (unfillable, None),
         ] {
-            let read = read_outcome(
+            let reported = Ok(ReportedContext {
+                engine_figures: Some(figures),
+                ..per_request(32_768).expect("report")
+            });
+            let (read, evidence) = read_context_report_with_evidence(
+                &fixed_registry(reported),
                 &snapshot,
-                Ok(ReportedContext {
-                    engine_figures: Some(figures),
-                    ..total(65_536).expect("report")
-                }),
+                &WorkloadServiceAccess::Native,
+                &NoOutput,
             )
-            .await
-            .expect("a started context read");
+            .await;
 
             let StartedContextRead::Started {
                 context: started,
@@ -432,6 +647,19 @@ mod tests {
                 panic!("a read that isn't pending");
             };
             assert_eq!((started, engine_figures), (context, Some(figures)));
+
+            let evidence = evidence.expect("reported per-request context");
+            assert_eq!(evidence.context_tokens_per_request, Some(32_768));
+            assert_eq!(
+                evidence.per_request_source(),
+                ContextValueSource::EngineReported
+            );
+            assert_eq!(
+                (evidence.total_context_tokens, evidence.total_source()),
+                context.map_or((None, ContextValueSource::Unspecified), |answer| {
+                    (answer.total_context_tokens, ContextValueSource::Derived)
+                }),
+            );
         }
     }
 
@@ -452,10 +680,7 @@ mod tests {
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
         reported: Result<ReportedContext, StartedContextReadError>,
     ) -> Result<StartedContextRead, StartedBelowDeployment> {
-        let registry = EngineIntegrationRegistry::with_native_provider_and_transports(
-            Arc::new(FixedReport(std::sync::Mutex::new(Some(reported)))),
-            EngineTransportFactories::default(),
-        );
+        let registry = fixed_registry(reported);
         read_started_context(
             &registry,
             snapshot,
@@ -463,6 +688,15 @@ mod tests {
             &NoOutput,
         )
         .await
+    }
+
+    fn fixed_registry(
+        reported: Result<ReportedContext, StartedContextReadError>,
+    ) -> EngineIntegrationRegistry {
+        EngineIntegrationRegistry::with_native_provider_and_transports(
+            Arc::new(FixedReport(std::sync::Mutex::new(Some(reported)))),
+            EngineTransportFactories::default(),
+        )
     }
 
     /// The fixture snapshot: a shared pool, four parallel requests, a context per request and a

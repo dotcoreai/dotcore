@@ -227,6 +227,10 @@ pub enum HostMemory {
     /// The workload's control group charge less its page cache, shared memory kept.
     ControlGroup { bytes: u64 },
 
+    /// The same held charge read locally while the live root named the exact container.
+    /// This identity lets startup observers check the hierarchy independently of engine statistics.
+    LocalControlGroup { bytes: u64, container_id: String },
+
     /// A simulated workload's host estimate, which it takes on its declared machine.
     Estimate { bytes: u64 },
 

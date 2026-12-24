@@ -299,6 +299,7 @@ fn controlled(id: &str, arguments: &[&str]) -> [RecordLine; 2] {
         controlled: Some(ControlledDevelopmentRun {
             outcome: MeasurementOutcome::Finished.into(),
             end_since_launch_ms: Some(400),
+            ..ControlledDevelopmentRun::default()
         }),
         ..DevelopmentRun::default()
     });
@@ -335,6 +336,7 @@ fn controlled(id: &str, arguments: &[&str]) -> [RecordLine; 2] {
                     ..RequestLoad::default()
                 }),
                 outcome: MeasurementOutcome::Finished.into(),
+                ..DevelopmentScenario::default()
             }),
             ..MemoryLine::default()
         })),

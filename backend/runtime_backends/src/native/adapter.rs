@@ -109,18 +109,22 @@ impl NativeRuntimeBackend {
         fingerprint: &str,
     ) -> Option<ProcessMemoryObservation> {
         let id = workload_id(correlation);
-        let payload = self.read_payload(&id).await.ok()??.ok()?;
-        let NativeWorkloadClass::Owned(record) =
-            OwnershipEvidence::new(&self.config, &self.state_root).classify(&id, Ok(&payload))
-        else {
-            return None;
+        let engine = || async {
+            let payload = self.read_payload(&id).await.ok()??.ok()?;
+            let NativeWorkloadClass::Owned(record) =
+                OwnershipEvidence::new(&self.config, &self.state_root).classify(&id, Ok(&payload))
+            else {
+                return None;
+            };
+            if &record.launch.correlation != correlation || payload.fingerprint != fingerprint {
+                return None;
+            }
+            self.host_process(&id).await
         };
-        if &record.launch.correlation != correlation || payload.fingerprint != fingerprint {
-            return None;
-        }
-        let engine = self.host_process(&id).await?;
-        self.read_engine_memory(Some(engine)).await.ok()
+        let observation = self.read_engine_memory(Some(engine().await?)).await.ok()?;
+        (observation.process.as_ref()? == &engine().await?).then_some(observation)
     }
+
     /// Returns the process facts of one known workload after re-reading its ownership evidence:
     /// the recorded launch intent, the command it runs, and its host process while it runs.
     pub async fn workload_process(
@@ -1118,6 +1122,22 @@ mod tests {
             .workload_process(&id)
             .await
             .expect("process facts");
+        let creating = native
+            .backend
+            .observe_development_launch_memory(
+                &launch.correlation,
+                &launch.exact_intent_fingerprint(),
+            )
+            .await
+            .expect("matching launch");
+        assert_eq!(creating.process.map(|p| p.process_id), Some(pid));
+        assert!(
+            native
+                .backend
+                .observe_development_launch_memory(&launch.correlation, "other")
+                .await
+                .is_none()
+        );
         let expected_endpoints = native.serving_identity(&launch, &ports).loopback_endpoints;
         native.backend.stop_workload(&id).await.expect("stop");
         let stopped = native

@@ -763,6 +763,7 @@ fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
     launch.memory_method = Some(record::MemoryMethod {
         host: record::HostMemoryMethod::CgroupChargedLessPageCache.into(),
         gpu_scope: record::AttributedScope::Accelerator.into(),
+        ..record::MemoryMethod::default()
     });
     let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
     ready.host_bytes = Some(0);
@@ -788,6 +789,7 @@ fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
         interval_ms: 25,
         reading_count: 2,
         coverage: Some(coverage),
+        ..MemoryPeak::default()
     };
     launch.startup.as_mut().unwrap().start_peak = Some(incomplete.clone());
     for line in &mut lines[1..] {
@@ -981,6 +983,7 @@ fn host_only_unified_scenarios_can_disprove_an_estimate_but_are_not_points() {
     launch.memory_method = Some(MemoryMethod {
         host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
         gpu_scope: AttributedScope::Accelerator.into(),
+        ..MemoryMethod::default()
     });
     let startup = launch.startup.as_mut().unwrap();
     for reading in [
@@ -1156,6 +1159,7 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
     launch.memory_method = Some(MemoryMethod {
         host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
         gpu_scope: AttributedScope::Accelerator.into(),
+        ..MemoryMethod::default()
     });
     let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
     ready.host_bytes = Some(200);
@@ -1259,6 +1263,7 @@ fn controlled_unified_readings_use_whole_pool_or_process_tree_not_accelerator_al
     launch.memory_method = Some(MemoryMethod {
         host: HostMemoryMethod::NotApplicable.into(),
         gpu_scope: AttributedScope::ProcessTree.into(),
+        ..MemoryMethod::default()
     });
     // An unrelated host-wide delta must not replace the measured process-tree footprint.
     let report =
@@ -4357,6 +4362,7 @@ fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
         controlled: Some(ControlledDevelopmentRun {
             outcome: MeasurementOutcome::Finished.into(),
             end_since_launch_ms: Some(700),
+            ..ControlledDevelopmentRun::default()
         }),
         ..DevelopmentRun::default()
     });
@@ -4397,6 +4403,7 @@ fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
                 ..RequestLoad::default()
             }),
             outcome: MeasurementOutcome::Finished.into(),
+            ..DevelopmentScenario::default()
         });
         line
     };
@@ -4628,6 +4635,7 @@ fn full_gpu(mut record: RecordLine, started_total: Option<u64>) -> RecordLine {
         .started_context = Some(StartedContext {
         total_context_tokens: started_total,
         context_tokens_per_request: started_total,
+        ..StartedContext::default()
     });
     record
 }

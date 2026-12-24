@@ -87,6 +87,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                     launch_identity: "registry.dotcore.test/fixture@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
                     storage_bindings: Vec::new(),
                 }),
+                model_artifact_binding_id: None,
                 model_artifact: Some(model_artifact),
                 auxiliary_artifacts: Vec::new(),
                 hardware_support: Some(ResolvedHardwareSupport {

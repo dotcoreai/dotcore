@@ -861,6 +861,7 @@ struct AttemptRequest {
     /// The engine start the hosting node reported when the attempt was dispatched, when it had
     /// reported one with its ready time.
     launch: Option<RequestLaunch>,
+    via_peer: bool,
     images: u32,
 
     /// When the attempt was dispatched, on the router's wall clock.
@@ -897,6 +898,7 @@ impl AttemptRequest {
             running,
             deployment_id,
             launch,
+            via_peer,
             images,
             started_at: shared.clock.wall_now(),
         })
@@ -908,13 +910,19 @@ impl AttemptRequest {
     fn end(self, requests: &RequestTelemetry, attempt: &AttemptMeter, outcome: RequestOutcome) {
         let overlap = self.running.end();
         let current = requests.launches.launch(&self.deployment_id);
-        let Some(launch) = self.launch.filter(|launch| {
+        let Some(launch) = self.launch.as_ref().filter(|launch| {
             current.is_some_and(|current| {
                 current.lifecycle_generation == launch.key.lifecycle_generation
                     && current.engine_start == launch.key.engine_start
             })
         }) else {
-            requests.records.request_left_out(&self.deployment_id);
+            // A single known endpoint scopes the uncertainty, not the request's load.
+            let scope = self
+                .launch
+                .or_else(|| request_launch(&self.deployment_id, current?, self.via_peer));
+            requests
+                .records
+                .request_left_out(&self.deployment_id, scope.as_ref());
             return;
         };
         let usage = attempt.usage;
@@ -943,7 +951,7 @@ impl AttemptRequest {
             })
         });
         requests.records.request_finished(
-            &launch,
+            launch,
             overlap.running_before_end,
             self.started_at,
             sample,
@@ -1263,7 +1271,9 @@ mod tests {
         ChatReasoningDelta, ChatStreamStarted, ChatTextDelta, ChatToolCallDelta,
     };
 
-    use dotcore_proto::dotcore::telemetry::record::v1::{RecordLine, RequestLoad};
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        RecordLine, RequestContinuity, RequestLoad, record_line::Line,
+    };
 
     use super::*;
     use crate::serving_state::node_target_for_test;
@@ -1541,6 +1551,7 @@ mod tests {
             telemetry.batches().await,
             vec![batch(
                 1,
+                0,
                 RequestLoad {
                     started: 2,
                     succeeded: 1,
@@ -1657,6 +1668,7 @@ mod tests {
             telemetry.batches().await,
             vec![batch(
                 1,
+                0,
                 RequestLoad {
                     started: 6,
                     cancelled: 2,
@@ -1700,6 +1712,7 @@ mod tests {
             vec![
                 batch(
                     1,
+                    1,
                     RequestLoad {
                         started: 1,
                         most_at_once: 1,
@@ -1709,6 +1722,7 @@ mod tests {
                 ),
                 batch(
                     2,
+                    1,
                     RequestLoad {
                         started: 1,
                         succeeded: 1,
@@ -1843,6 +1857,10 @@ mod tests {
                 .cloned()
                 .map(|mut line| {
                     line.record_id.clear();
+                    let Some(Line::Requests(batch)) = &mut line.line else {
+                        panic!("not a request batch");
+                    };
+                    assert!(batch.continuity.as_mut().unwrap().epoch.take().is_some());
                     line
                 })
                 .collect()
@@ -1850,11 +1868,16 @@ mod tests {
     }
 
     /// The batch of `engine_start` written at once on close, a minute after ready.
-    fn batch(engine_start: u64, load: RequestLoad, samples: Vec<RequestSample>) -> RecordLine {
+    fn batch(
+        engine_start: u64,
+        unmatched: u32,
+        load: RequestLoad,
+        samples: Vec<RequestSample>,
+    ) -> RecordLine {
         use dotcore_proto::dotcore::telemetry::record::v1::{
             RequestBatch, TimingSource, record_line::Line,
         };
-
+        let next = 2 + samples.len() as u64 + u64::from(unmatched);
         RecordLine {
             record_id: String::new(),
             key: Some(LaunchKey {
@@ -1869,6 +1892,16 @@ mod tests {
                 load: Some(load),
                 dropped_samples: 0,
                 samples,
+                continuity: Some(RequestContinuity {
+                    epoch: None,
+                    first_attempt_sequence: Some(2),
+                    next_attempt_sequence: Some(next),
+                    end_since_ready_ms: None,
+                    terminal: None,
+                    lost_attempts: Some(0),
+                    unmatched_attempts: Some(unmatched),
+                }),
+                clock_uncertainty_ms: None,
             })),
         }
     }

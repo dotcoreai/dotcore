@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -18,13 +19,96 @@ use dotcore_domain::{
     hardware_observation::{AcceleratorProcessObservation, AcceleratorVendorProcessResult},
     host_process::HostProcessIdentity,
 };
-use dotcore_host_process::read_process_start_token;
+use dotcore_host_process::start_token;
 
 /// Returns the memory the control group holding `process_id` holds: its charge less page cache,
 /// shared memory kept. Reads the group's own files; fails when the process is gone or its group
 /// has no memory accounting.
 pub fn process_held_bytes(process_id: u32) -> Result<u64> {
     process_held_bytes_under(Path::new("/"), process_id)
+}
+
+/// Reads the host bytes held by one container while its live root stays in that exact group.
+pub fn container_held_bytes(container_id: &str, root: &HostProcessIdentity) -> Result<u64> {
+    let membership = || process_membership(root.process_id, root.process_start_token);
+    let before = membership().context("container root is not running")?;
+    let group = memory_group(&before)
+        .filter(|group| group.names_container(container_id))
+        .context("container root does not name the expected memory group")?;
+    let bytes = group_held_bytes(Path::new("/"), group)?;
+    if membership().as_ref() != Some(&before) {
+        bail!("container root or memory group changed during measurement");
+    }
+    Ok(bytes)
+}
+
+/// A container's hierarchical host charge high-water, including file cache.
+/// The counter does not establish coverage of accelerator allocations or of an earlier container.
+#[derive(Debug)]
+pub struct ContainerChargePeak {
+    process: (u32, u64),
+    // Keep the inode pinned between observations, even if the path is removed and recreated.
+    _directory: fs::File,
+    group: (u64, u64),
+    bytes: u64,
+}
+
+impl ContainerChargePeak {
+    /// Reads only a unified hierarchy that names this container and still holds its live root.
+    /// A fresh descriptor reads the peak since group creation, not another reader's reset.
+    pub fn read(container_id: &str, root: &HostProcessIdentity) -> Option<Self> {
+        let process = (root.process_id, root.process_start_token);
+        Self::read_under(Path::new("/"), container_id, process, || {
+            process_membership(process.0, process.1)
+        })
+    }
+
+    /// Returns the enclosing charge only across matching observations without a counter regression.
+    pub fn since(&self, previous: &Self) -> Option<u64> {
+        (self.process == previous.process
+            && self.group == previous.group
+            && self.bytes >= previous.bytes)
+            .then_some(self.bytes)
+    }
+
+    fn read_under(
+        root: &Path,
+        container_id: &str,
+        process: (u32, u64),
+        mut membership: impl FnMut() -> Option<String>,
+    ) -> Option<Self> {
+        let before = membership()?;
+        let group = memory_group(&before)?;
+        let MemoryGroup::V2(path) = group else {
+            return None;
+        };
+        if !group.names_container(container_id) {
+            return None;
+        }
+        let directory = root.join("sys/fs/cgroup").join(relative(path));
+        let identity = || {
+            let metadata = fs::metadata(&directory).ok()?;
+            Some((metadata.dev(), metadata.ino()))
+        };
+        let handle = fs::File::open(&directory).ok()?;
+        let metadata = handle.metadata().ok()?;
+        let group = (metadata.dev(), metadata.ino());
+        let read = |name: &str| {
+            fs::read_to_string(directory.join(name))
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        };
+        let current = read("memory.current")?;
+        let bytes = read("memory.peak")?;
+        (bytes >= current && identity()? == group && membership()? == before).then_some(Self {
+            process,
+            _directory: handle,
+            group,
+            bytes,
+        })
+    }
 }
 
 /// Proves the membership of accelerator processes in one exact container's memory group.
@@ -82,9 +166,12 @@ pub fn held_bytes(charged_bytes: u64, statistics: &BTreeMap<String, u64>) -> Res
             .copied()
             .with_context(|| format!("memory statistics have no {key}"))
     };
-    Ok(charged_bytes
-        .saturating_sub(value(cache)?)
-        .saturating_add(value(shared)?))
+    let cache = value(cache)?;
+    let shared = value(shared)?;
+    if shared > cache || cache > charged_bytes {
+        bail!("inconsistent control group charge, file cache and shared memory");
+    }
+    Ok(charged_bytes - cache + shared)
 }
 
 /// Reads the held memory of `process_id`'s control group from the `proc` and control group trees
@@ -92,9 +179,13 @@ pub fn held_bytes(charged_bytes: u64, statistics: &BTreeMap<String, u64>) -> Res
 fn process_held_bytes_under(root: &Path, process_id: u32) -> Result<u64> {
     let membership = fs::read_to_string(root.join(format!("proc/{process_id}/cgroup")))
         .context("read the process's control groups")?;
-    let (directory, charged_file) = match memory_group(&membership)
-        .context("the process is in no control group with memory accounting")?
-    {
+    let group = memory_group(&membership)
+        .context("the process is in no control group with memory accounting")?;
+    group_held_bytes(root, group)
+}
+
+fn group_held_bytes(root: &Path, group: MemoryGroup<'_>) -> Result<u64> {
+    let (directory, charged_file) = match group {
         MemoryGroup::V1(path) => (
             root.join("sys/fs/cgroup/memory").join(relative(path)),
             "memory.usage_in_bytes",
@@ -146,19 +237,20 @@ impl MemoryGroup<'_> {
     }
 }
 
-fn process_membership(process_id: u32, start_token: u64) -> Option<String> {
-    let same_process = || read_process_start_token(process_id).ok() == Some(start_token);
+fn process_membership(process_id: u32, token: u64) -> Option<String> {
+    let same_process = || start_token(process_id).ok().flatten() == Some(token);
     if !same_process() {
         return None;
     }
     let membership = fs::read_to_string(format!("/proc/{process_id}/cgroup")).ok()?;
     same_process().then_some(membership)
 }
+
 /// Returns the group accounting a process's memory from its membership. A version 1 `memory`
 /// controller wins over the unified entry: on a hybrid host the unified hierarchy then has no
 /// memory accounting.
 fn memory_group(membership: &str) -> Option<MemoryGroup<'_>> {
-    let v1 = membership.lines().find_map(|line| {
+    let mut v1 = membership.lines().filter_map(|line| {
         let mut fields = line.splitn(3, ':');
         let (_, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
         controllers
@@ -166,15 +258,18 @@ fn memory_group(membership: &str) -> Option<MemoryGroup<'_>> {
             .any(|controller| controller == "memory")
             .then_some(MemoryGroup::V1(path))
     });
-    v1.or_else(|| {
-        membership
-            .lines()
-            .find_map(|line| line.strip_prefix("0::"))
-            .map(MemoryGroup::V2)
-    })
-    .filter(|group| match group {
-        MemoryGroup::V1(path) | MemoryGroup::V2(path) => path.starts_with('/'),
-    })
+    let mut v2 = membership
+        .lines()
+        .filter_map(|line| line.strip_prefix("0::").map(MemoryGroup::V2));
+    let group = if let Some(group) = v1.next() {
+        v1.next().is_none().then_some(group)?
+    } else {
+        let group = v2.next()?;
+        v2.next().is_none().then_some(group)?
+    };
+    let (MemoryGroup::V1(path) | MemoryGroup::V2(path)) = group;
+    (path.starts_with('/') && !path.split('/').any(|part| matches!(part, "." | "..")))
+        .then_some(group)
 }
 
 /// Parses a `memory.stat` file into its named values.
@@ -215,6 +310,47 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    fn a_charge_peak_must_keep_the_same_group_and_lifetime_without_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("sys/fs/cgroup/docker/abc");
+        let read = |membership: &str, token| {
+            ContainerChargePeak::read_under(root.path(), "abc", (41, token), || {
+                Some(membership.to_owned())
+            })
+        };
+        let membership = "0::/docker/abc";
+        write(root.path(), "sys/fs/cgroup/docker/abc/memory.current", "40");
+        assert!(read(membership, 1).is_none());
+
+        write(&directory, "memory.peak", "100");
+        let start = read(membership, 1).unwrap();
+        let mut memberships = [membership, "0::/docker/other"].into_iter();
+        assert!(
+            ContainerChargePeak::read_under(root.path(), "abc", (41, 1), || {
+                memberships.next().map(str::to_owned)
+            })
+            .is_none()
+        );
+        assert!(read("0::/docker/abcd", 1).is_none());
+        assert!(read("0::/../docker/abc", 1).is_none());
+        assert!(read("1:memory:/docker/abc", 1).is_none());
+        assert!(read("0::/docker/abc\n0::/docker/abc", 1).is_none());
+        assert_eq!(read(membership, 2).unwrap().since(&start), None);
+
+        write(&directory, "memory.peak", "130");
+        assert_eq!(read(membership, 1).unwrap().since(&start), Some(130));
+        write(&directory, "memory.peak", "90");
+        assert_eq!(read(membership, 1).unwrap().since(&start), None);
+        write(&directory, "memory.peak", "30");
+        assert!(read(membership, 1).is_none());
+
+        fs::rename(&directory, directory.with_file_name("old")).unwrap();
+        write(&directory, "memory.current", "40");
+        write(&directory, "memory.peak", "140");
+        assert_eq!(read(membership, 1).unwrap().since(&start), None);
+    }
+
     // A llama.cpp container on a GB10 at Ready, its model file in the cache.
     const V2_STAT: &str = "anon 11942961152\nfile 22873169920\nkernel 92798976\nshmem 678744064\nfile_mapped 175554560\n";
     const V2_HELD: u64 = 34_911_694_848 - 22_873_169_920 + 678_744_064;
@@ -237,6 +373,13 @@ mod tests {
         .expect("statistics");
 
         assert_eq!(held_bytes(10_000, &statistics).expect("held"), 4_500);
+    }
+
+    #[test]
+    fn conflicting_charges_do_not_manufacture_a_zero_or_an_excess() {
+        for stats in ["file 11\nshmem 0", "file 5\nshmem 6"] {
+            assert!(held_bytes(10, &parse_statistics(stats).unwrap()).is_err());
+        }
     }
 
     #[test]

@@ -18,8 +18,8 @@ use dotcore_domain::{
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        EngineArtifact, EngineRelease, HardwareRequirements, HuggingFaceArtifactSource,
-        ModelInputCapabilities, ParameterValues, StorageBinding,
+        EngineArtifact, EngineParameterSchema, EngineRelease, HardwareRequirements,
+        HuggingFaceArtifactSource, ModelInputCapabilities, ParameterValues, StorageBinding,
         engine_artifact::Kind as EngineArtifactKind,
         hugging_face_artifact_source::Content as HuggingFaceContent,
         model_option_parameter_value::Value as OptionValueKind, nix_artifact::Provides,
@@ -220,6 +220,7 @@ impl ResolvedModelLaunch {
                 .as_ref()
                 .map(|support| support.hardware_class_id.clone())
                 .unwrap_or_default(),
+            model_artifact_binding_id: snapshot.model_artifact_binding_id.clone(),
             model_artifact_id: snapshot
                 .model_artifact
                 .as_ref()
@@ -237,7 +238,9 @@ impl ResolvedModelLaunch {
                 .engine_parameter_values
                 .iter()
                 .flat_map(|values| &values.values)
-                .filter_map(|value| recorded_engine_value(snapshot, value))
+                .filter_map(|value| {
+                    recorded_engine_value(snapshot.engine_parameter_schema.as_ref()?, value)
+                })
                 .collect(),
             option_values: snapshot
                 .resolved_options
@@ -886,14 +889,13 @@ fn invalid(message: &'static str) -> CatalogError {
 
 /// Records a boolean, whole number or choice engine value; free-text and secret values are never
 /// recorded.
-fn recorded_engine_value(
-    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+pub(crate) fn recorded_engine_value(
+    schema: &EngineParameterSchema,
     value: &dotcore_proto::dotcore::catalog::v1::ParameterValue,
 ) -> Option<record::ParameterValue> {
-    let definition = snapshot
-        .engine_parameter_schema
+    let definition = schema
+        .parameters
         .iter()
-        .flat_map(|schema| &schema.parameters)
         .find(|definition| definition.parameter_id == value.parameter_id)?;
     let recorded = match (value.value.as_ref()?, definition.parameter_type.as_ref()?) {
         (EngineParameterValueKind::Boolean(value), _) => {

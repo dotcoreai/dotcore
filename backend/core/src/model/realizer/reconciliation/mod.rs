@@ -28,6 +28,7 @@ use dotcore_proto::dotcore::model::v1::{
     CurrentModelDeployment, ModelDeploymentActivationPhase, ModelDeploymentFailure,
     ModelDeploymentStatus, ModelWorkloadProcess,
 };
+use dotcore_proto::dotcore::telemetry::record::v1::startup::EngineFigures as StartupEngineFigures;
 use dotcore_runtime::{
     RuntimeBackendError, WorkloadAssetMaterialization, WorkloadObservation,
     WorkloadRealizationProvenance, WorkloadStartupObserver, WorkloadStartupProgressUnit,
@@ -70,6 +71,7 @@ use crate::model::deployment_state::{
 };
 use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::construction::site_with_deployments;
+use crate::model::realizer::launch_records::{AuditedStartupOutput, StartupAttempt, StartupReport};
 use crate::model::realizer::launch::{resolved_launch, selected_target, workload_launch};
 use crate::model::realizer::preparation::{PreparationEntry, PreparationLease, PreparationTicket};
 use crate::model::realizer::serving_targets::{ReadyServingTarget, serving_targets};
@@ -77,7 +79,13 @@ use crate::{
     deployment_logs::PreparationOwner,
     dispatch::model::{RuntimeTargetError, RuntimeTargetMap, TargetObservation},
     model::{
-        engine::resolved_launch::ResolvedModelLaunch, engine::started_context::StartedContextRead,
+        engine::{
+            resolved_launch::ResolvedModelLaunch,
+            started_context::{
+                StartedBelowDeployment, StartedContextRead, check_started_context,
+                read_context_report_with_evidence,
+            },
+        },
         engine_artifact_selection::RetainedTargetCapabilityError,
     },
 };
@@ -2002,6 +2010,7 @@ impl ModelRealizerInner {
                             let (observed, operation, attempt_binding) = match self
                                 .fenced_status_from_observation(
                                     desired,
+                                    selected_target,
                                     &WorkloadObservation::Running(workload.clone()),
                                     false,
                                 )
@@ -2135,6 +2144,7 @@ impl ModelRealizerInner {
     async fn fenced_status_from_observation(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         observation: &WorkloadObservation,
         transition_held: bool,
     ) -> Result<
@@ -2163,19 +2173,28 @@ impl ModelRealizerInner {
                     reconcile_generation,
                 },
             )?;
-            let registered = self.commit_operation(&token, || {
-                register_observation_status(&self.engine_integrations, desired, observation)
+            let (registered, attempt) = self.commit_operation(&token, || {
+                let registered =
+                    register_observation_status(&self.engine_integrations, desired, observation)?;
+                let attempt = self.accelerator_attribution.as_ref().and_then(|attribution| {
+                    attribution.engine_observed(desired, target, observation);
+                    let WorkloadObservation::Running(workload) = observation else {
+                        return None;
+                    };
+                    attribution.startup_attempt(desired, workload)
+                });
+                Ok::<_, ModelLifecycleError>((registered, attempt))
             })??;
-            (token, registered)
+            (token, registered, attempt)
         };
-        let (token, registered) = registration;
+        let (token, registered, attempt) = registration;
         let attempt_binding = match &registered {
             RegisteredObservationStatus::Bound { binding, .. } => Some(binding.clone()),
             RegisteredObservationStatus::Immediate(_) => None,
         };
         let result = resolve_observation_status(registered).await?;
-        let result = self
-            .read_started_context(desired, observation, result)
+        let (result, startup) = self
+            .read_started_context(desired, observation, result, attempt.as_ref())
             .await?;
         let committed = {
             let _transition = if transition_held {
@@ -2184,7 +2203,22 @@ impl ModelRealizerInner {
                 Some(entry.transition().await)
             };
             let _operation = self.operation.lock().await;
-            self.commit_operation(&token, || ())
+            self.commit_operation(&token, || {
+                if let Some(CheckedStartup { report, check }) = startup {
+                    if let (Some(attribution), Some(attempt)) =
+                        (&self.accelerator_attribution, &attempt)
+                    {
+                        attribution.record_startup(
+                            &desired.model_deployment_id,
+                            attempt,
+                            report,
+                            check.is_err(),
+                        );
+                    }
+                    check.map_err(|error| ModelLifecycleError::EngineReadiness(error.into()))?;
+                }
+                Ok::<_, ModelLifecycleError>(())
+            })
         };
         if let Err(error) = committed {
             if let Some(binding) = &attempt_binding {
@@ -2192,6 +2226,7 @@ impl ModelRealizerInner {
             }
             return Err(error);
         }
+        committed??;
         Ok((result, token, attempt_binding))
     }
 
@@ -2204,14 +2239,18 @@ impl ModelRealizerInner {
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         observation: &WorkloadObservation,
         observed: ObservedStatus,
-    ) -> Result<ObservedStatus, ModelLifecycleError> {
+        attempt: Option<&StartupAttempt>,
+    ) -> Result<
+        (ObservedStatus, Option<CheckedStartup>),
+        ModelLifecycleError,
+    > {
         let (ModelDeploymentStatus::Ready, Some(ready), WorkloadObservation::Running(workload)) =
             (observed.status, observed.binding.as_ref(), observation)
         else {
-            return Ok(observed);
+            return Ok((observed, None));
         };
         if ready.started_context().is_some() {
-            return Ok(observed);
+            return Ok((observed, None));
         }
         let service = crate::model::engine::http_service(workload)
             .ok_or_else(|| configuration("Runtime returned no http service binding"))?;
@@ -2226,14 +2265,37 @@ impl ModelRealizerInner {
             workload_id: workload.workload_id.clone(),
         };
         let resolved = resolved_launch(desired)?;
-        let started = crate::model::engine::started_context::read_started_context(
+        let output_scope = AuditedStartupOutput::new(
+            &output,
+            attempt.and_then(|attempt| attempt.started_at).map(|start| start..self.clock.wall_now()),
+        );
+        let read = read_context_report_with_evidence(
             &self.engine_integrations,
             &resolved.snapshot,
             &service.access,
-            &output,
-        )
-        .await
-        .map_err(|error| ModelLifecycleError::EngineReadiness(error.into()))?;
+            &output_scope,
+        );
+        let (read, optional_figures) = if attempt.is_some_and(|attempt| attempt.started_at.is_some())
+            && workload.host_process.is_some()
+            && !self.serving_targets_source.snapshot().targets.iter().any(|target| {
+                target.deployment_id.0 == desired.model_deployment_id
+            })
+            && let Some(figures) = self.engine_integrations.reported_figures(
+                &resolved.snapshot,
+                &service.access,
+            )
+        {
+            let optional = readiness_figures(&self.runtimes, &output.execution_target_id, workload, figures);
+            tokio::pin!(read);
+            tokio::select! {
+                biased;
+                figures = optional => (read.await, figures),
+                result = &mut read => (result, None),
+            }
+        } else {
+            (read.await, None)
+        };
+        let (started, evidence) = read;
         let (started, engine_figures) = match started {
             StartedContextRead::Started {
                 context,
@@ -2246,18 +2308,32 @@ impl ModelRealizerInner {
                     reason = %format!("{reason:#}"),
                     "engine started context the engine needs isn't readable yet; keeping the deployment loading",
                 );
-                return Ok(ObservedStatus::new(ModelDeploymentStatus::Loading, None));
+                return Ok((ObservedStatus::new(ModelDeploymentStatus::Loading, None), None));
             }
         };
-        ready.record_started_context(started, engine_figures);
-        info!(
-            event_kind = "model_started_context_read",
-            deployment_id = %desired.model_deployment_id,
-            total_context_tokens = ?started.and_then(|started| started.total_context_tokens),
-            context_tokens_per_request = ?started.and_then(|started| started.context_tokens_per_request),
-            "engine started context read",
-        );
-        Ok(observed)
+        let check = started.map_or(Ok(()), |started| {
+            check_started_context(&resolved.snapshot, started)
+        });
+        if check.is_ok() {
+            ready.record_started_context(started, engine_figures);
+        }
+        let report = StartupReport {
+            context: output_scope.is_scoped().then_some(evidence).flatten(),
+            figures: merge_startup_figures(
+                output_scope.is_scoped().then_some(engine_figures).flatten(),
+                optional_figures,
+            ),
+        };
+        if check.is_ok() {
+            info!(
+                event_kind = "model_started_context_read",
+                deployment_id = %desired.model_deployment_id,
+                total_context_tokens = ?started.and_then(|started| started.total_context_tokens),
+                context_tokens_per_request = ?started.and_then(|started| started.context_tokens_per_request),
+                "engine started context read",
+            );
+        }
+        Ok((observed, Some(CheckedStartup { report, check })))
     }
 
     /// Revalidates a retained launch against its target's current capabilities and returns the
@@ -2909,7 +2985,7 @@ impl ModelRealizerInner {
     ) -> Result<RecordedWorkloadObservation<'a>, ModelLifecycleError> {
         self.validate_workload_observation(site, desired, &observation)?;
         let (observed, operation, attempt_binding) = self
-            .fenced_status_from_observation(desired, &observation, true)
+            .fenced_status_from_observation(desired, target, &observation, true)
             .await?;
         let workload_generation = launch.correlation.reconcile_generation;
         self.confirm_resume_start(
@@ -3153,7 +3229,6 @@ impl ModelRealizerInner {
         self.commit_status_operation(operation, attempt_binding, || {
             if let Some(attribution) = &self.accelerator_attribution {
                 attribution.observe(&desired.model_deployment_id, Some(target), observation);
-                attribution.engine_observed(desired, target, observation);
             }
             let record = self
                 .state
@@ -3255,9 +3330,7 @@ impl ModelRealizerInner {
         })?
     }
 
-    /// Tells the deployment's recorded launch its engine is ready, with the context the engine
-    /// started with and its own startup figures: those it gave with its started context, else a
-    /// reader of the ones it printed.
+    /// Marks this recorded start ready and supplies a bounded reader for its startup output.
     fn record_launch_ready(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -3268,25 +3341,22 @@ impl ModelRealizerInner {
         let Some(attribution) = &self.accelerator_attribution else {
             return;
         };
-        let started_context = binding.and_then(|binding| binding.started_context().flatten());
-        let reported = binding.and_then(crate::inference::EngineBinding::engine_figures);
-        attribution.engine_ready(&desired.model_deployment_id, started_context, || {
-            if let Some(figures) = reported {
-                return Box::pin(std::future::ready(Some(figures)))
-                    as crate::model::realizer::launch_records::EngineFiguresFuture;
+        let previously_reported = binding.and_then(crate::inference::EngineBinding::engine_figures);
+        attribution.engine_ready(desired, workload, |start, ready| {
+            // The binding can survive retirement of a recorded start. Its cached figures are not
+            // a new observation; only the report attached to this start can supply them.
+            if previously_reported.is_some() {
+                return None;
             }
-            match crate::model::realizer::launch::resolved_launch(desired) {
-                Ok(launch) => crate::model::realizer::launch_records::engine_figures_future(
-                    Arc::clone(&self.engine_integrations),
-                    self.runtimes.clone(),
-                    launch.snapshot,
-                    crate::model::engine::http_service(workload)
-                        .map(|service| service.access.clone()),
-                    target.execution_target_id.clone(),
-                    workload.workload_id.clone(),
-                ),
-                Err(_) => Box::pin(std::future::ready(None)),
-            }
+            let launch = resolved_launch(desired).ok()?;
+            Some(crate::model::realizer::launch_records::engine_figures_future(
+                Arc::clone(&self.engine_integrations),
+                self.runtimes.clone(),
+                launch.snapshot,
+                target.execution_target_id.clone(),
+                workload.workload_id.clone(),
+                start..ready,
+            ))
         });
     }
 
@@ -3330,6 +3400,43 @@ impl ModelRealizerInner {
     }
 }
 
+/// Reads optional live figures only while the same engine is still running at readiness.
+async fn readiness_figures(
+    runtimes: &RuntimeTargetMap,
+    target: &str,
+    workload: &dotcore_runtime::ObservedWorkload,
+    figures: crate::inference::InferenceFuture<'static, Option<StartupEngineFigures>>,
+) -> Option<StartupEngineFigures> {
+    let is_current = || async {
+        matches!(
+            runtimes.inspect_workload(target, &workload.workload_id).await,
+            Ok(WorkloadObservation::Running(observed)) if observed == *workload
+        )
+    };
+    if workload.host_process.is_none() || !is_current().await {
+        return None;
+    }
+    let figures = figures.await?;
+    is_current().await.then_some(figures)
+}
+
+/// Keeps the first reported figures, adding only cache occupancy from the scoped Basalt read.
+fn merge_startup_figures(
+    reported: Option<StartupEngineFigures>,
+    optional: Option<StartupEngineFigures>,
+) -> Option<StartupEngineFigures> {
+    match (reported, optional) {
+        (Some(StartupEngineFigures::Basalt(mut first)), Some(StartupEngineFigures::Basalt(extra))) => {
+            first.conversation_cache_bytes = first.conversation_cache_bytes.or(extra.conversation_cache_bytes);
+            Some(StartupEngineFigures::Basalt(first))
+        }
+        (reported, optional) => reported.or(optional),
+    }
+}
+struct CheckedStartup {
+    report: StartupReport,
+    check: Result<(), StartedBelowDeployment>,
+}
 fn download_progress_kind(
     requirements: dotcore_runtime::WorkloadMaterializationRequirements,
 ) -> DownloadProgressKind {

@@ -288,6 +288,7 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
         model_display_name: "Gemma 4 E2B".to_owned(),
         model_version: "4-e2b".to_owned(),
         configuration_id: "cuda".to_owned(),
+        model_artifact_binding_id: Some("q4-k-m".to_owned()),
         profile_id: "fast-start".to_owned(),
         engine_artifact: Some(ResolvedEngineArtifact {
             engine_release_id: "llama-cpp-2026-07-28".to_owned(),
@@ -2074,6 +2075,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("configuration_id", 4),
             ("profile_id", 5),
             ("engine_artifact", 6),
+            ("model_artifact_binding_id", 30),
             ("model_artifact", 7),
             ("auxiliary_artifacts", 8),
             ("hardware_support", 21),

@@ -19,7 +19,7 @@ use dotcore_proto::dotcore::{
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
-    telemetry::record::v1::startup::EngineFigures,
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -192,9 +192,8 @@ pub(crate) trait EngineDefinition: Send + Sync {
 
     /// Reads what the engine reports about the context it started with, from its service on
     /// `endpoint` or its startup `output`, once it is ready. It answers only figures the engine
-    /// itself reports, in tokens: the adapter may convert the engine's own unit or apply a
-    /// measured correction of its own, but never derives one figure from another. An engine that
-    /// reports none answers nothing.
+    /// itself reports, in tokens. The adapter may normalize engine figures; the shared reader
+    /// fills missing values using the release's context behavior.
     fn started_context<'a>(
         &'a self,
         _endpoint: LoopbackEndpoint,
@@ -202,6 +201,14 @@ pub(crate) trait EngineDefinition: Send + Sync {
         _output: &'a dyn StartupOutput,
     ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
         Box::pin(std::future::ready(Ok(ReportedContext::default())))
+    }
+
+    /// How the adapter obtained the total it returns as part of a context report.
+    fn reported_total_context_source(
+        &self,
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> ContextValueSource {
+        ContextValueSource::EngineReported
     }
 
     /// Rejects resolved engine state this engine cannot bind a service with.

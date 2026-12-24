@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use dotcore_domain::real_time;
-use dotcore_proto::dotcore::telemetry::record::v1::{BasaltFigures, startup::EngineFigures};
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    AppliedUnsigned, BasaltFigures, EngineFactSource, startup::EngineFigures,
+};
 use dotcore_runtime::LoopbackEndpoint;
 use serde::Deserialize;
 use tracing::{debug, warn};
@@ -84,7 +86,18 @@ pub(super) async fn started_context(
                         "Basalt reports no usable context for its serving slots yet"
                     ))
                 })?;
-            (per_request, Some(total), None)
+            let figures = BasaltFigures {
+                serving_slots: Some(AppliedUnsigned {
+                    value: Some(serving),
+                    source: EngineFactSource::EngineStatus.into(),
+                }),
+                ..BasaltFigures::default()
+            };
+            (
+                per_request,
+                Some(total),
+                Some(EngineFigures::Basalt(figures)),
+            )
         }
         ContextPool::Elastic => {
             let health = read_json::<HealthContext>(&endpoint, "/health").await?;
@@ -123,6 +136,31 @@ pub(super) async fn started_figures(
         .await?
         .figures()
         .map(EngineFigures::Basalt)
+}
+
+/// Reads the dense engine's observed conversation cache occupancy for a launch record.
+/// The caller takes this reading at readiness; the metric is not a high-water count.
+pub(super) async fn dense_figures(
+    endpoint: LoopbackEndpoint,
+    model_id: String,
+) -> Option<EngineFigures> {
+    let metrics = read_json::<DenseCacheMetrics>(&endpoint, "/metrics")
+        .await
+        .ok()?;
+    if metrics.engine.model != model_id || metrics.live.state != "idle" {
+        return None;
+    }
+
+    // Basalt's metrics combine conversation settings and CONV observations. Only bytes is
+    // an observed occupancy; a budget of zero, or no CONV report yet, does not supply it.
+    let bytes = metrics.conversation?.bytes?;
+    Some(EngineFigures::Basalt(BasaltFigures {
+        conversation_cache_bytes: Some(AppliedUnsigned {
+            value: Some(bytes),
+            source: EngineFactSource::EngineMetric.into(),
+        }),
+        ..BasaltFigures::default()
+    }))
 }
 
 /// Reads the expert cache the engine started from its `/metrics` answer; none when it can't be
@@ -198,6 +236,28 @@ struct Metrics {
     engine: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+struct DenseCacheMetrics {
+    engine: MetricModel,
+    live: MetricLiveState,
+    conversation: Option<ConversationCache>,
+}
+
+#[derive(Deserialize)]
+struct MetricModel {
+    model: String,
+}
+
+#[derive(Deserialize)]
+struct MetricLiveState {
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct ConversationCache {
+    bytes: Option<u64>,
+}
+
 // Basalt v0.7.2 `serve/service.py` `metrics` puts the engine's `INFO` facts under `engine`, each a
 // whole number when it reads as one; `src/models/qwen4exp/serve/qfn_commands.cpp` prints
 // `expert_slots`, `expert_cache_mib` (the cache's bytes over 2^20) and `vram_elastic` (1 when the
@@ -226,6 +286,7 @@ impl StartedExperts {
                 Some(1) => Some(true),
                 _ => None,
             },
+            ..BasaltFigures::default()
         };
         (figures != BasaltFigures::default()).then_some(figures)
     }
@@ -413,15 +474,17 @@ mod tests {
         use dotcore_proto::dotcore::{
             engine::v1::resolved_engine_model_state::State,
             model::v1::model_deployment_snapshot::Source,
+            telemetry::record::v1::ContextValueSource,
         };
-        use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery};
+        use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 
-        use super::super::Basalt;
         use crate::{
             inference::memory_mode::MemoryMode,
             model::engine::{
-                definition::EngineDefinition,
-                started_context::StartupOutput,
+                EngineIntegrationRegistry,
+                started_context::{
+                    StartedContextRead, StartupOutput, read_context_report_with_evidence,
+                },
                 test_support::basalt::{local_model_snapshot, parameter_values},
             },
         };
@@ -469,22 +532,60 @@ mod tests {
             let status = format!(
                 r#"{{"model": "{MODEL}", "loaded": true, "loading": false, "context": {{"native": 32768, "max_positions": 32768, "elastic_kv_ceiling": null}}, "concurrency": {{"serving": {serving}, "requested": {requested}}}}}"#
             );
-            let port = serve(&[("/v1/status", 200, &status)]).await;
-
-            let report = Basalt
-                .started_context(loopback_endpoint(port), snapshot, &NoOutput)
-                .await;
+            let metrics = format!(
+                r#"{{"engine":{{"model":"{MODEL}"}},"live":{{"state":"idle"}},"conversation":{{"bytes":480}}}}"#,
+            );
+            let port = serve(&[("/v1/status", 200, &status), ("/metrics", 200, &metrics)]).await;
+            let service = WorkloadServiceAccess::Loopback(loopback_endpoint(port));
+            let registry = EngineIntegrationRegistry::local_engines();
+            let (read, evidence) =
+                read_context_report_with_evidence(&registry, snapshot, &service, &NoOutput).await;
             if let Some(total) = total {
+                let StartedContextRead::Started {
+                    context: Some(context),
+                    engine_figures,
+                } = read
+                else {
+                    panic!("expected a started context, got {read:?}");
+                };
+                assert_eq!(context.total_context_tokens, Some(total));
+                assert_eq!(context.context_tokens_per_request, Some(32_768));
+                let evidence = evidence.expect("context evidence");
+                assert_eq!(evidence.total_context_tokens, Some(total));
+                assert_eq!(evidence.total_source(), ContextValueSource::Derived);
+                assert_eq!(evidence.context_tokens_per_request, Some(32_768));
                 assert_eq!(
-                    report.expect("started context"),
-                    ReportedContext {
-                        total_context_tokens: Some(total),
-                        context_tokens_per_request: Some(32_768),
-                        engine_figures: None,
-                    }
+                    evidence.per_request_source(),
+                    ContextValueSource::EngineReported
+                );
+                assert_eq!(
+                    engine_figures,
+                    Some(EngineFigures::Basalt(BasaltFigures {
+                        serving_slots: Some(AppliedUnsigned {
+                            value: Some(serving),
+                            source: EngineFactSource::EngineStatus.into(),
+                        }),
+                        ..BasaltFigures::default()
+                    })),
+                );
+
+                let optional_figures = registry
+                    .reported_figures(snapshot, &service)
+                    .expect("dense metrics reader")
+                    .await;
+                assert_eq!(
+                    optional_figures,
+                    Some(EngineFigures::Basalt(BasaltFigures {
+                        conversation_cache_bytes: Some(AppliedUnsigned {
+                            value: Some(480),
+                            source: EngineFactSource::EngineMetric.into(),
+                        }),
+                        ..BasaltFigures::default()
+                    })),
                 );
             } else {
-                assert!(matches!(report, Err(StartedContextReadError::Required(_))));
+                assert!(matches!(read, StartedContextRead::Pending(_)));
+                assert_eq!(evidence, None);
             }
         }
     }
@@ -695,6 +796,7 @@ mod tests {
             expert_slots: Some(10_240),
             expert_cache_bytes: Some(17_282 * MIB),
             elastic_memory: Some(true),
+            ..BasaltFigures::default()
         };
         for (metrics_status, metrics, figures) in [
             (200, METRICS, Some(started)),
@@ -739,6 +841,7 @@ mod tests {
                     expert_slots: Some(10_240),
                     expert_cache_bytes: Some(17_282 * MIB),
                     elastic_memory: Some(true),
+                    ..BasaltFigures::default()
                 }),
             ),
             (
@@ -758,6 +861,38 @@ mod tests {
                 started_figures(loopback_endpoint(port), "qwen4-35b-a3b".to_owned()).await,
                 figures.map(EngineFigures::Basalt),
                 "{status} {metrics}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dense_cache_occupancy_requires_a_reported_byte_count_for_this_model() {
+        for (conversation, model, state, bytes) in [
+            (r#"{"cache_mib":0}"#, "fixture", "idle", None),
+            (r#"{"cache_mib":32,"parked":0}"#, "fixture", "idle", None),
+            (r#"{"bytes":0}"#, "fixture", "idle", Some(0)),
+            (r#"{"bytes":123456}"#, "fixture", "idle", Some(123_456)),
+            (r#"{"bytes":123456}"#, "another-model", "idle", None),
+            (r#"{"bytes":123456}"#, "fixture", "loading", None),
+            (r#"{"bytes":123456}"#, "fixture", "generating", None),
+            (r#"{"bytes":-1}"#, "fixture", "idle", None),
+            (r#"{"bytes":"123456"}"#, "fixture", "idle", None),
+            (r#"{"bytes":0,"bytes":123456}"#, "fixture", "idle", None),
+        ] {
+            let body = format!(
+                r#"{{"engine":{{"model":"{model}"}},"live":{{"state":"{state}"}},"conversation":{conversation}}}"#,
+            );
+            let port = serve(&[("/metrics", 200, &body)]).await;
+
+            assert_eq!(
+                dense_figures(loopback_endpoint(port), "fixture".to_owned()).await,
+                bytes.map(|value| EngineFigures::Basalt(BasaltFigures {
+                    conversation_cache_bytes: Some(AppliedUnsigned {
+                        value: Some(value),
+                        source: EngineFactSource::EngineMetric.into(),
+                    }),
+                    ..BasaltFigures::default()
+                })),
             );
         }
     }

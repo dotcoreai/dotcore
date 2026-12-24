@@ -27,7 +27,7 @@ use dotcore_proto::dotcore::{
         v1::{EngineKind, ResolvedEngineModelState},
     },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
-    telemetry::record::v1::startup::EngineFigures,
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -184,19 +184,39 @@ impl EngineDefinition for Basalt {
         })
     }
 
-    /// An elastic pool reports its expert cache separately so readiness need not wait for it.
-    /// Bounded pools report it with context, and dense models have no expert cache.
+    fn reported_total_context_source(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> ContextValueSource {
+        // Dense status names a context per slot, not a pool total. The adapter multiplies
+        // by the reported serving slots, which may differ from the resolved parallel requests.
+        if matches!(
+            plan::context_pool(snapshot),
+            Ok(plan::ContextPool::Dense { .. })
+        ) {
+            ContextValueSource::Derived
+        } else {
+            ContextValueSource::EngineReported
+        }
+    }
+
+    /// Reads optional cache figures without waiting for them before serving. Bounded expert
+    /// pools already report their cache together with context.
     fn reported_figures(
         &self,
         endpoint: LoopbackEndpoint,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
     ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
-        matches!(plan::context_pool(snapshot), Ok(plan::ContextPool::Elastic)).then(|| {
-            Box::pin(readiness::started_figures(
-                endpoint,
-                snapshot.model_id.clone(),
-            )) as InferenceFuture<'static, _>
-        })
+        let model_id = snapshot.model_id.clone();
+        match plan::context_pool(snapshot).ok()? {
+            plan::ContextPool::Dense { .. } => {
+                Some(Box::pin(readiness::dense_figures(endpoint, model_id)))
+            }
+            plan::ContextPool::Elastic => {
+                Some(Box::pin(readiness::started_figures(endpoint, model_id)))
+            }
+            plan::ContextPool::Bounded(_) => None,
+        }
     }
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {

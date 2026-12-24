@@ -57,8 +57,8 @@ use dotcore_proto::dotcore::{
         execution_target::RuntimeBinding, model_runtime_binding,
     },
     telemetry::record::v1::{
-        Build, EngineCacheState, LaunchInputs, LaunchKey, Machine, PoolBytes, RecordLine,
-        startup::EngineFigures,
+        Build, CapacityDecisionInputs, CapacityPolicy, EngineCacheState, LaunchInputs, LaunchKey,
+        Machine, PoolBytes, RecordLine, startup::EngineFigures,
     },
 };
 use dotcore_runtime::{
@@ -77,6 +77,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::SecretGenerator;
+use crate::capacity::decision_inputs::ClaimInventory;
 use crate::inference::EngineReadiness;
 use crate::model::{
     engine::resolved_launch::ResolvedModelLaunch,
@@ -112,6 +113,12 @@ struct LaunchCustody {
     handle: Option<OwnershipHandleFile>,
     scope: Option<ScopeLock>,
     create_in_flight: bool,
+    capacity_decision: Option<CapacityDecisionInputs>,
+}
+
+struct ControlledLaunch {
+    interval_ms: u64,
+    capacity_comparison: Option<CapacityPolicy>,
 }
 /// Composes shared launch capabilities without creating product state or controller authority.
 pub struct DirectWorkloadFacade {
@@ -514,8 +521,11 @@ impl DirectWorkloadFacade {
         cancellation: CancellationToken,
         progress: DevelopmentLaunchProgress,
         custody: &mut LaunchCustody,
-        measurement_interval_ms: Option<u64>,
+        measurement: Option<ControlledLaunch>,
     ) -> Result<DevelopmentLaunchFacts, DirectWorkloadLaunchError> {
+        let measurement_interval_ms = measurement
+            .as_ref()
+            .map(|measurement| measurement.interval_ms);
         let runtime_owner_id = self.namespace.owner_id(&request.owner_id)?;
         self.validate_runtime()?;
         if request
@@ -538,11 +548,15 @@ impl DirectWorkloadFacade {
             &target_inventory,
         )
         .map_err(DirectWorkloadLaunchError::resolution)?;
+        // The launch uses this reconciled inventory even if identifying the image takes time.
+        let capacity_comparison = measurement
+            .and_then(|measurement| measurement.capacity_comparison)
+            .map(|policy| (policy, self.sample_clock.now()));
         let engine_identity = selection
             .resolve_launch_identity(&self.artifacts)
             .await
             .map_err(DirectWorkloadLaunchError::engine_artifact)?;
-        let mut snapshot = resolve_local_launch(
+        let resolution = resolve_local_launch(
             &self.catalog,
             &request.model_id,
             &request.profile_id,
@@ -552,9 +566,17 @@ impl DirectWorkloadFacade {
             engine_identity.as_ref(),
         )
         .and_then(|resolution| resolution.require_free_memory())
-        .and_then(|resolution| resolution.generate_missing_secrets(self.secret_generator.as_ref()))
-        .and_then(|resolution| resolution.into_snapshot())
         .map_err(DirectWorkloadLaunchError::resolution)?;
+        let capacity_decision = capacity_comparison.map(|(policy, decided_at)| {
+            // A direct workload has no site claim authority; an empty namespace proves nothing
+            // about competing deployments on the same host.
+            let inputs = resolution.record_capacity_inputs(policy, ClaimInventory::Unavailable);
+            (decided_at, inputs)
+        });
+        let mut snapshot = resolution
+            .generate_missing_secrets(self.secret_generator.as_ref())
+            .and_then(|resolution| resolution.into_snapshot())
+            .map_err(DirectWorkloadLaunchError::resolution)?;
         self.pin_nix_engine(&mut snapshot, &cancellation).await?;
         let resolved = ResolvedModelLaunch::from_local_snapshot(&snapshot)
             .map_err(DirectWorkloadLaunchError::catalog)?;
@@ -670,17 +692,24 @@ impl DirectWorkloadFacade {
             if cancellation.is_cancelled() {
                 return Err(OwnershipHandleError::Cancelled.into());
             }
-            custody.sampler = Some(
-                sampler::Sampler::arm(
-                    self.runtime.clone(),
-                    self.hardware.clone(),
-                    &launch,
-                    handle.handle(),
-                    interval,
-                    self.sample_clock.clone(),
-                )
-                .map_err(DirectWorkloadLaunchError::MeasurementSampler)?,
-            );
+            let sampler = sampler::Sampler::arm(
+                self.runtime.clone(),
+                self.hardware.clone(),
+                &launch,
+                handle.handle(),
+                interval,
+                self.sample_clock.clone(),
+            )
+            .map_err(DirectWorkloadLaunchError::MeasurementSampler)?;
+            custody.capacity_decision = capacity_decision.map(|(decided_at, mut inputs)| {
+                inputs.since_launch_ms = sampler
+                    .epoch()
+                    .checked_duration_since(decided_at)
+                    .and_then(|elapsed| i64::try_from(elapsed.as_nanos().div_ceil(1_000_000)).ok())
+                    .map(|elapsed_ms| -elapsed_ms);
+                inputs
+            });
+            custody.sampler = Some(sampler);
         }
         custody.create_in_flight = true;
         let created = self.runtime.create(&launch).await;

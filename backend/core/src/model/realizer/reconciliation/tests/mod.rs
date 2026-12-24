@@ -7322,14 +7322,31 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
 
 #[tokio::test]
 async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_stops_retrying() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        ContextValueSource, StartupOutcome, VllmFigures, record_line::Line,
+        startup::EngineFigures,
+    };
+    use crate::telemetry::TelemetrySink as _;
+
     let mut site = test_site();
+    site.execution_targets[0].runtime_binding = Some(
+        execution_target::RuntimeBinding::ModelRuntime(ModelRuntimeBinding {
+            adapter: Some(model_runtime_binding::Adapter::DockerRuntime(
+                dotcore_proto::dotcore::site::v1::DockerRuntimeAdapter::default(),
+            )),
+        }),
+    );
     let desired_deployment =
         test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
     site.model_deployments.push(desired_deployment.clone());
     let reads = Arc::new(Mutex::new(Vec::new()));
     // Filled across a shared pool, the started total gives each request 16,384 tokens, below the
     // deployment's 32,768.
-    let (controller, current) = started_context_controller(
+    let figures = EngineFigures::Vllm(VllmFigures {
+        kv_cache_token_capacity: Some(16_384),
+        ..VllmFigures::default()
+    });
+    let (mut controller, current) = started_context_controller(
         site,
         reads.clone(),
         [(
@@ -7337,11 +7354,27 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
             Some(crate::inference::ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: None,
-                engine_figures: None,
+                engine_figures: Some(figures),
             }),
         )],
     );
 
+    let directory = tempfile::tempdir().expect("records directory");
+    let sink = Arc::new(crate::telemetry::FileTelemetrySink::new(directory.path().to_owned()));
+    let (_publisher, inventory) =
+        dotcore_site::node::hardware_inventory::HardwareInventoryPublisher::new();
+    let (release, probe) = std::sync::mpsc::channel();
+    drop(release);
+    Arc::get_mut(&mut controller.inner).expect("sole controller").accelerator_attribution = Some(
+        crate::model::realizer::AcceleratorAttribution::new(Arc::new(inventory))
+            .with_launch_recording(Some(crate::model::realizer::LaunchRecording {
+                sink: sink.clone(),
+                memory: Arc::new(BlockedLaunchMemory(Mutex::new(probe))),
+                node_revision: None,
+                timing: Timing::test().telemetry,
+                clock: Arc::new(SystemClock),
+            })),
+    );
     controller
         .inner
         .reconcile()
@@ -7376,6 +7409,30 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
         "a failed deployment's started context is not read again"
     );
     assert!(controller.serving_targets().snapshot().targets.is_empty());
+
+    let launch = dotcore_domain::real_time::bound(Duration::from_secs(5), async {
+        loop {
+            if let Some(launch) = sink.recorded_launches_and_memory().lines.into_iter().find_map(
+                |record| match record.line.line {
+                    Some(Line::Launch(launch)) => Some(launch),
+                    _ => None,
+                },
+            ) {
+                break launch;
+            }
+            dotcore_domain::real_time::pause(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("launch rejection was recorded without stopping the engine");
+    let startup = launch.startup.expect("startup");
+    assert_eq!(startup.outcome(), StartupOutcome::Failed);
+    assert_eq!(startup.engine_figures, Some(figures));
+    let context = startup.started_context.expect("reported context");
+    assert_eq!(context.total_context_tokens, Some(16_384));
+    assert_eq!(context.context_tokens_per_request, Some(16_384));
+    assert_eq!(context.total_source(), ContextValueSource::EngineReported);
+    assert_eq!(context.per_request_source(), ContextValueSource::Derived);
 }
 
 #[tokio::test]

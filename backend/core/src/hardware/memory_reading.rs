@@ -8,12 +8,10 @@
 //! target's platform, never by the runtime: on an Apple machine the workload's footprint already
 //! holds its host memory, so the GPU reading is the whole total.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use dotcore_domain::{
+    clock::Clock,
     hardware_observation::{
         AcceleratorProcessObservation, AcceleratorVendorProcessResult, MemorySample,
         ObservedAcceleratorProcess,
@@ -21,10 +19,14 @@ use dotcore_domain::{
     host_process::HostProcessIdentity,
 };
 use dotcore_host_process::ProcessLifetime;
+use dotcore_node_hardware::cgroup_memory::ContainerChargePeak;
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    GpuReading, HostMemoryMethod, MemoryPeak, MemoryReading,
+    AttributedScope, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchTimeSpan, MemoryMethod,
+    MemoryPeak, MemoryQuantity, MemoryReadQuality, MemoryReading, PoolReadQuality, ReadGapReason,
+    StartupBound, StartupBoundMethod, StartupBoundScope,
 };
-use dotcore_runtime::{HostMemory, ProcessMemory};
+use dotcore_runtime::{HostMemory, ProcessMemory, ProcessMemoryObservation};
+use tokio::time::Instant;
 
 use super::attribution::AttributionSource;
 
@@ -89,76 +91,256 @@ pub(crate) struct ReadingPass<'a> {
 /// Combines one reading pass into a memory reading. GPU readings are listed for every GPU or for
 /// none, when the workload's GPU memory could not be attributed in this pass.
 pub(crate) fn memory_reading(pass: &ReadingPass<'_>) -> MemoryReading {
-    let rows = process_rows(&pass.sample.accelerator_processes);
-    let attributed = attributed_gpu_bytes(pass, rows.as_deref());
-    let host_bytes = match (pass.host_scope, pass.host) {
-        (
-            HostScope::Separate,
-            HostMemory::ControlGroup { bytes } | HostMemory::Estimate { bytes },
-        ) => Some(*bytes),
-        _ => None,
+    Acquisition::measure(pass).reading
+}
+
+/// One scoped high-water observation. The startup sampler keeps the first verified observation
+/// and takes a second after readiness, apart from its sampled workload peaks.
+pub(crate) struct StartupCharge {
+    container_id: String,
+    root: HostProcessIdentity,
+    peak: ContainerChargePeak,
+    started: Instant,
+    completed: Instant,
+}
+
+impl StartupCharge {
+    /// Reads the local hierarchy off the async executor. A runtime statistic or an unverified
+    /// process cannot open a scope, including a process known only inside a guest.
+    pub(crate) async fn read(
+        observation: &ProcessMemoryObservation,
+        expected: &HostProcessIdentity,
+        clock: Arc<dyn Clock>,
+    ) -> Option<Self> {
+        let container_id = charge_container(observation, expected)?.to_owned();
+        let root = expected.clone();
+        tokio::task::spawn_blocking(move || {
+            let started = clock.now();
+            let peak = ContainerChargePeak::read(&container_id, &root)?;
+            Some(Self {
+                container_id,
+                root,
+                peak,
+                started,
+                completed: clock.now(),
+            })
+        })
+        .await
+        .ok()?
+    }
+
+    /// Encloses only the verified host charge between reads of this launch. The final read
+    /// can include later activity, so it is never a sampled startup value or a unified total.
+    pub(crate) fn bound_since(
+        &self,
+        opening: &Self,
+        launch: Instant,
+        ready: Instant,
+    ) -> Option<StartupBound> {
+        if self.container_id != opening.container_id
+            || self.root != opening.root
+            || opening.started < launch
+        {
+            return None;
+        }
+        charge_bound(
+            opening.completed.checked_duration_since(launch)?,
+            self.started.checked_duration_since(launch)?,
+            ready.checked_duration_since(launch)?,
+            self.peak.since(&opening.peak)?,
+        )
+    }
+}
+
+fn charge_container<'a>(
+    observation: &'a ProcessMemoryObservation,
+    expected: &HostProcessIdentity,
+) -> Option<&'a str> {
+    let HostMemory::LocalControlGroup { container_id, .. } = &observation.host else {
+        return None;
     };
-    let host_part = match pass.host_scope {
-        HostScope::WithinGpu => Some(0),
-        HostScope::Separate => host_bytes,
-    };
-    let gpus = attributed
-        .as_ref()
-        .map(|attributed| {
-            pass.gpus
+    (!container_id.is_empty() && observation.process.as_ref()? == expected).then_some(container_id)
+}
+
+fn charge_bound(
+    opened: Duration,
+    closing: Duration,
+    ready: Duration,
+    bytes: u64,
+) -> Option<StartupBound> {
+    // Round inward. The counter could have been acquired anywhere inside each read.
+    let start = u64::try_from(opened.as_nanos().div_ceil(1_000_000)).ok()?;
+    let end = millis(closing);
+    if Duration::from_millis(start) >= ready || Duration::from_millis(end) < ready {
+        return None;
+    }
+    Some(StartupBound {
+        quantity: MemoryQuantity::Host.into(),
+        gpu_index: None,
+        scope: StartupBoundScope::WorkloadHost.into(),
+        method: StartupBoundMethod::CgroupChargeHighWater.into(),
+        span: Some(LaunchTimeSpan {
+            start_since_launch_ms: Some(start),
+            end_since_launch_ms: Some(end),
+        }),
+        upper_bytes: Some(bytes),
+        missed_sample_slots: None,
+    })
+}
+
+/// A single acquisition, including independent devices even when the ordered reading is incomplete.
+/// A failed identity check cannot contribute workload bytes, but does not erase a device counter.
+pub(crate) struct Acquisition {
+    pub(crate) reading: MemoryReading,
+    pub(crate) method: MemoryMethod,
+    devices: Vec<Option<GpuReading>>,
+    device_used: Vec<Option<u64>>,
+    gap: Option<ReadGapReason>,
+    skew: Option<Duration>,
+}
+
+impl Acquisition {
+    /// The caller verifies the launch lifetime across the pass. A synchronized sum additionally
+    /// needs bounded separation between hardware and runtime observations.
+    pub(crate) fn capture(
+        pass: &ReadingPass<'_>,
+        ownership: Result<(), ReadGapReason>,
+        skew: Option<Duration>,
+        max_skew: Duration,
+    ) -> Self {
+        let mut measured = Self::measure(pass);
+        if let Err(reason) = ownership {
+            measured.reading = MemoryReading::default();
+            measured.devices.fill(None);
+            measured.gap = Some(reason);
+        } else if pass.host_scope == HostScope::Separate {
+            if skew.is_some_and(|s| s <= max_skew) {
+                if measured.reading.total_bytes.is_some() {
+                    measured.skew = skew;
+                }
+            } else {
+                if measured.reading.total_bytes.is_some() {
+                    measured.gap = Some(ReadGapReason::Skew);
+                }
+                measured.reading.total_bytes = None;
+                measured.reading.others_host_bytes = None;
+            }
+        }
+        let reading = &mut measured.reading;
+        if pass.host_scope == HostScope::WithinGpu
+            || reading.total_bytes.is_none()
+            || !reading.gpus.iter().all(|g| g.others_bytes == Some(0))
+        {
+            reading.host_used_increase_bytes = None;
+        }
+        measured
+    }
+
+    fn measure(pass: &ReadingPass<'_>) -> Self {
+        let rows = process_rows(&pass.sample.accelerator_processes);
+        let host_bytes = match (pass.host_scope, pass.host) {
+            (
+                HostScope::Separate,
+                HostMemory::ControlGroup { bytes }
+                | HostMemory::LocalControlGroup { bytes, .. }
+                | HostMemory::Estimate { bytes },
+            ) => Some(*bytes),
+            _ => None,
+        };
+        let footprint = pass.host_scope == HostScope::WithinGpu;
+        let host_part = if footprint { Some(0) } else { host_bytes };
+        let runtime = pass.source == AttributionSource::RuntimeReported
+            && matches!(pass.process, ProcessMemory::Available { .. });
+        let method = MemoryMethod {
+            host: host_memory_method(pass.host_scope, pass.host)
+                .unwrap_or_default()
+                .into(),
+            gpu_scope: if footprint {
+                AttributedScope::ProcessTree
+            } else {
+                AttributedScope::Accelerator
+            }
+            .into(),
+            gpu_source: match pass.source {
+                AttributionSource::Simulated => GpuMemorySource::Simulated,
+                AttributionSource::RuntimeReported if runtime => GpuMemorySource::RuntimeReported,
+                _ => GpuMemorySource::ProcessObservations,
+            }
+            .into(),
+        };
+        let mut devices = Vec::with_capacity(pass.gpus.len());
+        let mut device_used = Vec::with_capacity(pass.gpus.len());
+        let mut total_bytes = host_part;
+        let mut host_pool_use = host_part;
+        for gpu in pass.gpus {
+            let mut samples = pass
+                .sample
+                .accelerators
                 .iter()
-                .zip(attributed)
-                .map(|(gpu, bytes)| GpuReading {
-                    bytes: *bytes,
+                .filter(|s| s.device_id == gpu.device_id);
+            let sample = samples.next().filter(|_| samples.next().is_none());
+            let used = sample.and_then(|s| s.memory_used_bytes);
+            let bytes = attributed_gpu_bytes(pass, rows.as_deref(), &gpu.device_id);
+            devices.push(bytes.map(|bytes| {
+                GpuReading {
+                    bytes,
                     others_bytes: rows
                         .as_deref()
-                        .map(|rows| others_bytes(rows, &gpu.device_id, pass.identities)),
-                    device_used_bytes: pass
-                        .sample
-                        .accelerators
-                        .iter()
-                        .find(|sample| sample.device_id == gpu.device_id)
-                        .and_then(|sample| sample.memory_used_bytes),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let gpu_total = attributed.as_ref().map(|bytes| bytes.iter().sum::<u64>());
-    let total_bytes = gpu_total.zip(host_part).map(|(gpu, host)| gpu + host);
-
-    // What the workload takes from the host pool: its host memory and its unified GPUs' memory.
-    let unified = pass.gpus.iter().any(|gpu| gpu.unified);
-    let unified_gpu_bytes = match &attributed {
-        Some(attributed) => Some(
-            pass.gpus
+                        .and_then(|rows| others_bytes(rows, &gpu.device_id, pass.identities)),
+                    device_used_bytes: used,
+                }
+            }));
+            device_used.push(used.filter(|&used| {
+                !gpu.unified
+                    && sample
+                        .and_then(|s| s.memory_total_bytes)
+                        .is_some_and(|total| used <= total)
+                    && bytes.is_none_or(|own| own <= used)
+            }));
+            total_bytes = total_bytes
+                .zip(bytes)
+                .and_then(|(sum, value)| sum.checked_add(value));
+            if gpu.unified {
+                host_pool_use = host_pool_use
+                    .zip(bytes)
+                    .and_then(|(sum, value)| sum.checked_add(value));
+            }
+        }
+        if pass.gpus.is_empty() {
+            total_bytes = None;
+        }
+        let host_used = pass
+            .sample
+            .host
+            .as_ref()
+            .and_then(|host| host.total_bytes.checked_sub(host.available_bytes));
+        let reading = MemoryReading {
+            gpus: devices
                 .iter()
-                .zip(attributed)
-                .filter(|(gpu, _)| gpu.unified)
-                .map(|(_, bytes)| *bytes)
-                .sum::<u64>(),
-        ),
-        None if !unified => Some(0),
-        None => None,
-    };
-    let host_pool_use = unified_gpu_bytes
-        .zip(host_part)
-        .map(|(gpu, host)| gpu + host);
-    let host_used = pass
-        .sample
-        .host
-        .as_ref()
-        .map(|host| host.total_bytes.saturating_sub(host.available_bytes));
-    MemoryReading {
-        gpus,
-        host_bytes,
-        total_bytes,
-        host_used_increase_bytes: unified
-            .then(|| host_used.zip(pass.host_used_before_start))
-            .flatten()
-            .map(|(now, before)| now.saturating_sub(before)),
-        others_host_bytes: host_used
-            .zip(host_pool_use)
-            .map(|(used, own)| used.saturating_sub(own)),
+                .copied()
+                .collect::<Option<_>>()
+                .unwrap_or_default(),
+            host_bytes,
+            total_bytes,
+            host_used_increase_bytes: pass
+                .gpus
+                .iter()
+                .any(|gpu| gpu.unified)
+                .then(|| host_used.zip(pass.host_used_before_start))
+                .flatten()
+                .map(|(now, before)| now.saturating_sub(before)),
+            others_host_bytes: host_used
+                .zip(host_pool_use)
+                .map(|(used, own)| used.saturating_sub(own)),
+        };
+        Self {
+            reading,
+            method,
+            devices,
+            device_used,
+            gap: None,
+            skew: None,
+        }
     }
 }
 
@@ -170,9 +352,10 @@ pub(crate) fn host_memory_method(
 ) -> Option<HostMemoryMethod> {
     match (host_scope, host) {
         (HostScope::WithinGpu, _) => Some(HostMemoryMethod::NotApplicable),
-        (HostScope::Separate, HostMemory::ControlGroup { .. }) => {
-            Some(HostMemoryMethod::CgroupChargedLessPageCache)
-        }
+        (
+            HostScope::Separate,
+            HostMemory::ControlGroup { .. } | HostMemory::LocalControlGroup { .. },
+        ) => Some(HostMemoryMethod::CgroupChargedLessPageCache),
         (HostScope::Separate, HostMemory::Estimate { .. }) => Some(HostMemoryMethod::Estimate),
         (HostScope::Separate, HostMemory::NotMeasured) => Some(HostMemoryMethod::Unavailable),
         (HostScope::Separate, HostMemory::Unavailable(_)) => None,
@@ -194,24 +377,32 @@ pub(crate) struct PeakReadings {
     highest_total_offset_ms: u64,
     reading_count: u32,
     host_method: Option<HostMemoryMethod>,
+    mixed_host: bool,
 }
 
 impl PeakReadings {
     /// Adds one reading taken `offset_ms` after the stretch began.
     pub(crate) fn add(&mut self, reading: &Reading, offset_ms: u64) {
-        let reading_value = &reading.reading;
+        self.record(&reading.reading, reading.host_method, offset_ms);
+    }
+
+    fn record(
+        &mut self,
+        reading_value: &MemoryReading,
+        host_method: Option<HostMemoryMethod>,
+        offset_ms: u64,
+    ) {
         self.reading_count = self.reading_count.saturating_add(1);
-        self.host_method = self.host_method.or(reading.host_method);
+        if let Some(method) = host_method {
+            self.mixed_host |= self.host_method.is_some_and(|known| known != method);
+            self.host_method = Some(method);
+        }
         let highest = &mut self.highest;
         if highest.gpus.is_empty() {
             highest.gpus.clone_from(&reading_value.gpus);
         } else if highest.gpus.len() == reading_value.gpus.len() {
             for (highest, gpu) in highest.gpus.iter_mut().zip(&reading_value.gpus) {
-                *highest = GpuReading {
-                    bytes: highest.bytes.max(gpu.bytes),
-                    others_bytes: highest.others_bytes.max(gpu.others_bytes),
-                    device_used_bytes: highest.device_used_bytes.max(gpu.device_used_bytes),
-                };
+                merge_gpu(highest, gpu);
             }
         }
         if reading_value.total_bytes > highest.total_bytes {
@@ -235,59 +426,289 @@ impl PeakReadings {
             highest_total_offset_ms: self.highest_total_offset_ms,
             reading_count: self.reading_count,
             interval_ms: u32::try_from(interval.as_millis()).unwrap_or(u32::MAX),
+            read_quality: None,
         })
     }
 
-    /// The host method the first reading that named one gave.
+    /// A single comparable host method, never the first of several incompatible methods.
     pub(crate) fn host_method(&self) -> Option<HostMemoryMethod> {
-        self.host_method
+        self.host_method.filter(|_| !self.mixed_host)
     }
 }
 
-/// The workload's bytes on each of its GPUs, or `None` when this pass can't attribute them: no
-/// engine process, unreadable process rows, a row of its own without bytes, or no row of its own
-/// at all, since a process holding no GPU memory is never seen on a GPU.
+/// Scheduled acquisitions in one half-open window. Times are offsets from this window's start;
+/// callers admit only passes captured inside it and supply each attempted slot at most once.
+pub(crate) struct ScheduledPeak {
+    peak: PeakReadings,
+    quality: MemoryReadQuality,
+    devices: Vec<Option<GpuReading>>,
+    bounds: Vec<StartupBound>,
+    next: Duration,
+    interval: Duration,
+}
+
+impl ScheduledPeak {
+    pub(crate) fn new(
+        gpus: &[ReadingGpu],
+        scope: HostScope,
+        controlled: bool,
+        first_slot: Duration,
+        interval: Duration,
+    ) -> Self {
+        assert!(!interval.is_zero());
+        let mut pools = Vec::new();
+        let mut bounds = Vec::new();
+        if scope == HostScope::Separate {
+            for (index, gpu) in gpus.iter().enumerate() {
+                let index = u32::try_from(index).expect("device index");
+                pools.push(pool(MemoryQuantity::Gpu, Some(index)));
+                if !gpu.unified {
+                    bounds.push(StartupBound {
+                        quantity: MemoryQuantity::Gpu.into(),
+                        gpu_index: Some(index),
+                        scope: StartupBoundScope::DedicatedDevice.into(),
+                        method: StartupBoundMethod::SampledDeviceUsed.into(),
+                        missed_sample_slots: Some(0),
+                        ..Default::default()
+                    });
+                }
+            }
+            pools.push(pool(MemoryQuantity::Host, None));
+        }
+        pools.push(pool(MemoryQuantity::Total, None));
+        if controlled && scope == HostScope::Separate && gpus.iter().any(|g| g.unified) {
+            pools.push(pool(MemoryQuantity::HostUsedIncrease, None));
+        }
+        Self {
+            peak: PeakReadings::default(),
+            quality: MemoryReadQuality {
+                attempted_reads: Some(0),
+                max_synchronized_skew_ms: None,
+                pools,
+            },
+            devices: vec![None; gpus.len()],
+            bounds,
+            next: first_slot,
+            interval,
+        }
+    }
+
+    /// A late acquisition still contributes observed maxima but cannot cover a subsequent slot.
+    /// Device-only observations use their own hardware completion, before workload attribution.
+    pub(crate) fn add(
+        &mut self,
+        scheduled: Duration,
+        completed: Duration,
+        hardware_completed: Option<Duration>,
+        read: &Acquisition,
+    ) {
+        if scheduled < self.next
+            || completed < scheduled
+            || !(scheduled - self.next)
+                .as_nanos()
+                .is_multiple_of(self.interval.as_nanos())
+        {
+            return;
+        }
+        self.skip_to(scheduled);
+        self.next = scheduled + self.interval;
+        let late = completed >= self.next;
+        let offset = millis(completed);
+        increment(&mut self.quality.attempted_reads, 1);
+        if let Some(skew) = read.skew {
+            let ceil = u64::try_from(skew.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
+            self.quality.max_synchronized_skew_ms =
+                self.quality.max_synchronized_skew_ms.max(Some(ceil));
+        }
+        for pool in &mut self.quality.pools {
+            let mut method = read.method;
+            let usable = match pool.quantity() {
+                MemoryQuantity::Gpu => {
+                    method.host = HostMemoryMethod::Unspecified.into();
+                    read.devices[pool.gpu_index.unwrap() as usize].is_some()
+                }
+                MemoryQuantity::Host => {
+                    method = MemoryMethod {
+                        host: method.host,
+                        ..Default::default()
+                    };
+                    read.reading.host_bytes.is_some()
+                }
+                MemoryQuantity::Total => read.reading.total_bytes.is_some(),
+                MemoryQuantity::HostUsedIncrease => read.reading.host_used_increase_bytes.is_some(),
+                MemoryQuantity::Unspecified => unreachable!(),
+            };
+            if usable {
+                if pool.usable_reads == Some(0) {
+                    pool.method = Some(method);
+                } else if pool.method != Some(method) {
+                    pool.method = None;
+                    note_gap(pool, ReadGapReason::MethodChanged);
+                }
+                increment(&mut pool.usable_reads, 1);
+                increment(&mut pool.late_reads, u32::from(late));
+                pool.first_usable_offset_ms.get_or_insert(offset);
+                update_gap(pool, offset);
+                pool.last_usable_offset_ms = Some(offset);
+            } else {
+                note_gap(pool, read.gap.unwrap_or(ReadGapReason::BytesUnavailable));
+            }
+            if late || !usable {
+                missed(pool, scheduled, self.next, 1);
+            }
+            if late {
+                note_gap(pool, ReadGapReason::MissedOrLate);
+            }
+        }
+        for bound in &mut self.bounds {
+            let observation = hardware_completed
+                .filter(|time| (scheduled..=completed).contains(time))
+                .zip(read.device_used[bound.gpu_index.unwrap() as usize]);
+            if let Some((time, bytes)) = observation {
+                bound.upper_bytes = bound.upper_bytes.max(Some(bytes));
+                let span = bound.span.get_or_insert_default();
+                span.start_since_launch_ms.get_or_insert(millis(time));
+                span.end_since_launch_ms = Some(millis(time));
+            }
+            if observation.is_none_or(|(time, _)| time >= self.next) {
+                increment(&mut bound.missed_sample_slots, 1);
+            }
+        }
+        for (highest, gpu) in self.devices.iter_mut().zip(&read.devices) {
+            if let Some(gpu) = gpu {
+                merge_gpu(highest.get_or_insert(*gpu), gpu);
+            }
+        }
+        self.peak
+            .record(&read.reading, Some(read.method.host()), offset);
+    }
+
+    /// Closes through the final partial slot. Only a window starting at launch uses the
+    /// device bounds, which are sampled observations, not continuous high-water counters.
+    pub(crate) fn finish(mut self, end: Duration) -> (MemoryPeak, Vec<StartupBound>) {
+        self.skip_to(end);
+        let end = millis(end);
+        let mut count = 0;
+        for pool in &mut self.quality.pools {
+            if pool.quantity() == MemoryQuantity::Total {
+                count = pool.usable_reads.unwrap_or_default();
+            }
+            if pool.last_usable_offset_ms.is_some() {
+                update_gap(pool, end);
+            }
+            if let Some(last) = &mut pool.last_missed_end_offset_ms {
+                *last = (*last).min(end);
+            }
+        }
+        let mut peak = self.peak.peak(self.interval).unwrap_or_else(|| MemoryPeak {
+            interval_ms: u32::try_from(self.interval.as_millis()).unwrap_or(u32::MAX),
+            ..Default::default()
+        });
+        if self.peak.highest == MemoryReading::default() {
+            peak.highest = None;
+        }
+        if let Some(devices) = self.devices.into_iter().collect::<Option<Vec<_>>>()
+            && !devices.is_empty()
+        {
+            peak.highest.get_or_insert_default().gpus = devices;
+        }
+        peak.reading_count = count;
+        peak.read_quality = Some(self.quality);
+        self.bounds.retain(|bound| bound.upper_bytes.is_some());
+        (peak, self.bounds)
+    }
+
+    fn skip_to(&mut self, end: Duration) {
+        if end <= self.next {
+            return;
+        }
+        let slots = (end - self.next)
+            .as_nanos()
+            .div_ceil(self.interval.as_nanos());
+        let count = u32::try_from(slots).unwrap_or(u32::MAX);
+        for pool in &mut self.quality.pools {
+            missed(pool, self.next, end, count);
+            note_gap(pool, ReadGapReason::MissedOrLate);
+        }
+        for bound in &mut self.bounds {
+            increment(&mut bound.missed_sample_slots, count);
+        }
+    }
+}
+
+fn pool(quantity: MemoryQuantity, gpu_index: Option<u32>) -> PoolReadQuality {
+    PoolReadQuality {
+        quantity: quantity.into(),
+        gpu_index,
+        usable_reads: Some(0),
+        missed_slots: Some(0),
+        late_reads: Some(0),
+        ..Default::default()
+    }
+}
+
+fn increment(count: &mut Option<u32>, amount: u32) {
+    *count = Some(count.unwrap_or_default().saturating_add(amount));
+}
+
+fn missed(pool: &mut PoolReadQuality, start: Duration, end: Duration, count: u32) {
+    increment(&mut pool.missed_slots, count);
+    pool.first_missed_offset_ms.get_or_insert(millis(start));
+    pool.last_missed_end_offset_ms = Some(millis(end));
+}
+
+fn update_gap(pool: &mut PoolReadQuality, offset: u64) {
+    let gap = offset.saturating_sub(pool.last_usable_offset_ms.unwrap_or_default());
+    pool.longest_gap_ms = pool.longest_gap_ms.max(Some(gap));
+}
+
+fn note_gap(pool: &mut PoolReadQuality, reason: ReadGapReason) {
+    if !pool.gaps().any(|known| known == reason) {
+        pool.gaps.push(reason.into());
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn merge_gpu(highest: &mut GpuReading, gpu: &GpuReading) {
+    highest.bytes = highest.bytes.max(gpu.bytes);
+    highest.others_bytes = highest.others_bytes.max(gpu.others_bytes);
+    highest.device_used_bytes = highest.device_used_bytes.max(gpu.device_used_bytes);
+}
+
+/// Only a positive lifetime match on this device supplies a value. Missing process bytes
+/// invalidate this device, not observations of other devices.
 fn attributed_gpu_bytes(
     pass: &ReadingPass<'_>,
     rows: Option<&[&ObservedAcceleratorProcess]>,
-) -> Option<Vec<u64>> {
+    device_id: &str,
+) -> Option<u64> {
     if pass.source == AttributionSource::RuntimeReported
         && let ProcessMemory::Available { bytes } = pass.process
     {
-        // The runtime measures the workload as one figure, which a single GPU holds.
-        return (pass.gpus.len() == 1).then(|| vec![*bytes]);
+        return (pass.gpus.len() == 1).then_some(*bytes);
     }
-    if pass.identities.is_empty() {
+    if pass.host_scope == HostScope::WithinGpu && pass.source != AttributionSource::Simulated {
         return None;
     }
-    let mut usage = BTreeMap::<&str, u64>::new();
-    let mut matched = false;
-    for row in rows? {
-        if !owned(row, pass.identities) {
-            continue;
-        }
-        matched = true;
-        *usage.entry(row.device_id.as_str()).or_default() += row.used_memory_bytes?;
-    }
-    matched.then(|| {
-        pass.gpus
-            .iter()
-            .map(|gpu| usage.get(gpu.device_id.as_str()).copied().unwrap_or(0))
-            .collect()
-    })
+    let mut matches = rows?
+        .iter()
+        .filter(|row| row.device_id == device_id && owned(row, pass.identities));
+    let first = matches.next()?.used_memory_bytes?;
+    matches.try_fold(first, |sum, row| sum.checked_add(row.used_memory_bytes?))
 }
 
-/// Summed bytes of the rows on `device_id` that aren't the workload's, a lower bound since a row
-/// can lack its bytes.
+/// Other processes' bytes cannot establish isolation when any of their rows lacks bytes.
 fn others_bytes(
     rows: &[&ObservedAcceleratorProcess],
     device_id: &str,
     identities: &BTreeSet<HostProcessIdentity>,
-) -> u64 {
+) -> Option<u64> {
     rows.iter()
         .filter(|row| row.device_id == device_id && !owned(row, identities))
-        .filter_map(|row| row.used_memory_bytes)
-        .sum()
+        .try_fold(0_u64, |sum, row| sum.checked_add(row.used_memory_bytes?))
 }
 
 /// Whether a row is one of the workload's processes or a descendant of one, such as a vLLM engine
@@ -503,6 +924,279 @@ mod tests {
                 ..MemoryReading::default()
             }
         );
+    }
+
+    #[test]
+    fn a_charge_bound_starts_after_open_and_needs_a_final_read_after_ready() {
+        let us = Duration::from_micros;
+        let bound = |opened, closing| charge_bound(us(opened), us(closing), us(8_500), 120);
+        let charge = bound(1201, 9400).unwrap();
+        assert_eq!(charge.quantity(), MemoryQuantity::Host);
+        assert_eq!(charge.scope(), StartupBoundScope::WorkloadHost);
+        assert_eq!(charge.method(), StartupBoundMethod::CgroupChargeHighWater);
+        assert_eq!(charge.upper_bytes, Some(120));
+        assert_eq!(charge.missed_sample_slots, None);
+        assert_eq!(
+            charge.span,
+            Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(2),
+                end_since_launch_ms: Some(9),
+            })
+        );
+        assert_eq!(bound(1201, 8499), None);
+        assert_eq!(bound(1201, 8501), None);
+        assert_eq!(bound(8500, 9500), None);
+        assert_eq!(bound(8001, 9500), None);
+    }
+
+    #[tokio::test]
+    async fn a_local_charge_scope_requires_the_exact_expected_root() {
+        let expected = identities().first().unwrap();
+        let mut observation = ProcessMemoryObservation {
+            observed_at: std::time::UNIX_EPOCH,
+            memory: ProcessMemory::NotReported,
+            host: HostMemory::ControlGroup { bytes: 50 },
+            process: Some(expected.clone()),
+        };
+        let clock = Arc::new(dotcore_domain::clock::VirtualClock::starting_at(
+            std::time::UNIX_EPOCH,
+        ));
+        assert!(
+            StartupCharge::read(&observation, expected, clock)
+                .await
+                .is_none()
+        );
+        observation.host = HostMemory::LocalControlGroup {
+            bytes: 50,
+            container_id: "abc".into(),
+        };
+        assert_eq!(charge_container(&observation, expected), Some("abc"));
+        assert_eq!(
+            host_memory_method(HostScope::Separate, &observation.host),
+            Some(HostMemoryMethod::CgroupChargedLessPageCache)
+        );
+        observation.process.as_mut().unwrap().process_start_token += 1;
+        assert_eq!(charge_container(&observation, expected), None);
+        observation.process = None;
+        assert_eq!(charge_container(&observation, expected), None);
+    }
+
+    #[test]
+    fn a_missing_identity_supplies_only_a_sampled_device_counter() {
+        let gpus = [gpu(false)];
+        let ms = Duration::from_millis;
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, false, ms(0), ms(25));
+        let hardware = sample(Vec::new(), Some(90), false);
+        let pass = pass(
+            AttributionSource::ProcessObservations,
+            &gpus,
+            &hardware,
+            &HostMemory::NotMeasured,
+        );
+        let read = Acquisition::capture(&pass, Err(ReadGapReason::IdentityPending), None, ms(25));
+        peak.add(ms(0), ms(4), Some(ms(2)), &read);
+        let (peak, bounds) = peak.finish(ms(24));
+        assert_eq!(peak.highest, None);
+        assert_eq!(peak.reading_count, 0);
+        let quality = peak.read_quality.unwrap();
+        assert_eq!(quality.attempted_reads, Some(1));
+        for pool in quality.pools {
+            assert_eq!(pool.usable_reads, Some(0));
+            assert_eq!(pool.first_usable_offset_ms, None);
+            assert_eq!(pool.longest_gap_ms, None);
+            assert_eq!(pool.last_missed_end_offset_ms, Some(24));
+            assert_eq!(
+                pool.gaps().collect::<Vec<_>>(),
+                [ReadGapReason::IdentityPending]
+            );
+        }
+        assert_eq!(bounds[0].upper_bytes, Some(90));
+        assert_eq!(bounds[0].missed_sample_slots, Some(0));
+    }
+
+    #[test]
+    fn a_footprint_needs_only_its_own_verified_process_and_no_hardware_skew() {
+        let gpus = [gpu(true)];
+        let ms = Duration::from_millis;
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::WithinGpu, true, ms(0), ms(25));
+        let hardware = sample(vec![row(41, 700, &[], Some(1000))], None, true);
+        let pass = ReadingPass {
+            process: &ProcessMemory::Available { bytes: 17 },
+            host_scope: HostScope::WithinGpu,
+            ..pass(
+                AttributionSource::RuntimeReported,
+                &gpus,
+                &hardware,
+                &HostMemory::NotMeasured,
+            )
+        };
+        let read = Acquisition::capture(&pass, Ok(()), None, ms(25));
+        peak.add(ms(0), ms(1), None, &read);
+        let lost = Acquisition::capture(&pass, Err(ReadGapReason::OwnershipLost), None, ms(25));
+        assert_eq!(lost.reading, MemoryReading::default());
+        peak.add(ms(25), ms(26), None, &lost);
+        let (peak, bounds) = peak.finish(ms(27));
+        assert!(bounds.is_empty());
+        assert_eq!(peak.highest.unwrap().total_bytes, Some(17));
+        let quality = peak.read_quality.unwrap();
+        assert_eq!(quality.max_synchronized_skew_ms, None);
+        let [total] = quality.pools.as_slice() else {
+            panic!()
+        };
+        assert_eq!(total.quantity(), MemoryQuantity::Total);
+        assert_eq!(
+            total.method.unwrap().gpu_scope(),
+            AttributedScope::ProcessTree
+        );
+        assert_eq!(total.usable_reads, Some(1));
+        assert_eq!(total.last_missed_end_offset_ms, Some(27));
+        assert_eq!(
+            total.gaps().collect::<Vec<_>>(),
+            [ReadGapReason::OwnershipLost]
+        );
+    }
+
+    #[test]
+    fn skipped_late_and_partial_passes_keep_independent_quality_and_bounds() {
+        let gpus = [gpu(false)];
+        let ms = Duration::from_millis;
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, false, ms(0), ms(25));
+        let host = HostMemory::ControlGroup { bytes: 5 };
+        let hardware = sample(vec![row(41, 700, &[], Some(20))], Some(80), false);
+        let pass = pass(
+            AttributionSource::ProcessObservations,
+            &gpus,
+            &hardware,
+            &host,
+        );
+        let read = |scope, skew| Acquisition::capture(&pass, scope, Some(skew), ms(2));
+        peak.add(
+            ms(0),
+            ms(3),
+            Some(ms(2)),
+            &read(Err(ReadGapReason::PreCreate), ms(1)),
+        );
+        peak.add(ms(25), ms(30), Some(ms(26)), &read(Ok(()), ms(3)));
+        peak.add(
+            ms(50),
+            ms(78),
+            Some(ms(74)),
+            &read(Ok(()), Duration::from_micros(1100)),
+        );
+        peak.add(ms(100), ms(102), Some(ms(101)), &read(Ok(()), ms(1)));
+        let (peak, bounds) = peak.finish(ms(130));
+        let quality = peak.read_quality.unwrap();
+        assert_eq!(quality.attempted_reads, Some(4));
+        assert_eq!(quality.max_synchronized_skew_ms, Some(2));
+        let [gpu, host, total] = quality.pools.as_slice() else {
+            panic!()
+        };
+        assert_eq!(gpu.usable_reads, Some(3));
+        assert_eq!(host.usable_reads, Some(3));
+        assert_eq!(gpu.missed_slots, Some(4));
+        assert_eq!(total.usable_reads, Some(2));
+        assert_eq!(total.missed_slots, Some(5));
+        assert_eq!(total.late_reads, Some(1));
+        assert_eq!(total.first_usable_offset_ms, Some(78));
+        assert_eq!(total.last_usable_offset_ms, Some(102));
+        assert_eq!(total.longest_gap_ms, Some(78));
+        assert_eq!(total.first_missed_offset_ms, Some(0));
+        assert_eq!(total.last_missed_end_offset_ms, Some(130));
+        assert!(total.gaps().any(|g| g == ReadGapReason::Skew));
+        assert!(total.gaps().any(|g| g == ReadGapReason::PreCreate));
+        assert_eq!(peak.reading_count, 2);
+        assert_eq!(peak.highest.unwrap().total_bytes, Some(25));
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].method(), StartupBoundMethod::SampledDeviceUsed);
+        assert_eq!(bounds[0].upper_bytes, Some(80));
+        assert_eq!(bounds[0].missed_sample_slots, Some(2));
+        assert_eq!(
+            bounds[0].span.as_ref().unwrap().start_since_launch_ms,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn partial_device_rows_never_supply_zero_or_a_synchronized_sum() {
+        let gpus = [
+            gpu(false),
+            ReadingGpu {
+                device_id: "GPU-b".into(),
+                unified: false,
+            },
+        ];
+        let host = HostMemory::ControlGroup { bytes: 10 };
+        let ms = Duration::from_millis;
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, false, ms(0), ms(25));
+        for (index, bytes) in [55, 73].into_iter().enumerate() {
+            let mut process = row(41, 700, &[], Some(bytes));
+            process.device_id.clone_from(&gpus[index].device_id);
+            let sample = sample(vec![process], None, false);
+            let pass = pass(
+                AttributionSource::ProcessObservations,
+                &gpus,
+                &sample,
+                &host,
+            );
+            let read = Acquisition::capture(&pass, Ok(()), Some(ms(0)), ms(25));
+            assert_eq!(read.reading.total_bytes, None);
+            assert!(read.reading.gpus.is_empty());
+            let slot = ms(index as u64 * 25);
+            peak.add(slot, slot + ms(1), None, &read);
+        }
+        let (peak, _) = peak.finish(ms(50));
+        let highest = peak.highest.unwrap();
+        assert_eq!(
+            highest.gpus.iter().map(|g| g.bytes).collect::<Vec<_>>(),
+            [55, 73]
+        );
+        assert_eq!(highest.total_bytes, None);
+        assert_eq!(peak.reading_count, 0);
+        assert_eq!(
+            peak.read_quality
+                .unwrap()
+                .pools
+                .iter()
+                .map(|q| q.usable_reads)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(1), Some(2), Some(0)]
+        );
+    }
+
+    #[test]
+    fn a_mixed_host_method_does_not_poison_independent_device_provenance() {
+        let gpus = [gpu(true)];
+        let ms = Duration::from_millis;
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, true, ms(5), ms(25));
+        let hardware = sample(vec![row(41, 700, &[], Some(20))], Some(90), true);
+        for (slot, host) in [
+            (5, HostMemory::ControlGroup { bytes: 10 }),
+            (30, HostMemory::Estimate { bytes: 5 }),
+        ] {
+            let pass = pass(
+                AttributionSource::ProcessObservations,
+                &gpus,
+                &hardware,
+                &host,
+            );
+            let read = Acquisition::capture(&pass, Ok(()), Some(ms(0)), ms(25));
+            peak.add(ms(slot), ms(slot + 1), None, &read);
+        }
+        let (peak, bounds) = peak.finish(ms(55));
+        assert!(bounds.is_empty());
+        let quality = peak.read_quality.unwrap();
+        let [gpu, host, total, increase] = quality.pools.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            gpu.method.unwrap().gpu_source(),
+            GpuMemorySource::ProcessObservations
+        );
+        assert_eq!(gpu.missed_slots, Some(0));
+        assert_eq!(increase.usable_reads, Some(2));
+        assert!(host.method.is_none());
+        assert!(total.method.is_none());
+        assert!(total.gaps().any(|g| g == ReadGapReason::MethodChanged));
     }
 
     fn pass<'a>(

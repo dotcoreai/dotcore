@@ -825,7 +825,7 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
-        Box::pin(self.process_memory(workload_id, cgroup_memory::process_held_bytes))
+        Box::pin(self.process_memory(workload_id, cgroup_memory::container_held_bytes))
     }
 
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()> {
@@ -1120,7 +1120,7 @@ impl<C: DockerClient> DockerAdapter<C> {
     async fn process_memory(
         &self,
         workload_id: &WorkloadId,
-        read_group: fn(u32) -> anyhow::Result<u64>,
+        read_group: fn(&str, &HostProcessIdentity) -> anyhow::Result<u64>,
     ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
         if let Some(observation) = self.main_process_memory(workload_id, read_group).await {
             return Ok(observation);
@@ -1155,7 +1155,7 @@ impl<C: DockerClient> DockerAdapter<C> {
             .lock()
             .expect("Docker container main processes");
         match (&host, &process) {
-            (HostMemory::ControlGroup { .. }, Some(process)) => {
+            (HostMemory::LocalControlGroup { .. }, Some(process)) => {
                 main_processes.insert(known.container_id.clone(), process.clone());
             }
             _ => {
@@ -1178,7 +1178,7 @@ impl<C: DockerClient> DockerAdapter<C> {
     async fn main_process_memory(
         &self,
         workload_id: &WorkloadId,
-        read_group: fn(u32) -> anyhow::Result<u64>,
+        read_group: fn(&str, &HostProcessIdentity) -> anyhow::Result<u64>,
     ) -> Option<ProcessMemoryObservation> {
         let container_id = self.known_workload(workload_id).ok()?.container_id;
         let process = self
@@ -1187,22 +1187,19 @@ impl<C: DockerClient> DockerAdapter<C> {
             .expect("Docker container main processes")
             .get(&container_id)
             .cloned()?;
-        let (process_id, start_token) = (process.process_id, process.process_start_token);
-        let bytes = tokio::task::spawn_blocking(move || {
-            let alive = || {
-                dotcore_host_process::read_process_start_token(process_id).ok() == Some(start_token)
-            };
-            // Checked on both sides, so a process that exits mid-read never lends its figure.
-            let bytes = alive().then(|| read_group(process_id).ok()).flatten()?;
-            alive().then_some(bytes)
+        let (process, container_id, bytes) = tokio::task::spawn_blocking(move || {
+            let bytes = read_group(&container_id, &process).ok()?;
+            Some((process, container_id, bytes))
         })
         .await
-        .ok()
-        .flatten()?;
+        .ok()??;
         Some(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: ProcessMemory::NotReported,
-            host: HostMemory::ControlGroup { bytes },
+            host: HostMemory::LocalControlGroup {
+                bytes,
+                container_id,
+            },
             process: Some(process),
         })
     }
@@ -1214,12 +1211,19 @@ impl<C: DockerClient> DockerAdapter<C> {
         &self,
         container_id: &str,
         process: Option<&HostProcessIdentity>,
-        read_group: fn(u32) -> anyhow::Result<u64>,
+        read_group: fn(&str, &HostProcessIdentity) -> anyhow::Result<u64>,
     ) -> HostMemory {
         if let Some(process) = process {
             let process_id = process.process_id;
-            match tokio::task::spawn_blocking(move || read_group(process_id)).await {
-                Ok(Ok(bytes)) => return HostMemory::ControlGroup { bytes },
+            let root = process.clone();
+            let id = container_id.to_owned();
+            match tokio::task::spawn_blocking(move || read_group(&id, &root)).await {
+                Ok(Ok(bytes)) => {
+                    return HostMemory::LocalControlGroup {
+                        bytes,
+                        container_id: container_id.to_owned(),
+                    };
+                }
                 Ok(Err(error)) => debug!(
                     event_kind = "docker_container_group_memory_unreadable",
                     container_id,
@@ -1236,6 +1240,8 @@ impl<C: DockerClient> DockerAdapter<C> {
                 ),
             }
         }
+        // The inspection still supplies a process identity. Engine statistics alone do not
+        // establish its local memory group.
         let stats = match self.client.container_stats(container_id).await {
             Ok(stats) => stats,
             Err(error) => {
@@ -1424,8 +1430,9 @@ pub(super) fn container_host_process(
     if cfg!(target_os = "macos") {
         return None;
     }
-    dotcore_host_process::read_process_start_token(process_id)
+    dotcore_host_process::start_token(process_id)
         .ok()
+        .flatten()
         .map(
             |process_start_token| dotcore_domain::host_process::HostProcessIdentity {
                 managed_node_id,
@@ -2522,15 +2529,16 @@ mod tests {
         let adapter = known_adapter(TestDockerClient::new(Arc::new(Mutex::new(0))));
 
         let observation = adapter
-            .process_memory(&known_workload_id(), |process_id| {
-                assert_eq!(process_id, std::process::id());
+            .process_memory(&known_workload_id(), |id, root| {
+                assert_eq!(id, "owned");
+                assert_eq!(root.process_id, std::process::id());
                 Ok(4_500)
             })
             .await
             .expect("memory");
 
         assert!(
-            matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+            matches!(&observation.host, HostMemory::LocalControlGroup { bytes: 4_500, container_id } if container_id == "owned"),
             "{observation:?}"
         );
         assert!(matches!(observation.memory, ProcessMemory::NotReported));
@@ -2545,11 +2553,17 @@ mod tests {
         let adapter = known_adapter(client);
         let read = || async {
             let observation = adapter
-                .process_memory(&known_workload_id(), |_| Ok(4_500))
+                .process_memory(&known_workload_id(), |_, root| {
+                    anyhow::ensure!(
+                        Some(root.clone()) == expected_host_process("node-test"),
+                        "stale root"
+                    );
+                    Ok(4_500)
+                })
                 .await
                 .expect("memory");
             (
-                matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
+                matches!(&observation.host, HostMemory::LocalControlGroup { bytes: 4_500, container_id } if container_id == "owned"),
                 inspections.load(std::sync::atomic::Ordering::SeqCst),
             )
         };
@@ -2598,6 +2612,7 @@ mod tests {
                 .process_memory(&known_workload_id(), unreadable_group)
                 .await
                 .expect("memory");
+            assert_eq!(observation.process, expected_host_process("node-test"));
             assert!(
                 matches!(observation.host, HostMemory::ControlGroup { bytes: 4_500 }),
                 "{observation:?}"
@@ -2710,7 +2725,7 @@ mod tests {
         adapter
     }
 
-    fn unreadable_group(_: u32) -> anyhow::Result<u64> {
+    fn unreadable_group(_: &str, _: &HostProcessIdentity) -> anyhow::Result<u64> {
         Err(anyhow!("control group files are unreadable"))
     }
 
