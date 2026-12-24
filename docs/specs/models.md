@@ -136,13 +136,15 @@ keeps the result as the deployment's snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
   parameter the engine sizes itself. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
-- ninfer, oMLX and Basalt can't pick each request's context themselves, so a full GPU deployment on
-  them that sets no context per request takes the engine release's default, at most the maximum
-  context, kept as a derived value as by context does.
-- Basalt's context behavior describes full GPU: its one shared context pool grows into the memory
-  left after its expert cache, it reports that pool as its total, and it takes no total. By context
-  each parallel request holds its whole context per request from the start, so the total context
-  is the derived total and any other is rejected.
+- ninfer, oMLX, Basalt and Strata's Glimmer engine can't pick each request's context themselves.
+  In full GPU, if you leave context per request blank on one of these engines, Dotcore keeps the
+  release's default as a derived value, capped at the maximum context. A value you set is kept.
+- In full GPU, Basalt's expert packs grow a shared context pool into the memory left after the
+  expert cache and report its capacity. A dense pack with one parallel request also grows its pool;
+  its started total is that request's context. With more parallel requests, a dense pack holds
+  enough of its shared pool for each serving slot's full context before it starts.
+- By context, all Basalt packs hold each parallel request's whole context from the start. The total
+  context is the derived total, and any other value is rejected.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A
   hard cap on llama.cpp runs by context.

@@ -97,7 +97,7 @@ impl EngineDefinition for Omlx {
 
     /// oMLX caps each request at the context it is given and never fits one to memory, so left
     /// empty it would advertise the model's maximum, which a Mac may not hold.
-    fn sizes_context_per_request(&self) -> bool {
+    fn sizes_context_per_request(&self, _settings: EngineSettings<'_>) -> bool {
         false
     }
 
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn omlx_needs_a_context_per_request_and_sizing_by_context() {
-        assert!(!Omlx.sizes_context_per_request());
+        assert!(!Omlx.sizes_context_per_request(EngineSettings::Configuration(&configuration())));
         assert!(Omlx.by_context_needs_sizing());
     }
 }

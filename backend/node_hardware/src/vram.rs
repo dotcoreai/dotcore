@@ -184,8 +184,9 @@ pub fn host_used_bytes() -> Result<u64> {
 }
 
 /// Samples one workload's process tree for at most one hour, automatically locating its sole
-/// NVIDIA device. The call rejects root identity changes, ambiguous attribution, and missing
-/// workload memory; other processes on the device are reported, not rejected.
+/// NVIDIA device. Discovery waits within the requested duration; only the measured portion is
+/// recorded. The call rejects root identity changes, ambiguous attribution, and missing workload
+/// memory. Other processes on the device are reported, not rejected.
 pub fn sample_process(
     process_id: u32,
     host_memory: WorkloadHostMemory,
@@ -317,7 +318,32 @@ fn sample_process_from(
             .with_context(|| format!("PID {process_id} is not running"))?
             .start_token,
     };
-    let (device_index, initial) = locate_workload(source, processes, root, selected_device)?;
+
+    // The running workload root may create its CUDA worker after custody begins.
+    let missing_workload = || format!("PID {process_id} is not running on an NVIDIA device");
+    let discovery_started = clock.now();
+    let mut sampling_duration = window.duration;
+    let (device_index, initial) = loop {
+        if let Some(found) = locate_workload(source, processes, root, selected_device)? {
+            break Some(found);
+        }
+        if cancellation.finished.load(Ordering::Acquire) {
+            break None;
+        }
+
+        clock.sleep(window.interval.min(sampling_duration));
+        if cancellation.is_cancelled() {
+            bail!("VRAM observation was cancelled");
+        }
+        ensure_root_unchanged(processes, root)?;
+        sampling_duration = window
+            .duration
+            .saturating_sub(clock.now().saturating_duration_since(discovery_started));
+        if sampling_duration.is_zero() {
+            break None;
+        }
+    }
+    .with_context(missing_workload)?;
     let mut attributed = BTreeSet::new();
     let mut others = BTreeMap::new();
     workload_used_bytes(&initial, device_index, &mut attributed)?;
@@ -331,12 +357,13 @@ fn sample_process_from(
     let started = clock.now();
     let elapsed = || clock.now().saturating_duration_since(started);
     let mut samples = Vec::new();
-    while elapsed() < window.duration {
+    while elapsed() < sampling_duration {
         if cancellation.is_cancelled() {
             bail!("VRAM observation was cancelled");
         }
         ensure_root_unchanged(processes, root)?;
-        let (_, attribution) = locate_workload(source, processes, root, Some(device_index))?;
+        let (_, attribution) = locate_workload(source, processes, root, Some(device_index))?
+            .with_context(missing_workload)?;
         let used_bytes = workload_used_bytes(&attribution, device_index, &mut attributed)?;
         let (host_used_bytes, total_memory_use_bytes) =
             host_readings(host, &gpu.memory, host_memory, process_id, used_bytes)?;
@@ -355,7 +382,7 @@ fn sample_process_from(
         clock.sleep(
             window
                 .interval
-                .min(window.duration.saturating_sub(elapsed())),
+                .min(sampling_duration.saturating_sub(elapsed())),
         );
     }
 
@@ -363,7 +390,8 @@ fn sample_process_from(
         bail!("VRAM observation was cancelled");
     }
     ensure_root_unchanged(processes, root)?;
-    let (_, final_attribution) = locate_workload(source, processes, root, Some(device_index))?;
+    let (_, final_attribution) = locate_workload(source, processes, root, Some(device_index))?
+        .with_context(missing_workload)?;
     workload_used_bytes(&final_attribution, device_index, &mut attributed)?;
     unattributed_used_bytes(&final_attribution, &mut others)?;
     let observed_max_bytes = samples
@@ -462,7 +490,7 @@ fn locate_workload(
     processes: &dyn ProcessTable,
     root: ProcessLifetime,
     selected_device: Option<u32>,
-) -> Result<(u32, DeviceAttribution)> {
+) -> Result<Option<(u32, DeviceAttribution)>> {
     let process_id = root.process_id;
     let mut matches = Vec::new();
     for index in source.device_indices()? {
@@ -472,7 +500,7 @@ fn locate_workload(
         }
     }
     let (device_index, attribution) = match matches.len() {
-        0 => bail!("PID {process_id} is not running on an NVIDIA device"),
+        0 => return Ok(None),
         1 => matches.pop().expect("one matching device"),
         _ => bail!(
             "PID {process_id} is ambiguously attributed to NVIDIA devices {:?}",
@@ -486,7 +514,7 @@ fn locate_workload(
             "PID {process_id} is running on NVIDIA device {device_index}, not selected device {selected_device}"
         );
     }
-    Ok((device_index, attribution))
+    Ok(Some((device_index, attribution)))
 }
 
 fn attribute_device(
@@ -1028,6 +1056,62 @@ mod tests {
     }
 
     #[test]
+    fn attributes_only_the_runtime_grandchild_on_a_shared_dedicated_gpu() {
+        let source = FakeNvidia::single(vec![usage(1276, Some(300)), usage(99, Some(900))]);
+
+        let observation = observe(&source, &workload_table()).unwrap();
+
+        assert_eq!(observation.process_id, 41);
+        assert_eq!(process_lifetimes(&observation), vec![(1276, 850)]);
+        assert_eq!(observation.observed_max_bytes, 300);
+        assert_eq!(observation.unattributed_max_bytes, 900);
+        assert_eq!(observation.total_memory_use_max_bytes, None);
+        assert!(!observation.isolated);
+    }
+
+    #[test]
+    fn discards_the_startup_wait_before_sampling_a_unified_gpu_worker() {
+        let source = FakeNvidia::unified(vec![
+            vec![usage(99, Some(9_000))],
+            vec![usage(1276, Some(1_000)), usage(99, Some(9_000))],
+            vec![usage(1276, Some(1_000)), usage(99, Some(9_000))],
+            vec![usage(1276, Some(3_000)), usage(99, Some(9_000))],
+        ]);
+        let host = FakeHost::new(&[20_000, 25_000], 500);
+        let clock = FakeSamplingClock::default();
+        let observation = sample_process_from(
+            &source,
+            &workload_table(),
+            &host,
+            41,
+            None,
+            WorkloadHostMemory::Container,
+            SamplingWindow {
+                duration: Duration::from_millis(50),
+                interval: Duration::from_millis(20),
+            },
+            &clock,
+            &VramCancellation::default(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(observation.process_id, 41);
+        assert_eq!(observation.process_start_token, 700);
+        assert_eq!(process_lifetimes(&observation), vec![(1276, 850)]);
+        assert_eq!(observation.samples.len(), 2);
+        assert_eq!(observation.samples[0].elapsed_millis, 0);
+        assert_eq!(observation.samples[0].used_bytes, 1_000);
+        assert_eq!(observation.samples[1].elapsed_millis, 20);
+        assert_eq!(observation.observed_max_bytes, 3_000);
+        assert_eq!(observation.total_memory_use_max_bytes, Some(3_500));
+        assert_eq!(observation.unattributed_max_bytes, 9_000);
+        assert!(!observation.isolated);
+        assert_eq!(observation.duration_millis, 30);
+        assert_eq!(clock.elapsed.get(), Duration::from_millis(50));
+    }
+
+    #[test]
     fn sums_the_root_and_its_descendants_on_one_device() {
         let source = FakeNvidia::single(vec![
             usage(41, Some(100)),
@@ -1046,8 +1130,41 @@ mod tests {
     }
 
     #[test]
-    fn rejects_process_absent_from_nvidia_devices() {
-        let source = FakeNvidia::single(Vec::new());
+    fn rejects_a_workload_still_absent_from_nvidia_at_the_deadline() {
+        let source = FakeNvidia::single(vec![usage(99, Some(900))]);
+        let clock = FakeSamplingClock::default();
+        let error = sample_process_from(
+            &source,
+            &workload_table(),
+            &FakeHost::new(&[], 0),
+            41,
+            None,
+            WorkloadHostMemory::Container,
+            SamplingWindow {
+                duration: Duration::from_millis(45),
+                interval: Duration::from_millis(20),
+            },
+            &clock,
+            &VramCancellation::default(),
+            &mut |_| panic!("an unrelated process must not produce a workload sample"),
+        )
+        .unwrap_err();
+
+        assert_eq!(clock.elapsed.get(), Duration::from_millis(45));
+        assert_eq!(
+            error.to_string(),
+            "PID 41 is not running on an NVIDIA device"
+        );
+    }
+
+    #[test]
+    fn rejects_losing_the_grandchild_after_sampling_started() {
+        let active = vec![usage(1276, Some(300)), usage(99, Some(900))];
+        let source = FakeNvidia::new(vec![vec![
+            active.clone(),
+            active,
+            vec![usage(99, Some(900))],
+        ]]);
 
         let error = observe(&source, &workload_table()).unwrap_err();
 
@@ -1427,7 +1544,7 @@ mod tests {
         }
     }
 
-    /// Root 41 with children 1275 and 1276, and unrelated process 99, all under init.
+    /// Root 41 has child 1275 and grandchild 1276. Process 99 is unrelated.
     fn workload_table() -> FakeProcessTable {
         FakeProcessTable::new([
             (1, 0, 1),

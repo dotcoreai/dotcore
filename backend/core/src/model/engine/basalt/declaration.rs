@@ -1,14 +1,9 @@
 //! Basalt-specific validation of catalog engine releases and model engine configurations.
 //!
-//! A release must declare well-formed unsigned-integer parameters, Linux artifacts only, and the
-//! deployment's data folder where Basalt keeps its logs and conversation cache. A configuration
-//! must bind model artifacts holding its pack, run on exactly one NVIDIA accelerator, keep exactly
-//! the context and parallel request parameters, the conversation cache the release names, the
-//! expert memory parameters its fixed settings name and the KV resident setting the release
-//! declares, leave out expert memory budgets and the KV resident setting on unified memory, and
-//! realize each option once: a vision option, which alone makes image input available,
-//! an MTP drafting option within the engine's draft window, a DFlash drafting switch, and a KV cache
-//! precision option offering precisions Basalt takes.
+//! A Basalt release describes its Linux images, memory controls, and storage for logs and cache.
+//! A configuration binds one self-contained pack and runs on one NVIDIA accelerator. Dense
+//! packs have no expert cache; for other packs the launch settings describe the cache's slots
+//! and memory budgets. Each declared option has an unambiguous realization supported by the pack.
 
 use std::collections::BTreeSet;
 
@@ -40,8 +35,8 @@ use dotcore_proto::dotcore::{
 };
 
 use super::plan::{
-    CONVERSATION_CACHE_PARAMETER_ID, KV_CACHE_PRECISIONS, KV_RESIDENT_PARAMETER_ID,
-    MAXIMUM_MTP_DRAFT_TOKENS,
+    CONVERSATION_CACHE_PARAMETER_ID, DENSE_KV_CACHE_PRECISIONS, KV_CACHE_PRECISIONS,
+    KV_RESIDENT_PARAMETER_ID, MAXIMUM_MTP_DRAFT_TOKENS,
 };
 use crate::model::engine::{
     declaration::{classes_outside_vendors, offered_kv_cache_precisions, release_declares},
@@ -209,8 +204,9 @@ fn validate_payload(
     };
     if !super::valid_fixed_settings(fixed) {
         errors.push(anyhow::anyhow!(
-            "configuration {:?} has invalid fixed Basalt settings: the pack path names a .basalt \
-             file at a plain relative path, and the expert slot size is above zero",
+            "configuration {:?} has invalid fixed Basalt settings: name a .basalt pack at a \
+             plain relative path, with no expert settings for a dense pack or a positive expert \
+             slot size for a pack with routed experts",
             configuration.configuration_id
         ));
     }
@@ -255,13 +251,15 @@ fn validate_parameters(
             .as_deref()
             .filter(|id| *id == CONVERSATION_CACHE_PARAMETER_ID),
     );
-    launched.extend(declared.get(KV_RESIDENT_PARAMETER_ID));
+    if !fixed.dense_pack {
+        launched.extend(declared.get(KV_RESIDENT_PARAMETER_ID));
+    }
     let expert_vram = fixed.expert_vram_mib_parameter_id.as_str();
     let expert_host = fixed.expert_host_memory_mib_parameter_id.as_str();
-    // Without an accelerator budget the cache holds every expert, which the pack's slot count
-    // sizes, and none is left for a host budget.
-    if expert_vram.is_empty() != (fixed.expert_slot_count > 0)
-        || (expert_vram.is_empty() && !expert_host.is_empty())
+    // An expert pack without an accelerator budget caches every slot.
+    if !fixed.dense_pack
+        && (expert_vram.is_empty() != (fixed.expert_slot_count > 0)
+            || (expert_vram.is_empty() && !expert_host.is_empty()))
     {
         errors.push(anyhow::anyhow!(
             "configuration {:?} must name an accelerator expert memory parameter, or instead the \
@@ -378,6 +376,15 @@ fn validate_inputs_and_options(
     payload: &BasaltModelConfiguration,
     errors: &mut Vec<anyhow::Error>,
 ) {
+    let dense_pack = payload
+        .fixed_settings
+        .as_ref()
+        .is_some_and(|fixed| fixed.dense_pack);
+    let kv_precisions = if dense_pack {
+        &DENSE_KV_CACHE_PRECISIONS[..]
+    } else {
+        &KV_CACHE_PRECISIONS[..]
+    };
     let mut option_ids = BTreeSet::new();
     let mut vision_count = 0;
     let mut mtp_count = 0;
@@ -403,7 +410,7 @@ fn validate_inputs_and_options(
                     (
                         Some(ModelOptionKind::SpeculativeDecoding(kind)),
                         Some(Realization::Drafting(_)),
-                    ) if kind.method() == SpeculativeDecodingMethod::Mtp => {
+                    ) if !dense_pack && kind.method() == SpeculativeDecodingMethod::Mtp => {
                         mtp_count += 1;
                         token_count_maximum(option)
                             .is_some_and(|maximum| maximum <= MAXIMUM_MTP_DRAFT_TOKENS)
@@ -422,9 +429,9 @@ fn validate_inputs_and_options(
                         kv_cache_precision_count += 1;
                         offered_kv_cache_precisions(configuration, &option.option_id).is_some_and(
                             |precisions| {
-                                precisions.iter().all(|precision| {
-                                    KV_CACHE_PRECISIONS.contains(&precision.as_str())
-                                })
+                                precisions
+                                    .iter()
+                                    .all(|precision| kv_precisions.contains(&precision.as_str()))
                             },
                         )
                     }
@@ -438,7 +445,7 @@ fn validate_inputs_and_options(
                  tokens, DFlash drafting a boolean switch, and KV cache precision offers only {}",
                 configuration.configuration_id,
                 realization.option_id,
-                KV_CACHE_PRECISIONS.join(", ")
+                kv_precisions.join(", ")
             ));
         }
     }
@@ -820,7 +827,7 @@ mod tests {
                 &release()
             )),
             [
-                "configuration \"basalt-nvidia\" has invalid fixed Basalt settings: the pack path names a .basalt file at a plain relative path, and the expert slot size is above zero"
+                "configuration \"basalt-nvidia\" has invalid fixed Basalt settings: name a .basalt pack at a plain relative path, with no expert settings for a dense pack or a positive expert slot size for a pack with routed experts"
             ]
         );
     }

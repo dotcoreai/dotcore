@@ -1,12 +1,10 @@
 //! The Basalt engine: catalog declaration validation, launch-plan translation, OCI workload
 //! materialization, loopback readiness probing, and loopback inference binding.
 //!
-//! Basalt serves one model pack on one NVIDIA Blackwell GPU through an OpenAI-compatible HTTP
-//! server that runs its native engine as a child process. In full GPU it sizes its own memory: its
-//! expert cache takes the free memory, and one elastic context pool shared by every request grows
-//! out of that cache. By context it is bounded instead: an exact expert cache, and every request's
-//! whole context held from the start. It can't pick each request's context itself. Callers reach it
-//! only through its engine definition.
+//! Basalt serves a self-contained pack on one NVIDIA Blackwell GPU. The server runs the engine as
+//! a child process. In full GPU the engine grows a shared context pool into free memory; by
+//! context it holds each request's entire context from the start. Packs with routed experts also
+//! have an expert cache. Both modes need a context per request.
 
 mod binding;
 mod declaration;
@@ -33,6 +31,7 @@ use dotcore_proto::dotcore::{
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
 use super::{
+    EngineSettings,
     definition::{CustomArgumentConflict, EngineDefinition},
     option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
@@ -107,7 +106,7 @@ impl EngineDefinition for Basalt {
 
     /// Basalt caps each request at the context it is given and never lowers it to what fits, so
     /// left empty it would run at its own small default whatever the memory holds.
-    fn sizes_context_per_request(&self) -> bool {
+    fn sizes_context_per_request(&self, _settings: EngineSettings<'_>) -> bool {
         false
     }
 
@@ -165,10 +164,7 @@ impl EngineDefinition for Basalt {
         ))
     }
 
-    /// Basalt reports the context per request it was given. In full GPU it also reports the total
-    /// its elastic pool can hold, the only report of what fits, so it is needed to serve. By context
-    /// the total is the derived one, and the expert cache it started with is checked against the
-    /// one asked for.
+    /// Reads context per request and the capacity of the context pool the launch plan starts.
     fn started_context<'a>(
         &'a self,
         endpoint: LoopbackEndpoint,
@@ -176,15 +172,8 @@ impl EngineDefinition for Basalt {
         _output: &'a dyn StartupOutput,
     ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
         Box::pin(async move {
-            let pool = match plan::expert_cache(snapshot) {
-                Ok(Some(cache)) => readiness::ContextPool::Bounded(cache),
-                Ok(None) => readiness::ContextPool::Elastic,
-                Err(error) => {
-                    return Err(StartedContextReadError::Unavailable(anyhow::Error::new(
-                        error,
-                    )));
-                }
-            };
+            let pool = plan::context_pool(snapshot)
+                .map_err(|error| StartedContextReadError::Unavailable(anyhow::Error::new(error)))?;
             readiness::started_context(endpoint, &snapshot.model_id, pool).await
         })
     }
@@ -201,7 +190,14 @@ fn valid_fixed_settings(fixed: &BasaltFixedModelSettings) -> bool {
     plain_relative_path(&fixed.pack_path)
         && name.ends_with(PACK_EXTENSION)
         && name.len() > PACK_EXTENSION.len()
-        && fixed.expert_slot_bytes > 0
+        && if fixed.dense_pack {
+            fixed.expert_slot_bytes == 0
+                && fixed.expert_slot_count == 0
+                && fixed.expert_vram_mib_parameter_id.is_empty()
+                && fixed.expert_host_memory_mib_parameter_id.is_empty()
+        } else {
+            fixed.expert_slot_bytes > 0
+        }
 }
 
 /// Whether `path` names a file below an artifact's root without leaving it. Basalt's server parses
@@ -219,7 +215,11 @@ mod tests {
 
     #[test]
     fn basalt_needs_a_context_per_request_but_no_sizing_by_context() {
-        assert!(!Basalt.sizes_context_per_request());
+        assert!(
+            !Basalt.sizes_context_per_request(EngineSettings::Configuration(
+                &ModelEngineConfiguration::default()
+            ))
+        );
         assert!(!Basalt.by_context_needs_sizing());
     }
 

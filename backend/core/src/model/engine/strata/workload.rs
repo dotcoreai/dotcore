@@ -25,8 +25,9 @@ use dotcore_runtime::{
 use super::{
     SERVICE_PORT,
     plan::{
-        DFLASH_BINDING_ID, DRAFT_LAYER_BINDING_ID, MODEL_BINDING_ID, PLAN_FORMAT_VERSION,
-        TOKENIZER_BINDING_ID, VISION_BINDING_ID,
+        DFLASH_BINDING_ID, DRAFT_LAYER_BINDING_ID, GLIMMER_DFLASH_BINDING_ID,
+        GLIMMER_VISION_BINDING_ID, MODEL_BINDING_ID, PLAN_FORMAT_VERSION, TOKENIZER_BINDING_ID,
+        VISION_BINDING_ID,
     },
 };
 use crate::model::engine::resolved_launch::ResolvedModelLaunch;
@@ -149,6 +150,8 @@ fn materialize_plan(
             TOKENIZER_BINDING_ID => CONTAINER_TOKENIZER_FOLDER,
             VISION_BINDING_ID => CONTAINER_VISION_PATH,
             DFLASH_BINDING_ID => CONTAINER_DFLASH_PATH,
+            GLIMMER_VISION_BINDING_ID => "/opt/dotcore/models/vision.gguf",
+            GLIMMER_DFLASH_BINDING_ID => "/opt/dotcore/models/dflash.gguf",
             _ => return Err(StrataWorkloadError::InvalidPlan),
         };
         if !binding.read_only || binding.artifact.is_none() {

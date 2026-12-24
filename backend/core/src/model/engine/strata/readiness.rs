@@ -50,7 +50,7 @@ impl EngineReadinessProbe for StrataReadinessProbe {
     }
 }
 
-/// Reads the context per request a ready Strata reports it fit, from its `/health` answer.
+/// Reads the context per request reported by a loaded Strata model's health response.
 pub(super) async fn started_context(
     endpoint: LoopbackEndpoint,
     served_model_id: &str,

@@ -2,7 +2,7 @@
 //!
 //! The retained state is the configuration's fixed settings and option realizations. A binding
 //! selects exactly the draft layer or the tokenizer the fixed settings name, when the engine path
-//! needs one. On Strata's Inkling engine, a vision option selects its vision file while it is on
+//! needs one. On Strata's Inkling and Glimmer engines, a vision option selects its file while it is on
 //! and drops image input while it is off, a DFlash option selects its drafter file while its switch
 //! is on, and a KV cache precision option must carry a resolved precision. Option files always
 //! follow the binding's files in one order, vision first, then the drafter.

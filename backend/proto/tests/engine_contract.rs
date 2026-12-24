@@ -193,6 +193,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("expert_vram_mib_parameter_id", 3, "TYPE_STRING"),
             ("expert_host_memory_mib_parameter_id", 4, "TYPE_STRING"),
             ("expert_slot_count", 5, "TYPE_UINT64"),
+            ("dense_pack", 6, "TYPE_BOOL"),
         ]
     );
     assert_eq!(
@@ -245,6 +246,11 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
                 "inkling_engine",
                 2,
                 ".dotcore.engine.strata.v1.StrataInklingEngine",
+            ),
+            (
+                "glimmer_engine",
+                3,
+                ".dotcore.engine.strata.v1.StrataGlimmerEngine",
             ),
         ]
     );
@@ -301,6 +307,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
         field_numbers(strata, "StrataInklingEngine"),
         [("tokenizer_auxiliary_artifact_id", 1)]
     );
+    assert_eq!(field_numbers(strata, "StrataGlimmerEngine"), []);
     assert_eq!(
         field_numbers(strata, "StrataSplitGguf"),
         [("draft_layer_auxiliary_artifact_id", 1)]
