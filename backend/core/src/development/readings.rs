@@ -51,11 +51,10 @@ impl MeasurementReadings {
     ) -> Self {
         // The memory sample reads only the accelerators a full collection discovered.
         hardware.collect_snapshot();
-        let operating_system =
-            ExecutionPlatform::normalize(std::env::consts::OS, std::env::consts::ARCH).map_or_else(
-                |_| std::env::consts::OS.to_owned(),
-                |platform| platform.operating_system().to_owned(),
-            );
+        let operating_system = identity
+            .platform
+            .as_ref()
+            .map_or("", ExecutionPlatform::operating_system);
         let process = read_process_start_token(identity.process_id)
             .ok()
             .map(|process_start_token| root_process(identity.process_id, process_start_token));
@@ -63,7 +62,7 @@ impl MeasurementReadings {
             hardware,
             identity,
             process,
-            HostScope::for_operating_system(&operating_system),
+            HostScope::for_operating_system(operating_system),
             cgroup_memory::process_held_bytes,
         )
     }
@@ -343,6 +342,7 @@ mod tests {
             runtime_process_id: "container".to_owned(),
             process_id: 42,
             launch_inputs: LaunchInputs::default(),
+            platform: None,
             host_used_before_launch_bytes: Some(20 * GIB),
             build: None,
         }

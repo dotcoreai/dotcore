@@ -1524,6 +1524,7 @@ mod tests {
                 runtime_process_id: "sha256:container".to_owned(),
                 process_id: 4242,
                 launch_inputs: Default::default(),
+                platform: None,
                 host_used_before_launch_bytes: None,
                 build: None,
             },
@@ -2039,6 +2040,7 @@ mod tests {
             runtime_process_id: "sha256:container".to_owned(),
             process_id: 4242,
             launch_inputs: Default::default(),
+            platform: None,
             host_used_before_launch_bytes: None,
             build: None,
         }
