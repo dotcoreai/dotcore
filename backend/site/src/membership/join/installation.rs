@@ -25,7 +25,7 @@ use super::{
     node_key::{CertificateTime, certificate_time},
 };
 use crate::{
-    atomic::{self, AtomicError, FileSystem, persist_bytes},
+    atomic::{self, AtomicError, FileSystem, persist_bytes, rename_noreplace},
     manager_trust::SITE_TRUST_DIRECTORY,
     node::folder::{
         CertificateFingerprint, MANAGER_CERTIFICATE_FILE, NODE_CERTIFICATE_FILE,
@@ -224,43 +224,6 @@ pub(super) fn remove_node_folder(root: &Path) -> Result<(), NodeFolderError> {
     fs::remove_dir_all(root).map_err(|source| storage("remove node folder", root, source))
 }
 
-/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`] instead of replacing an
-/// existing `to`.
-#[cfg(target_os = "linux")]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    let (from, to) = c_paths(from, to)?;
-    // SAFETY: both C strings are valid for the duration of the call and AT_FDCWD uses absolute or
-    // process-relative paths without borrowing directory descriptors.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`] instead of replacing an
-/// existing `to`.
-#[cfg(target_os = "macos")]
-pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    let (from, to) = c_paths(from, to)?;
-    // SAFETY: both C strings are valid for the duration of the call.
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 /// A node folder could not be installed, removed, or reopened to join again.
 #[derive(Debug, thiserror::Error)]
 pub enum NodeFolderError {
@@ -396,16 +359,6 @@ fn write_owner_file(path: &Path, bytes: &[u8]) -> Result<(), NodeFolderError> {
 fn sync_directory(path: &Path) -> Result<(), NodeFolderError> {
     dotcore_domain::fs_sync::sync_directory(path)
         .map_err(|source| storage("sync directory", path, source))
-}
-
-fn c_paths(from: &Path, to: &Path) -> io::Result<(std::ffi::CString, std::ffi::CString)> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-
-    let from = CString::new(from.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "source path contains NUL"))?;
-    let to = CString::new(to.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "target path contains NUL"))?;
-    Ok((from, to))
 }
 
 fn storage(operation: &str, path: &Path, source: io::Error) -> NodeFolderError {

@@ -245,6 +245,8 @@ Operator-triggered cleanup of one machine's disk.
 - The hosting node writes its engine starts and their memory, development tooling writes its own
   measurements, and the site manager's inference router writes request batches into the manager's
   own records, beside its node's lines ([telemetry](telemetry.md)).
+- Development tooling can record in the configured node folder before a site exists or a server
+  starts. See [site configuration](sites.md#site-configuration) for when site cleanup can remove those records.
 - The hosting node writes one launch line per engine start of its local deployments: the resolved
   launch inputs, the machine, the start peak of its memory readings from the start, and how the
   start ended. A failed or stopped start is recorded with its figures, not only a ready one.

@@ -113,9 +113,8 @@ fn existing_runtime_bindings_select_kinds_fall_back_when_damaged_and_name_unknow
         let fixture = SiteLockFixture::new();
         fs::write(fixture.site_root.join("site.yaml"), site_yaml).expect("site YAML");
 
-        let identity = super::existing_site_identity(&fixture.site_root)
-            .expect("readable identity")
-            .expect("existing site");
+        let identity =
+            super::existing_site_identity(&fixture.site_root).expect("readable identity");
 
         assert_eq!(identity.site_id(), "retained-site");
         assert_eq!(
@@ -263,6 +262,49 @@ fn process_shared_locks_coexist_and_crash_releases_exclusive_reset() {
 }
 
 #[tokio::test]
+async fn an_append_after_empty_root_inspection_is_never_recursively_removed() {
+    for present in [false, true] {
+        for skip_runtime_cleanup in [false, true] {
+            let fixture = if present {
+                SiteLockFixture::new()
+            } else {
+                SiteLockFixture::new_without_site()
+            };
+            let cleanups = crate::test_support::site_runtime_cleanups();
+            let session = if skip_runtime_cleanup {
+                SiteResetSession::begin_unidentified(&fixture.site_root, Arc::clone(&cleanups))
+            } else {
+                SiteResetSession::begin(&fixture.site_root, Arc::clone(&cleanups))
+            }
+            .expect("identify empty or missing directory");
+            let telemetry = fixture.site_root.join("telemetry");
+            fs::create_dir_all(&telemetry).expect("first recording creates directory");
+            let record = telemetry.join("2026-12-23.jsonl");
+            fs::write(&record, b"first record\n").expect("append after inspection");
+
+            let state = Arc::new(Mutex::new(ResetState::default()));
+            let deletion = SiteDeleteTransaction::new(
+                Box::new(TestRuntimeCleanup {
+                    state: Arc::clone(&state),
+                    behavior: Mutex::new(RuntimeBehavior::Success),
+                }),
+                Box::new(crate::reset::persistence::SitePersistenceReset::new(
+                    cleanups,
+                )),
+            );
+            assert!(matches!(
+                deletion.delete(session).await,
+                Err(SiteResetTransactionError::PersistenceCleanup(_))
+            ));
+            assert_eq!(
+                fs::read(record).expect("preserved record"),
+                b"first record\n"
+            );
+            assert!(state.lock().expect("runtime calls").calls.is_empty());
+        }
+    }
+}
+#[tokio::test]
 async fn absent_site_skips_runtime_cleanup_and_publishes_exact_fresh_inputs() {
     let fixture = SiteLockFixture::new_without_site();
     let state = Arc::new(Mutex::new(ResetState::default()));
@@ -278,10 +320,7 @@ async fn absent_site_skips_runtime_cleanup_and_publishes_exact_fresh_inputs() {
         .await
         .expect("absent site reset");
 
-    assert_eq!(
-        state.lock().expect("reset state").calls,
-        ["persistence", "publish"]
-    );
+    assert_eq!(state.lock().expect("reset state").calls, ["publish"]);
     assert_eq!(
         fs::read_to_string(fixture.site_root.join("site.yaml")).expect("fresh site YAML"),
         inputs.site_yaml().expect("expected site YAML")
@@ -310,7 +349,10 @@ async fn removed_site_stays_locked_and_unpublished_until_fresh_inputs_are_publis
         .await
         .expect("removal before publication");
 
-    assert_eq!(state.lock().expect("reset state").calls, ["persistence"]);
+    assert_eq!(
+        state.lock().expect("reset state").calls,
+        Vec::<String>::new()
+    );
     assert!(matches!(
         SiteResetLock::try_acquire(&fixture.site_root),
         Err(SiteResetLockError::SiteRunning { .. })
@@ -320,10 +362,7 @@ async fn removed_site_stays_locked_and_unpublished_until_fresh_inputs_are_publis
         .publish_removed(removed, &inputs)
         .expect("publication after removal");
 
-    assert_eq!(
-        state.lock().expect("reset state").calls,
-        ["persistence", "publish"]
-    );
+    assert_eq!(state.lock().expect("reset state").calls, ["publish"]);
     SiteResetLock::try_acquire(&fixture.site_root).expect("publication releases the lock");
 }
 

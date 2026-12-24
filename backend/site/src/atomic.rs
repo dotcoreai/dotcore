@@ -74,6 +74,53 @@ impl FileSystem for StdFileSystem {
     }
 }
 
+/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`] instead of replacing an
+/// existing `to`.
+#[cfg(target_os = "linux")]
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = c_paths(from, to)?;
+    // SAFETY: both C strings are valid for the duration of the call and AT_FDCWD uses absolute or
+    // process-relative paths without borrowing directory descriptors.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`] instead of replacing an
+/// existing `to`.
+#[cfg(target_os = "macos")]
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = c_paths(from, to)?;
+    // SAFETY: both C strings are valid for the duration of the call.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn c_paths(from: &Path, to: &Path) -> io::Result<(std::ffi::CString, std::ffi::CString)> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "source path contains NUL"))?;
+    let to = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "target path contains NUL"))?;
+    Ok((from, to))
+}
+
 pub fn persist<M: Message>(
     filesystem: &dyn FileSystem,
     path: &Path,
