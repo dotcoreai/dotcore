@@ -9,7 +9,8 @@ use dotcore_proto::dotcore::{
         AttributedScope, DevelopmentScenario, EngineCacheState, EngineFactSource, GpuMemorySource,
         HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MeasurementOutcome,
         MemoryLine, MemoryMethod, MemoryMode, MemoryPeak, MemoryQuantity, MemoryReading,
-        PoolReadQuality, RecordLine, StartupOutcome, record_line::Line, startup::EngineFigures,
+        PoolReadQuality, RecordLine, Startup, StartupOutcome, record_line::Line,
+        startup::EngineFigures,
     },
 };
 
@@ -106,8 +107,10 @@ pub(super) fn select_cells<'a>(
             serving: None,
             serving_custody: BTreeMap::new(),
             startup: None,
+            hardware: None,
             startup_pools: Vec::new(),
             candidate: None,
+            allowance_range: None,
         };
         let mut chosen = if cell.id.is_empty()
             || !cell_ids.insert(cell.id.as_str())
@@ -258,6 +261,7 @@ fn select_cell<'a>(
     };
     chosen.launch = Some(launch);
     let key = line.key.as_ref().expect("exact validated key");
+    report.hardware = launch.machine.as_ref().map(comparable_hardware);
     report.recorded_inputs = launch.inputs.clone();
     report.startup = launch.startup.clone();
     for id in &attempt.serving_record_ids {
@@ -447,7 +451,7 @@ fn validate_launch(
         ));
     }
     for (&setting, &expected) in &cell.applied_settings {
-        match applied_setting(launch, setting) {
+        match applied_setting(launch.startup.as_ref(), setting) {
             None => {
                 return Err(Decision::insufficient(format!(
                     "required engine fact {setting:?} was not observed"
@@ -515,8 +519,8 @@ fn validate_launch(
     Ok(())
 }
 
-fn applied_setting(launch: &LaunchLine, setting: AppliedSetting) -> Option<u64> {
-    let figures = launch.startup.as_ref()?.engine_figures.as_ref()?;
+pub(super) fn applied_setting(startup: Option<&Startup>, setting: AppliedSetting) -> Option<u64> {
+    let figures = startup?.engine_figures.as_ref()?;
     let value = match (setting, figures) {
         (AppliedSetting::BasaltServingSlots, EngineFigures::Basalt(figures)) => {
             figures.serving_slots.as_ref()?
@@ -546,7 +550,7 @@ fn engine_fact_source(source: EngineFactSource) -> bool {
     )
 }
 
-fn same_values<T>(actual: &[T], expected: &[T], eq: impl Fn(&T, &T) -> bool) -> bool {
+pub(super) fn same_values<T>(actual: &[T], expected: &[T], eq: impl Fn(&T, &T) -> bool) -> bool {
     actual.len() == expected.len()
         && actual
             .iter()

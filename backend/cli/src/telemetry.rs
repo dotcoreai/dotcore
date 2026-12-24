@@ -15,7 +15,7 @@ use dotcore::{
         FitEquation, FitRequest, ObservedQuantity, SeriesSelection,
         candidate::SizingCandidate,
         check, fit, memory_lines_without_launch,
-        strict::{EvidenceManifest, EvidencePhase, check_strict, fit_strict},
+        strict::{EvidenceManifest, EvidencePhase, check_strict_with_training, fit_strict},
     },
     telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
@@ -67,9 +67,12 @@ struct CheckArgs {
     /// Read a frozen sizing-only candidate instead of checking catalog constants.
     #[arg(long, required_if_eq("print_candidate_digest", "true"))]
     candidate: Option<PathBuf>,
-    /// Print the typed candidate digest without reading evidence.
+    /// Print the candidate digest and, if supplied, the training manifest digest without reading records.
     #[arg(long, conflicts_with = "manifest")]
     print_candidate_digest: bool,
+    /// Read the separate training experiment for a scoped allowance check or print its digest.
+    #[arg(long, requires = "candidate")]
+    training_manifest: Option<PathBuf>,
     #[command(flatten)]
     selection: SelectionArgs,
 }
@@ -162,6 +165,11 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
 }
 
 fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
+    let training: Option<EvidenceManifest> = args
+        .training_manifest
+        .as_deref()
+        .map(read_json)
+        .transpose()?;
     if args.print_candidate_digest {
         let path = args
             .candidate
@@ -172,7 +180,8 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
             "{}",
             json!({
                 "format_version": FORMAT_VERSION, "operation": "check", "result": "success",
-                "payload": { "candidate_digest": candidate.digest()? },
+                "payload": { "candidate_digest": candidate.digest()?,
+                    "training_manifest_digest": training.as_ref().map(EvidenceManifest::digest).transpose()? },
             })
         );
         return Ok(());
@@ -181,10 +190,18 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     if let (Some(manifest), Some(candidate)) = (manifest.as_ref(), args.candidate.as_deref()) {
         let candidate: SizingCandidate = read_json(candidate)?;
         let (catalog, records) = read_inputs(paths, &args.selection, Some(manifest))?;
-        let mut report = check_strict(&catalog, &candidate, manifest, &records.lines);
-        report
-            .evidence
-            .note_malformed_lines(records.malformed.len());
+        let mut report = check_strict_with_training(
+            &catalog,
+            &candidate,
+            manifest,
+            training.as_ref(),
+            &records.lines,
+        );
+        let malformed = records.malformed.len();
+        report.evidence.note_malformed_lines(malformed);
+        if let Some(training) = &mut report.training {
+            training.note_malformed_lines(malformed);
+        }
         return print_strict("check", report.evidence.passed(), &records, json!(report));
     }
     if manifest.is_some() || args.candidate.is_some() {

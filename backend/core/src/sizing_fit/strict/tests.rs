@@ -645,7 +645,7 @@ fn controlled_startup_passes_on_scoped_samples_and_keeps_ready_separate() {
     assert_eq!(cell.claims["startup_safety"].outcome, Verdict::Passed);
     assert_eq!(
         cell.claims["allowance_support"].outcome,
-        Verdict::Insufficient
+        Verdict::Contradicted
     );
     let serialized = serde_json::to_value(cell).unwrap();
     let pool = &serialized["startup_pools"][0];
@@ -1122,6 +1122,300 @@ fn span(start: u64, end: u64) -> LaunchTimeSpan {
         end_since_launch_ms: Some(end),
     }
 }
+#[test]
+fn allowance_checks_a_controlled_range_and_an_independent_holdout() {
+    let (training, mut holdout, candidate, mut lines) = allowance_case();
+    let catalog = fixture::catalog();
+    let scored =
+        super::check_strict_with_training(&catalog, &candidate, &holdout, Some(&training), &lines);
+    let row = &scored.evidence.cells[0];
+    assert_eq!(
+        row.claims["allowance_support"].outcome,
+        Verdict::Passed,
+        "{:?}",
+        row.claims
+    );
+    let range = row.allowance_range.as_ref().unwrap();
+    assert_eq!(range.total_context_tokens, [16_384, 65_536]);
+    assert_eq!(range.phases, ["whole_window"]);
+    assert_eq!(range.local_slopes[0].delta_bytes, 100);
+    assert_eq!(range.local_slopes[0].delta_total_context_tokens, 49_152);
+    assert!(scored.evidence.passed());
+    lines.reverse();
+    let reversed =
+        super::check_strict_with_training(&catalog, &candidate, &holdout, Some(&training), &lines);
+    assert_eq!(
+        serde_json::to_value(scored).unwrap(),
+        serde_json::to_value(reversed).unwrap()
+    );
+
+    let mut outside = lines.clone();
+    let entry = outside
+        .iter_mut()
+        .find(|line| line.record_id == "launch")
+        .unwrap();
+    let Line::Launch(launch) = entry.line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let parameters = &mut launch.inputs.as_mut().unwrap().engine_parameter_values;
+    set_reservation(parameters, 32_768);
+    holdout.cells[0]
+        .engine_parameter_values
+        .clone_from(parameters);
+    let extrapolated = super::check_strict_with_training(
+        &catalog,
+        &candidate,
+        &holdout,
+        Some(&training),
+        &outside,
+    );
+    assert_eq!(
+        extrapolated.evidence.cells[0].claims["allowance_support"].outcome,
+        Verdict::Insufficient
+    );
+    assert!(extrapolated.evidence.cells[0].allowance_range.is_some());
+}
+
+#[test]
+fn allowance_keeps_missing_contrasts_and_incomplete_or_unsafe_attempts_visible() {
+    let (mut training, holdout, candidate, mut lines) = allowance_case();
+    let catalog = fixture::catalog();
+    let compare = |training: &EvidenceManifest,
+                   holdout: &EvidenceManifest,
+                   lines: &[RecordLine]| {
+        let evaluated =
+            super::check_strict_with_training(&catalog, &candidate, holdout, Some(training), lines);
+        assert!(!evaluated.evidence.passed());
+        evaluated
+            .evidence
+            .cells
+            .into_iter()
+            .next()
+            .unwrap()
+            .claims
+            .remove("allowance_support")
+            .unwrap()
+    };
+    let missing = compare(&training, &holdout, &lines[1..]);
+    assert_eq!(missing.outcome, Verdict::Insufficient);
+    assert!(
+        missing
+            .reason
+            .unwrap()
+            .contains("every declared training cell")
+    );
+
+    let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    memory
+        .peak
+        .as_mut()
+        .unwrap()
+        .read_quality
+        .as_mut()
+        .unwrap()
+        .pools
+        .retain(|p| p.quantity() != MemoryQuantity::Total);
+    let incomplete = compare(&training, &holdout, &lines);
+    assert_eq!(incomplete.outcome, Verdict::Insufficient);
+    assert!(incomplete.reason.unwrap().contains("coverage"));
+    let Line::Memory(memory) = lines[1].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    memory
+        .peak
+        .as_mut()
+        .unwrap()
+        .highest
+        .as_mut()
+        .unwrap()
+        .host_used_increase_bytes = Some(CONSERVATIVE);
+    let overrun = compare(&training, &holdout, &lines);
+    assert_eq!(overrun.outcome, Verdict::Contradicted);
+    assert!(overrun.reason.unwrap().contains("40218624"));
+
+    let mut holdout = holdout;
+    let another_start = &mut training.cells[1].attempt.as_mut().unwrap().launch_key;
+    another_start.deployment_id = holdout.cells[0]
+        .attempt
+        .as_ref()
+        .unwrap()
+        .launch_key
+        .deployment_id
+        .clone();
+    another_start.engine_start += 1;
+    holdout.training_manifest_digest = Some(training.digest().unwrap());
+    let reused = compare(&training, &holdout, &lines);
+    assert_eq!(reused.outcome, Verdict::Insufficient);
+    assert!(
+        reused
+            .reason
+            .unwrap()
+            .contains("reuses a record ID or deployment generation")
+    );
+
+    let (mut training, mut holdout, candidate, mut lines) = allowance_case();
+    let Line::Launch(launch) = lines[2].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let parameters = &mut launch.inputs.as_mut().unwrap().engine_parameter_values;
+    parameters
+        .iter_mut()
+        .find(|p| p.parameter_id == "prompt-cache-memory-mib")
+        .unwrap()
+        .value = Some(
+        dotcore_proto::dotcore::telemetry::record::v1::parameter_value::Value::UnsignedInteger(1),
+    );
+    training.cells[1]
+        .engine_parameter_values
+        .clone_from(parameters);
+    holdout.training_manifest_digest = Some(training.digest().unwrap());
+    let changed =
+        super::check_strict_with_training(&catalog, &candidate, &holdout, Some(&training), &lines);
+    assert_eq!(
+        changed.evidence.cells[0].claims["allowance_support"].outcome,
+        Verdict::Insufficient
+    );
+    assert!(
+        changed.evidence.cells[0].claims["allowance_support"]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("missing contrast")
+    );
+}
+
+#[test]
+fn allowance_cannot_infer_missing_applied_settings_or_unified_host_demand() {
+    let (training, mut holdout, mut candidate, lines) = allowance_case();
+    let catalog = fixture::catalog();
+    holdout.cells[0]
+        .applied_settings
+        .insert(super::AppliedSetting::StrataPrefillChunkTokens, 128);
+    let report =
+        super::check_strict_with_training(&catalog, &candidate, &holdout, Some(&training), &lines);
+    let row = &report.evidence.cells[0];
+    assert_eq!(
+        row.claims["allowance_support"].outcome,
+        Verdict::Insufficient
+    );
+    assert!(
+        row.selection
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("was not observed")
+    );
+
+    holdout.cells[0].applied_settings.clear();
+    candidate.sizing.accelerator_memory.equation = DEMAND.to_string();
+    candidate.sizing.accelerator_memory.allowance = None;
+    candidate.sizing.host_memory = None;
+    holdout.candidate_digest = Some(candidate.digest().unwrap());
+    let report =
+        super::check_strict_with_training(&catalog, &candidate, &holdout, Some(&training), &lines);
+    let row = &report.evidence.cells[0];
+    assert_eq!(
+        row.claims["allowance_support"].outcome,
+        Verdict::Insufficient
+    );
+    assert!(row.candidate.is_none());
+    assert!(
+        row.claims["candidate"]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("unified NVIDIA requires a direct host prediction")
+    );
+}
+
+fn allowance_case() -> (
+    EvidenceManifest,
+    EvidenceManifest,
+    SizingCandidate,
+    Vec<RecordLine>,
+) {
+    let (mut training, candidate, mut base) = unified_case();
+    let Line::Memory(memory) = base[1].line.as_mut().unwrap() else {
+        unreachable!()
+    };
+    memory
+        .peak
+        .as_mut()
+        .unwrap()
+        .highest
+        .as_mut()
+        .unwrap()
+        .host_used_increase_bytes = Some(SYNCHRONIZED + 1_000);
+    let mut holdout: EvidenceManifest =
+        serde_json::from_value(serde_json::to_value(&training).unwrap()).unwrap();
+    holdout.cells[0].id = "holdout".into();
+    holdout.cells[0].claims.allowance_support = true;
+    training.cells.clear();
+    training.candidate_digest = None;
+    let mut lines = Vec::new();
+    for (id, context, delta) in [("small", 4096, 0), ("large", 16384, 100)] {
+        let (mut endpoint, _, _) = unified_case();
+        let mut cell = endpoint.cells.pop().unwrap();
+        cell.id = id.into();
+        cell.claims = RequiredClaims::default();
+        set_reservation(&mut cell.engine_parameter_values, context);
+        let attempt = cell.attempt.as_mut().unwrap();
+        attempt.launch_key.deployment_id = id.into();
+        attempt.launch_record_id = format!("{id}-launch");
+        attempt.scenario.as_mut().unwrap().record_id = format!("{id}-scenario");
+        let mut pair = base.clone();
+        pair[0].record_id.clone_from(&attempt.launch_record_id);
+        pair[1]
+            .record_id
+            .clone_from(&attempt.scenario.as_ref().unwrap().record_id);
+        pair.iter_mut()
+            .for_each(|line| line.key = Some(attempt.launch_key.clone()));
+        let Line::Launch(launch) = pair[0].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        launch
+            .inputs
+            .as_mut()
+            .unwrap()
+            .engine_parameter_values
+            .clone_from(&cell.engine_parameter_values);
+        let Line::Memory(memory) = pair[1].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        *memory
+            .peak
+            .as_mut()
+            .unwrap()
+            .highest
+            .as_mut()
+            .unwrap()
+            .host_used_increase_bytes
+            .as_mut()
+            .unwrap() += delta;
+        lines.extend(pair);
+        training.cells.push(cell);
+    }
+    holdout.training_manifest_digest = Some(training.digest().unwrap());
+    lines.extend(base);
+    (training, holdout, candidate, lines)
+}
+
+fn set_reservation(
+    parameters: &mut [dotcore_proto::dotcore::telemetry::record::v1::ParameterValue],
+    per_request: u64,
+) {
+    use dotcore_proto::dotcore::telemetry::record::v1::parameter_value::Value;
+    for parameter in parameters {
+        let value = match parameter.parameter_id.as_str() {
+            "context-per-request" => per_request,
+            "total-context" => per_request * 4,
+            _ => continue,
+        };
+        parameter.value = Some(Value::UnsignedInteger(value));
+    }
+}
 fn unified_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
     let mut candidate = fixture::candidate();
     candidate.sizing.accelerator_memory.equation = GPU.to_string();
@@ -1184,6 +1478,7 @@ fn unified_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
         quantity: EvidenceQuantity::AttributedBytes,
         maximum_skew_ms: 2,
         candidate_digest: Some(candidate.digest().unwrap()),
+        training_manifest_digest: None,
         cells: vec![ExpectedCell {
             id: "synthetic-strata-64k-arithmetic".into(),
             attempt: Some(CellAttempt {

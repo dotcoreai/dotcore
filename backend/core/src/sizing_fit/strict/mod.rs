@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     CapacityPolicy, CapacityPoolKind, DevelopmentLoad, DevelopmentScenario, EngineCacheState,
-    LaunchInputs, LaunchKey, LaunchTimeSpan, MemoryMethod, MemoryPeak, MemoryQuantity,
+    LaunchInputs, LaunchKey, LaunchTimeSpan, Machine, MemoryMethod, MemoryPeak, MemoryQuantity,
     OptionValues, ParameterValue, RecordLine, StartedContext, Startup, StartupBound,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     FitReport, FitRequest, ObservedQuantity,
@@ -20,6 +21,7 @@ use super::{
 };
 use selection::select_cells;
 
+mod allowance;
 mod scoring;
 mod selection;
 pub mod serving;
@@ -42,7 +44,18 @@ pub struct EvidenceManifest {
     pub quantity: EvidenceQuantity,
     pub maximum_skew_ms: u64,
     pub candidate_digest: Option<String>,
+    pub training_manifest_digest: Option<String>,
     pub cells: Vec<ExpectedCell>,
+}
+
+impl EvidenceManifest {
+    /// Identifies the exact experiment criteria and custody needed to reproduce a comparison.
+    pub fn digest(&self) -> Result<String, serde_json::Error> {
+        let mut digest = Sha256::new();
+        digest.update(b"dotcore-sizing-training-manifest-v1\0");
+        digest.update(serde_json::to_vec(self)?);
+        Ok(hex::encode(digest.finalize()))
+    }
 }
 
 /// One independent launch at fixed settings and, when applicable, a fixed load target.
@@ -249,8 +262,20 @@ pub fn check_strict(
     manifest: &EvidenceManifest,
     lines: &[RecordLine],
 ) -> StrictCheckReport {
+    check_strict_with_training(catalog, candidate, manifest, None, lines)
+}
+
+/// Compares the frozen candidate against independent holdouts and optional pinned training evidence.
+pub fn check_strict_with_training(
+    catalog: &Catalog,
+    candidate: &SizingCandidate,
+    manifest: &EvidenceManifest,
+    training: Option<&EvidenceManifest>,
+    lines: &[RecordLine],
+) -> StrictCheckReport {
     let (mut evidence, selected) = select_cells(catalog, manifest, lines);
     let digest = candidate.digest().ok();
+    let mut training_report = None;
     if candidate.target != manifest.target
         || digest.is_none()
         || digest.as_ref() != manifest.candidate_digest.as_ref()
@@ -286,7 +311,7 @@ pub fn check_strict(
             match candidate.evaluate_for_check(catalog, launch) {
                 Ok((evaluation, projection_error)) => {
                     scoring::score(
-                        cell,
+                        &cell.claims,
                         manifest,
                         selection,
                         evaluation,
@@ -302,6 +327,8 @@ pub fn check_strict(
                 }
             }
         }
+        training_report =
+            allowance::apply(catalog, candidate, manifest, training, lines, &mut evidence);
     }
     // Actual offers need their own product observation. Stored sizing status does not prove one.
     let target = &manifest.target;
@@ -315,6 +342,8 @@ pub fn check_strict(
     StrictCheckReport {
         evidence,
         candidate_digest: digest,
+        training_manifest_digest: training.and_then(|manifest| manifest.digest().ok()),
+        training: training_report,
         catalog_sized,
         product_offer: None,
     }
@@ -332,9 +361,11 @@ pub struct StrictFitReport {
 #[derive(Debug, Serialize)]
 pub struct StrictCheckReport {
     pub evidence: EvidenceReport,
+    pub training_manifest_digest: Option<String>,
     pub candidate_digest: Option<String>,
     pub catalog_sized: bool,
     pub product_offer: Option<u64>,
+    pub training: Option<EvidenceReport>,
 }
 
 /// Every expected cell and conflicts in the comparison request.
@@ -370,10 +401,17 @@ impl EvidenceReport {
 
     /// Malformed input may conceal an expected or conflicting record.
     pub fn note_malformed_lines(&mut self, count: usize) {
-        if count > 0 {
-            self.errors.push(format!(
-                "{count} malformed telemetry line(s) prevent strict comparison"
-            ));
+        if count == 0 {
+            return;
+        }
+        let reason = format!("{count} malformed telemetry line(s) prevent strict comparison");
+        self.errors.push(reason.clone());
+        for cell in &mut self.cells {
+            if let Some(claim) = cell.claims.get_mut("allowance_support")
+                && claim.outcome == Verdict::Passed
+            {
+                *claim = Decision::insufficient(reason.clone());
+            }
         }
     }
 }
@@ -399,8 +437,43 @@ pub struct CellReport {
     pub serving: Option<serving::ServingReport>,
     pub serving_custody: BTreeMap<String, Decision>,
     pub startup: Option<Startup>,
+    #[serde(skip)]
+    hardware: Option<Machine>,
     pub startup_pools: Vec<StartupPoolReport>,
+    pub allowance_range: Option<AllowanceRange>,
     pub candidate: Option<CandidateEvaluation>,
+}
+
+/// The measured training range and the holdout tested against it.
+/// The allowance verdict remains separate; the span does not cover unmeasured cells.
+#[derive(Debug, Serialize)]
+pub struct AllowanceRange {
+    pub phases: Vec<&'static str>,
+    pub pool_indices: Vec<usize>,
+    pub missing_contrasts: Vec<&'static str>,
+    pub matched_training_cells: Vec<String>,
+    pub unmatched_training_cells: Vec<String>,
+    pub holdout_total_context_tokens: u64,
+    pub holdout_context_per_request_tokens: u64,
+    pub total_context_tokens: [u64; 2],
+    pub context_per_request_tokens: [u64; 2],
+    pub local_slopes: Vec<AllowanceSlope>,
+    pub fixed_engine_parameters: Vec<ParameterValue>,
+    pub fixed_option_values: Vec<OptionValues>,
+    pub fixed_applied_settings: BTreeMap<AppliedSetting, u64>,
+    pub limits: &'static str,
+}
+
+/// Signed observed bytes per token contrast, given as an exact numerator and denominator.
+#[derive(Debug, Serialize)]
+pub struct AllowanceSlope {
+    pub pool_index: usize,
+    pub from_cell: String,
+    pub from_source: &'static str,
+    pub to_cell: String,
+    pub to_source: &'static str,
+    pub delta_bytes: i128,
+    pub delta_total_context_tokens: u64,
 }
 
 /// Startup safety evidence for one physical memory pool. Ready is a separate comparison.

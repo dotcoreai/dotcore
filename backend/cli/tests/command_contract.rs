@@ -1159,6 +1159,73 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
         98304
     );
 
+    let training_digest = run(
+        command("check")
+            .arg("--print-candidate-digest")
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--training-manifest")
+            .arg(&training),
+        true,
+    )["payload"]["training_manifest_digest"]
+        .clone();
+    let (ready_holdout, ready_rows) = point("ready-holdout", 8192, false);
+    let mut ready_expected = manifest("ready", vec![ready_holdout]);
+    ready_expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    ready_expected["trainingManifestDigest"] = training_digest;
+    ready_expected["cells"][0]["claims"] = json!({"allowanceSupport": true});
+    let ready_manifest = root.join("ready-holdout.json");
+    let ready_dir = root.join("ready-holdout");
+    std::fs::write(&ready_manifest, ready_expected.to_string()).unwrap();
+    write_records(&ready_dir, &ready_rows);
+    let ready_check = || {
+        let mut check = command("check");
+        check
+            .arg("--catalog-revision=fixture-revision")
+            .arg("--manifest")
+            .arg(&ready_manifest)
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--telemetry-dir")
+            .arg(&ready_dir)
+            .arg("--telemetry-dir")
+            .arg(&train);
+        check
+    };
+    let result = run(
+        ready_check().arg("--training-manifest").arg(&training),
+        true,
+    );
+    let result = &result["payload"]["check"];
+    let cell = &result["evidence"]["cells"][0];
+    assert_eq!(cell["claims"]["allowance_support"]["outcome"], "passed");
+    let range = &cell["allowance_range"];
+    assert_eq!(range["total_context_tokens"], json!([16384, 65536]));
+    assert_eq!(range["local_slopes"][0]["delta_bytes"], 49152);
+    assert_eq!(
+        result["training"]["cells"][0]["observations"][0]["residual_bytes"],
+        0
+    );
+    assert_eq!(cell["allowance_range"]["phases"], json!(["ready"]));
+    assert_eq!(
+        run(&mut ready_check(), false)["payload"]["check"]["evidence"]["cells"][0]["claims"]["allowance_support"]
+            ["outcome"],
+        "insufficient"
+    );
+
+    // A changed training manifest must not silently drop a planned launch.
+    let mut reduced: Value = serde_json::from_slice(&std::fs::read(&training).unwrap()).unwrap();
+    reduced["cells"].as_array_mut().unwrap().pop();
+    let reduced_path = root.join("reduced-training.json");
+    std::fs::write(&reduced_path, reduced.to_string()).unwrap();
+    let changed = run(
+        ready_check().arg("--training-manifest").arg(reduced_path),
+        false,
+    );
+    assert_eq!(
+        changed["payload"]["check"]["evidence"]["cells"][0]["claims"]["allowance_support"]["outcome"],
+        "insufficient"
+    );
     assert_telemetry_failure(
         check().arg("--observed=total-memory-use"),
         "--observed does not match the manifest quantity",

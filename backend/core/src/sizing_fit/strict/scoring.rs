@@ -11,19 +11,19 @@ use crate::sizing_fit::{
 };
 
 use super::{
-    CellReport, Decision, EvidenceManifest, EvidencePhase, EvidenceQuantity, ExpectedCell,
-    PoolComparison,
+    CellReport, Decision, EvidenceManifest, EvidencePhase, EvidenceQuantity, PoolComparison,
+    RequiredClaims,
     selection::{Selected, pool_covered, usable_pool},
 };
 pub(super) fn score(
-    cell: &ExpectedCell,
+    required: &RequiredClaims,
     manifest: &EvidenceManifest,
     selection: Selected<'_>,
     evaluation: CandidateEvaluation,
     projection_error: Option<CandidateError>,
     report: &mut CellReport,
 ) {
-    if let Some(tolerance) = cell.claims.prediction_tolerance_bytes {
+    if let Some(tolerance) = required.prediction_tolerance_bytes {
         let observations = selection.reading.as_ref().map_or_else(Vec::new, |reading| {
             prediction_observations(manifest, reading, &evaluation)
         });
@@ -50,11 +50,10 @@ pub(super) fn score(
             }
         }
     }
-    if report.serving.is_none() && (cell.claims.window_safety || cell.claims.require_host) {
+    if report.serving.is_none() && (required.window_safety || required.require_host) {
         let unified =
             matches!(evaluation.pools.as_slice(), [pool] if pool.kind == CapacityPoolKind::Host);
-        let pool_count = if unified || evaluation.direct_host_prediction || cell.claims.require_host
-        {
+        let pool_count = if unified || evaluation.direct_host_prediction || required.require_host {
             evaluation.pools.len()
         } else {
             evaluation
@@ -76,8 +75,8 @@ pub(super) fn score(
         report.startup_pools = super::startup::judge(manifest, launch, &evaluation);
     }
     if let Some(serving) = &mut report.serving {
-        serving.score(&cell.claims, &evaluation, &mut report.claims);
-        if (cell.claims.window_safety || cell.claims.require_host)
+        serving.score(required, &evaluation, &mut report.claims);
+        if (required.window_safety || required.require_host)
             && let Some(overrun) = report
                 .startup_pools
                 .iter()
@@ -88,7 +87,7 @@ pub(super) fn score(
                 .insert("window_safety", overrun.ready_decision.clone());
         }
     }
-    if cell.claims.startup_safety {
+    if required.startup_safety {
         report.claims.insert(
             "startup_safety",
             super::startup::verdict(&report.startup_pools),
@@ -109,21 +108,13 @@ pub(super) fn score(
         }
     }
 
-    if cell.claims.allowance_support {
-        report.claims.insert(
-            "allowance_support",
-            Decision::insufficient(
-                "headroom on a holdout does not justify an allowance or its range of use",
-            ),
-        );
-    }
-    if cell.claims.product_offer {
+    if required.product_offer {
         report.claims.insert(
             "product_offer",
             Decision::insufficient("no actual product sizing offer is recorded"),
         );
     }
-    if let Some(policy) = cell.claims.projection {
+    if let Some(policy) = required.projection {
         let verdict = match (&evaluation.projection, projection_error) {
             (_, Some(error)) => Decision::insufficient(format!("{:#}", anyhow::Error::new(error))),
             (Some(projection), None) if projection.policy == policy => match &projection.outcome {
