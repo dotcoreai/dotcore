@@ -39,7 +39,7 @@ pub(super) fn fit_launches(
             ReadingKind::Measurement if reading.on_launch_line => {
                 Some("legacy measurement has no verified scenario; use it to check the estimate")
             }
-            ReadingKind::Startup | ReadingKind::Scenario => {
+            ReadingKind::Startup | ReadingKind::Scenario | ReadingKind::Active => {
                 if readings_per_launch
                     .get(&key)
                     .is_some_and(|count| *count > 1)
@@ -76,8 +76,10 @@ pub(super) fn fit_launches(
 }
 
 pub(super) fn is_fit_point(reading: &LaunchReading<'_>, chosen: &BTreeSet<KeyOf>) -> bool {
-    matches!(reading.kind, ReadingKind::Startup | ReadingKind::Scenario)
-        && chosen.contains(&key_of(reading.key))
+    matches!(
+        reading.kind,
+        ReadingKind::Startup | ReadingKind::Scenario | ReadingKind::Active
+    ) && chosen.contains(&key_of(reading.key))
 }
 
 pub(super) fn unknown_placement(

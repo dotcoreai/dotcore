@@ -12,8 +12,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use dotcore::{
     sizing_fit::{
-        FitEquation, FitRequest, ObservedQuantity, SeriesSelection, check, fit,
-        memory_lines_without_launch,
+        FitEquation, FitRequest, ObservedQuantity, SeriesSelection,
+        candidate::SizingCandidate,
+        check, fit, memory_lines_without_launch,
+        strict::{EvidenceManifest, check_strict, fit_strict},
     },
     telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
@@ -62,6 +64,12 @@ struct FitArgs {
 
 #[derive(Debug, Args)]
 struct CheckArgs {
+    /// Read a frozen sizing-only candidate instead of checking catalog constants.
+    #[arg(long, required_if_eq("print_candidate_digest", "true"))]
+    candidate: Option<PathBuf>,
+    /// Print the typed candidate digest without reading evidence.
+    #[arg(long, conflicts_with = "manifest")]
+    print_candidate_digest: bool,
     #[command(flatten)]
     selection: SelectionArgs,
 }
@@ -73,6 +81,13 @@ struct SelectionArgs {
     /// Repeat to merge directories.
     #[arg(long = "telemetry-dir")]
     telemetry_dirs: Vec<PathBuf>,
+    /// Strict experiment criteria and the exact record IDs assigned to each expected cell.
+    #[arg(long)]
+    manifest: Option<PathBuf>,
+    /// Independently verified revision of a copied master catalog. The bundled catalog can
+    /// use its packaged revision. A manifest or candidate cannot establish catalog provenance.
+    #[arg(long, requires = "manifest")]
+    catalog_revision: Option<String>,
     #[arg(long, env = "DOTCORE_DEV_CATALOG_DIR")]
     development_catalog: Option<PathBuf>,
     #[arg(long)]
@@ -96,8 +111,8 @@ struct SelectionArgs {
     /// Value to predict: attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>.
     /// Use total-memory-use to fit controlled unified memory when the GPU reading measures only
     /// accelerator allocations.
-    #[arg(long, default_value = "attributed-bytes")]
-    observed: String,
+    #[arg(long)]
+    observed: Option<String>,
     /// Series of the binding to read: `none`, `all`, or comma-separated auxiliary artifact ids.
     /// Repeat once per named series.
     #[arg(long = "series", action = clap::ArgAction::Append, value_name = "ARTIFACT_IDS|ALL")]
@@ -125,14 +140,56 @@ fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
         Some(equation) => FitEquation::Inline(equation),
         None => FitEquation::Estimate(args.selection.estimate.clone()),
     };
-    let request = request(&args.selection, equation, args.parameters)?;
+    let manifest = read_manifest(&args.selection)?;
+    let mut request = request(&args.selection, equation, args.parameters)?;
+    if let Some(manifest) = manifest.as_ref() {
+        request.observed = manifest.quantity.into();
+    }
     let (catalog, records) = read_inputs(paths, &args.selection)?;
+    if let Some(manifest) = manifest {
+        let mut report = fit_strict(&catalog, &request, &manifest, &records.lines);
+        report
+            .evidence
+            .note_malformed_lines(records.malformed.len());
+        if !report.evidence.passed() {
+            report.fit = None;
+        }
+        return print_strict("fit", report.evidence.passed(), &records, json!(report));
+    }
     let report = fit(&catalog, &request, &records.lines).context("fit sizing constants")?;
     print_envelope("fit", "success", &records, json!(report));
     Ok(())
 }
 
 fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
+    if args.print_candidate_digest {
+        let path = args
+            .candidate
+            .as_deref()
+            .context("--print-candidate-digest requires --candidate")?;
+        let candidate: SizingCandidate = read_json(path)?;
+        println!(
+            "{}",
+            json!({
+                "format_version": FORMAT_VERSION, "operation": "check", "result": "success",
+                "payload": { "candidate_digest": candidate.digest()? },
+            })
+        );
+        return Ok(());
+    }
+    let manifest = read_manifest(&args.selection)?;
+    if let (Some(manifest), Some(candidate)) = (manifest.as_ref(), args.candidate.as_deref()) {
+        let candidate: SizingCandidate = read_json(candidate)?;
+        let (catalog, records) = read_inputs(paths, &args.selection)?;
+        let mut report = check_strict(&catalog, &candidate, manifest, &records.lines);
+        report
+            .evidence
+            .note_malformed_lines(records.malformed.len());
+        return print_strict("check", report.evidence.passed(), &records, json!(report));
+    }
+    if manifest.is_some() || args.candidate.is_some() {
+        bail!("strict check requires both --manifest and --candidate");
+    }
     let equation = FitEquation::Estimate(args.selection.estimate.clone());
     let request = request(&args.selection, equation, Vec::new())?;
     let (catalog, records) = read_inputs(paths, &args.selection)?;
@@ -151,6 +208,61 @@ fn check_command(paths: &RootPathArgs, args: CheckArgs) -> Result<()> {
     }
 }
 
+fn read_manifest(selection: &SelectionArgs) -> Result<Option<EvidenceManifest>> {
+    let Some(path) = selection.manifest.as_deref() else {
+        return Ok(None);
+    };
+    let manifest: EvidenceManifest = read_json(path)?;
+    let target = &manifest.target;
+    if selection.model_id != target.model_id
+        || selection.configuration_id != target.configuration_id
+        || selection.binding_id != target.binding_id
+        || selection.hardware_class_id != target.hardware_class_id
+        || selection
+            .engine_release_id
+            .as_ref()
+            .is_some_and(|release| *release != target.engine_release_id)
+    {
+        bail!("command selection does not match the manifest target");
+    }
+    if selection.development_catalog.is_some() || selection.include_custom_argument_records {
+        bail!("strict comparisons require an unmodified master catalog and no custom arguments");
+    }
+    if !selection.series.is_empty() {
+        bail!("strict comparison takes artifact series from the manifest, not --series");
+    }
+    if let Some(observed) = selection.observed.as_deref()
+        && observed.parse::<ObservedQuantity>()? != manifest.quantity.into()
+    {
+        bail!("--observed does not match the manifest quantity");
+    }
+    Ok(Some(manifest))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T> {
+    let input = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    serde_json::from_reader(std::io::BufReader::new(input))
+        .with_context(|| format!("read {}", path.display()))
+}
+
+fn print_strict(
+    operation: &str,
+    passed: bool,
+    records: &ReadLines,
+    report: serde_json::Value,
+) -> Result<()> {
+    print_envelope(
+        operation,
+        if passed { "success" } else { "failure" },
+        records,
+        report,
+    );
+    if !passed {
+        bail!("strict sizing {operation} did not establish every expected claim");
+    }
+    Ok(())
+}
+
 fn request(
     selection: &SelectionArgs,
     equation: FitEquation,
@@ -163,7 +275,11 @@ fn request(
         binding_id: selection.binding_id.clone(),
         equation,
         parameters,
-        observed: selection.observed.parse::<ObservedQuantity>()?,
+        observed: selection
+            .observed
+            .as_deref()
+            .unwrap_or("attributed-bytes")
+            .parse::<ObservedQuantity>()?,
         series: SeriesSelection::from_values(&selection.series)?,
         include_custom_argument_records: selection.include_custom_argument_records,
         include_simulated_records: false,
@@ -197,18 +313,44 @@ fn read_inputs(paths: &RootPathArgs, selection: &SelectionArgs) -> Result<(Catal
         OciArtifactPolicy::Development,
     )
     .context("load catalog for the telemetry read")?;
-    let catalog = match &selection.engine_release_id {
-        Some(engine_release_id) => catalog
+    let strict = selection.manifest.is_some();
+    let catalog = if strict {
+        let (bundled_revision, bundled_root) = crate::config::workload_provenance();
+        let bundled_revision = bundled_revision.filter(|_| {
+            bundled_root
+                .and_then(|root| root.canonicalize().ok())
+                .is_some_and(|root| {
+                    master_catalog
+                        .canonicalize()
+                        .is_ok_and(|selected| selected == root)
+                })
+        });
+        if let (Some(explicit), Some(bundled)) = (&selection.catalog_revision, &bundled_revision)
+            && explicit != bundled
+        {
+            bail!("--catalog-revision disagrees with the selected bundled catalog");
+        }
+        let revision = bundled_revision.or_else(|| selection.catalog_revision.clone())
+            .filter(|value| !value.trim().is_empty())
+            .context("strict comparison needs the bundled catalog or --catalog-revision for an independently verified copy")?;
+        catalog.with_revision(Some(revision))
+    } else if let Some(engine_release_id) = &selection.engine_release_id {
+        catalog
             .with_engine_release(
                 &CatalogModelId(selection.model_id.clone()),
                 engine_release_id,
                 dotcore::composition::catalog_validator(),
             )
-            .context("select the engine release for the telemetry read")?,
-        None => catalog,
+            .context("select the engine release for the telemetry read")?
+    } else {
+        catalog
     };
-    let read =
-        RecordLines::read_launches_and_memory(directories).context("read telemetry records")?;
+    let read = if strict {
+        RecordLines::read_evidence(directories)
+    } else {
+        RecordLines::read_launches_and_memory(directories)
+    }
+    .context("read telemetry records")?;
     let records = ReadLines {
         lines: read
             .lines

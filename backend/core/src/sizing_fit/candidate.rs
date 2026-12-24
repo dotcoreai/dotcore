@@ -69,6 +69,18 @@ impl SizingCandidate {
         catalog: &Catalog,
         launch: &LaunchLine,
     ) -> Result<CandidateEvaluation, CandidateError> {
+        let (evaluation, projection_error) = self.evaluate_for_check(catalog, launch)?;
+        if let Some(error) = projection_error {
+            return Err(error);
+        }
+        Ok(evaluation)
+    }
+
+    pub(super) fn evaluate_for_check(
+        &self,
+        catalog: &Catalog,
+        launch: &LaunchLine,
+    ) -> Result<(CandidateEvaluation, Option<CandidateError>), CandidateError> {
         let inputs = launch
             .inputs
             .as_ref()
@@ -100,6 +112,8 @@ impl SizingCandidate {
 
         let resources = equations.evaluate(&scenario.values, &scenario.options)?;
         let (raw, inclusive) = estimates(&resources, require_host, &topology)?;
+        let raw_accelerator_bytes = raw.accelerator_bytes;
+        let direct_host_prediction = raw.host_bytes.is_some();
         let raw = pool_bytes(&raw, &topology);
         let pools = raw
             .into_iter()
@@ -131,17 +145,26 @@ impl SizingCandidate {
                     require_host,
                 )
             })
-            .transpose()?;
-        Ok(CandidateEvaluation {
-            candidate_digest: self.digest()?,
-            pools,
-            projection,
-        })
+            .transpose();
+        let (projection, projection_error) = match projection {
+            Ok(projection) => (projection, None),
+            Err(error) => (None, Some(error)),
+        };
+        Ok((
+            CandidateEvaluation {
+                candidate_digest: self.digest()?,
+                raw_accelerator_bytes,
+                direct_host_prediction,
+                pools,
+                projection,
+            },
+            projection_error,
+        ))
     }
 }
 
 /// Identity of the immutable catalog declarations a candidate evaluates.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CandidateTarget {
     pub catalog_revision: String,
@@ -153,6 +176,19 @@ pub struct CandidateTarget {
 }
 
 impl CandidateTarget {
+    pub(super) fn validate_launch<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+        launch: &LaunchLine,
+    ) -> Result<CatalogLocalModelDeclarations, CandidateError> {
+        let inputs = launch
+            .inputs
+            .as_ref()
+            .ok_or(CandidateError::InvalidLaunch("launch inputs are absent"))?;
+        let declarations = self.declarations(catalog, launch, inputs)?;
+        LaunchScenario::new(catalog, self, &declarations, inputs)?;
+        Ok(declarations)
+    }
     fn declarations(
         &self,
         catalog: &Catalog,
@@ -221,16 +257,18 @@ pub struct CandidateMinimums {
 }
 
 /// Candidate bytes in launch pool order and the outcome of the separately recorded comparison.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CandidateEvaluation {
     pub candidate_digest: String,
+    pub raw_accelerator_bytes: Option<u64>,
+    pub direct_host_prediction: bool,
     pub pools: Vec<CandidatePoolEstimate>,
     pub projection: Option<CandidateProjection>,
 }
 
 /// Prediction and demand for one pool. The allowance delta includes redistribution from rounding
 /// device shares of the prediction and of the allowance-inclusive demand independently.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CandidatePoolEstimate {
     pub kind: CapacityPoolKind,
     pub raw_bytes: u64,
@@ -239,14 +277,15 @@ pub struct CandidatePoolEstimate {
 }
 
 /// A replay of one recorded capacity policy, not a product offer or a fit verdict on observations.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CandidateProjection {
     pub policy: CapacityPolicy,
     pub outcome: ProjectionOutcome,
 }
 
 /// What the recorded settings and capacity establish about a candidate's largest fit.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ProjectionOutcome {
     Bounded { total_context_tokens: u64 },
     Unbounded,
@@ -690,7 +729,7 @@ fn pool_bytes(estimate: &Estimate, topology: &TargetCapacity) -> Vec<(CapacityPo
         .collect()
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use dotcore_catalog::{
         CandidateMemoryEquation, OciArtifactPolicy, SizingStatus,
         test_support::{create_empty_catalog_source, write_sizing_engine, write_sizing_model},
@@ -805,7 +844,7 @@ mod tests {
         ));
     }
 
-    fn catalog() -> Catalog {
+    pub(in super::super) fn catalog() -> Catalog {
         let root = tempfile::tempdir().unwrap();
         create_empty_catalog_source(root.path());
         write_sizing_engine(root.path());
@@ -819,7 +858,7 @@ mod tests {
         .with_revision(Some(REVISION.into()))
     }
 
-    fn candidate() -> SizingCandidate {
+    pub(in super::super) fn candidate() -> SizingCandidate {
         SizingCandidate {
             target: CandidateTarget {
                 catalog_revision: REVISION.into(),
@@ -841,7 +880,7 @@ mod tests {
         }
     }
 
-    fn launch(policy: CapacityPolicy, claims: Option<u64>) -> LaunchLine {
+    pub(in super::super) fn launch(policy: CapacityPolicy, claims: Option<u64>) -> LaunchLine {
         let parameter = |id: &str, value| ParameterValue {
             parameter_id: id.to_owned(),
             value: Some(Value::UnsignedInteger(value)),

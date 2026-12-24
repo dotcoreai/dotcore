@@ -404,7 +404,7 @@ fn valid_load(scenario: &DevelopmentScenario) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn sampled_peak(
+pub(super) fn sampled_peak(
     peak: Option<&MemoryPeak>,
 ) -> Result<(&MemoryReading, &SamplingCoverage), &'static str> {
     let peak = peak.ok_or("missing sampling coverage and peak")?;
@@ -505,7 +505,7 @@ fn sampled_peak(
     Ok((reading, coverage))
 }
 
-fn valid_memory<'a>(
+pub(super) fn valid_memory<'a>(
     launch: &LaunchLine,
     reading: &'a MemoryReading,
     coverage: Option<&SamplingCoverage>,

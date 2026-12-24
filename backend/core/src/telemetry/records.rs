@@ -58,6 +58,10 @@ impl RecordLines {
         )
     }
 
+    /// Reads launch and memory lines while preserving conflicting copies for evidence selection.
+    pub fn read_evidence(directories: &[PathBuf]) -> Result<Self, TelemetryReadError> {
+        Self::read_kept(directories, launch_or_memory, RepeatedRecord::KeepConflicts)
+    }
     /// Reads launch and memory lines under one directory, preserving the first copy of each
     /// record. A day file that cannot be read is returned separately instead of failing the read.
     pub(super) fn read_launches_and_memory_skipping(
@@ -110,6 +114,7 @@ impl RecordLines {
         let mut result = Self::default();
         let mut unread = Vec::new();
         let mut positions = BTreeMap::<String, usize>::new();
+        let mut evidence_copies = BTreeMap::<String, Vec<usize>>::new();
         for path in files {
             let day = day_of_file(&path);
             let lines = &mut result.lines;
@@ -134,6 +139,19 @@ impl RecordLines {
                         return;
                     }
                 };
+                if repeated == RepeatedRecord::KeepConflicts {
+                    let copies = evidence_copies.entry(line.record_id.clone()).or_default();
+                    if let Some(index) = copies.iter().copied().find(|&i| lines[i].line == line) {
+                        lines[index].last_day.clone_from(&day);
+                        return;
+                    }
+                    copies.push(lines.len());
+                    lines.push(RecordedLine {
+                        line,
+                        last_day: day.clone(),
+                    });
+                    return;
+                }
                 match positions.get(&line.record_id) {
                     Some(position) => {
                         let first = &mut lines[*position];
@@ -204,6 +222,7 @@ enum RepeatedRecord {
     KeepFirst,
 
     RejectControlledConflicts,
+    KeepConflicts,
 }
 
 /// How a record compares with the first copy of its identity.

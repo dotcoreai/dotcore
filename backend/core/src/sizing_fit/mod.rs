@@ -40,7 +40,7 @@ use std::{
 };
 
 use dotcore_catalog::{
-    Catalog, SizingFitEquation, SizingFitModel, SizingFitTarget,
+    Catalog, CatalogModelId, EngineReleasePick, SizingFitEquation, SizingFitModel, SizingFitTarget,
     shared_parameters::TOTAL_CONTEXT_PARAMETER_ID,
 };
 use dotcore_proto::dotcore::{
@@ -67,6 +67,7 @@ mod groups;
 mod proposal;
 mod readings;
 mod solve;
+pub mod strict;
 
 pub use check::{CheckGroupReport, CheckPointReport, CheckReport, check};
 pub use groups::{ContextRange, GroupReport, LocalSlope};
@@ -310,6 +311,7 @@ pub struct FitReport {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct IncompleteStartPeak {
     pub record_id: String,
+    pub launch_key: record::LaunchKey,
     pub sampled_peak: record::MemoryPeak,
 
     /// Bytes by which the samples alone exceeded the combined unified memory estimate, if measured.
@@ -321,6 +323,7 @@ impl IncompleteStartPeak {
     fn from_reading(reading: &LaunchReading<'_>) -> Option<Self> {
         Some(Self {
             record_id: reading.record_id.to_owned(),
+            launch_key: reading.key.clone(),
             sampled_peak: reading.incomplete_start_peak()?.clone(),
             above_unified_estimate_by_bytes: None,
         })
@@ -343,6 +346,7 @@ pub struct FitPointReport {
     pub record_id: String,
     pub owner_id: String,
     pub generation: u64,
+    pub launch_key: record::LaunchKey,
     pub node_id: String,
     pub accelerator: String,
     pub kind: &'static str,
@@ -469,6 +473,7 @@ pub struct WarmGrowthReport {
 pub struct RealizationGrowth {
     pub owner_id: String,
     pub generation: u64,
+    pub launch_key: record::LaunchKey,
     pub fit_point_bytes: u64,
     pub maximum_bytes: u64,
     pub growth_bytes: u64,
@@ -568,24 +573,57 @@ pub fn fit(
     request: &FitRequest,
     lines: &[RecordLine],
 ) -> Result<FitReport, FitError> {
+    let (readings, unpaired) = launch_readings(lines);
+    fit_selected(catalog, request, &readings, unpaired, None)
+}
+
+fn fit_selected(
+    catalog: &Catalog,
+    request: &FitRequest,
+    readings: &[LaunchReading<'_>],
+    unpaired: Vec<SkippedRecord>,
+    strict: Option<&str>,
+) -> Result<FitReport, FitError> {
     let equation = match &request.equation {
         FitEquation::Estimate(resource) => SizingFitEquation::Estimate(resource),
         FitEquation::Inline(equation) => SizingFitEquation::Inline(equation),
     };
-    let (readings, unpaired) = launch_readings(lines);
-    let mut selection = select(
+    let picked = match strict {
+        Some(release) => {
+            let profile = &readings
+                .first()
+                .and_then(LaunchReading::inputs)
+                .ok_or_else(|| FitError::NoUsableRecords {
+                    skipped: Vec::new(),
+                })?
+                .profile_id;
+            catalog
+                .pick_engine_release(&CatalogModelId(request.model_id.clone()), profile, release)
+                .map_err(|error| FitError::Sizing(error.into()))?
+        }
+        None => EngineReleasePick::default(),
+    };
+    let target = fit_target_on_release(catalog, request, equation, &request.parameters, &picked)?;
+    let mut selection = select_target(
         catalog,
         request,
-        equation,
-        &request.parameters,
-        &readings,
+        target,
+        readings,
         unpaired,
+        strict.is_some(),
     )?;
     let (mut evaluated, mut skipped) = evaluate_records(&selection, &request.observed);
     if evaluated.is_empty() {
         return Err(FitError::NoUsableRecords { skipped });
     }
-    let mut fit_records = evidence::fit_launches(&selection, &evaluated, &mut skipped);
+    let mut fit_records = if strict.is_some() {
+        evaluated
+            .iter()
+            .map(|(reading, _)| readings::key_of(reading.key))
+            .collect()
+    } else {
+        evidence::fit_launches(&selection, &evaluated, &mut skipped)
+    };
     if fit_records.is_empty() {
         if skipped.is_empty() {
             for (reading, _) in &evaluated {
@@ -600,10 +638,13 @@ pub fn fit(
         }
         return Err(FitError::NoUsableRecords { skipped });
     }
+    if strict.is_some() && fit_records.len() != readings.len() {
+        return Err(FitError::NoUsableRecords { skipped });
+    }
     // A default parameter no fit point exercises, such as the slope of an option choice no record
     // made, keeps its stored value instead of making the fit unsolvable.
     let mut unfitted_parameters = Vec::new();
-    if request.parameters.is_empty() {
+    if request.parameters.is_empty() && strict.is_none() {
         let unknowns = selection.target.model.unknowns().to_vec();
         let (without_data, with_data): (Vec<_>, Vec<_>) =
             unknowns.iter().enumerate().partition(|(column, _)| {
@@ -614,7 +655,7 @@ pub fn fit(
                 .into_iter()
                 .map(|(_, name)| name.clone())
                 .collect::<Vec<_>>();
-            selection.target = fit_target(catalog, request, equation, &fitted)?;
+            selection.target = fit_target_on_release(catalog, request, equation, &fitted, &picked)?;
             (evaluated, skipped) = evaluate_records(&selection, &request.observed);
             fit_records = evidence::fit_launches(&selection, &evaluated, &mut skipped);
             if fit_records.is_empty() {
@@ -757,6 +798,17 @@ fn select<'a>(
     unpaired: Vec<SkippedRecord>,
 ) -> Result<Selection<'a>, FitError> {
     let target = fit_target(catalog, request, equation, unknowns)?;
+    select_target(catalog, request, target, readings, unpaired, false)
+}
+
+fn select_target<'a>(
+    catalog: &Catalog,
+    request: &FitRequest,
+    target: SizingFitTarget,
+    readings: &'a [LaunchReading<'a>],
+    unpaired: Vec<SkippedRecord>,
+    strict: bool,
+) -> Result<Selection<'a>, FitError> {
     let binding_auxiliaries = target
         .binding
         .auxiliary_artifact_ids
@@ -810,12 +862,14 @@ fn select<'a>(
             });
             continue;
         }
-        if !catalog.shares_sizing(
-            &request.model_id,
-            &request.configuration_id,
-            &target.engine_release_id,
-            &inputs.engine_release_id,
-        ) {
+        if !strict
+            && !catalog.shares_sizing(
+                &request.model_id,
+                &request.configuration_id,
+                &target.engine_release_id,
+                &inputs.engine_release_id,
+            )
+        {
             left_out.push(SkippedRecord {
                 record_id: reading.record_id.to_owned(),
                 reason: format!(
@@ -887,12 +941,28 @@ fn fit_target(
     equation: SizingFitEquation<'_>,
     unknowns: &[String],
 ) -> Result<SizingFitTarget, FitError> {
+    fit_target_on_release(
+        catalog,
+        request,
+        equation,
+        unknowns,
+        &EngineReleasePick::default(),
+    )
+}
+
+fn fit_target_on_release(
+    catalog: &Catalog,
+    request: &FitRequest,
+    equation: SizingFitEquation<'_>,
+    unknowns: &[String],
+    picked: &EngineReleasePick,
+) -> Result<SizingFitTarget, FitError> {
     let extra_symbols = VllmFact::ALL
         .into_iter()
         .map(|fact| fact.symbol().to_owned())
         .collect::<Vec<_>>();
     catalog
-        .sizing_fit(
+        .sizing_fit_on_release(
             &request.model_id,
             &request.configuration_id,
             &request.hardware_class_id,
@@ -900,6 +970,7 @@ fn fit_target(
             equation,
             unknowns,
             &extra_symbols,
+            picked,
         )
         .map_err(|error| FitError::Sizing(anyhow::Error::new(error)))
 }
@@ -1367,6 +1438,7 @@ fn point_report(
         record_id: reading.record_id.to_owned(),
         owner_id,
         generation,
+        launch_key: reading.key.clone(),
         node_id: reading.node_id(),
         accelerator: reading.accelerator(),
         kind: reading.kind.name(),
@@ -1461,7 +1533,7 @@ fn warm_growth<'a>(
     readings: impl Iterator<Item = &'a LaunchReading<'a>>,
     fit_records: &BTreeSet<KeyOf>,
 ) -> WarmGrowthReport {
-    let mut realizations = BTreeMap::<(String, u64), (Option<u64>, u64)>::new();
+    let mut realizations = BTreeMap::<KeyOf, (Option<u64>, u64)>::new();
     for reading in readings {
         if matches!(reading.kind, ReadingKind::StartPeak | ReadingKind::Ready) {
             continue;
@@ -1475,7 +1547,7 @@ fn warm_growth<'a>(
             continue;
         };
         let entry = realizations
-            .entry(reading.realization())
+            .entry(readings::key_of(reading.key))
             .or_insert((None, 0));
         if is_fit_point(reading, fit_records) {
             entry.0 = Some(bytes);
@@ -1484,16 +1556,23 @@ fn warm_growth<'a>(
     }
     let realizations = realizations
         .into_iter()
-        .filter_map(|((owner_id, generation), (fit_point, maximum))| {
-            let fit_point_bytes = fit_point?;
-            Some(RealizationGrowth {
-                owner_id,
-                generation,
-                fit_point_bytes,
-                maximum_bytes: maximum,
-                growth_bytes: maximum.saturating_sub(fit_point_bytes),
-            })
-        })
+        .filter_map(
+            |((owner_id, generation, engine_start), (fit_point, maximum))| {
+                let fit_point_bytes = fit_point?;
+                Some(RealizationGrowth {
+                    owner_id: owner_id.clone(),
+                    generation,
+                    launch_key: record::LaunchKey {
+                        deployment_id: owner_id.clone(),
+                        lifecycle_generation: generation,
+                        engine_start,
+                    },
+                    fit_point_bytes,
+                    maximum_bytes: maximum,
+                    growth_bytes: maximum.saturating_sub(fit_point_bytes),
+                })
+            },
+        )
         .collect::<Vec<_>>();
     WarmGrowthReport {
         observational: true,

@@ -173,6 +173,9 @@ pub(super) enum ReadingKind {
     /// The highest readings of a controlled scenario.
     Scenario,
 
+    /// The peak during a scenario's verified active work.
+    Active,
+
     /// An hourly memory line that cannot describe a controlled scenario.
     Unsupported,
 }
@@ -186,6 +189,7 @@ impl ReadingKind {
             Self::StartPeak => "start-peak",
             Self::Ready => "ready",
             Self::Scenario => "scenario",
+            Self::Active => "active",
             Self::Unsupported => "unsupported",
         }
     }
@@ -338,7 +342,7 @@ impl<'a> LaunchReading<'a> {
     /// joined to that exact launch. Hourly and legacy follow-up peaks do not carry startup facts.
     pub(super) fn vllm_figures(&self) -> Option<&'a VllmFigures> {
         if !self.on_launch_line
-            && (self.kind != ReadingKind::Scenario
+            && (!matches!(self.kind, ReadingKind::Scenario | ReadingKind::Active)
                 || self.reading.is_err()
                 || self.scenario_exclusion.is_some())
         {
@@ -366,6 +370,9 @@ impl<'a> LaunchReading<'a> {
             return None;
         }
         let reading = self.reading.as_ref().ok()?;
+        if self.kind == ReadingKind::Active {
+            return controlled::total_memory_use(self.launch, reading, false);
+        }
         if self.controlled() {
             // A host-wide delta cannot establish a startup lower bound for the owned workload.
             let allow_host_increase =

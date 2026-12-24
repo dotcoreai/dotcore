@@ -1,0 +1,434 @@
+//! Strict offline sizing comparisons against an explicit experiment manifest.
+//!
+//! Training and checking use the same named observations and eligibility rules. Each cell keeps
+//! its evidence decision even when another cell is missing or contradicts the candidate.
+
+use std::collections::BTreeMap;
+
+use dotcore_catalog::Catalog;
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    CapacityPolicy, DevelopmentLoad, DevelopmentScenario, EngineCacheState, LaunchInputs,
+    LaunchKey, MemoryMethod, MemoryPeak, OptionValues, ParameterValue, RecordLine, StartedContext,
+    Startup,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    FitReport, FitRequest, ObservedQuantity,
+    candidate::{CandidateEvaluation, CandidateTarget, SizingCandidate},
+    fit_selected,
+};
+use selection::select_cells;
+
+mod scoring;
+mod selection;
+
+#[cfg(test)]
+mod tests;
+
+/// The immutable experiment criteria and custody of the attempted cells. No observations belong here.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceManifest {
+    pub target: CandidateTarget,
+    pub node_revision: String,
+    pub development_build: bool,
+    pub engine_artifact_id: String,
+    pub engine_cache: EngineCacheState,
+    pub memory_method: MemoryMethod,
+    pub phase: EvidencePhase,
+    pub quantity: EvidenceQuantity,
+    pub maximum_skew_ms: u64,
+    pub candidate_digest: Option<String>,
+    pub cells: Vec<ExpectedCell>,
+}
+
+/// One independent launch at fixed settings and, when applicable, a fixed load target.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedCell {
+    pub id: String,
+    pub attempt: Option<CellAttempt>,
+    pub profile_id: String,
+    pub auxiliary_artifact_ids: Vec<String>,
+    pub engine_parameter_values: Vec<ParameterValue>,
+    pub option_values: Vec<OptionValues>,
+    pub started_context: Option<StartedContext>,
+    #[serde(default)]
+    pub applied_settings: BTreeMap<AppliedSetting, u64>,
+    pub load: Option<DevelopmentLoad>,
+    pub claims: RequiredClaims,
+}
+
+/// Engine-applied settings that can differ from the launch request.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppliedSetting {
+    BasaltServingSlots,
+    StrataPrefillChunkTokens,
+    StrataKvPageBytes,
+    StrataKvPageCount,
+}
+/// The custodian's binding of a cell to one engine start and its original record IDs.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CellAttempt {
+    pub launch_key: LaunchKey,
+    pub launch_record_id: String,
+    pub scenario: Option<ScenarioIdentity>,
+}
+
+/// Identifies a numbered load window by both its sequence and its record ID.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScenarioIdentity {
+    pub record_id: String,
+    pub number: u32,
+}
+
+/// The phase being compared; a missing active window never falls back to readiness.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidencePhase {
+    Ready,
+    Active,
+}
+
+/// The quantity the training equation predicts. Conservative safety is evaluated separately.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceQuantity {
+    AttributedBytes,
+    SynchronizedTotal,
+}
+
+impl From<EvidenceQuantity> for ObservedQuantity {
+    fn from(quantity: EvidenceQuantity) -> Self {
+        match quantity {
+            EvidenceQuantity::AttributedBytes => Self::AttributedBytes,
+            EvidenceQuantity::SynchronizedTotal => Self::TotalMemoryUse,
+        }
+    }
+}
+
+/// Claims required of a holdout, in addition to establishing its selected observation.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredClaims {
+    pub prediction_tolerance_bytes: Option<u64>,
+    pub window_safety: bool,
+    pub require_host: bool,
+    pub startup_safety: bool,
+    pub allowance_support: bool,
+    pub projection: Option<CapacityPolicy>,
+    pub product_offer: bool,
+}
+
+impl RequiredClaims {
+    fn names(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.prediction_tolerance_bytes.is_some(), "prediction"),
+            (self.window_safety || self.require_host, "window_safety"),
+            (self.startup_safety, "startup_safety"),
+            (self.allowance_support, "allowance_support"),
+            (self.projection.is_some(), "candidate_projection"),
+            (self.product_offer, "product_offer"),
+        ]
+        .into_iter()
+        .filter_map(|(required, name)| required.then_some(name))
+    }
+}
+
+/// Runs a fit only when every training cell supplied the named eligible observation.
+pub fn fit_strict(
+    catalog: &Catalog,
+    request: &FitRequest,
+    manifest: &EvidenceManifest,
+    lines: &[RecordLine],
+) -> StrictFitReport {
+    let (mut evidence, selected) = select_cells(catalog, manifest, lines);
+    let target = &manifest.target;
+    let observed = ObservedQuantity::from(manifest.quantity);
+    if request.model_id != target.model_id
+        || request.configuration_id != target.configuration_id
+        || request.binding_id != target.binding_id
+        || request.hardware_class_id != target.hardware_class_id
+        || request.observed != observed
+    {
+        evidence
+            .errors
+            .push("fit selection or quantity does not match the manifest".into());
+    }
+    let mut fit = None;
+    if manifest
+        .cells
+        .iter()
+        .any(|cell| cell.claims.names().next().is_some())
+    {
+        evidence.errors.push(
+            "training cells do not score holdout claims; use a separate check manifest".into(),
+        );
+    }
+    if manifest.phase == EvidencePhase::Active
+        && manifest.quantity == EvidenceQuantity::AttributedBytes
+        && selected.iter().any(|cell| {
+            cell.launch
+                .and_then(|launch| launch.machine.as_ref())
+                .is_some_and(|machine| machine.gpus.len() > 1)
+        })
+    {
+        evidence.errors.push(
+            "separate accelerator maxima cannot provide one observed multi-device fit quantity"
+                .into(),
+        );
+    }
+    if evidence.passed() {
+        let readings = selected
+            .into_iter()
+            .filter_map(|cell| cell.reading)
+            .collect::<Vec<_>>();
+        let mut request = request.clone();
+        request.series = super::SeriesSelection::AllRealizable;
+        match fit_selected(
+            catalog,
+            &request,
+            &readings,
+            Vec::new(),
+            Some(&target.engine_release_id),
+        ) {
+            Ok(mut report) => {
+                report.proposal.block.clear();
+                fit = Some(report);
+            }
+            Err(error) => {
+                if let super::FitError::NoUsableRecords { skipped } = &error {
+                    for skipped in skipped {
+                        for cell in &mut evidence.cells {
+                            if cell
+                                .scenario_record_id
+                                .as_ref()
+                                .or(cell.launch_record_id.as_ref())
+                                == Some(&skipped.record_id)
+                            {
+                                cell.selection = Decision::insufficient(skipped.reason.clone());
+                            }
+                        }
+                    }
+                }
+                evidence.errors.push(format!("{error:#}"));
+            }
+        }
+    }
+    StrictFitReport {
+        evidence,
+        fit,
+        allowance_support: Decision::insufficient(
+            "training residuals do not establish a safety allowance",
+        ),
+    }
+}
+
+/// Checks a frozen candidate without loading it as a catalog or claiming an offer was made.
+pub fn check_strict(
+    catalog: &Catalog,
+    candidate: &SizingCandidate,
+    manifest: &EvidenceManifest,
+    lines: &[RecordLine],
+) -> StrictCheckReport {
+    let (mut evidence, selected) = select_cells(catalog, manifest, lines);
+    let digest = candidate.digest().ok();
+    if candidate.target != manifest.target
+        || digest.is_none()
+        || digest.as_ref() != manifest.candidate_digest.as_ref()
+    {
+        evidence
+            .errors
+            .push("candidate target or digest does not match the frozen manifest".into());
+    } else {
+        for ((cell, selection), report) in
+            manifest.cells.iter().zip(selected).zip(&mut evidence.cells)
+        {
+            for claim in cell.claims.names() {
+                report.claims.insert(
+                    claim,
+                    Decision::insufficient("claim has no eligible evidence"),
+                );
+            }
+            if report.claims.is_empty() {
+                report.claims.insert(
+                    "required_claims",
+                    Decision::insufficient("holdout cell declares no claims"),
+                );
+            }
+            if cell.claims.projection == Some(CapacityPolicy::Unspecified) {
+                report.claims.insert(
+                    "required_claims",
+                    Decision::contradicted("projection requires a known capacity policy"),
+                );
+            }
+            let Some(launch) = selection.launch else {
+                continue;
+            };
+            match candidate.evaluate_for_check(catalog, launch) {
+                Ok((evaluation, projection_error)) => {
+                    scoring::score(
+                        cell,
+                        manifest,
+                        selection,
+                        evaluation,
+                        projection_error,
+                        report,
+                    );
+                }
+                Err(error) => {
+                    report.claims.insert(
+                        "candidate",
+                        Decision::insufficient(format!("{:#}", anyhow::Error::new(error))),
+                    );
+                }
+            }
+        }
+    }
+    // Actual offers need their own product observation. Stored sizing status does not prove one.
+    let target = &manifest.target;
+    let catalog_sized = catalog.sizing_status(
+        &target.model_id,
+        &target.configuration_id,
+        &target.hardware_class_id,
+        &target.binding_id,
+        &target.engine_release_id,
+    ) != dotcore_catalog::SizingStatus::NotSized;
+    StrictCheckReport {
+        evidence,
+        candidate_digest: digest,
+        catalog_sized,
+        product_offer: None,
+    }
+}
+
+/// Selected evidence and, only if every cell qualifies and the equations solve, its fit.
+#[derive(Debug, Serialize)]
+pub struct StrictFitReport {
+    pub evidence: EvidenceReport,
+    pub fit: Option<FitReport>,
+    pub allowance_support: Decision,
+}
+
+/// Holdout verdicts, frozen candidate identity, and separate catalog sizing status.
+#[derive(Debug, Serialize)]
+pub struct StrictCheckReport {
+    pub evidence: EvidenceReport,
+    pub candidate_digest: Option<String>,
+    pub catalog_sized: bool,
+    pub product_offer: Option<u64>,
+}
+
+/// Every expected cell and conflicts in the comparison request.
+#[derive(Debug, Serialize)]
+pub struct EvidenceReport {
+    pub target: CandidateTarget,
+    pub node_revision: String,
+    pub development_build: bool,
+    pub memory_method: MemoryMethod,
+    pub phase: EvidencePhase,
+    pub quantity: EvidenceQuantity,
+    pub cells: Vec<CellReport>,
+    pub errors: Vec<String>,
+}
+
+impl EvidenceReport {
+    /// A nonempty comparison passes only if every required cell and claim passed.
+    pub fn passed(&self) -> bool {
+        self.errors.is_empty()
+            && !self.cells.is_empty()
+            && self.cells.iter().all(|cell| {
+                cell.selection.outcome == Verdict::Passed
+                    && cell
+                        .claims
+                        .values()
+                        .all(|claim| claim.outcome == Verdict::Passed)
+            })
+    }
+
+    /// Malformed input may conceal an expected or conflicting record.
+    pub fn note_malformed_lines(&mut self, count: usize) {
+        if count > 0 {
+            self.errors.push(format!(
+                "{count} malformed launch or memory line(s) prevent strict comparison"
+            ));
+        }
+    }
+}
+
+/// One cell's custody, exclusions, and measurements used to decide its claims.
+#[derive(Debug, Serialize)]
+pub struct CellReport {
+    pub id: String,
+    pub launch_key: Option<LaunchKey>,
+    pub launch_record_id: Option<String>,
+    pub scenario_record_id: Option<String>,
+    pub scenario_number: Option<u32>,
+    pub requested_load: Option<DevelopmentLoad>,
+    pub observed_scenario: Option<DevelopmentScenario>,
+    pub recorded_inputs: Option<LaunchInputs>,
+    pub selected_bytes: Option<u64>,
+    pub active_to_window_growth_bytes: Option<u64>,
+    pub selected_source: Option<&'static str>,
+    pub selection: Decision,
+    pub claims: BTreeMap<&'static str, Decision>,
+    pub observations: Vec<PoolComparison>,
+    pub whole_window: Option<MemoryPeak>,
+    pub startup: Option<Startup>,
+    pub candidate: Option<CandidateEvaluation>,
+}
+
+/// The measured value of one pool, with no inferred zero when its reading is unavailable.
+#[derive(Debug, Serialize)]
+pub struct PoolComparison {
+    pub phase: &'static str,
+    pub pool_index: usize,
+    pub source: &'static str,
+    pub observed_bytes: u64,
+    pub residual_bytes: i128,
+    pub headroom_bytes: Option<i128>,
+    pub complete: bool,
+}
+
+/// A claim's result and the reason it was not established, if any.
+#[derive(Debug, Serialize)]
+pub struct Decision {
+    pub outcome: Verdict,
+    pub reason: Option<String>,
+}
+
+impl Decision {
+    fn passed() -> Self {
+        Self {
+            outcome: Verdict::Passed,
+            reason: None,
+        }
+    }
+
+    fn insufficient(reason: impl Into<String>) -> Self {
+        Self {
+            outcome: Verdict::Insufficient,
+            reason: Some(reason.into()),
+        }
+    }
+
+    fn contradicted(reason: impl Into<String>) -> Self {
+        Self {
+            outcome: Verdict::Contradicted,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// Whether a claim was established, disproved, or could not be decided.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Passed,
+    Contradicted,
+    Insufficient,
+}

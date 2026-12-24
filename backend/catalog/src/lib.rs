@@ -774,6 +774,31 @@ impl Catalog {
         unknowns: &[String],
         extra_symbols: &[String],
     ) -> Result<SizingFitTarget, SizingError> {
+        self.sizing_fit_on_release(
+            model_id,
+            configuration_id,
+            hardware_class_id,
+            binding_id,
+            equation,
+            unknowns,
+            extra_symbols,
+            &EngineReleasePick::default(),
+        )
+    }
+
+    /// Builds the fit against the engine schema of a catalog selection, without overriding it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sizing_fit_on_release(
+        &self,
+        model_id: &str,
+        configuration_id: &str,
+        hardware_class_id: &str,
+        binding_id: &str,
+        equation: SizingFitEquation<'_>,
+        unknowns: &[String],
+        extra_symbols: &[String],
+        picked: &EngineReleasePick,
+    ) -> Result<SizingFitTarget, SizingError> {
         let configuration = self
             .models
             .get(model_id)
@@ -805,7 +830,7 @@ impl Catalog {
             binding_id: binding_id.to_owned(),
         });
         let engine_release = self
-            .configuration_release(model_id, configuration, &EngineReleasePick::default())
+            .configuration_release(model_id, configuration, picked)
             .ok_or_else(|| SizingError::evaluation("model configuration has no engine release"))?;
 
         let model = match equation {

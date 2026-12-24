@@ -940,6 +940,249 @@ async fn telemetry_fit_and_check_read_standalone_workload_evidence() {
     );
 }
 
+#[test]
+fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
+    use dotcore_catalog::test_support::{
+        create_empty_catalog_source, write_sizing_engine, write_sizing_model,
+    };
+    use serde_json::{Value, json};
+
+    let temporary = crate::support::canonical_tempdir().expect("fixture directory");
+    let root = temporary.path();
+    let catalog = root.join("catalog");
+    create_empty_catalog_source(&catalog);
+    write_sizing_engine(&catalog);
+    write_sizing_model(&catalog, "");
+    let command = |action: &str| {
+        let mut command = isolated_dotc();
+        command
+            .args([
+                "dev",
+                "telemetry",
+                action,
+                "--model-id=fixture-model",
+                "--configuration-id=local",
+                "--hardware-class-id=nvidia",
+                "--binding-id=sized",
+            ])
+            .env("DOTCORE_CATALOG_DIR", &catalog);
+        command
+    };
+    let run = |command: &mut Command, success| {
+        let output = command.output().expect("run strict telemetry command");
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{command:?}: {}\n{}",
+            text(&output.stderr),
+            text(&output.stdout)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).expect("strict JSON envelope")
+    };
+    let target = json!({ "catalogRevision": "fixture-revision", "modelId": "fixture-model",
+        "configurationId": "local", "hardwareClassId": "nvidia", "bindingId": "sized", "engineReleaseId": "fixture-engine" });
+    let method = json!({ "host": "HOST_MEMORY_METHOD_UNAVAILABLE", "gpuScope": "ATTRIBUTED_SCOPE_ACCELERATOR",
+        "gpuSource": "GPU_MEMORY_SOURCE_PROCESS_OBSERVATIONS" });
+    let quality = |quantity| {
+        json!({"quantity": quantity, "usableReads": 1, "missedSlots": 0,
+        "lateReads": 0, "firstUsableOffsetMs": 2, "lastUsableOffsetMs": 2, "method": method })
+    };
+    let point = |name: &str, context, active| {
+        let parameters = json!([
+            {"parameterId": "context-per-request", "unsignedInteger": context},
+            {"parameterId": "total-context", "unsignedInteger": 4 * context},
+            {"parameterId": "parallel-requests", "unsignedInteger": 4},
+            {"parameterId": "prompt-cache-memory-mib", "unsignedInteger": 0}
+        ]);
+        let key = json!({"deploymentId": name, "lifecycleGeneration": 1, "engineStart": 1});
+        let source = if active {
+            "LAUNCH_SOURCE_DEVELOPMENT"
+        } else {
+            "LAUNCH_SOURCE_DEPLOYMENT"
+        };
+        let size = 4 * context + 192;
+        let memory = json!({"gpus": [{"bytes": size}], "totalBytes": size});
+        let mut launch = json!({ "recordId": name, "key": key, "launch": {
+            "startedAtUnixMs": 1, "build": {"nodeRevision": "fixture-node", "catalogRevision": "fixture-revision"},
+            "eligibility": {"source": source}, "memoryMethod": method,
+            "inputs": {"modelId": "fixture-model", "configurationId": "local", "profileId": "balanced", "hardwareClassId": "nvidia",
+                "modelArtifactBindingId": "sized", "modelArtifactId": "sized-weights", "engineReleaseId": "fixture-engine",
+                "engineArtifactId": "linux-amd64", "engineVersion": "fixture", "maximumContextTokens": 262144,
+                "engineCache": "ENGINE_CACHE_STATE_NONE", "memoryMode": "MEMORY_MODE_BY_CONTEXT", "engineParameterValues": parameters},
+            "machine": {"hostMemoryBytes": 200000, "gpus": [{"model": "Synthetic GPU", "deviceId": "gpu0",
+                "memoryArchitecture": "MEMORY_ARCHITECTURE_DEDICATED", "memoryBytes": 100000}]},
+            "startup": {"outcome": "STARTUP_OUTCOME_READY", "durationMs": 5, "ready": memory, "readyMemoryMethod": method,
+                "readyAcquisition": {"startSinceLaunchMs": 5, "endSinceLaunchMs": 6}, "llamaCpp": {"layersOnGpu": 1, "layerCount": 1}}
+        }});
+        let mut cell = json!({"id": name, "profileId": "balanced", "engineParameterValues": parameters,
+            "optionValues": [], "auxiliaryArtifactIds": [], "claims": {},
+            "attempt": {"launchKey": key, "launchRecordId": name}});
+        let mut rows = vec![];
+        if active {
+            launch["launch"]["development"] = json!({"controlled": {
+                "outcome": "MEASUREMENT_OUTCOME_FINISHED", "endSinceLaunchMs": 21,
+                "capacityDecision": {"sinceLaunchMs": -5, "policy": "CAPACITY_POLICY_TOTAL", "pools": [
+                    {"kind": "CAPACITY_POOL_KIND_DEVICE", "totalBytes": 100000}, {"kind": "CAPACITY_POOL_KIND_HOST", "totalBytes": 200000}],
+                    "scenario": {"engineParameterValues": [parameters[2].clone(), parameters[3].clone()]}}
+            }});
+            let load = json!({"contextTokens": 8, "parallelRequests": 1});
+            cell["load"] = load.clone();
+            cell["attempt"]["scenario"] = json!({"recordId": "holdout-window", "number": 1});
+            cell["claims"] = json!({"predictionToleranceBytes": 0, "windowSafety": true, "projection": "CAPACITY_POLICY_TOTAL"});
+            let mut gpu = quality("MEMORY_QUANTITY_GPU");
+            gpu["gpuIndex"] = json!(0);
+            gpu["method"].as_object_mut().unwrap().remove("host");
+            let peak = json!({"highest": memory, "highestTotalOffsetMs": 2, "readingCount": 1, "intervalMs": 10,
+                "coverage": {"startSinceLaunchMs": 10, "endSinceLaunchMs": 20, "firstSampleSinceLaunchMs": 12,
+                    "lastSampleSinceLaunchMs": 12, "longestGapMs": 8, "complete": true},
+                "readQuality": {"attemptedReads": 1, "pools": [gpu, quality("MEMORY_QUANTITY_TOTAL")]}});
+            rows.push(json!({"recordId": "holdout-window", "key": key, "memory": { "peak": peak,
+                "scenario": {"number": 1, "requested": load, "outcome": "MEASUREMENT_OUTCOME_FINISHED", "endReceivedSinceLaunchMs": 20,
+                    "observed": {"started": 1, "succeeded": 1, "mostAtOnce": 1, "promptTokens": 6, "completionTokens": 2, "largestContextTokens": 8},
+                    "active": {"peak": peak, "source": "ENGINE_FACT_SOURCE_ENGINE_STATUS", "timingUncertaintyMs": 1,
+                        "acquisitions": {"startSinceLaunchMs": 11, "endSinceLaunchMs": 13},
+                        "requests": [{"requestIndex": 1, "progressBeforeTokens": 1, "progressAfterTokens": 1, "contextTokens": 8}]}}
+            }}));
+        }
+        rows.push(launch);
+        (cell, rows)
+    };
+    let write_records = |dir: &Path, rows: &[Value]| {
+        let records = dir.join("records");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("2026-12-26.jsonl"),
+            rows.iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    };
+    let manifest = |phase, cells: Vec<Value>| {
+        json!({ "target": target, "nodeRevision": "fixture-node",
+        "developmentBuild": false, "engineArtifactId": "linux-amd64", "engineCache": "ENGINE_CACHE_STATE_NONE",
+        "memoryMethod": method, "phase": phase, "quantity": "attributed_bytes", "maximumSkewMs": 2, "cells": cells })
+    };
+    let train = root.join("train");
+    let (first, mut rows) = point("train-one", 4096, false);
+    let (second, other) = point("train-two", 16384, false);
+    rows.extend(other);
+    write_records(&train, &rows);
+    let training = root.join("training.json");
+    std::fs::write(
+        &training,
+        manifest("ready", vec![first, second]).to_string(),
+    )
+    .unwrap();
+    let fit = run(
+        command("fit")
+            .args([
+                "--catalog-revision=fixture-revision",
+                "--equation",
+                "${base} + ${total-context}",
+                "--parameter=base",
+            ])
+            .arg("--manifest")
+            .arg(&training)
+            .arg("--telemetry-dir")
+            .arg(&train),
+        true,
+    );
+    let base = fit["payload"]["fit"]["fit"]["joint"]["parameters"]["base"]
+        .as_f64()
+        .expect("fitted base");
+    assert_eq!(base, 192.0);
+    assert_eq!(fit["payload"]["fit"]["fit"]["point_count"], 2);
+    assert_eq!(fit["payload"]["fit"]["fit"]["proposal"]["block"], "");
+    assert_eq!(
+        fit["payload"]["fit"]["allowance_support"]["outcome"],
+        "insufficient"
+    );
+
+    let candidate = root.join("candidate.json");
+    std::fs::write(
+        &candidate,
+        json!({"target": target, "sizing": {"constants": {"base": base as u64},
+        "acceleratorMemory": {"equation": "${base} + ${total-context}", "allowance": "1000"}}})
+        .to_string(),
+    )
+    .unwrap();
+    let digest = run(
+        command("check")
+            .arg("--print-candidate-digest")
+            .arg("--candidate")
+            .arg(&candidate),
+        true,
+    );
+    let (holdout, lines) = point("holdout-launch", 8192, true);
+    let mut expected = manifest("active", vec![holdout]);
+    expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    let holdouts = root.join("holdouts.json");
+    let evidence = root.join("holdout");
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    write_records(&evidence, &lines);
+    let check = || {
+        let mut check = command("check");
+        check
+            .arg("--catalog-revision=fixture-revision")
+            .arg("--manifest")
+            .arg(&holdouts)
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--telemetry-dir")
+            .arg(&evidence);
+        check
+    };
+    let result = run(&mut check(), true);
+    let report = &result["payload"]["check"];
+    let cell = &report["evidence"]["cells"][0];
+    assert_eq!(report["catalog_sized"], false);
+    assert!(report["product_offer"].is_null());
+    assert_eq!(cell["claims"]["prediction"]["outcome"], "passed");
+    assert_eq!(cell["claims"]["window_safety"]["outcome"], "passed");
+    assert_eq!(
+        cell["candidate"]["projection"]["outcome"]["total_context_tokens"],
+        98304
+    );
+
+    assert_telemetry_failure(
+        check().arg("--observed=total-memory-use"),
+        "--observed does not match the manifest quantity",
+    );
+
+    let mut invalid_capacity = lines.clone();
+    invalid_capacity[1]["launch"]["development"]["controlled"]["capacityDecision"]["sinceLaunchMs"] =
+        json!(1);
+    write_records(&evidence, &invalid_capacity);
+    let result = run(&mut check(), false);
+    let claims = &result["payload"]["check"]["evidence"]["cells"][0]["claims"];
+    assert_eq!(claims["prediction"]["outcome"], "passed");
+    assert_eq!(claims["window_safety"]["outcome"], "passed");
+    assert_eq!(claims["candidate_projection"]["outcome"], "insufficient");
+    assert!(
+        claims["candidate_projection"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("after launch")
+    );
+    write_records(&evidence, &lines);
+
+    expected["cells"][0]["claims"]["productOffer"] = json!(true);
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    let result = run(&mut check(), false);
+    assert_eq!(
+        result["payload"]["check"]["evidence"]["cells"][0]["claims"]["product_offer"]["outcome"],
+        "insufficient"
+    );
+
+    expected["cells"][0]["claims"]["predictionToleranceByte"] = json!(0);
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    let malformed = check().output().expect("malformed claims rejected");
+    assert_eq!(malformed.status.code(), Some(1));
+    assert!(malformed.stdout.is_empty());
+    assert!(text(&malformed.stderr).contains("unknown field `predictionToleranceByte`"));
+}
+
 fn telemetry_analysis(action: &str) -> Command {
     let mut command = isolated_dotc();
     command

@@ -1,0 +1,836 @@
+//! Joins the exact records claimed by a manifest and tests their suitability for either reader.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dotcore_catalog::Catalog;
+use dotcore_proto::dotcore::{
+    engine::v1::EngineKind,
+    telemetry::record::v1::{
+        AttributedScope, DevelopmentScenario, EngineCacheState, EngineFactSource, GpuMemorySource,
+        HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MeasurementOutcome,
+        MemoryLine, MemoryMethod, MemoryMode, MemoryPeak, MemoryQuantity, MemoryReading,
+        PoolReadQuality, RecordLine, StartupOutcome, record_line::Line, startup::EngineFigures,
+    },
+};
+
+use crate::sizing_fit::{
+    admit,
+    controlled::{sampled_peak, total_memory_use, valid_memory},
+    readings::{KeyOf, LaunchReading, LayerPlacement, ReadingKind, key_of, launch_readings},
+};
+
+use super::{
+    AppliedSetting, CellReport, Decision, EvidenceManifest, EvidencePhase, EvidenceQuantity,
+    EvidenceReport, ExpectedCell,
+};
+#[derive(Default)]
+pub(super) struct Selected<'a> {
+    pub(super) launch: Option<&'a LaunchLine>,
+    pub(super) window_verified: bool,
+    pub(super) reading: Option<LaunchReading<'a>>,
+}
+
+pub(super) fn select_cells<'a>(
+    catalog: &Catalog,
+    manifest: &EvidenceManifest,
+    lines: &'a [RecordLine],
+) -> (EvidenceReport, Vec<Selected<'a>>) {
+    let mut evidence = EvidenceReport {
+        target: manifest.target.clone(),
+        node_revision: manifest.node_revision.clone(),
+        development_build: manifest.development_build,
+        memory_method: manifest.memory_method,
+        phase: manifest.phase,
+        quantity: manifest.quantity,
+        cells: Vec::new(),
+        errors: Vec::new(),
+    };
+    if manifest.cells.is_empty()
+        || manifest.node_revision.trim().is_empty()
+        || manifest.target.catalog_revision.trim().is_empty()
+        || catalog.revision() != Some(manifest.target.catalog_revision.as_str())
+        || manifest.engine_artifact_id.trim().is_empty()
+        || manifest.engine_cache == EngineCacheState::Unspecified
+        || !matches!(
+            manifest.memory_method.gpu_source(),
+            GpuMemorySource::ProcessObservations | GpuMemorySource::RuntimeReported
+        )
+        || !matches!(
+            manifest.memory_method.gpu_scope(),
+            AttributedScope::Accelerator | AttributedScope::ProcessTree
+        )
+    {
+        evidence.errors.push(
+            "manifest has no cells or lacks pinned catalog, build, artifact, cache or memory provenance"
+                .into(),
+        );
+    }
+    let mut index = RecordIndex::default();
+    for line in lines {
+        index.insert(line);
+    }
+    let (diagnostics, _) = launch_readings(lines);
+    let diagnostics = diagnostics
+        .iter()
+        .filter(|reading| reading.kind == ReadingKind::Scenario)
+        .map(|reading| ((key_of(reading.key), reading.record_id), reading))
+        .collect::<BTreeMap<_, _>>();
+    let mut cell_ids = BTreeSet::new();
+    let mut record_ids = BTreeSet::new();
+    let mut independent = BTreeSet::new();
+    let mut selected = Vec::new();
+    let mut hardware = None;
+    for cell in &manifest.cells {
+        let attempt = cell.attempt.as_ref();
+        let scenario = attempt.and_then(|attempt| attempt.scenario.as_ref());
+        let mut report = CellReport {
+            id: cell.id.clone(),
+            launch_key: attempt.map(|a| a.launch_key.clone()),
+            launch_record_id: attempt.map(|a| a.launch_record_id.clone()),
+            scenario_record_id: scenario.map(|s| s.record_id.clone()),
+            scenario_number: scenario.map(|s| s.number),
+            requested_load: cell.load,
+            observed_scenario: None,
+            recorded_inputs: None,
+            selection: Decision::passed(),
+            selected_bytes: None,
+            active_to_window_growth_bytes: None,
+            selected_source: None,
+            claims: BTreeMap::new(),
+            observations: Vec::new(),
+            whole_window: None,
+            startup: None,
+            candidate: None,
+        };
+        let mut chosen = if cell.id.is_empty()
+            || !cell_ids.insert(cell.id.as_str())
+            || attempt.is_some_and(|a| {
+                !independent.insert((
+                    &a.launch_key.deployment_id,
+                    a.launch_key.lifecycle_generation,
+                )) || !record_ids.insert(a.launch_record_id.as_str())
+                    || a.scenario
+                        .as_ref()
+                        .is_some_and(|s| !record_ids.insert(s.record_id.as_str()))
+            }) {
+            report.selection =
+                Decision::contradicted("duplicate cell ID, record ID or deployment generation");
+            Selected::default()
+        } else {
+            select_cell(catalog, manifest, cell, &index, &diagnostics, &mut report)
+        };
+        if let Some(machine) = chosen.launch.and_then(|launch| launch.machine.as_ref()) {
+            let comparable = comparable_hardware(machine);
+            if comparable != *hardware.get_or_insert_with(|| comparable.clone()) {
+                chosen.reading = None;
+                report.selected_bytes = None;
+                report.selected_source = None;
+                report.selection =
+                    Decision::contradicted("recorded hardware differs from the experiment cohort");
+            }
+        }
+        evidence.cells.push(report);
+        selected.push(chosen);
+    }
+    (evidence, selected)
+}
+
+fn comparable_hardware(machine: &Machine) -> Machine {
+    let mut machine = machine.clone();
+    machine.node_id.clear();
+    for gpu in &mut machine.gpus {
+        gpu.device_id.clear();
+    }
+    machine
+}
+#[derive(Default)]
+struct RecordIndex<'a> {
+    by_id: BTreeMap<&'a str, Vec<&'a RecordLine>>,
+    launches: BTreeMap<KeyOf, BTreeSet<&'a str>>,
+    scenarios: BTreeMap<(KeyOf, u32), BTreeSet<&'a str>>,
+}
+
+impl<'a> RecordIndex<'a> {
+    fn insert(&mut self, line: &'a RecordLine) {
+        let copies = self.by_id.entry(&line.record_id).or_default();
+        if copies.contains(&line) {
+            return;
+        }
+        copies.push(line);
+        if let Some(key) = &line.key {
+            match &line.line {
+                Some(Line::Launch(_)) => {
+                    self.launches
+                        .entry(key_of(key))
+                        .or_default()
+                        .insert(&line.record_id);
+                }
+                Some(Line::Memory(memory)) => {
+                    if let Some(scenario) = &memory.scenario {
+                        self.scenarios
+                            .entry((key_of(key), scenario.number))
+                            .or_default()
+                            .insert(&line.record_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn exact(&self, id: &str, key: &LaunchKey) -> Result<&'a RecordLine, Decision> {
+        match self.by_id.get(id).map(Vec::as_slice) {
+            None => Err(Decision::insufficient(format!("missing record {id:?}"))),
+            Some([line]) if line.key.as_ref() == Some(key) => Ok(line),
+            Some([_]) => Err(Decision::contradicted(format!(
+                "record {id:?} has a different launch key"
+            ))),
+            Some(_) => Err(Decision::contradicted(format!(
+                "conflicting copies of record {id:?}"
+            ))),
+        }
+    }
+}
+
+fn select_cell<'a>(
+    catalog: &Catalog,
+    manifest: &EvidenceManifest,
+    cell: &ExpectedCell,
+    index: &RecordIndex<'a>,
+    diagnostics: &BTreeMap<(KeyOf, &'a str), &LaunchReading<'a>>,
+    report: &mut CellReport,
+) -> Selected<'a> {
+    let mut chosen = Selected::default();
+    let prepare = || -> Result<_, Decision> {
+        let attempt = cell
+            .attempt
+            .as_ref()
+            .ok_or_else(|| Decision::insufficient("cell has no bound attempt"))?;
+        let key = &attempt.launch_key;
+        if key.deployment_id.is_empty()
+            || key.lifecycle_generation == 0
+            || key.engine_start == 0
+            || attempt.launch_record_id.is_empty()
+        {
+            return Err(Decision::contradicted(
+                "attempt has incomplete launch identity",
+            ));
+        }
+        let launch_line = index.exact(&attempt.launch_record_id, key)?;
+        let Some(Line::Launch(launch)) = &launch_line.line else {
+            return Err(Decision::contradicted(
+                "expected launch record is not a launch",
+            ));
+        };
+        if index
+            .launches
+            .get(&key_of(key))
+            .is_some_and(|ids| ids.len() != 1)
+        {
+            return Err(Decision::contradicted(
+                "multiple launch IDs name the same engine start",
+            ));
+        }
+        validate_launch(catalog, manifest, cell, launch)?;
+        Ok((launch_line, launch))
+    };
+    let (line, launch) = match prepare() {
+        Ok(value) => value,
+        Err(reason) => {
+            report.selection = reason;
+            return chosen;
+        }
+    };
+    chosen.launch = Some(launch);
+    let key = line.key.as_ref().expect("exact validated key");
+    report.recorded_inputs = launch.inputs.clone();
+    report.startup = launch.startup.clone();
+    let reading = match manifest.phase {
+        EvidencePhase::Ready => ready_reading(manifest, cell, line, launch),
+        EvidencePhase::Active => {
+            let result = active_line(cell, index, key);
+            match result {
+                Ok((line, memory)) => {
+                    let diagnostic = diagnostics
+                        .get(&(key_of(key), line.record_id.as_str()))
+                        .copied();
+                    chosen.window_verified = diagnostic
+                        .is_some_and(|reading| admit(reading).is_ok())
+                        && memory.scenario.as_ref().is_some_and(|scenario| {
+                            scenario.outcome() == MeasurementOutcome::Finished
+                        });
+                    report.observed_scenario = memory.scenario.clone();
+                    report.whole_window = memory.peak.clone();
+                    active_reading(manifest, line, memory, launch, diagnostic)
+                }
+                Err(decision) => Err(decision),
+            }
+        }
+    };
+    match reading {
+        Ok(reading) => {
+            (report.selected_source, report.selected_bytes) = match manifest.quantity {
+                EvidenceQuantity::AttributedBytes
+                    if manifest.memory_method.gpu_scope() == AttributedScope::Accelerator
+                        && reading.reading.as_ref().is_ok_and(|m| m.gpus.len() > 1)
+                        && manifest.phase == EvidencePhase::Active =>
+                {
+                    (Some("independent-device-maxima"), None)
+                }
+                EvidenceQuantity::AttributedBytes => (
+                    Some(
+                        if manifest.memory_method.gpu_scope() == AttributedScope::ProcessTree {
+                            "process-tree-footprint"
+                        } else {
+                            "accelerator-bytes"
+                        },
+                    ),
+                    reading.attributed_bytes(),
+                ),
+                EvidenceQuantity::SynchronizedTotal => reading
+                    .total_memory_use()
+                    .map_or((None, None), |total| (Some(total.name), Some(total.bytes))),
+            };
+            if chosen.window_verified
+                && let Some((active, window)) = report.selected_bytes.zip(
+                    report
+                        .whole_window
+                        .as_ref()
+                        .and_then(|peak| comparable_window_bytes(manifest, launch, peak)),
+                )
+            {
+                if window < active {
+                    report.selection = Decision::contradicted(
+                        "active peak exceeds the enclosing window peak for the same quantity",
+                    );
+                    return chosen;
+                }
+                report.active_to_window_growth_bytes = Some(window - active);
+            }
+            chosen.reading = Some(reading);
+        }
+        Err(decision) => report.selection = decision,
+    }
+    chosen
+}
+
+fn comparable_window_bytes(
+    manifest: &EvidenceManifest,
+    launch: &LaunchLine,
+    peak: &MemoryPeak,
+) -> Option<u64> {
+    if !complete_quantity(manifest, launch, peak, manifest.quantity) {
+        return None;
+    }
+    let (reading, coverage) = sampled_peak(Some(peak)).ok()?;
+    valid_memory(launch, reading, Some(coverage)).ok()?;
+    match manifest.quantity {
+        EvidenceQuantity::AttributedBytes => match reading.gpus.as_slice() {
+            [gpu] => Some(gpu.bytes),
+            _ => None,
+        },
+        EvidenceQuantity::SynchronizedTotal => {
+            total_memory_use(launch, reading, false).map(|value| value.bytes)
+        }
+    }
+}
+
+fn validate_launch(
+    catalog: &Catalog,
+    manifest: &EvidenceManifest,
+    cell: &ExpectedCell,
+    launch: &LaunchLine,
+) -> Result<(), Decision> {
+    let build = launch
+        .build
+        .as_ref()
+        .ok_or_else(|| Decision::insufficient("missing build provenance"))?;
+    if build.node_revision != manifest.node_revision
+        || build.development_build != manifest.development_build
+        || build.catalog_revision != manifest.target.catalog_revision
+    {
+        return Err(Decision::contradicted(
+            "launch build or catalog revision differs from the pinned cohort",
+        ));
+    }
+    let eligibility = launch
+        .eligibility
+        .as_ref()
+        .ok_or_else(|| Decision::insufficient("missing launch origin"))?;
+    let origin = match manifest.phase {
+        EvidencePhase::Active => LaunchSource::Development,
+        EvidencePhase::Ready => LaunchSource::Deployment,
+    };
+    if eligibility.simulated || eligibility.source() != origin {
+        return Err(Decision::contradicted(
+            "simulated launch or wrong observation origin",
+        ));
+    }
+    let inputs = launch
+        .inputs
+        .as_ref()
+        .ok_or_else(|| Decision::insufficient("missing launch settings"))?;
+    let declarations = manifest
+        .target
+        .validate_launch(catalog, launch)
+        .map_err(|error| Decision::contradicted(format!("{:#}", anyhow::Error::new(error))))?;
+    if inputs.profile_id != cell.profile_id
+        || inputs.engine_artifact_id != manifest.engine_artifact_id
+        || inputs.engine_cache() != manifest.engine_cache
+        || launch.memory_method.as_ref() != Some(&manifest.memory_method)
+        || !same_values(
+            &inputs.engine_parameter_values,
+            &cell.engine_parameter_values,
+            |a, b| a == b,
+        )
+        || !same_values(&inputs.option_values, &cell.option_values, |a, b| {
+            a.option_id == b.option_id && same_values(&a.values, &b.values, |a, b| a == b)
+        })
+        || inputs.auxiliary_artifact_ids != cell.auxiliary_artifact_ids
+        || inputs.memory_mode() != MemoryMode::ByContext
+        || cell.started_context.as_ref().is_some_and(|expected| {
+            launch
+                .startup
+                .as_ref()
+                .and_then(|s| s.started_context.as_ref())
+                .is_some_and(|actual| actual != expected)
+        })
+    {
+        return Err(Decision::contradicted(
+            "recorded settings, artifact series, memory method or started context differ from the expected cell",
+        ));
+    }
+    for (&setting, &expected) in &cell.applied_settings {
+        match applied_setting(launch, setting) {
+            None => {
+                return Err(Decision::insufficient(format!(
+                    "required engine fact {setting:?} was not observed"
+                )));
+            }
+            Some(actual) if actual != expected => {
+                return Err(Decision::contradicted(format!(
+                    "applied setting {setting:?} was {actual}, not {expected} as declared"
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    if cell.started_context.is_some()
+        && launch
+            .startup
+            .as_ref()
+            .and_then(|s| s.started_context.as_ref())
+            .is_none()
+    {
+        return Err(Decision::insufficient(
+            "required started context has no engine evidence",
+        ));
+    }
+    if launch.started_at_unix_ms.is_none()
+        || launch.machine.as_ref().is_none_or(|machine| {
+            machine.gpus.is_empty() || machine.gpus.iter().any(|gpu| gpu.model.is_empty())
+        })
+    {
+        return Err(Decision::insufficient(
+            "missing engine start or comparable machine description",
+        ));
+    }
+    if crate::model::engine::EngineContext::configuration_grows_after_ready(
+        declarations.engine_release.engine_kind,
+        &declarations.configuration,
+    ) {
+        return Err(Decision::insufficient(
+            "engine grows after readiness; no verified allocation comparison",
+        ));
+    }
+    if declarations.engine_release.engine_kind() == EngineKind::LlamaCpp {
+        let probe = LaunchReading {
+            record_id: "",
+            key: &LaunchKey::default(),
+            launch,
+            kind: ReadingKind::Ready,
+            on_launch_line: true,
+            scenario: None,
+            scenario_exclusion: None,
+            reading: Err(String::new()),
+        };
+        match probe.layer_placement() {
+            LayerPlacement::Full => {}
+            LayerPlacement::Partial { .. } => {
+                return Err(Decision::contradicted("engine placed some layers off GPU"));
+            }
+            LayerPlacement::Unknown => {
+                return Err(Decision::insufficient(
+                    "full GPU layer placement is unknown",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn applied_setting(launch: &LaunchLine, setting: AppliedSetting) -> Option<u64> {
+    let figures = launch.startup.as_ref()?.engine_figures.as_ref()?;
+    let value = match (setting, figures) {
+        (AppliedSetting::BasaltServingSlots, EngineFigures::Basalt(figures)) => {
+            figures.serving_slots.as_ref()?
+        }
+        (AppliedSetting::StrataPrefillChunkTokens, EngineFigures::Strata(figures)) => {
+            figures.prefill_chunk_tokens.as_ref()?
+        }
+        (AppliedSetting::StrataKvPageBytes, EngineFigures::Strata(figures)) => {
+            figures.kv_page_bytes.as_ref()?
+        }
+        (AppliedSetting::StrataKvPageCount, EngineFigures::Strata(figures)) => {
+            figures.kv_page_count.as_ref()?
+        }
+        _ => return None,
+    };
+    engine_fact_source(value.source())
+        .then_some(value.value)
+        .flatten()
+}
+
+fn engine_fact_source(source: EngineFactSource) -> bool {
+    matches!(
+        source,
+        EngineFactSource::EngineStatus
+            | EngineFactSource::EngineMetric
+            | EngineFactSource::EngineDiagnostic
+    )
+}
+
+fn same_values<T>(actual: &[T], expected: &[T], eq: impl Fn(&T, &T) -> bool) -> bool {
+    actual.len() == expected.len()
+        && actual
+            .iter()
+            .all(|value| expected.iter().filter(|other| eq(value, other)).count() == 1)
+        && expected
+            .iter()
+            .all(|value| actual.iter().filter(|other| eq(other, value)).count() == 1)
+}
+
+fn active_line<'a>(
+    cell: &ExpectedCell,
+    index: &RecordIndex<'a>,
+    key: &LaunchKey,
+) -> Result<(&'a RecordLine, &'a MemoryLine), Decision> {
+    let scenario = cell
+        .attempt
+        .as_ref()
+        .and_then(|a| a.scenario.as_ref())
+        .filter(|s| s.number > 0 && !s.record_id.is_empty())
+        .ok_or_else(|| Decision::insufficient("cell has no exact scenario identity"))?;
+    let line = index.exact(&scenario.record_id, key)?;
+    let Some(Line::Memory(memory)) = &line.line else {
+        return Err(Decision::contradicted(
+            "expected scenario record is not a memory line",
+        ));
+    };
+    if memory.stop.is_some() || memory.hour_since_ready != 0 {
+        return Err(Decision::contradicted(
+            "scenario record is also marked as a deployment memory line",
+        ));
+    }
+    if memory
+        .scenario
+        .as_ref()
+        .is_none_or(|s| s.number != scenario.number)
+        || index
+            .scenarios
+            .get(&(key_of(key), scenario.number))
+            .is_some_and(|ids| ids.len() != 1)
+    {
+        return Err(Decision::contradicted(
+            "expected numbered scenario is missing or ambiguous",
+        ));
+    }
+    if cell.load.is_none()
+        || memory.scenario.as_ref().and_then(|s| s.requested.as_ref()) != cell.load.as_ref()
+    {
+        return Err(Decision::contradicted(
+            "scenario target differs from the expected load",
+        ));
+    }
+    Ok((line, memory))
+}
+
+fn ready_reading<'a>(
+    manifest: &EvidenceManifest,
+    cell: &ExpectedCell,
+    line: &'a RecordLine,
+    launch: &'a LaunchLine,
+) -> Result<LaunchReading<'a>, Decision> {
+    if cell.load.is_some()
+        || cell.attempt.as_ref().is_some_and(|a| a.scenario.is_some())
+        || launch.development.is_some()
+    {
+        return Err(Decision::contradicted(
+            "ready comparison does not admit controlled load",
+        ));
+    }
+    let startup = launch
+        .startup
+        .as_ref()
+        .filter(|s| s.outcome() == StartupOutcome::Ready)
+        .ok_or_else(|| Decision::insufficient("ready outcome not recorded"))?;
+    if startup.ready_memory_method.as_ref() != Some(&manifest.memory_method)
+        || startup
+            .ready_acquisition
+            .as_ref()
+            .and_then(|s| s.start_since_launch_ms.zip(s.end_since_launch_ms))
+            .is_none_or(|(start, end)| start < startup.duration_ms || start > end)
+    {
+        return Err(Decision::insufficient(
+            "ready acquisition time or attribution is not verified",
+        ));
+    }
+    let reading = startup
+        .ready
+        .as_ref()
+        .ok_or_else(|| Decision::insufficient("missing ready memory"))?;
+    valid_memory(launch, reading, None).map_err(Decision::insufficient)?;
+    selected_reading(manifest, line, launch, ReadingKind::Startup, None, reading)
+}
+
+fn active_reading<'a>(
+    manifest: &EvidenceManifest,
+    line: &'a RecordLine,
+    memory: &'a MemoryLine,
+    launch: &'a LaunchLine,
+    diagnostic: Option<&LaunchReading<'a>>,
+) -> Result<LaunchReading<'a>, Decision> {
+    let diagnostic = diagnostic
+        .ok_or_else(|| Decision::insufficient("scenario is not joined to a controlled session"))?;
+    admit(diagnostic).map_err(Decision::insufficient)?;
+    let scenario = memory.scenario.as_ref().expect("checked scenario");
+    let peak = verified_activity(memory, scenario).map_err(Decision::insufficient)?;
+    let (reading, coverage) = sampled_peak(Some(peak)).map_err(Decision::insufficient)?;
+    valid_memory(launch, reading, Some(coverage)).map_err(Decision::insufficient)?;
+    if !complete_quantity(manifest, launch, peak, manifest.quantity) {
+        return Err(Decision::insufficient(
+            "verified activity has incomplete or incompatible pool acquisitions",
+        ));
+    }
+    selected_reading(
+        manifest,
+        line,
+        launch,
+        ReadingKind::Active,
+        Some(scenario),
+        reading,
+    )
+}
+
+fn selected_reading<'a>(
+    manifest: &EvidenceManifest,
+    line: &'a RecordLine,
+    launch: &'a LaunchLine,
+    kind: ReadingKind,
+    scenario: Option<&'a DevelopmentScenario>,
+    reading: &'a MemoryReading,
+) -> Result<LaunchReading<'a>, Decision> {
+    let reading = LaunchReading {
+        record_id: &line.record_id,
+        key: line.key.as_ref().expect("verified key"),
+        launch,
+        kind,
+        on_launch_line: kind == ReadingKind::Startup,
+        scenario,
+        scenario_exclusion: None,
+        reading: Ok(reading),
+    };
+    let observed = match manifest.quantity {
+        EvidenceQuantity::AttributedBytes => reading.attributed_bytes(),
+        EvidenceQuantity::SynchronizedTotal => reading.total_memory_use().map(|total| total.bytes),
+    };
+    if observed.is_none() {
+        return Err(Decision::insufficient("selected quantity is not available"));
+    }
+    Ok(reading)
+}
+
+fn verified_activity<'a>(
+    memory: &MemoryLine,
+    scenario: &'a DevelopmentScenario,
+) -> Result<&'a MemoryPeak, &'static str> {
+    let requested = scenario.requested.as_ref().ok_or("missing load target")?;
+    let load = scenario.observed.as_ref().ok_or("missing achieved load")?;
+    if scenario.outcome() != MeasurementOutcome::Finished
+        || load.started == 0
+        || load.started != load.succeeded
+        || [
+            load.cancelled,
+            load.memory_refused,
+            load.other_errors,
+            load.rejected,
+            load.timed_out_waiting,
+        ]
+        .into_iter()
+        .any(|count| count != 0)
+    {
+        return Err("scenario did not finish with successful requests");
+    }
+    let active = scenario
+        .active
+        .as_ref()
+        .ok_or("no verified activity; whole-window peaks cannot stand in for it")?;
+    let peak = active.peak.as_ref().ok_or("no active memory peak")?;
+    let (_, covered) = sampled_peak(Some(peak))?;
+    let outer = memory
+        .peak
+        .as_ref()
+        .and_then(|peak| peak.coverage.as_ref())
+        .ok_or("missing whole-window bounds")?;
+    let received = scenario
+        .end_received_since_launch_ms
+        .ok_or("missing caller End receipt")?;
+    let (first, last) = active
+        .acquisitions
+        .as_ref()
+        .and_then(|span| span.start_since_launch_ms.zip(span.end_since_launch_ms))
+        .ok_or("missing active acquisition bounds")?;
+    if !engine_fact_source(active.source())
+        || active
+            .timing_uncertainty_ms
+            .is_none_or(|error| error > u64::from(peak.interval_ms))
+        || !covered.complete
+        || outer.start_since_launch_ms > covered.start_since_launch_ms
+        || covered.end_since_launch_ms > received
+        || received > outer.end_since_launch_ms
+        || first < covered.start_since_launch_ms
+        || last > covered.end_since_launch_ms
+        || first >= last
+        || covered
+            .first_sample_since_launch_ms
+            .is_none_or(|sample| sample < first)
+        || covered
+            .last_sample_since_launch_ms
+            .is_none_or(|sample| sample > last)
+    {
+        return Err("active timing, coverage or acquisition boundary is not verified");
+    }
+    if requested.parallel_requests == 0
+        || requested.context_tokens == 0
+        || active.requests.len() != requested.parallel_requests as usize
+        || load.most_at_once < requested.parallel_requests
+        || load.most_at_once > load.started
+        || !active
+            .requests
+            .windows(2)
+            .all(|pair| pair[0].request_index < pair[1].request_index)
+        || active.requests.iter().any(|request| {
+            request.request_index == 0
+                || request.request_index > load.started
+                || request.progress_before_tokens == 0
+                || request.progress_after_tokens == 0
+                || request.context_tokens.is_none_or(|depth| {
+                    depth < requested.context_tokens || depth > load.largest_context_tokens
+                })
+        })
+        || active
+            .requests
+            .iter()
+            .map(|r| u128::from(r.progress_before_tokens) + u128::from(r.progress_after_tokens))
+            .sum::<u128>()
+            > u128::from(load.completion_tokens)
+        || active
+            .requests
+            .iter()
+            .map(|r| u128::from(r.context_tokens.unwrap_or_default()))
+            .sum::<u128>()
+            > u128::from(load.prompt_tokens) + u128::from(load.completion_tokens)
+    {
+        return Err("progress does not establish the requested joint context depth");
+    }
+    Ok(peak)
+}
+
+fn complete_quantity(
+    manifest: &EvidenceManifest,
+    launch: &LaunchLine,
+    peak: &MemoryPeak,
+    quantity: EvidenceQuantity,
+) -> bool {
+    match quantity {
+        EvidenceQuantity::AttributedBytes
+            if manifest.memory_method.gpu_scope() == AttributedScope::Accelerator =>
+        {
+            launch.machine.as_ref().is_some_and(|machine| {
+                (0..machine.gpus.len())
+                    .all(|i| pool_covered(manifest, peak, MemoryQuantity::Gpu, Some(i as u32)))
+            })
+        }
+        _ => pool_covered(manifest, peak, MemoryQuantity::Total, None),
+    }
+}
+
+pub(super) fn pool_covered(
+    manifest: &EvidenceManifest,
+    peak: &MemoryPeak,
+    quantity: MemoryQuantity,
+    index: Option<u32>,
+) -> bool {
+    let Some(pool) = usable_pool(manifest, peak, quantity, index) else {
+        return false;
+    };
+    peak.coverage
+        .as_ref()
+        .is_some_and(|coverage| coverage.complete)
+        && pool.usable_reads == Some(peak.reading_count)
+        && pool.missed_slots == Some(0)
+        && pool.late_reads == Some(0)
+        && pool.gaps.is_empty()
+}
+
+pub(super) fn usable_pool<'a>(
+    manifest: &EvidenceManifest,
+    peak: &'a MemoryPeak,
+    quantity: MemoryQuantity,
+    index: Option<u32>,
+) -> Option<&'a PoolReadQuality> {
+    let quality = peak.read_quality.as_ref()?;
+    let coverage = peak.coverage.as_ref()?;
+    let mut pools = quality
+        .pools
+        .iter()
+        .filter(|pool| pool.quantity() == quantity && pool.gpu_index == index);
+    let pool = pools.next()?;
+    let method = match quantity {
+        MemoryQuantity::Gpu => MemoryMethod {
+            host: HostMemoryMethod::Unspecified.into(),
+            ..manifest.memory_method
+        },
+        MemoryQuantity::Host => MemoryMethod {
+            host: manifest.memory_method.host,
+            ..Default::default()
+        },
+        _ => manifest.memory_method,
+    };
+    if pools.next().is_some()
+        || pool.method.as_ref() != Some(&method)
+        || !pool
+            .usable_reads
+            .zip(quality.attempted_reads)
+            .is_some_and(|(count, attempted)| count > 0 && count <= attempted)
+        || !pool
+            .first_usable_offset_ms
+            .zip(pool.last_usable_offset_ms)
+            .is_some_and(|(first, last)| {
+                first <= last
+                    && last
+                        < coverage
+                            .end_since_launch_ms
+                            .saturating_sub(coverage.start_since_launch_ms)
+            })
+        || (quantity == MemoryQuantity::Total
+            && manifest.memory_method.gpu_scope() == AttributedScope::Accelerator
+            && manifest.memory_method.host() == HostMemoryMethod::CgroupChargedLessPageCache
+            && quality
+                .max_synchronized_skew_ms
+                .is_none_or(|skew| skew > manifest.maximum_skew_ms))
+    {
+        return None;
+    }
+    Some(pool)
+}

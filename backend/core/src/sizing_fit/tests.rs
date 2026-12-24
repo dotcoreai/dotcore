@@ -810,6 +810,7 @@ fn incomplete_startup_is_a_lower_bound_not_sizing_evidence() {
         checked.incomplete_start_peaks,
         [IncompleteStartPeak {
             record_id: "controlled".to_owned(),
+            launch_key: lines[0].key.clone().unwrap(),
             sampled_peak: incomplete.clone(),
             above_unified_estimate_by_bytes: None,
         }]
