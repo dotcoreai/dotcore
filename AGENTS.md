@@ -100,8 +100,12 @@ in the same change that adds, removes or renames a folder it lists.
   written out as is.
 - Automated qualification agents invoke their documented `dotc` and harness commands directly
   instead of human convenience recipes.
-- Run the owning area's documented gates before completing work; `just check` runs the
-  repository-wide aggregate.
+- Iterate with the smallest checks that exercise the affected behavior. Use `just --list <module>`
+  to find focused recipes.
+- Run the owning area's documented gates before completing work. `just check` is the repository-wide
+  completion gate. Run it after focused checks pass, not alongside them.
+- If a completion check fails, use focused checks to diagnose and fix the failure. Run the affected
+  suites before repeating the completion check.
 - Each area's `ci-check` recipe runs its gates without changing files, and `just ci::check` runs
   them all, as CI does. An area that adds a `check` recipe adds a `ci-check` and joins
   `ci::check`.
