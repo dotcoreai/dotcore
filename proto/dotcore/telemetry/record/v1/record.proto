@@ -420,6 +420,10 @@ message Stop {
 
   // The engine's exit code, when it exited on its own; a signal reads as 128 plus its number.
   optional int32 exit_code = 3;
+
+  // Time from ready until the runtime saw the engine's last process end; the peak covers the hour
+  // up to it. Absent when the runtime can't tell or the time contradicts a reading.
+  optional uint64 exit_since_ready_ms = 4;
 }
 
 // Counts of every request in a router batch or a direct development scenario, without thinning.
