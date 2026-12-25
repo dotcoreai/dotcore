@@ -22,6 +22,10 @@ service ApplicationDeploymentService {
   rpc UpdateApplicationDeploymentMetadata(UpdateApplicationDeploymentMetadataRequest) returns (UpdateApplicationDeploymentMetadataResponse);
   rpc ListApplicationTargets(ListApplicationTargetsRequest) returns (ListApplicationTargetsResponse);
   rpc GetApplicationDeploymentDefaults(GetApplicationDeploymentDefaultsRequest) returns (GetApplicationDeploymentDefaultsResponse);
+
+  // Returns the value of one secret parameter a deployment holds, which every other answer leaves
+  // out. Errors: NOT_FOUND (no such deployment, or that secret parameter isn't set).
+  rpc RevealApplicationDeploymentSecret(RevealApplicationDeploymentSecretRequest) returns (RevealApplicationDeploymentSecretResponse);
 }
 
 // Asks for the site-resolved defaults and warnings before an application deployment is submitted.
@@ -83,6 +87,21 @@ message GetApplicationDeploymentRequest {
 message GetApplicationDeploymentResponse {
   // Controller-owned application deployment.
   ApplicationDeployment deployment = 1;
+}
+
+// Requests the value of one secret parameter of an application deployment.
+message RevealApplicationDeploymentSecretRequest {
+  // Stable identifier for the application deployment.
+  string application_deployment_id = 1;
+
+  // Secret parameter to reveal, as the deployment lists it.
+  string parameter_id = 2;
+}
+
+// Returns one revealed secret.
+message RevealApplicationDeploymentSecretResponse {
+  // The secret's value; show it only to the operator who asked.
+  string value = 1;
 }
 
 // Requests creation of one deployment from an immutable catalog application.

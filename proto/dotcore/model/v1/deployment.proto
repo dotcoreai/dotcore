@@ -60,7 +60,8 @@ message ModelDeploymentDeclaration {
 }
 
 // Controller-owned deployment state exposed through model service. Backend-native
-// workload identity and controller-selected placement are intentionally absent.
+// workload identity and controller-selected placement are intentionally absent. Secret values are
+// left out everywhere in it, and values after sensitive flags in launch arguments are masked.
 message ModelDeployment {
   // The stable identifier for this model deployment.
   string model_deployment_id = 1;
@@ -77,7 +78,7 @@ message ModelDeployment {
   // The desired presence of this deployment.
   ModelDeploymentDesiredState desired_state = 5;
 
-  // Current trusted-POC upstream model configuration for management clients.
+  // Current upstream model configuration, without its API key and tailcat address.
   UpstreamModelDesiredConfiguration upstream_desired_configuration = 6;
 
   // Mutable user-facing name for this model deployment.
@@ -107,6 +108,35 @@ message ModelDeployment {
   // manager's. Set only with `engine_start`; absent while the engine is starting and when the node
   // never recorded its start.
   google.protobuf.Timestamp engine_ready_at = 13;
+
+  // Secrets this deployment holds a value for, in a stable order.
+  repeated ModelDeploymentSecret set_secrets = 14;
+
+  // Whether another Dotcore site shares this model, so its secrets are never revealed.
+  bool friend_model = 15;
+}
+
+// Names one secret of a model deployment, never its value.
+message ModelDeploymentSecret {
+  oneof secret {
+    // Secret of the upstream model configuration.
+    UpstreamModelSecret upstream = 1;
+
+    // Secret engine parameter, by its stable identity.
+    string engine_parameter_id = 2;
+  }
+}
+
+// The secrets an upstream model configuration can hold.
+enum UpstreamModelSecret {
+  // The secret is unspecified.
+  UPSTREAM_MODEL_SECRET_UNSPECIFIED = 0;
+
+  // The API key sent to the endpoint; a friend's model holds its share token here.
+  UPSTREAM_MODEL_SECRET_API_KEY = 1;
+
+  // The tailcat address of the site sharing a friend's model.
+  UPSTREAM_MODEL_SECRET_TAILCAT_ADDRESS = 2;
 }
 
 // Context an engine holds once it started, each value either reported by the engine or filled from
@@ -417,7 +447,7 @@ message UpstreamModelDesiredConfiguration {
   // Model identifier sent in endpoint requests; it also names the deployment's ID.
   string upstream_model_id = 1;
 
-  // Optional POC credential retained in desired site configuration.
+  // Optional credential retained in desired site configuration; always empty in a management answer.
   string api_key = 2;
 
   // Declared capabilities admitted by this remote endpoint.
@@ -448,7 +478,7 @@ message OpenAiCompatibleEndpointConfiguration {
   // Explicit opt-in required when the base URL uses insecure HTTP.
   bool allow_insecure_http = 2;
 
-  // Another Dotcore site's tailcat address, for a friend's model; a credential, empty for a base URL.
+  // Another Dotcore site's tailcat address, for a friend's model; a credential, always empty in a management answer.
   string tailcat_address = 3;
 }
 

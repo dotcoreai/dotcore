@@ -321,7 +321,7 @@ export const TextParameterSchemaSchema: GenMessage<TextParameterSchema> = /*@__P
 
 /**
  * Defines a secret parameter: never defaulted, generated at random from letters and digits when the
- * caller supplies none, and masked by clients until asked. Lengths count UTF-8 bytes.
+ * caller supplies none, and left out of deployment answers until revealed. Lengths count UTF-8 bytes.
  *
  * @generated from message dotcore.catalog.v1.SecretParameterSchema
  */

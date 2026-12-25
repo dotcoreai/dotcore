@@ -120,7 +120,7 @@ message TextParameterSchema {
 }
 
 // Defines a secret parameter: never defaulted, generated at random from letters and digits when the
-// caller supplies none, and masked by clients until asked. Lengths count UTF-8 bytes.
+// caller supplies none, and left out of deployment answers until revealed. Lengths count UTF-8 bytes.
 message SecretParameterSchema {
   // Length in bytes of a generated value, within the length bounds.
   uint32 generated_length = 1;

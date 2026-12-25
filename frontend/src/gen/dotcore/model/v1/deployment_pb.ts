@@ -44,7 +44,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/model/v1/deployment.proto.
  */
 export const file_dotcore_model_v1_deployment: GenFile = /*@__PURE__*/
-  fileDesc("CiFkb3Rjb3JlL21vZGVsL3YxL2RlcGxveW1lbnQucHJvdG8SEGRvdGNvcmUubW9kZWwudjEirwUKGk1vZGVsRGVwbG95bWVudERlY2xhcmF0aW9uEhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSOAoJcGxhY2VtZW50GAIgASgLMiUuZG90Y29yZS5kZXBsb3ltZW50LnYxLkV4YWN0UGxhY2VtZW50EkgKGHJlcXVlc3RlZF9wYXJhbGxlbF9zaGFwZRgDIAEoDjImLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbFBhcmFsbGVsU2hhcGUSOwoIc25hcHNob3QYBCABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFNuYXBzaG90EkQKDWRlc2lyZWRfc3RhdGUYBSABKA4yLS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudERlc2lyZWRTdGF0ZRJbCh51cHN0cmVhbV9kZXNpcmVkX2NvbmZpZ3VyYXRpb24YBiABKAsyMy5kb3Rjb3JlLm1vZGVsLnYxLlVwc3RyZWFtTW9kZWxEZXNpcmVkQ29uZmlndXJhdGlvbhIdChVtb2RlbF9kZXBsb3ltZW50X25hbWUYByABKAkSHAoUbGlmZWN5Y2xlX2dlbmVyYXRpb24YCCABKAQSUgoUbGlmZWN5Y2xlX3RyYW5zaXRpb24YCSABKA4yNC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudExpZmVjeWNsZVRyYW5zaXRpb24SIwobbGlmZWN5Y2xlX3JlY292ZXJ5X3JlcXVpcmVkGAogASgIEloKH25vZGVfcmVzb2x2ZWRfbGF1bmNoX2lkZW50aXRpZXMYCyADKAsyMS5kb3Rjb3JlLmRlcGxveW1lbnQudjEuTm9kZVJlc29sdmVkTGF1bmNoSWRlbnRpdHkisgYKD01vZGVsRGVwbG95bWVudBIbChNtb2RlbF9kZXBsb3ltZW50X2lkGAEgASgJEjcKBmludGVudBgCIAEoCzInLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50SW50ZW50EjsKCHNuYXBzaG90GAMgASgLMikuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTbmFwc2hvdBI1CgVzdGF0ZRgEIAEoCzImLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50U3RhdGUSRAoNZGVzaXJlZF9zdGF0ZRgFIAEoDjItLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50RGVzaXJlZFN0YXRlElsKHnVwc3RyZWFtX2Rlc2lyZWRfY29uZmlndXJhdGlvbhgGIAEoCzIzLmRvdGNvcmUubW9kZWwudjEuVXBzdHJlYW1Nb2RlbERlc2lyZWRDb25maWd1cmF0aW9uEh0KFW1vZGVsX2RlcGxveW1lbnRfbmFtZRgHIAEoCRJPChJhY2NlbGVyYXRvcl9tZW1vcnkYCCABKAsyMy5kb3Rjb3JlLmRlcGxveW1lbnQudjEuQWNjZWxlcmF0b3JNZW1vcnlPYnNlcnZhdGlvbhJaCh9ub2RlX3Jlc29sdmVkX2xhdW5jaF9pZGVudGl0aWVzGAkgAygLMjEuZG90Y29yZS5kZXBsb3ltZW50LnYxLk5vZGVSZXNvbHZlZExhdW5jaElkZW50aXR5EjkKD3N0YXJ0ZWRfY29udGV4dBgKIAEoCzIgLmRvdGNvcmUubW9kZWwudjEuU3RhcnRlZENvbnRleHQSSgoYc3RhcnRlZF9jb250ZXh0X2Fkdmlzb3J5GAsgASgLMiguZG90Y29yZS5tb2RlbC52MS5TdGFydGVkQ29udGV4dEFkdmlzb3J5EhkKDGVuZ2luZV9zdGFydBgMIAEoBEgAiAEBEjMKD2VuZ2luZV9yZWFkeV9hdBgNIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBCDwoNX2VuZ2luZV9zdGFydCLNAQoOU3RhcnRlZENvbnRleHQSIQoUdG90YWxfY29udGV4dF90b2tlbnMYASABKARIAIgBARInChpjb250ZXh0X3Rva2Vuc19wZXJfcmVxdWVzdBgCIAEoBEgBiAEBEjcKCm92ZXJjb21taXQYAyABKAsyIy5kb3Rjb3JlLm1vZGVsLnYxLkNvbnRleHRPdmVyY29tbWl0QhcKFV90b3RhbF9jb250ZXh0X3Rva2Vuc0IdChtfY29udGV4dF90b2tlbnNfcGVyX3JlcXVlc3QiPwoWU3RhcnRlZENvbnRleHRBZHZpc29yeRIlCh1yZXNvbHZlZF90b3RhbF9jb250ZXh0X3Rva2VucxgBIAEoBCJYChFDb250ZXh0T3ZlcmNvbW1pdBJDCgtjb25zZXF1ZW5jZRgBIAEoDjIuLmRvdGNvcmUubW9kZWwudjEuQ29udGV4dE92ZXJjb21taXRDb25zZXF1ZW5jZSKbAQoVTW9kZWxEZXBsb3ltZW50SW50ZW50EjgKCXBsYWNlbWVudBgBIAEoCzIlLmRvdGNvcmUuZGVwbG95bWVudC52MS5FeGFjdFBsYWNlbWVudBJIChhyZXF1ZXN0ZWRfcGFyYWxsZWxfc2hhcGUYAiABKA4yJi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxQYXJhbGxlbFNoYXBlIrMBChdNb2RlbERlcGxveW1lbnRTbmFwc2hvdBJHCgVsb2NhbBgBIAEoCzI2LmRvdGNvcmUubW9kZWwudjEuUmVzb2x2ZWRMb2NhbE1vZGVsRGVwbG95bWVudFNuYXBzaG90SAASRQoIdXBzdHJlYW0YBCABKAsyMS5kb3Rjb3JlLm1vZGVsLnYxLlVwc3RyZWFtTW9kZWxEZXBsb3ltZW50U25hcHNob3RIAEIICgZzb3VyY2Uigg0KJFJlc29sdmVkTG9jYWxNb2RlbERlcGxveW1lbnRTbmFwc2hvdBIQCghtb2RlbF9pZBgBIAEoCRIaChJtb2RlbF9kaXNwbGF5X25hbWUYAiABKAkSFQoNbW9kZWxfdmVyc2lvbhgDIAEoCRIYChBjb25maWd1cmF0aW9uX2lkGAQgASgJEhIKCnByb2ZpbGVfaWQYBSABKAkSQQoPZW5naW5lX2FydGlmYWN0GAYgASgLMiguZG90Y29yZS5tb2RlbC52MS5SZXNvbHZlZEVuZ2luZUFydGlmYWN0EiYKGW1vZGVsX2FydGlmYWN0X2JpbmRpbmdfaWQYHiABKAlIAIgBARI5Cg5tb2RlbF9hcnRpZmFjdBgHIAEoCzIhLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEFydGlmYWN0EkcKE2F1eGlsaWFyeV9hcnRpZmFjdHMYCCADKAsyKi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxBdXhpbGlhcnlBcnRpZmFjdBJDChBoYXJkd2FyZV9zdXBwb3J0GBUgASgLMikuZG90Y29yZS5tb2RlbC52MS5SZXNvbHZlZEhhcmR3YXJlU3VwcG9ydBJKChVyZXNvbHZlZF9lbmdpbmVfc3RhdGUYCiABKAsyKy5kb3Rjb3JlLmVuZ2luZS52MS5SZXNvbHZlZEVuZ2luZU1vZGVsU3RhdGUSTgoWZXhlY3V0aW9uX2NhcGFiaWxpdGllcxgLIAEoCzIuLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEV4ZWN1dGlvbkNhcGFiaWxpdGllcxJGChJpbnB1dF9jYXBhYmlsaXRpZXMYDCABKAsyKi5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxJbnB1dENhcGFiaWxpdGllcxI/Cg1yZXF1ZXN0X2tpbmRzGBYgAygOMiguZG90Y29yZS5jYXRhbG9nLnYxLkluZmVyZW5jZVJlcXVlc3RLaW5kEjkKCHRoaW5raW5nGBsgASgLMicuZG90Y29yZS5jYXRhbG9nLnYxLlRoaW5raW5nRGVjbGFyYXRpb24SHgoWbWF4aW11bV9jb250ZXh0X3Rva2VucxgaIAEoBBJEChdlbmdpbmVfcGFyYW1ldGVyX3ZhbHVlcxgNIAEoCzIjLmRvdGNvcmUuY2F0YWxvZy52MS5QYXJhbWV0ZXJWYWx1ZXMSSgoXZW5naW5lX3BhcmFtZXRlcl9zY2hlbWEYDyABKAsyKS5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lUGFyYW1ldGVyU2NoZW1hEk4KIXByb2ZpbGVfZW5naW5lX3BhcmFtZXRlcl9kZWZhdWx0cxgXIAEoCzIjLmRvdGNvcmUuY2F0YWxvZy52MS5QYXJhbWV0ZXJWYWx1ZXMSZgotcHJvZmlsZV9lbmdpbmVfcGFyYW1ldGVyX3Zpc2liaWxpdHlfb3ZlcnJpZGVzGBggAygLMi8uZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlclZpc2liaWxpdHlPdmVycmlkZRJGChNkZXNpcmVkX2xhdW5jaF9wbGFuGBAgASgLMikuZG90Y29yZS5tb2RlbC52MS5Qb3J0YWJsZU1vZGVsTGF1bmNoUGxhbhIeChZjdXN0b21fYXJndW1lbnRfdG9rZW5zGBEgAygJEj8KEHJlc29sdmVkX29wdGlvbnMYEiADKAsyJS5kb3Rjb3JlLm1vZGVsLnYxLlJlc29sdmVkTW9kZWxPcHRpb24SQQoPc2VsZWN0ZWRfdGFyZ2V0GBMgASgLMiguZG90Y29yZS5tb2RlbC52MS5SZXNvbHZlZFNlbGVjdGVkVGFyZ2V0EjsKC21lbW9yeV9tb2RlGBkgASgLMiYuZG90Y29yZS5tb2RlbC52MS5EZXBsb3ltZW50TWVtb3J5TW9kZRIwCgZzaXppbmcYFCABKAsyIC5kb3Rjb3JlLm1vZGVsLnYxLlJlc29sdmVkU2l6aW5nEjwKDmNhdGFsb2dfc291cmNlGBwgASgOMiQuZG90Y29yZS5tb2RlbC52MS5Nb2RlbENhdGFsb2dTb3VyY2USHQoQY2F0YWxvZ19yZXZpc2lvbhgdIAEoCUgBiAEBQhwKGl9tb2RlbF9hcnRpZmFjdF9iaW5kaW5nX2lkQhMKEV9jYXRhbG9nX3JldmlzaW9uIkwKE1Jlc29sdmVkTW9kZWxPcHRpb24SNQoGdmFsdWVzGAEgASgLMiUuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsT3B0aW9uVmFsdWVzIq0BChdSZXNvbHZlZEhhcmR3YXJlU3VwcG9ydBIZChFoYXJkd2FyZV9jbGFzc19pZBgBIAEoCRIuCghzZWxlY3RvchgCIAEoCzIcLmRvdGNvcmUuY2F0YWxvZy52MS5TZWxlY3RvchJHChVoYXJkd2FyZV9yZXF1aXJlbWVudHMYAyABKAsyKC5kb3Rjb3JlLmNhdGFsb2cudjEuSGFyZHdhcmVSZXF1aXJlbWVudHMi0gEKFlJlc29sdmVkU2VsZWN0ZWRUYXJnZXQSXgofYWNjZWxlcmF0b3JfbWVtb3J5X2FyY2hpdGVjdHVyZRgBIAEoDjI1LmRvdGNvcmUub2JzZXJ2YXRpb24udjEuQWNjZWxlcmF0b3JNZW1vcnlBcmNoaXRlY3R1cmUSMAojYWNjZWxlcmF0b3JfbWVtb3J5X3Bvb2xfdG90YWxfYnl0ZXMYAiABKARIAIgBAUImCiRfYWNjZWxlcmF0b3JfbWVtb3J5X3Bvb2xfdG90YWxfYnl0ZXMilAEKFERlcGxveW1lbnRNZW1vcnlNb2RlEjsKCmJ5X2NvbnRleHQYASABKAsyJS5kb3Rjb3JlLm1vZGVsLnYxLkJ5Q29udGV4dE1lbW9yeU1vZGVIABI3CghmdWxsX2dwdRgCIAEoCzIjLmRvdGNvcmUubW9kZWwudjEuRnVsbEdwdU1lbW9yeU1vZGVIAEIGCgRtb2RlIhUKE0J5Q29udGV4dE1lbW9yeU1vZGUiEwoRRnVsbEdwdU1lbW9yeU1vZGUi0QIKDlJlc29sdmVkU2l6aW5nEiUKGGFjY2VsZXJhdG9yX21lbW9yeV9ieXRlcxgBIAEoBEgAiAEBEiQKHGRlcml2ZWRfZW5naW5lX3BhcmFtZXRlcl9pZHMYAiADKAkSHgoRaG9zdF9tZW1vcnlfYnl0ZXMYAyABKARIAYgBARIbChNjbGFpbV93aGlsZV9ydW5uaW5nGAQgASgIEiAKE2VuZ2luZV9tYXJnaW5fYnl0ZXMYBSABKARIAogBARIYChB3aG9sZV9wb29sX2NsYWltGAYgASgIEi4KBnN0YXR1cxgHIAEoCzIeLmRvdGNvcmUubW9kZWwudjEuU2l6aW5nU3RhdHVzQhsKGV9hY2NlbGVyYXRvcl9tZW1vcnlfYnl0ZXNCFAoSX2hvc3RfbWVtb3J5X2J5dGVzQhYKFF9lbmdpbmVfbWFyZ2luX2J5dGVzIjwKDFNpemluZ1N0YXR1cxIsCgVsZXZlbBgBIAEoDjIdLmRvdGNvcmUubW9kZWwudjEuU2l6aW5nTGV2ZWwizwMKFlJlc29sdmVkRW5naW5lQXJ0aWZhY3QSGQoRZW5naW5lX3JlbGVhc2VfaWQYASABKAkSMgoLZW5naW5lX2tpbmQYAiABKA4yHS5kb3Rjb3JlLmVuZ2luZS52MS5FbmdpbmVLaW5kEhYKDmVuZ2luZV92ZXJzaW9uGAMgASgJEjQKCGFydGlmYWN0GAQgASgLMiIuZG90Y29yZS5jYXRhbG9nLnYxLkVuZ2luZUFydGlmYWN0EjEKCHBsYXRmb3JtGAcgASgLMh8uZG90Y29yZS5jYXRhbG9nLnYxLk9jaVBsYXRmb3JtEhMKC2FjY2VsZXJhdG9yGAggASgJEisKI21pbmltdW1fbnZpZGlhX2RyaXZlcl9tYWpvcl92ZXJzaW9uGAkgASgNEkwKEnByZXBhcmF0aW9uX3BvbGljeRgFIAEoDjIwLmRvdGNvcmUuZGVwbG95bWVudC52MS5BcnRpZmFjdFByZXBhcmF0aW9uUG9saWN5EhcKD2xhdW5jaF9pZGVudGl0eRgGIAEoCRI8ChBzdG9yYWdlX2JpbmRpbmdzGAogAygLMiIuZG90Y29yZS5jYXRhbG9nLnYxLlN0b3JhZ2VCaW5kaW5nIsMBChdQb3J0YWJsZU1vZGVsTGF1bmNoUGxhbhJFCglhcmd1bWVudHMYASADKAsyMi5kb3Rjb3JlLm1vZGVsLnYxLlBvcnRhYmxlTW9kZWxMYXVuY2hBcmd1bWVudFRva2VuEhYKDmZvcm1hdF92ZXJzaW9uGAIgASgNEkkKEWFydGlmYWN0X2JpbmRpbmdzGAMgAygLMi4uZG90Y29yZS5tb2RlbC52MS5Qb3J0YWJsZU1vZGVsQXJ0aWZhY3RCaW5kaW5nIsIBCiBQb3J0YWJsZU1vZGVsTGF1bmNoQXJndW1lbnRUb2tlbhIRCgdsaXRlcmFsGAEgASgJSAASHQoTYXJ0aWZhY3RfYmluZGluZ19pZBgCIAEoCUgAEjMKEWVuZ2luZV9leGVjdXRhYmxlGAMgASgLMhYuZ29vZ2xlLnByb3RvYnVmLkVtcHR5SAASFgoMc2VydmljZV9ob3N0GAQgASgJSAASFgoMc2VydmljZV9wb3J0GAUgASgJSABCBwoFdmFsdWUijwEKHFBvcnRhYmxlTW9kZWxBcnRpZmFjdEJpbmRpbmcSEgoKYmluZGluZ19pZBgBIAEoCRIbChFtb2RlbF9hcnRpZmFjdF9pZBgCIAEoCUgAEh8KFWF1eGlsaWFyeV9hcnRpZmFjdF9pZBgDIAEoCUgAEhEKCXJlYWRfb25seRgFIAEoCEIKCghhcnRpZmFjdCJtCh9VcHN0cmVhbU1vZGVsRGVwbG95bWVudFNuYXBzaG90EkoKF3Vwc3RyZWFtX21vZGVsX3RlbXBsYXRlGAEgASgLMikuZG90Y29yZS5jYXRhbG9nLnYxLlVwc3RyZWFtTW9kZWxUZW1wbGF0ZSKlAgohVXBzdHJlYW1Nb2RlbERlc2lyZWRDb25maWd1cmF0aW9uEhkKEXVwc3RyZWFtX21vZGVsX2lkGAEgASgJEg8KB2FwaV9rZXkYAiABKAkSTAoSaW5wdXRfY2FwYWJpbGl0aWVzGAQgASgLMjAuZG90Y29yZS5tb2RlbC52MS5VcHN0cmVhbU1vZGVsSW5wdXRDYXBhYmlsaXRpZXMSSQoIZW5kcG9pbnQYBSABKAsyNy5kb3Rjb3JlLm1vZGVsLnYxLk9wZW5BaUNvbXBhdGlibGVFbmRwb2ludENvbmZpZ3VyYXRpb24SOwoIYm91bmRhcnkYBiABKAsyKS5kb3Rjb3JlLmNhdGFsb2cudjEuVXBzdHJlYW1Nb2RlbEJvdW5kYXJ5Ik8KHlVwc3RyZWFtTW9kZWxJbnB1dENhcGFiaWxpdGllcxIVCg1zdXBwb3J0c190ZXh0GAEgASgIEhYKDnN1cHBvcnRzX2ltYWdlGAIgASgIIm8KJU9wZW5BaUNvbXBhdGlibGVFbmRwb2ludENvbmZpZ3VyYXRpb24SEAoIYmFzZV91cmwYASABKAkSGwoTYWxsb3dfaW5zZWN1cmVfaHR0cBgCIAEoCBIXCg90YWlsY2F0X2FkZHJlc3MYAyABKAkqpAIKIk1vZGVsRGVwbG95bWVudExpZmVjeWNsZVRyYW5zaXRpb24SNQoxTU9ERUxfREVQTE9ZTUVOVF9MSUZFQ1lDTEVfVFJBTlNJVElPTl9VTlNQRUNJRklFRBAAEjAKLE1PREVMX0RFUExPWU1FTlRfTElGRUNZQ0xFX1RSQU5TSVRJT05fQ1JFQVRFEAESLworTU9ERUxfREVQTE9ZTUVOVF9MSUZFQ1lDTEVfVFJBTlNJVElPTl9QQVVTRRACEjAKLE1PREVMX0RFUExPWU1FTlRfTElGRUNZQ0xFX1RSQU5TSVRJT05fUkVTVU1FEAMSMgouTU9ERUxfREVQTE9ZTUVOVF9MSUZFQ1lDTEVfVFJBTlNJVElPTl9URUFSRE9XThAEKtEBChtNb2RlbERlcGxveW1lbnREZXNpcmVkU3RhdGUSLgoqTU9ERUxfREVQTE9ZTUVOVF9ERVNJUkVEX1NUQVRFX1VOU1BFQ0lGSUVEEAASKgomTU9ERUxfREVQTE9ZTUVOVF9ERVNJUkVEX1NUQVRFX1BSRVNFTlQQARIrCidNT0RFTF9ERVBMT1lNRU5UX0RFU0lSRURfU1RBVEVfVEVBUkRPV04QAhIpCiVNT0RFTF9ERVBMT1lNRU5UX0RFU0lSRURfU1RBVEVfUEFVU0VEEAMq+QEKHENvbnRleHRPdmVyY29tbWl0Q29uc2VxdWVuY2USLgoqQ09OVEVYVF9PVkVSQ09NTUlUX0NPTlNFUVVFTkNFX1VOU1BFQ0lGSUVEEAASNwozQ09OVEVYVF9PVkVSQ09NTUlUX0NPTlNFUVVFTkNFX0FDVElWRV9SRVFVRVNUU19GQUlMEAESNgoyQ09OVEVYVF9PVkVSQ09NTUlUX0NPTlNFUVVFTkNFX1JFUVVFU1RTX1JFQ09NUFVURUQQAhI4CjRDT05URVhUX09WRVJDT01NSVRfQ09OU0VRVUVOQ0VfUkVRVUVTVFNfU1dBUF9UT19IT1NUEAMqeAoLU2l6aW5nTGV2ZWwSHAoYU0laSU5HX0xFVkVMX1VOU1BFQ0lGSUVEEAASGgoWU0laSU5HX0xFVkVMX05PVF9TSVpFRBABEhYKElNJWklOR19MRVZFTF9ST1VHSBACEhcKE1NJWklOR19MRVZFTF9GSVRURUQQAyqgAQoSTW9kZWxDYXRhbG9nU291cmNlEiQKIE1PREVMX0NBVEFMT0dfU09VUkNFX1VOU1BFQ0lGSUVEEAASHwobTU9ERUxfQ0FUQUxPR19TT1VSQ0VfTUFTVEVSEAESHQoZTU9ERUxfQ0FUQUxPR19TT1VSQ0VfU0lURRACEiQKIE1PREVMX0NBVEFMT0dfU09VUkNFX0RFVkVMT1BNRU5UEANiBnByb3RvMw", [file_dotcore_catalog_v1_engine_release, file_dotcore_catalog_v1_execution, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_model, file_dotcore_catalog_v1_model_capabilities, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_catalog_v1_upstream_model_template, file_dotcore_deployment_v1_accelerator_memory, file_dotcore_deployment_v1_artifact, file_dotcore_deployment_v1_placement, file_dotcore_engine_v1_engine, file_dotcore_model_v1_state, file_dotcore_observation_v1_observation, file_google_protobuf_empty, file_google_protobuf_timestamp]);
+  fileDesc("CiFkb3Rjb3JlL21vZGVsL3YxL2RlcGxveW1lbnQucHJvdG8SEGRvdGNvcmUubW9kZWwudjEirwUKGk1vZGVsRGVwbG95bWVudERlY2xhcmF0aW9uEhsKE21vZGVsX2RlcGxveW1lbnRfaWQYASABKAkSOAoJcGxhY2VtZW50GAIgASgLMiUuZG90Y29yZS5kZXBsb3ltZW50LnYxLkV4YWN0UGxhY2VtZW50EkgKGHJlcXVlc3RlZF9wYXJhbGxlbF9zaGFwZRgDIAEoDjImLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbFBhcmFsbGVsU2hhcGUSOwoIc25hcHNob3QYBCABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFNuYXBzaG90EkQKDWRlc2lyZWRfc3RhdGUYBSABKA4yLS5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudERlc2lyZWRTdGF0ZRJbCh51cHN0cmVhbV9kZXNpcmVkX2NvbmZpZ3VyYXRpb24YBiABKAsyMy5kb3Rjb3JlLm1vZGVsLnYxLlVwc3RyZWFtTW9kZWxEZXNpcmVkQ29uZmlndXJhdGlvbhIdChVtb2RlbF9kZXBsb3ltZW50X25hbWUYByABKAkSHAoUbGlmZWN5Y2xlX2dlbmVyYXRpb24YCCABKAQSUgoUbGlmZWN5Y2xlX3RyYW5zaXRpb24YCSABKA4yNC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudExpZmVjeWNsZVRyYW5zaXRpb24SIwobbGlmZWN5Y2xlX3JlY292ZXJ5X3JlcXVpcmVkGAogASgIEloKH25vZGVfcmVzb2x2ZWRfbGF1bmNoX2lkZW50aXRpZXMYCyADKAsyMS5kb3Rjb3JlLmRlcGxveW1lbnQudjEuTm9kZVJlc29sdmVkTGF1bmNoSWRlbnRpdHkihgcKD01vZGVsRGVwbG95bWVudBIbChNtb2RlbF9kZXBsb3ltZW50X2lkGAEgASgJEjcKBmludGVudBgCIAEoCzInLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50SW50ZW50EjsKCHNuYXBzaG90GAMgASgLMikuZG90Y29yZS5tb2RlbC52MS5Nb2RlbERlcGxveW1lbnRTbmFwc2hvdBI1CgVzdGF0ZRgEIAEoCzImLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50U3RhdGUSRAoNZGVzaXJlZF9zdGF0ZRgFIAEoDjItLmRvdGNvcmUubW9kZWwudjEuTW9kZWxEZXBsb3ltZW50RGVzaXJlZFN0YXRlElsKHnVwc3RyZWFtX2Rlc2lyZWRfY29uZmlndXJhdGlvbhgGIAEoCzIzLmRvdGNvcmUubW9kZWwudjEuVXBzdHJlYW1Nb2RlbERlc2lyZWRDb25maWd1cmF0aW9uEh0KFW1vZGVsX2RlcGxveW1lbnRfbmFtZRgHIAEoCRJPChJhY2NlbGVyYXRvcl9tZW1vcnkYCCABKAsyMy5kb3Rjb3JlLmRlcGxveW1lbnQudjEuQWNjZWxlcmF0b3JNZW1vcnlPYnNlcnZhdGlvbhJaCh9ub2RlX3Jlc29sdmVkX2xhdW5jaF9pZGVudGl0aWVzGAkgAygLMjEuZG90Y29yZS5kZXBsb3ltZW50LnYxLk5vZGVSZXNvbHZlZExhdW5jaElkZW50aXR5EjkKD3N0YXJ0ZWRfY29udGV4dBgKIAEoCzIgLmRvdGNvcmUubW9kZWwudjEuU3RhcnRlZENvbnRleHQSSgoYc3RhcnRlZF9jb250ZXh0X2Fkdmlzb3J5GAsgASgLMiguZG90Y29yZS5tb2RlbC52MS5TdGFydGVkQ29udGV4dEFkdmlzb3J5EhkKDGVuZ2luZV9zdGFydBgMIAEoBEgAiAEBEjMKD2VuZ2luZV9yZWFkeV9hdBgNIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASPAoLc2V0X3NlY3JldHMYDiADKAsyJy5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsRGVwbG95bWVudFNlY3JldBIUCgxmcmllbmRfbW9kZWwYDyABKAhCDwoNX2VuZ2luZV9zdGFydCJ7ChVNb2RlbERlcGxveW1lbnRTZWNyZXQSOQoIdXBzdHJlYW0YASABKA4yJS5kb3Rjb3JlLm1vZGVsLnYxLlVwc3RyZWFtTW9kZWxTZWNyZXRIABIdChNlbmdpbmVfcGFyYW1ldGVyX2lkGAIgASgJSABCCAoGc2VjcmV0Is0BCg5TdGFydGVkQ29udGV4dBIhChR0b3RhbF9jb250ZXh0X3Rva2VucxgBIAEoBEgAiAEBEicKGmNvbnRleHRfdG9rZW5zX3Blcl9yZXF1ZXN0GAIgASgESAGIAQESNwoKb3ZlcmNvbW1pdBgDIAEoCzIjLmRvdGNvcmUubW9kZWwudjEuQ29udGV4dE92ZXJjb21taXRCFwoVX3RvdGFsX2NvbnRleHRfdG9rZW5zQh0KG19jb250ZXh0X3Rva2Vuc19wZXJfcmVxdWVzdCI/ChZTdGFydGVkQ29udGV4dEFkdmlzb3J5EiUKHXJlc29sdmVkX3RvdGFsX2NvbnRleHRfdG9rZW5zGAEgASgEIlgKEUNvbnRleHRPdmVyY29tbWl0EkMKC2NvbnNlcXVlbmNlGAEgASgOMi4uZG90Y29yZS5tb2RlbC52MS5Db250ZXh0T3ZlcmNvbW1pdENvbnNlcXVlbmNlIpsBChVNb2RlbERlcGxveW1lbnRJbnRlbnQSOAoJcGxhY2VtZW50GAEgASgLMiUuZG90Y29yZS5kZXBsb3ltZW50LnYxLkV4YWN0UGxhY2VtZW50EkgKGHJlcXVlc3RlZF9wYXJhbGxlbF9zaGFwZRgCIAEoDjImLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbFBhcmFsbGVsU2hhcGUiswEKF01vZGVsRGVwbG95bWVudFNuYXBzaG90EkcKBWxvY2FsGAEgASgLMjYuZG90Y29yZS5tb2RlbC52MS5SZXNvbHZlZExvY2FsTW9kZWxEZXBsb3ltZW50U25hcHNob3RIABJFCgh1cHN0cmVhbRgEIAEoCzIxLmRvdGNvcmUubW9kZWwudjEuVXBzdHJlYW1Nb2RlbERlcGxveW1lbnRTbmFwc2hvdEgAQggKBnNvdXJjZSKCDQokUmVzb2x2ZWRMb2NhbE1vZGVsRGVwbG95bWVudFNuYXBzaG90EhAKCG1vZGVsX2lkGAEgASgJEhoKEm1vZGVsX2Rpc3BsYXlfbmFtZRgCIAEoCRIVCg1tb2RlbF92ZXJzaW9uGAMgASgJEhgKEGNvbmZpZ3VyYXRpb25faWQYBCABKAkSEgoKcHJvZmlsZV9pZBgFIAEoCRJBCg9lbmdpbmVfYXJ0aWZhY3QYBiABKAsyKC5kb3Rjb3JlLm1vZGVsLnYxLlJlc29sdmVkRW5naW5lQXJ0aWZhY3QSJgoZbW9kZWxfYXJ0aWZhY3RfYmluZGluZ19pZBgeIAEoCUgAiAEBEjkKDm1vZGVsX2FydGlmYWN0GAcgASgLMiEuZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsQXJ0aWZhY3QSRwoTYXV4aWxpYXJ5X2FydGlmYWN0cxgIIAMoCzIqLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbEF1eGlsaWFyeUFydGlmYWN0EkMKEGhhcmR3YXJlX3N1cHBvcnQYFSABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLlJlc29sdmVkSGFyZHdhcmVTdXBwb3J0EkoKFXJlc29sdmVkX2VuZ2luZV9zdGF0ZRgKIAEoCzIrLmRvdGNvcmUuZW5naW5lLnYxLlJlc29sdmVkRW5naW5lTW9kZWxTdGF0ZRJOChZleGVjdXRpb25fY2FwYWJpbGl0aWVzGAsgASgLMi4uZG90Y29yZS5jYXRhbG9nLnYxLk1vZGVsRXhlY3V0aW9uQ2FwYWJpbGl0aWVzEkYKEmlucHV0X2NhcGFiaWxpdGllcxgMIAEoCzIqLmRvdGNvcmUuY2F0YWxvZy52MS5Nb2RlbElucHV0Q2FwYWJpbGl0aWVzEj8KDXJlcXVlc3Rfa2luZHMYFiADKA4yKC5kb3Rjb3JlLmNhdGFsb2cudjEuSW5mZXJlbmNlUmVxdWVzdEtpbmQSOQoIdGhpbmtpbmcYGyABKAsyJy5kb3Rjb3JlLmNhdGFsb2cudjEuVGhpbmtpbmdEZWNsYXJhdGlvbhIeChZtYXhpbXVtX2NvbnRleHRfdG9rZW5zGBogASgEEkQKF2VuZ2luZV9wYXJhbWV0ZXJfdmFsdWVzGA0gASgLMiMuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlclZhbHVlcxJKChdlbmdpbmVfcGFyYW1ldGVyX3NjaGVtYRgPIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5FbmdpbmVQYXJhbWV0ZXJTY2hlbWESTgohcHJvZmlsZV9lbmdpbmVfcGFyYW1ldGVyX2RlZmF1bHRzGBcgASgLMiMuZG90Y29yZS5jYXRhbG9nLnYxLlBhcmFtZXRlclZhbHVlcxJmCi1wcm9maWxlX2VuZ2luZV9wYXJhbWV0ZXJfdmlzaWJpbGl0eV9vdmVycmlkZXMYGCADKAsyLy5kb3Rjb3JlLmNhdGFsb2cudjEuUGFyYW1ldGVyVmlzaWJpbGl0eU92ZXJyaWRlEkYKE2Rlc2lyZWRfbGF1bmNoX3BsYW4YECABKAsyKS5kb3Rjb3JlLm1vZGVsLnYxLlBvcnRhYmxlTW9kZWxMYXVuY2hQbGFuEh4KFmN1c3RvbV9hcmd1bWVudF90b2tlbnMYESADKAkSPwoQcmVzb2x2ZWRfb3B0aW9ucxgSIAMoCzIlLmRvdGNvcmUubW9kZWwudjEuUmVzb2x2ZWRNb2RlbE9wdGlvbhJBCg9zZWxlY3RlZF90YXJnZXQYEyABKAsyKC5kb3Rjb3JlLm1vZGVsLnYxLlJlc29sdmVkU2VsZWN0ZWRUYXJnZXQSOwoLbWVtb3J5X21vZGUYGSABKAsyJi5kb3Rjb3JlLm1vZGVsLnYxLkRlcGxveW1lbnRNZW1vcnlNb2RlEjAKBnNpemluZxgUIAEoCzIgLmRvdGNvcmUubW9kZWwudjEuUmVzb2x2ZWRTaXppbmcSPAoOY2F0YWxvZ19zb3VyY2UYHCABKA4yJC5kb3Rjb3JlLm1vZGVsLnYxLk1vZGVsQ2F0YWxvZ1NvdXJjZRIdChBjYXRhbG9nX3JldmlzaW9uGB0gASgJSAGIAQFCHAoaX21vZGVsX2FydGlmYWN0X2JpbmRpbmdfaWRCEwoRX2NhdGFsb2dfcmV2aXNpb24iTAoTUmVzb2x2ZWRNb2RlbE9wdGlvbhI1CgZ2YWx1ZXMYASABKAsyJS5kb3Rjb3JlLmNhdGFsb2cudjEuTW9kZWxPcHRpb25WYWx1ZXMirQEKF1Jlc29sdmVkSGFyZHdhcmVTdXBwb3J0EhkKEWhhcmR3YXJlX2NsYXNzX2lkGAEgASgJEi4KCHNlbGVjdG9yGAIgASgLMhwuZG90Y29yZS5jYXRhbG9nLnYxLlNlbGVjdG9yEkcKFWhhcmR3YXJlX3JlcXVpcmVtZW50cxgDIAEoCzIoLmRvdGNvcmUuY2F0YWxvZy52MS5IYXJkd2FyZVJlcXVpcmVtZW50cyLSAQoWUmVzb2x2ZWRTZWxlY3RlZFRhcmdldBJeCh9hY2NlbGVyYXRvcl9tZW1vcnlfYXJjaGl0ZWN0dXJlGAEgASgOMjUuZG90Y29yZS5vYnNlcnZhdGlvbi52MS5BY2NlbGVyYXRvck1lbW9yeUFyY2hpdGVjdHVyZRIwCiNhY2NlbGVyYXRvcl9tZW1vcnlfcG9vbF90b3RhbF9ieXRlcxgCIAEoBEgAiAEBQiYKJF9hY2NlbGVyYXRvcl9tZW1vcnlfcG9vbF90b3RhbF9ieXRlcyKUAQoURGVwbG95bWVudE1lbW9yeU1vZGUSOwoKYnlfY29udGV4dBgBIAEoCzIlLmRvdGNvcmUubW9kZWwudjEuQnlDb250ZXh0TWVtb3J5TW9kZUgAEjcKCGZ1bGxfZ3B1GAIgASgLMiMuZG90Y29yZS5tb2RlbC52MS5GdWxsR3B1TWVtb3J5TW9kZUgAQgYKBG1vZGUiFQoTQnlDb250ZXh0TWVtb3J5TW9kZSITChFGdWxsR3B1TWVtb3J5TW9kZSLRAgoOUmVzb2x2ZWRTaXppbmcSJQoYYWNjZWxlcmF0b3JfbWVtb3J5X2J5dGVzGAEgASgESACIAQESJAocZGVyaXZlZF9lbmdpbmVfcGFyYW1ldGVyX2lkcxgCIAMoCRIeChFob3N0X21lbW9yeV9ieXRlcxgDIAEoBEgBiAEBEhsKE2NsYWltX3doaWxlX3J1bm5pbmcYBCABKAgSIAoTZW5naW5lX21hcmdpbl9ieXRlcxgFIAEoBEgCiAEBEhgKEHdob2xlX3Bvb2xfY2xhaW0YBiABKAgSLgoGc3RhdHVzGAcgASgLMh4uZG90Y29yZS5tb2RlbC52MS5TaXppbmdTdGF0dXNCGwoZX2FjY2VsZXJhdG9yX21lbW9yeV9ieXRlc0IUChJfaG9zdF9tZW1vcnlfYnl0ZXNCFgoUX2VuZ2luZV9tYXJnaW5fYnl0ZXMiPAoMU2l6aW5nU3RhdHVzEiwKBWxldmVsGAEgASgOMh0uZG90Y29yZS5tb2RlbC52MS5TaXppbmdMZXZlbCLPAwoWUmVzb2x2ZWRFbmdpbmVBcnRpZmFjdBIZChFlbmdpbmVfcmVsZWFzZV9pZBgBIAEoCRIyCgtlbmdpbmVfa2luZBgCIAEoDjIdLmRvdGNvcmUuZW5naW5lLnYxLkVuZ2luZUtpbmQSFgoOZW5naW5lX3ZlcnNpb24YAyABKAkSNAoIYXJ0aWZhY3QYBCABKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuRW5naW5lQXJ0aWZhY3QSMQoIcGxhdGZvcm0YByABKAsyHy5kb3Rjb3JlLmNhdGFsb2cudjEuT2NpUGxhdGZvcm0SEwoLYWNjZWxlcmF0b3IYCCABKAkSKwojbWluaW11bV9udmlkaWFfZHJpdmVyX21ham9yX3ZlcnNpb24YCSABKA0STAoScHJlcGFyYXRpb25fcG9saWN5GAUgASgOMjAuZG90Y29yZS5kZXBsb3ltZW50LnYxLkFydGlmYWN0UHJlcGFyYXRpb25Qb2xpY3kSFwoPbGF1bmNoX2lkZW50aXR5GAYgASgJEjwKEHN0b3JhZ2VfYmluZGluZ3MYCiADKAsyIi5kb3Rjb3JlLmNhdGFsb2cudjEuU3RvcmFnZUJpbmRpbmciwwEKF1BvcnRhYmxlTW9kZWxMYXVuY2hQbGFuEkUKCWFyZ3VtZW50cxgBIAMoCzIyLmRvdGNvcmUubW9kZWwudjEuUG9ydGFibGVNb2RlbExhdW5jaEFyZ3VtZW50VG9rZW4SFgoOZm9ybWF0X3ZlcnNpb24YAiABKA0SSQoRYXJ0aWZhY3RfYmluZGluZ3MYAyADKAsyLi5kb3Rjb3JlLm1vZGVsLnYxLlBvcnRhYmxlTW9kZWxBcnRpZmFjdEJpbmRpbmciwgEKIFBvcnRhYmxlTW9kZWxMYXVuY2hBcmd1bWVudFRva2VuEhEKB2xpdGVyYWwYASABKAlIABIdChNhcnRpZmFjdF9iaW5kaW5nX2lkGAIgASgJSAASMwoRZW5naW5lX2V4ZWN1dGFibGUYAyABKAsyFi5nb29nbGUucHJvdG9idWYuRW1wdHlIABIWCgxzZXJ2aWNlX2hvc3QYBCABKAlIABIWCgxzZXJ2aWNlX3BvcnQYBSABKAlIAEIHCgV2YWx1ZSKPAQocUG9ydGFibGVNb2RlbEFydGlmYWN0QmluZGluZxISCgpiaW5kaW5nX2lkGAEgASgJEhsKEW1vZGVsX2FydGlmYWN0X2lkGAIgASgJSAASHwoVYXV4aWxpYXJ5X2FydGlmYWN0X2lkGAMgASgJSAASEQoJcmVhZF9vbmx5GAUgASgIQgoKCGFydGlmYWN0Im0KH1Vwc3RyZWFtTW9kZWxEZXBsb3ltZW50U25hcHNob3QSSgoXdXBzdHJlYW1fbW9kZWxfdGVtcGxhdGUYASABKAsyKS5kb3Rjb3JlLmNhdGFsb2cudjEuVXBzdHJlYW1Nb2RlbFRlbXBsYXRlIqUCCiFVcHN0cmVhbU1vZGVsRGVzaXJlZENvbmZpZ3VyYXRpb24SGQoRdXBzdHJlYW1fbW9kZWxfaWQYASABKAkSDwoHYXBpX2tleRgCIAEoCRJMChJpbnB1dF9jYXBhYmlsaXRpZXMYBCABKAsyMC5kb3Rjb3JlLm1vZGVsLnYxLlVwc3RyZWFtTW9kZWxJbnB1dENhcGFiaWxpdGllcxJJCghlbmRwb2ludBgFIAEoCzI3LmRvdGNvcmUubW9kZWwudjEuT3BlbkFpQ29tcGF0aWJsZUVuZHBvaW50Q29uZmlndXJhdGlvbhI7Cghib3VuZGFyeRgGIAEoCzIpLmRvdGNvcmUuY2F0YWxvZy52MS5VcHN0cmVhbU1vZGVsQm91bmRhcnkiTwoeVXBzdHJlYW1Nb2RlbElucHV0Q2FwYWJpbGl0aWVzEhUKDXN1cHBvcnRzX3RleHQYASABKAgSFgoOc3VwcG9ydHNfaW1hZ2UYAiABKAgibwolT3BlbkFpQ29tcGF0aWJsZUVuZHBvaW50Q29uZmlndXJhdGlvbhIQCghiYXNlX3VybBgBIAEoCRIbChNhbGxvd19pbnNlY3VyZV9odHRwGAIgASgIEhcKD3RhaWxjYXRfYWRkcmVzcxgDIAEoCSqKAQoTVXBzdHJlYW1Nb2RlbFNlY3JldBIlCiFVUFNUUkVBTV9NT0RFTF9TRUNSRVRfVU5TUEVDSUZJRUQQABIhCh1VUFNUUkVBTV9NT0RFTF9TRUNSRVRfQVBJX0tFWRABEikKJVVQU1RSRUFNX01PREVMX1NFQ1JFVF9UQUlMQ0FUX0FERFJFU1MQAiqkAgoiTW9kZWxEZXBsb3ltZW50TGlmZWN5Y2xlVHJhbnNpdGlvbhI1CjFNT0RFTF9ERVBMT1lNRU5UX0xJRkVDWUNMRV9UUkFOU0lUSU9OX1VOU1BFQ0lGSUVEEAASMAosTU9ERUxfREVQTE9ZTUVOVF9MSUZFQ1lDTEVfVFJBTlNJVElPTl9DUkVBVEUQARIvCitNT0RFTF9ERVBMT1lNRU5UX0xJRkVDWUNMRV9UUkFOU0lUSU9OX1BBVVNFEAISMAosTU9ERUxfREVQTE9ZTUVOVF9MSUZFQ1lDTEVfVFJBTlNJVElPTl9SRVNVTUUQAxIyCi5NT0RFTF9ERVBMT1lNRU5UX0xJRkVDWUNMRV9UUkFOU0lUSU9OX1RFQVJET1dOEAQq0QEKG01vZGVsRGVwbG95bWVudERlc2lyZWRTdGF0ZRIuCipNT0RFTF9ERVBMT1lNRU5UX0RFU0lSRURfU1RBVEVfVU5TUEVDSUZJRUQQABIqCiZNT0RFTF9ERVBMT1lNRU5UX0RFU0lSRURfU1RBVEVfUFJFU0VOVBABEisKJ01PREVMX0RFUExPWU1FTlRfREVTSVJFRF9TVEFURV9URUFSRE9XThACEikKJU1PREVMX0RFUExPWU1FTlRfREVTSVJFRF9TVEFURV9QQVVTRUQQAyr5AQocQ29udGV4dE92ZXJjb21taXRDb25zZXF1ZW5jZRIuCipDT05URVhUX09WRVJDT01NSVRfQ09OU0VRVUVOQ0VfVU5TUEVDSUZJRUQQABI3CjNDT05URVhUX09WRVJDT01NSVRfQ09OU0VRVUVOQ0VfQUNUSVZFX1JFUVVFU1RTX0ZBSUwQARI2CjJDT05URVhUX09WRVJDT01NSVRfQ09OU0VRVUVOQ0VfUkVRVUVTVFNfUkVDT01QVVRFRBACEjgKNENPTlRFWFRfT1ZFUkNPTU1JVF9DT05TRVFVRU5DRV9SRVFVRVNUU19TV0FQX1RPX0hPU1QQAyp4CgtTaXppbmdMZXZlbBIcChhTSVpJTkdfTEVWRUxfVU5TUEVDSUZJRUQQABIaChZTSVpJTkdfTEVWRUxfTk9UX1NJWkVEEAESFgoSU0laSU5HX0xFVkVMX1JPVUdIEAISFwoTU0laSU5HX0xFVkVMX0ZJVFRFRBADKqABChJNb2RlbENhdGFsb2dTb3VyY2USJAogTU9ERUxfQ0FUQUxPR19TT1VSQ0VfVU5TUEVDSUZJRUQQABIfChtNT0RFTF9DQVRBTE9HX1NPVVJDRV9NQVNURVIQARIdChlNT0RFTF9DQVRBTE9HX1NPVVJDRV9TSVRFEAISJAogTU9ERUxfQ0FUQUxPR19TT1VSQ0VfREVWRUxPUE1FTlQQA2IGcHJvdG8z", [file_dotcore_catalog_v1_engine_release, file_dotcore_catalog_v1_execution, file_dotcore_catalog_v1_hardware_class, file_dotcore_catalog_v1_model, file_dotcore_catalog_v1_model_capabilities, file_dotcore_catalog_v1_oci, file_dotcore_catalog_v1_parameter, file_dotcore_catalog_v1_selector, file_dotcore_catalog_v1_storage, file_dotcore_catalog_v1_upstream_model_template, file_dotcore_deployment_v1_accelerator_memory, file_dotcore_deployment_v1_artifact, file_dotcore_deployment_v1_placement, file_dotcore_engine_v1_engine, file_dotcore_model_v1_state, file_dotcore_observation_v1_observation, file_google_protobuf_empty, file_google_protobuf_timestamp]);
 
 /**
  * Declarative active model deployment in a desired site. It is written only by
@@ -141,7 +141,8 @@ export const ModelDeploymentDeclarationSchema: GenMessage<ModelDeploymentDeclara
 
 /**
  * Controller-owned deployment state exposed through model service. Backend-native
- * workload identity and controller-selected placement are intentionally absent.
+ * workload identity and controller-selected placement are intentionally absent. Secret values are
+ * left out everywhere in it, and values after sensitive flags in launch arguments are masked.
  *
  * @generated from message dotcore.model.v1.ModelDeployment
  */
@@ -182,7 +183,7 @@ export type ModelDeployment = Message<"dotcore.model.v1.ModelDeployment"> & {
   desiredState: ModelDeploymentDesiredState;
 
   /**
-   * Current trusted-POC upstream model configuration for management clients.
+   * Current upstream model configuration, without its API key and tailcat address.
    *
    * @generated from field: dotcore.model.v1.UpstreamModelDesiredConfiguration upstream_desired_configuration = 6;
    */
@@ -243,6 +244,20 @@ export type ModelDeployment = Message<"dotcore.model.v1.ModelDeployment"> & {
    * @generated from field: google.protobuf.Timestamp engine_ready_at = 13;
    */
   engineReadyAt?: Timestamp | undefined;
+
+  /**
+   * Secrets this deployment holds a value for, in a stable order.
+   *
+   * @generated from field: repeated dotcore.model.v1.ModelDeploymentSecret set_secrets = 14;
+   */
+  setSecrets: ModelDeploymentSecret[];
+
+  /**
+   * Whether another Dotcore site shares this model, so its secrets are never revealed.
+   *
+   * @generated from field: bool friend_model = 15;
+   */
+  friendModel: boolean;
 };
 
 /**
@@ -251,6 +266,41 @@ export type ModelDeployment = Message<"dotcore.model.v1.ModelDeployment"> & {
  */
 export const ModelDeploymentSchema: GenMessage<ModelDeployment> = /*@__PURE__*/
   messageDesc(file_dotcore_model_v1_deployment, 1);
+
+/**
+ * Names one secret of a model deployment, never its value.
+ *
+ * @generated from message dotcore.model.v1.ModelDeploymentSecret
+ */
+export type ModelDeploymentSecret = Message<"dotcore.model.v1.ModelDeploymentSecret"> & {
+  /**
+   * @generated from oneof dotcore.model.v1.ModelDeploymentSecret.secret
+   */
+  secret: {
+    /**
+     * Secret of the upstream model configuration.
+     *
+     * @generated from field: dotcore.model.v1.UpstreamModelSecret upstream = 1;
+     */
+    value: UpstreamModelSecret;
+    case: "upstream";
+  } | {
+    /**
+     * Secret engine parameter, by its stable identity.
+     *
+     * @generated from field: string engine_parameter_id = 2;
+     */
+    value: string;
+    case: "engineParameterId";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message dotcore.model.v1.ModelDeploymentSecret.
+ * Use `create(ModelDeploymentSecretSchema)` to create a new message.
+ */
+export const ModelDeploymentSecretSchema: GenMessage<ModelDeploymentSecret> = /*@__PURE__*/
+  messageDesc(file_dotcore_model_v1_deployment, 2);
 
 /**
  * Context an engine holds once it started, each value either reported by the engine or filled from
@@ -286,7 +336,7 @@ export type StartedContext = Message<"dotcore.model.v1.StartedContext"> & {
  * Use `create(StartedContextSchema)` to create a new message.
  */
 export const StartedContextSchema: GenMessage<StartedContext> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 2);
+  messageDesc(file_dotcore_model_v1_deployment, 3);
 
 /**
  * A by-context deployment whose engine started with less total context than its resolution.
@@ -307,7 +357,7 @@ export type StartedContextAdvisory = Message<"dotcore.model.v1.StartedContextAdv
  * Use `create(StartedContextAdvisorySchema)` to create a new message.
  */
 export const StartedContextAdvisorySchema: GenMessage<StartedContextAdvisory> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 3);
+  messageDesc(file_dotcore_model_v1_deployment, 4);
 
 /**
  * Context values whose total context is below their derived total, so not every parallel request
@@ -329,7 +379,7 @@ export type ContextOvercommit = Message<"dotcore.model.v1.ContextOvercommit"> & 
  * Use `create(ContextOvercommitSchema)` to create a new message.
  */
 export const ContextOvercommitSchema: GenMessage<ContextOvercommit> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 4);
+  messageDesc(file_dotcore_model_v1_deployment, 5);
 
 /**
  * Immutable deployment intent. It does not identify controller-selected placement.
@@ -357,7 +407,7 @@ export type ModelDeploymentIntent = Message<"dotcore.model.v1.ModelDeploymentInt
  * Use `create(ModelDeploymentIntentSchema)` to create a new message.
  */
 export const ModelDeploymentIntentSchema: GenMessage<ModelDeploymentIntent> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 5);
+  messageDesc(file_dotcore_model_v1_deployment, 6);
 
 /**
  * Immutable source-specific values accepted by the inference controller at
@@ -393,7 +443,7 @@ export type ModelDeploymentSnapshot = Message<"dotcore.model.v1.ModelDeploymentS
  * Use `create(ModelDeploymentSnapshotSchema)` to create a new message.
  */
 export const ModelDeploymentSnapshotSchema: GenMessage<ModelDeploymentSnapshot> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 6);
+  messageDesc(file_dotcore_model_v1_deployment, 7);
 
 /**
  * Immutable resolved local deployment authority sufficient for reconciliation
@@ -606,7 +656,7 @@ export type ResolvedLocalModelDeploymentSnapshot = Message<"dotcore.model.v1.Res
  * Use `create(ResolvedLocalModelDeploymentSnapshotSchema)` to create a new message.
  */
 export const ResolvedLocalModelDeploymentSnapshotSchema: GenMessage<ResolvedLocalModelDeploymentSnapshot> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 7);
+  messageDesc(file_dotcore_model_v1_deployment, 8);
 
 /**
  * Retains one complete normalized option value set.
@@ -627,7 +677,7 @@ export type ResolvedModelOption = Message<"dotcore.model.v1.ResolvedModelOption"
  * Use `create(ResolvedModelOptionSchema)` to create a new message.
  */
 export const ResolvedModelOptionSchema: GenMessage<ResolvedModelOption> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 8);
+  messageDesc(file_dotcore_model_v1_deployment, 9);
 
 /**
  * Retains the hardware class resolved for the target, without the private sizing declaration.
@@ -662,7 +712,7 @@ export type ResolvedHardwareSupport = Message<"dotcore.model.v1.ResolvedHardware
  * Use `create(ResolvedHardwareSupportSchema)` to create a new message.
  */
 export const ResolvedHardwareSupportSchema: GenMessage<ResolvedHardwareSupport> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 9);
+  messageDesc(file_dotcore_model_v1_deployment, 10);
 
 /**
  * Retains execution-target capabilities that launch translation and presentation depend on.
@@ -690,7 +740,7 @@ export type ResolvedSelectedTarget = Message<"dotcore.model.v1.ResolvedSelectedT
  * Use `create(ResolvedSelectedTargetSchema)` to create a new message.
  */
 export const ResolvedSelectedTargetSchema: GenMessage<ResolvedSelectedTarget> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 10);
+  messageDesc(file_dotcore_model_v1_deployment, 11);
 
 /**
  * How a local deployment's memory is sized: from its context values, or by the engine itself.
@@ -725,7 +775,7 @@ export type DeploymentMemoryMode = Message<"dotcore.model.v1.DeploymentMemoryMod
  * Use `create(DeploymentMemoryModeSchema)` to create a new message.
  */
 export const DeploymentMemoryModeSchema: GenMessage<DeploymentMemoryMode> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 11);
+  messageDesc(file_dotcore_model_v1_deployment, 12);
 
 /**
  * Sizes a deployment from its context per request, parallel requests and optional total context.
@@ -740,7 +790,7 @@ export type ByContextMemoryMode = Message<"dotcore.model.v1.ByContextMemoryMode"
  * Use `create(ByContextMemoryModeSchema)` to create a new message.
  */
 export const ByContextMemoryModeSchema: GenMessage<ByContextMemoryMode> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 12);
+  messageDesc(file_dotcore_model_v1_deployment, 13);
 
 /**
  * Leaves sizing to the engine, with context per request optional; Dotcore claims the target's
@@ -756,7 +806,7 @@ export type FullGpuMemoryMode = Message<"dotcore.model.v1.FullGpuMemoryMode"> & 
  * Use `create(FullGpuMemoryModeSchema)` to create a new message.
  */
 export const FullGpuMemoryModeSchema: GenMessage<FullGpuMemoryMode> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 13);
+  messageDesc(file_dotcore_model_v1_deployment, 14);
 
 /**
  * Retains the memory estimate resolved for the deployment, without the private sizing declaration.
@@ -819,7 +869,7 @@ export type ResolvedSizing = Message<"dotcore.model.v1.ResolvedSizing"> & {
  * Use `create(ResolvedSizingSchema)` to create a new message.
  */
 export const ResolvedSizingSchema: GenMessage<ResolvedSizing> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 14);
+  messageDesc(file_dotcore_model_v1_deployment, 15);
 
 /**
  * How well a configuration's binding is sized on one hardware class, derived from the catalog's
@@ -841,7 +891,7 @@ export type SizingStatus = Message<"dotcore.model.v1.SizingStatus"> & {
  * Use `create(SizingStatusSchema)` to create a new message.
  */
 export const SizingStatusSchema: GenMessage<SizingStatus> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 15);
+  messageDesc(file_dotcore_model_v1_deployment, 16);
 
 /**
  * Retains the exact engine release and artifact selected through a model-local
@@ -927,7 +977,7 @@ export type ResolvedEngineArtifact = Message<"dotcore.model.v1.ResolvedEngineArt
  * Use `create(ResolvedEngineArtifactSchema)` to create a new message.
  */
 export const ResolvedEngineArtifactSchema: GenMessage<ResolvedEngineArtifact> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 16);
+  messageDesc(file_dotcore_model_v1_deployment, 17);
 
 /**
  * Portable engine process plan that excludes target-specific materialization.
@@ -962,7 +1012,7 @@ export type PortableModelLaunchPlan = Message<"dotcore.model.v1.PortableModelLau
  * Use `create(PortableModelLaunchPlanSchema)` to create a new message.
  */
 export const PortableModelLaunchPlanSchema: GenMessage<PortableModelLaunchPlan> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 17);
+  messageDesc(file_dotcore_model_v1_deployment, 18);
 
 /**
  * One ordered engine argument: a literal or a symbolic value each runtime resolves at launch.
@@ -1021,7 +1071,7 @@ export type PortableModelLaunchArgumentToken = Message<"dotcore.model.v1.Portabl
  * Use `create(PortableModelLaunchArgumentTokenSchema)` to create a new message.
  */
 export const PortableModelLaunchArgumentTokenSchema: GenMessage<PortableModelLaunchArgumentToken> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 18);
+  messageDesc(file_dotcore_model_v1_deployment, 19);
 
 /**
  * Binds one exact snapshot artifact to a logical binding referenced by argument tokens.
@@ -1070,7 +1120,7 @@ export type PortableModelArtifactBinding = Message<"dotcore.model.v1.PortableMod
  * Use `create(PortableModelArtifactBindingSchema)` to create a new message.
  */
 export const PortableModelArtifactBindingSchema: GenMessage<PortableModelArtifactBinding> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 19);
+  messageDesc(file_dotcore_model_v1_deployment, 20);
 
 /**
  * Immutable upstream model values selected by the inference controller at creation.
@@ -1091,7 +1141,7 @@ export type UpstreamModelDeploymentSnapshot = Message<"dotcore.model.v1.Upstream
  * Use `create(UpstreamModelDeploymentSnapshotSchema)` to create a new message.
  */
 export const UpstreamModelDeploymentSnapshotSchema: GenMessage<UpstreamModelDeploymentSnapshot> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 20);
+  messageDesc(file_dotcore_model_v1_deployment, 21);
 
 /**
  * Generation-scoped configuration of one OpenAI-compatible upstream model.
@@ -1107,7 +1157,7 @@ export type UpstreamModelDesiredConfiguration = Message<"dotcore.model.v1.Upstre
   upstreamModelId: string;
 
   /**
-   * Optional POC credential retained in desired site configuration.
+   * Optional credential retained in desired site configuration; always empty in a management answer.
    *
    * @generated from field: string api_key = 2;
    */
@@ -1140,7 +1190,7 @@ export type UpstreamModelDesiredConfiguration = Message<"dotcore.model.v1.Upstre
  * Use `create(UpstreamModelDesiredConfigurationSchema)` to create a new message.
  */
 export const UpstreamModelDesiredConfigurationSchema: GenMessage<UpstreamModelDesiredConfiguration> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 21);
+  messageDesc(file_dotcore_model_v1_deployment, 22);
 
 /**
  * Declared request-input capabilities of an upstream model target.
@@ -1168,7 +1218,7 @@ export type UpstreamModelInputCapabilities = Message<"dotcore.model.v1.UpstreamM
  * Use `create(UpstreamModelInputCapabilitiesSchema)` to create a new message.
  */
 export const UpstreamModelInputCapabilitiesSchema: GenMessage<UpstreamModelInputCapabilities> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 22);
+  messageDesc(file_dotcore_model_v1_deployment, 23);
 
 /**
  * Generation-scoped address and transport settings for an OpenAI-compatible
@@ -1192,7 +1242,7 @@ export type OpenAiCompatibleEndpointConfiguration = Message<"dotcore.model.v1.Op
   allowInsecureHttp: boolean;
 
   /**
-   * Another Dotcore site's tailcat address, for a friend's model; a credential, empty for a base URL.
+   * Another Dotcore site's tailcat address, for a friend's model; a credential, always empty in a management answer.
    *
    * @generated from field: string tailcat_address = 3;
    */
@@ -1204,7 +1254,41 @@ export type OpenAiCompatibleEndpointConfiguration = Message<"dotcore.model.v1.Op
  * Use `create(OpenAiCompatibleEndpointConfigurationSchema)` to create a new message.
  */
 export const OpenAiCompatibleEndpointConfigurationSchema: GenMessage<OpenAiCompatibleEndpointConfiguration> = /*@__PURE__*/
-  messageDesc(file_dotcore_model_v1_deployment, 23);
+  messageDesc(file_dotcore_model_v1_deployment, 24);
+
+/**
+ * The secrets an upstream model configuration can hold.
+ *
+ * @generated from enum dotcore.model.v1.UpstreamModelSecret
+ */
+export enum UpstreamModelSecret {
+  /**
+   * The secret is unspecified.
+   *
+   * @generated from enum value: UPSTREAM_MODEL_SECRET_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The API key sent to the endpoint; a friend's model holds its share token here.
+   *
+   * @generated from enum value: UPSTREAM_MODEL_SECRET_API_KEY = 1;
+   */
+  API_KEY = 1,
+
+  /**
+   * The tailcat address of the site sharing a friend's model.
+   *
+   * @generated from enum value: UPSTREAM_MODEL_SECRET_TAILCAT_ADDRESS = 2;
+   */
+  TAILCAT_ADDRESS = 2,
+}
+
+/**
+ * Describes the enum dotcore.model.v1.UpstreamModelSecret.
+ */
+export const UpstreamModelSecretSchema: GenEnum<UpstreamModelSecret> = /*@__PURE__*/
+  enumDesc(file_dotcore_model_v1_deployment, 0);
 
 /**
  * Manager-accepted lifecycle transition represented by one declaration generation.
@@ -1252,7 +1336,7 @@ export enum ModelDeploymentLifecycleTransition {
  * Describes the enum dotcore.model.v1.ModelDeploymentLifecycleTransition.
  */
 export const ModelDeploymentLifecycleTransitionSchema: GenEnum<ModelDeploymentLifecycleTransition> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_deployment, 0);
+  enumDesc(file_dotcore_model_v1_deployment, 1);
 
 /**
  * The accepted deployment outcome owned by the inference controller.
@@ -1293,7 +1377,7 @@ export enum ModelDeploymentDesiredState {
  * Describes the enum dotcore.model.v1.ModelDeploymentDesiredState.
  */
 export const ModelDeploymentDesiredStateSchema: GenEnum<ModelDeploymentDesiredState> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_deployment, 1);
+  enumDesc(file_dotcore_model_v1_deployment, 2);
 
 /**
  * What an overcommitted deployment's engine does when its active requests fill the context pool.
@@ -1334,7 +1418,7 @@ export enum ContextOvercommitConsequence {
  * Describes the enum dotcore.model.v1.ContextOvercommitConsequence.
  */
 export const ContextOvercommitConsequenceSchema: GenEnum<ContextOvercommitConsequence> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_deployment, 2);
+  enumDesc(file_dotcore_model_v1_deployment, 3);
 
 /**
  * How far a configuration's sizing is established, from none to the most trusted.
@@ -1375,7 +1459,7 @@ export enum SizingLevel {
  * Describes the enum dotcore.model.v1.SizingLevel.
  */
 export const SizingLevelSchema: GenEnum<SizingLevel> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_deployment, 3);
+  enumDesc(file_dotcore_model_v1_deployment, 4);
 
 /**
  * Which catalog declared a deployment's model.
@@ -1416,5 +1500,5 @@ export enum ModelCatalogSource {
  * Describes the enum dotcore.model.v1.ModelCatalogSource.
  */
 export const ModelCatalogSourceSchema: GenEnum<ModelCatalogSource> = /*@__PURE__*/
-  enumDesc(file_dotcore_model_v1_deployment, 4);
+  enumDesc(file_dotcore_model_v1_deployment, 5);
 

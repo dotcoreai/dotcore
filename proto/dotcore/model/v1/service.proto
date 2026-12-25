@@ -36,6 +36,9 @@ service ModelDeploymentService {
 
   rpc ListCatalogSupport(ListCatalogSupportRequest) returns (ListCatalogSupportResponse);
 
+  // Checks the upstream endpoint with the resulting configuration, then saves it. Errors: INVALID_ARGUMENT
+  // (no configuration, or a key both given and removed), FAILED_PRECONDITION (a friend's model, a tailcat
+  // address, a new scheme, host or port without its key while one is saved, or a failed check).
   rpc UpdateModelDeployment(UpdateModelDeploymentRequest) returns (UpdateModelDeploymentResponse);
 
   rpc RemoveModelDeployment(RemoveModelDeploymentRequest) returns (RemoveModelDeploymentResponse);
@@ -49,6 +52,11 @@ service ModelDeploymentService {
   rpc FollowDeploymentLogs(FollowDeploymentLogsRequest) returns (stream FollowDeploymentLogsResponse);
 
   rpc UpdateModelDeploymentMetadata(UpdateModelDeploymentMetadataRequest) returns (UpdateModelDeploymentMetadataResponse);
+
+  // Returns the value of one secret a deployment holds, which every other answer leaves out. Errors:
+  // INVALID_ARGUMENT (no secret named), NOT_FOUND (no such deployment, or that secret isn't set),
+  // FAILED_PRECONDITION (a friend's model).
+  rpc RevealModelDeploymentSecret(RevealModelDeploymentSecretRequest) returns (RevealModelDeploymentSecretResponse);
 }
 
 // Requests the controller-owned model deployments.
@@ -985,13 +993,16 @@ message UpdateModelDeploymentRequest {
   // Stable identifier for the upstream model deployment.
   string model_deployment_id = 1;
 
-  // Replacement generation's private target configuration.
+  // Replacement configuration. A part left out keeps its saved value; a blank API key keeps the saved one.
   UpstreamModelDesiredConfiguration upstream_desired_configuration = 2;
+
+  // Removes the saved API key instead of keeping it; the configuration's API key must then be blank.
+  bool remove_api_key = 3;
 }
 
 // Returns the accepted deployment after an upstream model update request.
 message UpdateModelDeploymentResponse {
-  // The accepted model deployment with trusted-POC upstream configuration.
+  // The accepted model deployment.
   ModelDeployment deployment = 1;
 }
 
@@ -1005,6 +1016,21 @@ message RemoveModelDeploymentRequest {
 message RemoveModelDeploymentResponse {
   // Accepted model deployment with teardown desired state.
   ModelDeployment deployment = 1;
+}
+
+// Requests the value of one secret of a model deployment.
+message RevealModelDeploymentSecretRequest {
+  // Stable identifier for the model deployment.
+  string model_deployment_id = 1;
+
+  // The secret to reveal, as the deployment lists it.
+  ModelDeploymentSecret secret = 2;
+}
+
+// Returns one revealed secret.
+message RevealModelDeploymentSecretResponse {
+  // The secret's value; show it only to the operator who asked.
+  string value = 1;
 }
 
 // Requests pausing one model deployment while retaining its resources.
