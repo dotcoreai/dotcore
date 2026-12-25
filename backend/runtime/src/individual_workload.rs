@@ -124,6 +124,8 @@ pub trait RuntimeBackend: Send + Sync {
 
     fn stop_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()>;
 
+    /// Removes a workload. An inspection after a successful removal still answers for the
+    /// workload: it reports the workload absent once the runtime confirms that.
     fn remove_workload<'a>(&'a self, workload_id: &'a WorkloadId) -> RuntimeFuture<'a, ()>;
 
     /// Reports whether storage already exists under one owner key. A backend that refuses storage

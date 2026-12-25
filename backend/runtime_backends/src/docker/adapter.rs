@@ -33,7 +33,7 @@ use tracing::{debug, warn};
 
 pub(super) use super::configuration::{DockerAcceleratorTransport, DockerRuntimeConfig};
 use super::{
-    client::{DockerClient, LocalDockerClient},
+    client::{ClientError, DockerClient, DockerContainer, LocalDockerClient},
     configuration::DockerBackendFuture,
     request::{DockerPort, PreparedWorkload},
     site_data::remove_folder_tree,
@@ -905,10 +905,8 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
                     error,
                 ));
             }
-            self.known
-                .lock()
-                .expect("Docker workload registry")
-                .remove(&workload_id.0);
+            // The workload stays known until Docker confirms its container is gone, so an
+            // inspection after the removal still has a container to ask about.
             Ok(())
         })
     }
@@ -935,9 +933,12 @@ impl<C: DockerClient> DockerAdapter<C> {
             .expect("Docker workload registry")
             .contains_key(&prepared.request.name)
         {
-            return self
+            let observation = self
                 .inspect_known_workload(&prepared.identity.workload_id)
-                .await;
+                .await?;
+            if !matches!(observation, WorkloadObservation::Absent(_)) {
+                return Ok(observation);
+            }
         }
         if self
             .client
@@ -1262,11 +1263,25 @@ impl<C: DockerClient> DockerAdapter<C> {
         }
     }
 
+    /// Asks Docker about a known workload. It is absent, and no longer known, only once Docker
+    /// answers that its container doesn't exist; an unknown workload is an error.
     async fn inspect_known_workload(
         &self,
         workload_id: &WorkloadId,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
-        let known = self.live_known_workload(workload_id).await?;
+        let known = self.known_workload(workload_id)?;
+        match self
+            .client
+            .inspect_owned_container(&known.container_id)
+            .await
+        {
+            Ok(container) => self.verify_ownership(&known, &container)?,
+            Err(error) if error.is_not_found() => {
+                self.forget_workload(workload_id);
+                return Ok(WorkloadObservation::Absent(known.identity));
+            }
+            Err(error) => return Err(ownership_inspection_failed(&known, error)),
+        }
         let inspection = match self.client.inspect_container(&known.container_id).await {
             Ok(inspection) => inspection,
             Err(error) if error.is_not_found() => {
@@ -1340,15 +1355,18 @@ impl<C: DockerClient> DockerAdapter<C> {
             .client
             .inspect_owned_container(&known.container_id)
             .await
-            .map_err(|error| {
-                RuntimeBackendError::docker_with_source(
-                    format!(
-                        "Docker container ownership inspection failed for workload {}",
-                        known.container_id
-                    ),
-                    error,
-                )
-            })?;
+            .map_err(|error| ownership_inspection_failed(&known, error))?;
+        self.verify_ownership(&known, &container)?;
+        Ok(known)
+    }
+
+    /// Fails unless the container still carries the ownership evidence the workload is known by.
+    fn verify_ownership(
+        &self,
+        known: &KnownWorkload,
+        container: &DockerContainer,
+    ) -> Result<(), RuntimeBackendError> {
+        let workload_id = &known.identity.workload_id;
         let live = container
             .classify_owned(&self.config, RuntimeBackend::backend_id(self))?
             .ok_or_else(|| {
@@ -1368,7 +1386,7 @@ impl<C: DockerClient> DockerAdapter<C> {
                 workload_id.0
             )));
         }
-        Ok(known)
+        Ok(())
     }
 
     fn forget_workload(&self, workload_id: &WorkloadId) {
@@ -1384,6 +1402,16 @@ impl<C: DockerClient> DockerAdapter<C> {
                 .remove(&known.container_id);
         }
     }
+}
+
+fn ownership_inspection_failed(known: &KnownWorkload, error: ClientError) -> RuntimeBackendError {
+    RuntimeBackendError::docker_with_source(
+        format!(
+            "Docker container ownership inspection failed for workload {}",
+            known.container_id
+        ),
+        error,
+    )
 }
 
 fn loopback_endpoints(
@@ -1466,7 +1494,7 @@ mod tests {
         future::ready,
         sync::{
             Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::UNIX_EPOCH,
     };
@@ -1481,8 +1509,8 @@ mod tests {
 
     use super::super::{
         client::{
-            ClientError, ContainerInspection, DockerContainer, DockerContainerStats,
-            DockerLogOutput, DockerLogRequest, DockerLogStream,
+            ContainerInspection, DockerContainerStats, DockerLogOutput, DockerLogRequest,
+            DockerLogStream,
         },
         ownership::{
             LABEL_CORRELATION, LABEL_EXECUTION_TARGET, LABEL_GENERATION, LABEL_LAUNCH_FINGERPRINT,
@@ -1824,6 +1852,71 @@ mod tests {
             .expect("absent data is already removed");
     }
 
+    #[tokio::test]
+    #[ignore = "hardware: just backend::test-docker"]
+    async fn hw_docker_a_removed_workload_is_confirmed_absent() {
+        struct RemoveContainer(String);
+
+        impl Drop for RemoveContainer {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("docker")
+                    .args(["rm", "--force", &self.0])
+                    .output();
+            }
+        }
+
+        let client = LocalDockerClient::connect()
+            .expect("Docker client")
+            .negotiate_version()
+            .await
+            .expect("Docker API version");
+        let mut launch = workload();
+        launch.spec.required_platform = client.execution_platform().await.expect("platform");
+        launch.spec.executable = WorkloadExecutable {
+            artifact: WorkloadExecutableArtifact::OciImage(
+                super::super::SITE_DATA_CLEANUP_IMAGE.to_owned(),
+            ),
+            path: "/bin/true".to_owned(),
+        };
+        launch.spec.artifacts.clear();
+        launch.spec.accelerator_device_ids.clear();
+        launch.spec.required_accelerator_device_count = 0;
+        launch.execution_target.accelerator_device_ids.clear();
+        let adapter = DockerAdapter::new(
+            client,
+            DockerRuntimeConfig {
+                site_id: format!("removal-{}", dotcore_domain::test_support::unique_suffix()),
+                ..config()
+            },
+        );
+        let _cleanup = RemoveContainer(format!(
+            "dotcore_{}_{}_{}",
+            adapter.config.site_id,
+            launch.correlation.owner_id,
+            launch.correlation.reconcile_generation
+        ));
+        let WorkloadObservation::Stopped { workload, .. } = adapter
+            .create_stopped_workload(&launch, &mut None)
+            .await
+            .expect("create")
+        else {
+            panic!("created workload must be stopped");
+        };
+
+        adapter
+            .remove_workload(&workload.workload_id)
+            .await
+            .expect("remove");
+
+        assert_eq!(
+            adapter
+                .inspect_workload(&workload.workload_id)
+                .await
+                .expect("absence confirmation"),
+            WorkloadObservation::Absent(workload)
+        );
+    }
+
     fn deployment_data(key: &str) -> WorkloadStorageKey {
         WorkloadStorageKey {
             kind: dotcore_runtime::WorkloadStorageKind::Data,
@@ -2119,6 +2212,78 @@ mod tests {
         assert!(adapter.stop_workload(&workload_id).await.is_err());
         assert!(adapter.remove_workload(&workload_id).await.is_err());
         assert_eq!(*mutations.lock().expect("mutations"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_removed_workload_is_absent_once_docker_no_longer_finds_its_container() {
+        let (adapter, workload_id) =
+            adapter_with_known_workload(TestDockerClient::new(Arc::new(Mutex::new(0))));
+
+        adapter.remove_workload(&workload_id).await.expect("remove");
+        let inspected = adapter.client.inspections.load(Ordering::SeqCst);
+        let confirmation = adapter.inspect_workload(&workload_id).await;
+
+        assert_eq!(
+            confirmation.expect("absence confirmation"),
+            WorkloadObservation::Absent(observed(&workload_id))
+        );
+        assert_eq!(
+            adapter.client.inspections.load(Ordering::SeqCst),
+            inspected + 1,
+            "Docker answers the confirmation"
+        );
+        // Without a known container, nothing can be asked, so the workload is never called absent.
+        assert!(matches!(
+            adapter.inspect_workload(&workload_id).await,
+            Err(RuntimeBackendError::InvalidLaunch(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_removal_docker_does_not_confirm_is_never_reported_absent() {
+        for after_removal in [AfterRemoval::StillThere, AfterRemoval::Error] {
+            let (adapter, workload_id) = adapter_with_known_workload(TestDockerClient {
+                after_removal,
+                stopped_exit_status: Some(0),
+                ..TestDockerClient::new(Arc::new(Mutex::new(0)))
+            });
+            adapter.remove_workload(&workload_id).await.expect("remove");
+
+            let confirmation = adapter.inspect_workload(&workload_id).await;
+
+            match after_removal {
+                AfterRemoval::StillThere => assert!(matches!(
+                    confirmation,
+                    Ok(WorkloadObservation::Stopped { workload, .. })
+                        if workload.workload_id == workload_id
+                )),
+                _ => assert!(matches!(confirmation, Err(RuntimeBackendError::Docker(_)))),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_workload_relaunches_under_the_same_identity() {
+        let (adapter, workload_id) =
+            adapter_with_known_workload(TestDockerClient::new(Arc::new(Mutex::new(0))));
+        adapter.remove_workload(&workload_id).await.expect("remove");
+
+        let relaunched = adapter
+            .create_stopped_workload(&workload(), &mut None)
+            .await
+            .expect("relaunch");
+
+        assert!(matches!(
+            relaunched,
+            WorkloadObservation::Stopped { workload, .. } if workload.workload_id == workload_id
+        ));
+        assert_eq!(
+            adapter
+                .known_workload(&workload_id)
+                .expect("relaunched workload")
+                .container_id,
+            "created"
+        );
     }
 
     #[tokio::test]
@@ -2811,6 +2976,18 @@ mod tests {
         bind_sources: Vec<std::path::PathBuf>,
         stats: Option<DockerContainerStats>,
         inspections: Arc<std::sync::atomic::AtomicUsize>,
+        removed: Arc<AtomicBool>,
+        after_removal: AfterRemoval,
+    }
+
+    /// What Docker answers about a container once it accepted its removal.
+    #[derive(Clone, Copy)]
+    enum AfterRemoval {
+        NotFound,
+
+        StillThere,
+
+        Error,
     }
 
     impl TestDockerClient {
@@ -2827,6 +3004,21 @@ mod tests {
                 bind_sources: Vec::new(),
                 stats: None,
                 inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                removed: Arc::new(AtomicBool::new(false)),
+                after_removal: AfterRemoval::NotFound,
+            }
+        }
+
+        /// Every inspection asks Docker about the same container, so all of them fail alike.
+        fn inspected<T>(&self, found: T) -> Result<T, ClientError> {
+            self.inspections.fetch_add(1, Ordering::SeqCst);
+            if !self.removed.load(Ordering::SeqCst) {
+                return Ok(found);
+            }
+            match self.after_removal {
+                AfterRemoval::NotFound => Err(ClientError::not_found("No such container")),
+                AfterRemoval::StillThere => Ok(found),
+                AfterRemoval::Error => Err(ClientError::new("Docker Engine is unavailable")),
             }
         }
 
@@ -2904,9 +3096,7 @@ mod tests {
             &self,
             _container_id: &str,
         ) -> impl Future<Output = Result<DockerContainer, ClientError>> + Send {
-            self.inspections
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ready(Ok(self.live.clone()))
+            ready(self.inspected(self.live.clone()))
         }
         fn container_exists(
             &self,
@@ -2931,9 +3121,7 @@ mod tests {
             &self,
             _workload_id: &str,
         ) -> impl Future<Output = Result<ContainerInspection, ClientError>> + Send {
-            self.inspections
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ready(Ok(ContainerInspection {
+            ready(self.inspected(ContainerInspection {
                 running: self.stopped_exit_status.is_none(),
                 exit_status: self.stopped_exit_status,
                 out_of_memory_killed: self.out_of_memory_killed,
@@ -2964,6 +3152,7 @@ mod tests {
             _workload_id: &str,
         ) -> impl Future<Output = Result<(), ClientError>> + Send {
             *self.mutations.lock().expect("mutations") += 1;
+            self.removed.store(true, Ordering::SeqCst);
             ready(Ok(()))
         }
     }

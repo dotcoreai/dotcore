@@ -279,7 +279,10 @@ impl NativeRuntimeBackend {
         launch.spec.validate_runtime_platform(&host_platform()?)?;
         let id = workload_id(&launch.correlation);
         if self.known_workload(&id).is_some() {
-            return self.inspect(&id).await;
+            let observation = self.inspect(&id).await?;
+            if !matches!(observation, WorkloadObservation::Absent(_)) {
+                return Ok(observation);
+            }
         }
         let ports = assign_ports(&launch.spec.ports, &BTreeMap::new()).map_err(|error| {
             RuntimeBackendError::native_with_source("assign native workload loopback ports", error)
@@ -336,11 +339,14 @@ impl NativeRuntimeBackend {
         self.inspect(id).await
     }
 
+    /// Reads a known workload's state. It is absent, and no longer known, only once its directory
+    /// is gone or its evidence shows that nothing runs; an unknown workload is an error.
     async fn inspect(&self, id: &str) -> Result<WorkloadObservation, RuntimeBackendError> {
         let known = self
             .known_workload(id)
             .ok_or_else(|| unknown_workload(id))?;
         let Some(live) = self.live_known_workload(id).await? else {
+            self.forget(id);
             return Ok(WorkloadObservation::Absent(known.identity));
         };
         let Some(state) = self.workload_state(id).await? else {
@@ -367,7 +373,8 @@ impl NativeRuntimeBackend {
             self.stop_and_remove(id).await?;
             info!(event_kind = "native_workload_removed", workload_id = %id, "removed native workload");
         }
-        self.forget(id);
+        // The workload stays known until an inspection reports it absent, so the caller can
+        // confirm the removal.
         Ok(())
     }
 
@@ -514,7 +521,8 @@ impl NativeRuntimeBackend {
     }
 
     /// Re-reads a known workload's launch record and returns the workload while its ownership
-    /// evidence still matches, or `None` once its directory is gone.
+    /// evidence still matches, or `None` once its directory is gone. The workload stays known, so
+    /// a log or memory read never takes away the absence an inspection has yet to report.
     async fn live_known_workload(
         &self,
         id: &str,
@@ -523,17 +531,13 @@ impl NativeRuntimeBackend {
             .known_workload(id)
             .ok_or_else(|| unknown_workload(id))?;
         match self.workload_state(id).await? {
-            None => {
-                self.forget(id);
-                return Ok(None);
-            }
+            None => return Ok(None),
             // The launch record of a create in flight is not published yet; the known entry
             // came from this backend's own create or relaunch.
             Some(WorkloadState::Creating | WorkloadState::Interrupted) => return Ok(Some(known)),
             Some(_) => {}
         }
         let Some(payload) = self.read_payload(id).await? else {
-            self.forget(id);
             return Ok(None);
         };
         let evidence = OwnershipEvidence::new(&self.config, &self.state_root);
@@ -1082,7 +1086,93 @@ mod tests {
         assert_ne!(first_pid, second_pid);
         assert_eq!(restarted_ports, first_ports);
         assert!(!native.directory(&id.0).exists());
-        assert!(native.backend.inspect_workload(&id).await.is_err());
+        assert_eq!(
+            native
+                .backend
+                .inspect_workload(&id)
+                .await
+                .expect("absence confirmation"),
+            WorkloadObservation::Absent(expected_identity(&launch))
+        );
+        // Once its absence is reported, the workload is unknown rather than absent.
+        assert!(matches!(
+            native.backend.inspect_workload(&id).await,
+            Err(RuntimeBackendError::InvalidLaunch(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn other_reads_of_a_removed_workload_leave_its_absence_to_be_confirmed() {
+        let native = Native::new(SERVE);
+        let launch = native.fixture.launch();
+        let id = WorkloadId(workload_id(&launch.correlation));
+        native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("create");
+        native.backend.remove_workload(&id).await.expect("remove");
+
+        let memory = native
+            .backend
+            .observe_process_memory(&id)
+            .await
+            .expect("memory of a removed workload");
+        native
+            .backend
+            .remove_workload(&id)
+            .await
+            .expect("repeated remove");
+        native
+            .backend
+            .stop_workload(&id)
+            .await
+            .expect("stop of a removed workload");
+
+        assert!(matches!(
+            memory.memory,
+            ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+        assert!(native.backend.start_workload(&id).await.is_err());
+        assert_eq!(
+            native
+                .backend
+                .inspect_workload(&id)
+                .await
+                .expect("absence confirmation"),
+            WorkloadObservation::Absent(expected_identity(&launch))
+        );
+        assert!(native.backend.known_workload(&id.0).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_removed_workload_relaunches_under_the_same_identity() {
+        let native = Native::new(SERVE);
+        let launch = native.fixture.launch();
+        let id = WorkloadId(workload_id(&launch.correlation));
+        native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("create");
+        let first_pid = native.engine_pid(&id.0).await;
+        native.backend.remove_workload(&id).await.expect("remove");
+
+        let relaunched = native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("relaunch");
+        let second_pid = native.engine_pid(&id.0).await;
+        let identity = native.serving_identity(&launch, &native.recorded_ports(&id.0));
+        native.backend.remove_workload(&id).await.expect("remove");
+        let discovered = native.backend.discover_workloads().await.expect("discover");
+
+        assert_eq!(relaunched, WorkloadObservation::Running(identity));
+        assert_ne!(first_pid, second_pid);
+        // A removal nothing confirms is forgotten by the next discovery.
+        assert_eq!(discovered, []);
+        assert!(native.backend.known_workload(&id.0).is_none());
     }
 
     #[derive(Default)]
@@ -2022,7 +2112,10 @@ mod tests {
 
         assert!(ended.is_none());
         assert!(matches!(rejected, Err(RuntimeBackendError::LogCancelled)));
-        assert!(removed.is_err());
+        assert!(matches!(
+            removed,
+            Err(RuntimeBackendError::WorkloadNotCreated)
+        ));
     }
 
     #[tokio::test]
