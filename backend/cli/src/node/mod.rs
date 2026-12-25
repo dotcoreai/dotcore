@@ -6,7 +6,7 @@
 //! stopped site, `dotc node leave` cleans up the removed machine, and `dotc node list` shows the
 //! nodes.
 //!
-//! The token travels through `--token`, a file, or a hidden prompt; it is spent by one join and
+//! The token travels through a file or a hidden prompt; it is spent by one join and
 //! is cancelled when `node add` exits. Operator prompts and notices use the controlling terminal;
 //! results stay on stdout, as plain text or, asked for YAML, one document per command.
 

@@ -39,11 +39,14 @@ use crate::{
 /// Where the Dotcore installer is published.
 const INSTALLER_URL: &str = "https://dotcore.ai/install.sh";
 
+/// Introduces the token that the join commands ask for.
+const TOKEN_LEAD: &str = "It asks for this join token:";
+
 /// Arguments of `dotc node add`.
 #[derive(Debug, Args)]
 pub struct NodeAddArgs {
     /// Write the token to this new file (mode 0600, removed when the command ends) instead of
-    /// printing it.
+    /// printing it, and print the command that reads it.
     #[arg(long, value_name = "PATH", value_parser = parse_absolute_path)]
     pub token_file: Option<PathBuf>,
 
@@ -151,20 +154,22 @@ async fn run_join(
         Some(path) => Some(TokenFile::create(path, &started.token)?),
         None => None,
     };
+    // The token is printed apart from the commands, which ask for it, so it never ends up in a
+    // shell history or a process's arguments.
     let join_command = match &token_file {
         Some(file) => format!("dotc node join --token-file {}", file.path_text()?),
-        None => format!("dotc node join --token {}", started.token),
+        None => "dotc node join".to_owned(),
     };
-    // The installer takes the token inline, so a token kept in a file gets no installer command.
-    let install_command = token_file
-        .is_none()
-        .then(|| install_command(&started.token));
+    // The installer only asks for the token, so a token kept in a file gets no installer command.
+    let install_command = token_file.is_none().then(install_command);
+    let token = token_file.is_none().then_some(started.token.as_str());
 
     let mut terminal = (!arguments.yes).then(open_terminal);
     let ready = announce_ready(
         boxed(&mut terminal),
         &join_command,
         install_command.as_deref(),
+        token,
     )?;
     if let Some(notice) = loopback_manager_notice(&started.token) {
         Notices::new(boxed(&mut terminal)).warn(&notice)?;
@@ -172,6 +177,9 @@ async fn run_join(
     drop(terminal);
     if format == OutputFormat::Yaml {
         progress(&format!("On the new machine, run: {join_command}"));
+        if let Some(token) = token {
+            progress(&format!("{TOKEN_LEAD} {token}"));
+        }
         progress("Waiting for the node...");
     } else if let Some(text) = ready {
         write_stdout(&text)?;
@@ -281,17 +289,27 @@ async fn follow(
 
 /// Tells the operator how to join, on the terminal when there is one, else as plain text to write
 /// on stdout. On the terminal, the installer command for a machine without Dotcore comes first
-/// when there is one. Returns the text to write when there is no terminal.
+/// when there is one. The token to paste follows the commands when it isn't in a file. Returns the
+/// text to write when there is no terminal.
 fn announce_ready(
     terminal: Option<&mut dyn Terminal>,
     join_command: &str,
     install_command: Option<&str>,
+    token: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
+    let token_messages = token.map(|token| {
+        [
+            Message::Info(TOKEN_LEAD.to_owned()),
+            Message::Command(token.to_owned()),
+        ]
+    });
     let Some(terminal) = terminal else {
-        return Ok(Some(plain_text(&[
+        let mut messages = vec![
             Message::Info("On the new machine, run:".to_owned()),
             Message::Command(join_command.to_owned()),
-        ])));
+        ];
+        messages.extend(token_messages.into_iter().flatten());
+        return Ok(Some(plain_text(&messages)));
     };
     match install_command {
         Some(install_command) => {
@@ -306,13 +324,16 @@ fn announce_ready(
         None => terminal.prompt_context(&Message::Info("On the new machine, run:".to_owned()))?,
     }
     terminal.prompt_context(&Message::Command(join_command.to_owned()))?;
+    for message in token_messages.into_iter().flatten() {
+        terminal.prompt_context(&message)?;
+    }
     terminal.prompt_context(&Message::Hint("Waiting for the node...".to_owned()))?;
     Ok(None)
 }
 
-/// The command that installs Dotcore on a new machine and joins it with `token`.
-fn install_command(token: &str) -> String {
-    format!("curl -fsSL {INSTALLER_URL} | sh -s -- --join {token}")
+/// The command that installs Dotcore on a new machine and joins it, asking for the token.
+fn install_command() -> String {
+    format!("curl -fsSL {INSTALLER_URL} | sh -s -- --join")
 }
 
 /// Tells the operator how a remote machine joins a manager whose declared host is a loopback
@@ -730,13 +751,14 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_shows_the_installer_command_then_the_join_command() {
+    fn the_terminal_shows_the_commands_without_the_token_then_the_token() {
         let mut terminal = ScriptedTerminal::interactive([]);
 
         let records = announce_ready(
             Some(&mut terminal),
-            "dotc node join --token dcjoin1.abc",
-            Some(&install_command("dcjoin1.abc")),
+            "dotc node join",
+            Some(&install_command()),
+            Some("dcjoin1.abc"),
         )
         .expect("announced");
 
@@ -745,9 +767,11 @@ mod tests {
             terminal.lines(),
             [
                 "On a new machine, install Dotcore and join with:",
-                "  curl -fsSL https://dotcore.ai/install.sh | sh -s -- --join dcjoin1.abc",
+                "  curl -fsSL https://dotcore.ai/install.sh | sh -s -- --join",
                 "On a machine that has Dotcore, run:",
-                "  dotc node join --token dcjoin1.abc",
+                "  dotc node join",
+                "It asks for this join token:",
+                "  dcjoin1.abc",
                 "Waiting for the node...",
             ]
         );
@@ -760,6 +784,7 @@ mod tests {
         announce_ready(
             Some(&mut terminal),
             "dotc node join --token-file /tmp/token",
+            None,
             None,
         )
         .expect("announced");
@@ -775,17 +800,20 @@ mod tests {
     }
 
     #[test]
-    fn without_a_terminal_only_the_join_command_is_written() {
+    fn without_a_terminal_only_the_join_command_and_the_token_are_written() {
         let records = announce_ready(
             None,
-            "dotc node join --token dcjoin1.abc",
-            Some(&install_command("dcjoin1.abc")),
+            "dotc node join",
+            Some(&install_command()),
+            Some("dcjoin1.abc"),
         )
         .expect("announced");
 
         assert_eq!(
             records.as_deref(),
-            Some("On the new machine, run:\n  dotc node join --token dcjoin1.abc\n")
+            Some(
+                "On the new machine, run:\n  dotc node join\nIt asks for this join token:\n  dcjoin1.abc\n"
+            )
         );
     }
 

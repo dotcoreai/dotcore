@@ -997,7 +997,8 @@ mod tests {
 
     #[test]
     fn join_token_mistakes_name_the_command_that_prints_a_token() {
-        let not_a_token = anyhow::Error::new(JoinTokenError::NotAToken).context("--token");
+        let not_a_token = anyhow::Error::new(JoinTokenError::NotAToken)
+            .context("the join token file holds an invalid token");
         let damaged = anyhow::Error::new(JoinTokenError::BadPayload("bad".to_owned()));
 
         assert_eq!(

@@ -56,7 +56,7 @@ See [Apps](apps.md) to choose and deploy a chat interface, workflow editor or ag
 
 The first machine manages the site. Other machines can join if they can reach each other directly.
 
-To add one, use **Add machine** on the **Machines** page, or `dotc node add`. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
+To add one, use **Add machine** on the **Machines** page, or `dotc node add`. Run the command it shows on the new machine, then paste the join token when asked. If the token expired meanwhile, get a new one and paste it, or run `dotc node join` again. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
 
 To remove one, open it in **Machines** and choose **Remove**, or use `dotc node remove`.
 

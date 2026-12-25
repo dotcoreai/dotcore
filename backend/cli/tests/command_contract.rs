@@ -3946,7 +3946,7 @@ fn node_join_manager_host_reaches_a_listener_the_token_address_does_not_name() {
 }
 
 #[test]
-fn node_add_prints_a_join_command_that_joins_when_run_on_the_new_machine() {
+fn node_add_prints_the_join_command_without_the_token_which_is_pasted_at_the_prompt() {
     let fixture = TemporarySite::new();
     let nodes = TemporarySite::empty();
     let node_dir = nodes.root.join("joined-node");
@@ -3958,32 +3958,185 @@ fn node_add_prints_a_join_command_that_joins_when_run_on_the_new_machine() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn node add");
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let mut printed = String::new();
-    while !printed.starts_with("dotc node join") {
-        let mut line = String::new();
-        assert_ne!(
-            stdout.read_line(&mut line).expect("read output"),
-            0,
-            "{printed}"
-        );
-        printed = line.trim().to_owned();
+    let (lines, _) = read_lines(child.stdout.take().expect("stdout"));
+    let mut printed = Vec::new();
+    while !printed
+        .last()
+        .is_some_and(|line: &String| line.starts_with("dcjoin1."))
+    {
+        let line = lines
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|error| panic!("no join token after {printed:?}: {error}"));
+        printed.push(line.trim().to_owned());
     }
+    let token = printed.pop().expect("token");
+    assert_eq!(
+        printed,
+        [
+            "On the new machine, run:",
+            "dotc node join",
+            "It asks for this join token:",
+        ]
+    );
 
-    // Running the printed command on the new machine: its flags are passed as printed, and the
-    // operator adds the flags that suit the machine.
-    let (program, token) = printed
-        .split_once(" --token ")
-        .expect("the command passes the token as a flag");
-    assert_eq!(program, "dotc node join");
-    assert!(token.starts_with("dcjoin1."), "{printed}");
-    let mut join = node_join_without_token(&node_dir, "Pasted node", "127.0.0.3");
-    join.args(["--token", token, "--manager-host", "127.0.0.1"]);
-    let joined = join.output().expect("run the printed command");
-    assert_eq!(joined.status.code(), Some(0), "{}", text(&joined.stderr));
+    // The printed command runs as is on the new machine, with the flags that suit it, and the
+    // token is pasted when asked.
+    let mut interactive = dotc();
+    interactive
+        .args(["node", "join", "--site-dir"])
+        .arg(&node_dir)
+        .args(["--name", "Pasted node", "--host", "127.0.0.3"])
+        .args(["--manager-host", "127.0.0.1"])
+        .args(["--inference", "simulated", "--applications", "simulated"])
+        .args(["--private-port", &node_private_port()])
+        .clear_test_environment()
+        .env("TERM", "dumb")
+        .env("PATH", &nodes.root);
+    let Some(joined) = run_in_pty(
+        interactive,
+        Session::new([
+            Step::Wait("Join token (hidden)"),
+            Step::Send(format!("{token}\n").into_bytes().leak()),
+            Step::Wait("Send this proposal to the manager?"),
+            Step::Send(b"yes\n"),
+        ]),
+    ) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    assert_eq!(joined.code(), Some(0), "screen:\n{}", joined.screen());
     let _ = child.wait();
 
     assert!(node_dir.join("trust/node-key.pk8").is_file());
+}
+
+#[test]
+fn node_join_asks_for_another_token_when_the_manager_refuses_the_pasted_one() {
+    let fixture = TemporarySite::new();
+    let nodes = TemporarySite::empty();
+    let node_dir = nodes.root.join("joined-node");
+    let token_file = nodes.root.join("join.token");
+
+    let manager = LiveManager::start(fixture.site_path());
+    let add = NodeAdd::start(&manager, &token_file);
+    // A token the manager no longer takes, as one that ran out during a long install is once a
+    // new one was made.
+    let expired = add.token_with_wrong_secret();
+
+    let mut join = dotc();
+    join.args(["node", "join", "--site-dir"])
+        .arg(&node_dir)
+        .args(["--name", "Late node", "--host", "127.0.0.3"])
+        .args(["--inference", "simulated", "--applications", "simulated"])
+        .args(["--private-port", &node_private_port()])
+        .clear_test_environment()
+        .env("TERM", "dumb")
+        .env("PATH", &nodes.root);
+    let Some(joined) = run_in_pty(
+        join,
+        Session::new([
+            Step::Wait("Join token (hidden)"),
+            Step::Send(format!("{expired}\n").into_bytes().leak()),
+            Step::Wait("Send this proposal to the manager?"),
+            Step::Send(b"yes\n"),
+            Step::Wait("the manager refused this join token"),
+            Step::Wait("Join token (hidden)"),
+            Step::Send(format!("{}\n", add.token()).into_bytes().leak()),
+            Step::Wait("Connected to site"),
+        ]),
+    ) else {
+        return;
+    };
+
+    assert_eq!(joined.code(), Some(0), "session:\n{}", joined.session());
+    let added = add.finish();
+    assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
+    assert!(node_dir.join("trust/node-key.pk8").is_file());
+}
+
+#[test]
+fn a_node_joining_again_asks_for_another_token_and_keeps_its_folder() {
+    let fixture = TemporarySite::new();
+    let nodes = TemporarySite::empty();
+    let node_dir = nodes.root.join("node");
+    join_node(fixture.site_path(), &node_dir, "Worker two", "127.0.0.3");
+    let manager = LiveManager::start(fixture.site_path());
+    let add = NodeAdd::start(&manager, &nodes.root.join("again.token"));
+
+    let mut join = dotc();
+    join.args(["node", "join", "--site-dir"])
+        .arg(&node_dir)
+        .args(["--host", "127.0.0.4"])
+        .args(["--private-port", &node_private_port()])
+        .clear_test_environment()
+        .env("TERM", "dumb")
+        .env("PATH", &nodes.root);
+    let Some(joined) = run_in_pty(
+        join,
+        Session::new([
+            Step::Wait("Join token (hidden)"),
+            Step::Send(
+                format!("{}\n", add.token_with_wrong_secret())
+                    .into_bytes()
+                    .leak(),
+            ),
+            Step::Wait("the manager refused this join token"),
+            Step::Wait("Join token (hidden)"),
+            Step::Send(format!("{}\n", add.token()).into_bytes().leak()),
+            Step::Wait("Connected to site"),
+        ]),
+    ) else {
+        return;
+    };
+
+    assert_eq!(joined.code(), Some(0), "session:\n{}", joined.session());
+    let added = add.finish();
+    assert_eq!(added.status.code(), Some(0), "{}", text(&added.stderr));
+    let manifest = std::fs::read_to_string(node_dir.join("worker.yaml")).expect("manifest");
+    assert!(
+        manifest.contains(&format!("127.0.0.4:{}", node_private_port())),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn node_join_asks_again_when_no_join_is_waiting_for_the_pasted_token() {
+    let fixture = TemporarySite::new();
+    let nodes = TemporarySite::empty();
+    let token_file = nodes.root.join("join.token");
+    let manager = LiveManager::start(fixture.site_path());
+    let mut add = NodeAdd::start(&manager, &token_file);
+    let cancelled = add.token();
+    send_signal(add.child.as_ref().expect("running node add"), libc::SIGINT);
+    add.child.take().expect("node add").wait().expect("wait");
+
+    let mut join = dotc();
+    join.args(["node", "join", "--site-dir"])
+        .arg(nodes.root.join("node"))
+        .args(["--name", "Late node", "--host", "127.0.0.3"])
+        .args(["--inference", "simulated", "--applications", "simulated"])
+        .args(["--private-port", &node_private_port()])
+        .clear_test_environment()
+        .env("TERM", "dumb");
+    let Some(joined) = run_in_pty(
+        join,
+        Session::new([
+            Step::Wait("Join token (hidden)"),
+            Step::Send(format!("{cancelled}\n").into_bytes().leak()),
+            Step::Wait("Send this proposal to the manager?"),
+            Step::Send(b"yes\n"),
+            Step::Wait("the manager refused this join token"),
+            Step::Wait("Join token (hidden)"),
+            Step::Send(b"\x04"),
+        ]),
+    ) else {
+        return;
+    };
+
+    assert_ne!(joined.code(), Some(0), "session:\n{}", joined.session());
+    joined.assert_terminal_restored();
+    assert!(!nodes.root.join("node").exists());
 }
 
 #[test]
@@ -4002,9 +4155,11 @@ fn node_join_without_a_terminal_names_the_manager_host_flag_when_the_token_addre
     .expect("token");
     let node_dir = nodes.root.join("unreachable");
 
-    let mut join = node_join_without_token(&node_dir, "Lost node", "127.0.0.3");
-    join.args(["--token", &token.encode()]);
-    let output = join.output().expect("run node join");
+    let token_file = nodes.root.join("join.token");
+    write_private_file(&token_file, &token.encode());
+    let output = node_join(&token_file, &node_dir, "Lost node", "127.0.0.3")
+        .output()
+        .expect("run node join");
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(&output.stderr);
@@ -4025,22 +4180,9 @@ fn node_join_without_a_terminal_names_the_manager_host_flag_when_the_token_addre
 }
 
 #[test]
-fn node_join_reads_the_token_from_the_flag_and_warns_about_a_shared_token_file() {
-    let fixture = TemporarySite::new();
+fn node_join_warns_about_a_shared_token_file() {
     let nodes = TemporarySite::empty();
 
-    let manager = LiveManager::start(fixture.site_path());
-    let add = NodeAdd::start(&manager, &nodes.root.join("env.token"));
-    let token = add.token();
-    let joined = node_join_with_token_flag(&token, &nodes.root.join("flag-node"))
-        .output()
-        .expect("join with token flag");
-    assert_eq!(joined.status.code(), Some(0), "{}", text(&joined.stderr));
-    assert_eq!(text(&joined.stderr), "");
-    assert_eq!(add.finish().status.code(), Some(0));
-
-    // A separate site frees the aliased loopback host the first join took, since macOS only treats
-    // configured loopback aliases as local addresses.
     let shared_fixture = TemporarySite::new();
     let shared = nodes.root.join("shared.token");
     let shared_manager = LiveManager::start_listening(shared_fixture.site_path(), "127.0.0.2:0");
@@ -4230,7 +4372,8 @@ fn node_add_ending_early_cancels_the_join() {
     assert!(!token_file.exists());
 
     // The manager refuses the token of the cancelled join, and records nothing.
-    let late = node_join_with_token_flag(&token, &node_dir)
+    write_private_file(&token_file, &token);
+    let late = node_join(&token_file, &node_dir, "Late node", "127.0.0.3")
         .output()
         .expect("join with the cancelled token");
     assert_eq!(late.status.code(), Some(1));
@@ -5750,7 +5893,7 @@ fn yaml_commands_that_would_ask_fail_naming_the_flag_that_answers_without_asking
             "allowing a node needs confirmation, which --yaml never asks for; pass --yes to allow the node that presents the token",
         ),
         (
-            &["node", "join", "--token", "dcjoin1.bad"],
+            &["node", "join"],
             "joining asks for confirmation, which --yaml never gives; pass --yes",
         ),
         (
@@ -6128,62 +6271,26 @@ fn node_remove_refusal_reads_as_a_verdict_with_facts_and_next_steps_on_a_termina
 }
 
 #[test]
-fn node_join_accepts_the_token_as_a_flag_and_rejects_it_with_a_token_file() {
+fn node_join_takes_no_token_on_the_command_line() {
     let nodes = TemporarySite::empty();
     let output = dotc()
-        .args([
-            "node",
-            "join",
-            "--yes",
-            "--token",
-            "dcjoin1.bad",
-            "--site-dir",
-        ])
+        .args(["node", "join", "--yes", "--token", "dcjoin1.secret"])
+        .arg("--site-dir")
         .arg(nodes.root.join("node"))
-        .args(["--inference", "simulated", "--applications", "simulated"])
         .clear_test_environment()
         .output()
         .expect("run node join with a token argument");
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let stderr = text(&output.stderr);
-    assert!(
-        stderr.contains("--token holds an invalid token"),
-        "{stderr}"
-    );
-
-    let output = dotc()
-        .args([
-            "node",
-            "join",
-            "--yes",
-            "--token",
-            "dcjoin1.secret",
-            "--token-file",
-        ])
-        .arg(nodes.root.join("unused.token"))
-        .clear_test_environment()
-        .output()
-        .expect("run node join with both token sources");
-
     assert_eq!(output.status.code(), Some(2));
     let stderr = text(&output.stderr);
-    assert!(
-        stderr.contains("the argument '--token <TOKEN>' cannot be used with '--token-file <PATH>'"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("unexpected argument '--token'"), "{stderr}");
 
     for arguments in [["node", "join", "--help"], ["node", "add", "--help"]] {
         let help = dotc().args(arguments).output().expect("help");
         assert_eq!(help.status.code(), Some(0));
         let help = text(&help.stdout);
         assert!(help.contains("--token-file"), "{help}");
-        assert_eq!(
-            help.contains("--token <TOKEN>"),
-            arguments[1] == "join",
-            "{help}"
-        );
+        assert!(!help.contains("--token <"), "{help}");
         assert!(!help.contains("DOTCORE_JOIN_TOKEN"), "{help}");
         assert!(!help.contains("DOTCORE_MANAGER_HOST"), "{help}");
     }
@@ -6192,23 +6299,28 @@ fn node_join_accepts_the_token_as_a_flag_and_rejects_it_with_a_token_file() {
 #[test]
 fn node_join_names_node_add_for_an_unrecognized_or_invalid_token() {
     let nodes = TemporarySite::empty();
-    let not_a_token = node_join_with_token_flag("hello", &nodes.root.join("not-a-token"))
-        .output()
-        .expect("run node join with text that is not a token");
+    let token_file = nodes.root.join("join.token");
+    let join = |token: &str| {
+        write_private_file(&token_file, token);
+        node_join(&token_file, &nodes.root.join("node"), "Worker", "127.0.0.3")
+            .output()
+            .expect("run node join with a bad token")
+    };
+
+    let not_a_token = join("hello");
     assert_eq!(not_a_token.status.code(), Some(1));
     assert_eq!(
         text(&not_a_token.stderr),
-        "--token holds an invalid token: this is not a dotcore join token; copy the whole token that `dotc node add` printed\n"
+        "the join token file holds an invalid token: this is not a dotcore join token; copy the whole token that `dotc node add` printed\n"
     );
 
-    let invalid = node_join_with_token_flag("dcjoin1.e30", &nodes.root.join("invalid"))
-        .output()
-        .expect("run node join with an invalid token payload");
+    let invalid = join("dcjoin1.e30");
     assert_eq!(invalid.status.code(), Some(1));
     let stderr = text(&invalid.stderr);
     assert!(
-        stderr.starts_with("--token holds an invalid token: join token content is invalid (")
-            && stderr.ends_with("); request a new token with `dotc node add`\n"),
+        stderr.starts_with(
+            "the join token file holds an invalid token: join token content is invalid ("
+        ) && stderr.ends_with("); request a new token with `dotc node add`\n"),
         "{stderr}"
     );
 }
@@ -6438,13 +6550,13 @@ fn node_join_ignores_the_removed_join_environment_variables() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(&output.stderr),
-        "no join token; pass --token or --token-file, or run in a terminal to enter it\n"
+        "no join token; pass --token-file, or run in a terminal without --yes to enter it\n"
     );
     assert!(!node_dir.exists());
 
     // The manager host variable does not redirect the connection either: the join reaches the
     // token address and succeeds.
-    let mut join = node_join_with_token_flag(&token, &node_dir);
+    let mut join = node_join(&token_file, &node_dir, "Ignored", "127.0.0.3");
     join.env("DOTCORE_MANAGER_HOST", "127.0.0.9");
     let joined = join.output().expect("run node join");
     assert_eq!(joined.status.code(), Some(0), "{}", text(&joined.stderr));
@@ -6580,7 +6692,7 @@ fn node_join_without_a_token_or_terminal_explains_how_to_supply_it() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(&output.stderr),
-        "no join token; pass --token or --token-file, or run in a terminal to enter it\n"
+        "no join token; pass --token-file, or run in a terminal without --yes to enter it\n"
     );
 }
 
@@ -8162,16 +8274,16 @@ fn node_add_command(manager: &LiveManager, token_file: Option<&Path>) -> Command
     command
 }
 
+/// Writes a file only its owner can read, as a join token file must be.
+fn write_private_file(path: &Path, contents: &str) {
+    std::fs::write(path, contents).expect("write file");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("restrict file");
+}
+
 /// Builds a non-interactive `dotc node join` with simulated capabilities.
 fn node_join(token_file: &Path, node_dir: &Path, name: &str, host: &str) -> Command {
     let mut command = node_join_without_token(node_dir, name, host);
     command.arg("--token-file").arg(token_file);
-    command
-}
-
-fn node_join_with_token_flag(token: &str, node_dir: &Path) -> Command {
-    let mut command = node_join_without_token(node_dir, "Worker flag", "127.0.0.3");
-    command.args(["--token", token]);
     command
 }
 

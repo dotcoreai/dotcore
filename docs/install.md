@@ -35,7 +35,7 @@ Once it's up, open the console at the address it prints and sign in with your ad
 
 ## Add this machine to a site
 
-Already have a site running on another machine? Don't install this one on its own, or you'll end up with a second site. Instead, go to that site's **Machines** page and use **Add machine**. It gives you the command to run here. See [adding machines](usage.md#add-more-machines).
+Already have a site running on another machine? Don't install this one on its own, or you'll end up with a second site. Instead, go to that site's **Machines** page and use **Add machine**. It gives you the command to run here and, separately, a join token to paste when asked. See [adding machines](usage.md#add-more-machines).
 
 ## Security
 
