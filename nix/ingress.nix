@@ -107,6 +107,16 @@ let
         "\tauto_https off"
         # Several workspace stacks and the package run their own Caddy; none resumes a saved config.
         "\tpersist_config off"
+        # Bounds what a client can hold before its request is known. No body or write timeout:
+        # either would cut long uploads, answers and streams. Caddy can't limit connections, so
+        # their number is bounded only by the process's file descriptors.
+        "\tservers {"
+        "\t\tmax_header_size 64KiB"
+        "\t\ttimeouts {"
+        "\t\t\tread_header 10s"
+        "\t\t\tidle 2m"
+        "\t\t}"
+        "\t}"
         "}"
         ""
         "http://:{$DOTCORE_PUBLIC_PORT} {"
