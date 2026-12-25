@@ -1,7 +1,7 @@
 #!/bin/sh
 # Dotcore installer: takes a Linux or macOS host from no Dotcore to a running node. It checks
 # Docker and Nix, adds Dotcore to the user's Nix profile, then tells you how to start it, or joins
-# an existing site when given a join token. Given a share string, it adds the model a friend shared
+# an existing site when asked to. Given a share string, it adds the model a friend shared
 # once Dotcore runs, and skips the install when the installed Dotcore can already add it. Its
 # `uninstall` command removes Dotcore again, asking before it deletes any data.
 #
@@ -38,13 +38,13 @@ main() {
 }
 
 # Installs Dotcore, one step after the other; each step stops the run on a failure it can't fix.
-# The development environment's own Dotcore replaces the install when the user picks it. With a
-# join token, it checks first that this machine can join, and ends by joining the site. With a
+# The development environment's own Dotcore replaces the install when the user picks it. When
+# joining, it checks first that this machine can join, and ends by joining the site. With a
 # share string, it checks first that this machine can add it, skips the install when the installed
 # Dotcore can, and ends by adding the shared model. Sets `installed_this_run` when it changed the
 # Nix profile, which `add_share` reads.
 run_install() {
-  if [ -n "$join_token" ]; then
+  if "$join_requested"; then
     step "Checking this machine can join a site"
     check_join_ready
   fi
@@ -79,7 +79,7 @@ run_install() {
     fi
   fi
 
-  if [ -n "$join_token" ]; then
+  if "$join_requested"; then
     step "Joining the site"
     join_site
   elif [ -n "$share_string" ]; then
@@ -112,7 +112,7 @@ run_uninstall() {
 
 usage() {
   cat <<EOF
-Usage: install.sh [--flake-ref <ref>] [--join <token> | --add-share <share string>]
+Usage: install.sh [--flake-ref <ref>] [--join | --add-share <share string>]
        install.sh uninstall
 
 Commands:
@@ -125,8 +125,9 @@ Options:
   --flake-ref <ref>  Flake to install. Default: the Dotcore checkout holding this script, else
                      $DEFAULT_FLAKE_REF.
                      Variable: DOTCORE_INSTALL_FLAKE_REF
-  --join <token>     After installing, join this machine to a site and start it. The token
-                     comes from the console's Add machine or 'dotc node add' on the manager.
+  --join             After installing, join this machine to a site and start it. It asks for
+                     the join token from the console's Add machine or 'dotc node add' on the
+                     manager.
   --add-share <share string>
                      Install Dotcore if needed, start it, and add the model a friend shared
                      with you. The friend's share dialog gives the whole command.
@@ -139,7 +140,7 @@ EOF
 parse_options() {
   command=install
   flake_ref="${DOTCORE_INSTALL_FLAKE_REF:-}"
-  join_token=""
+  join_requested=false
   share_string=""
   share_file=""
 
@@ -150,13 +151,7 @@ parse_options() {
         shift
         ;;
       --join)
-        [ $# -ge 2 ] && [ -n "$2" ] || fail "--join needs the join token from the console's Add machine or 'dotc node add'."
-        join_token="$2"
-        shift 2
-        ;;
-      --join=*)
-        join_token="${1#--join=}"
-        [ -n "$join_token" ] || fail "--join needs the join token from the console's Add machine or 'dotc node add'."
+        join_requested=true
         shift
         ;;
       --add-share)
@@ -190,15 +185,9 @@ parse_options() {
     esac
   done
 
-  if [ -n "$join_token" ]; then
+  if "$join_requested"; then
     [ "$command" = uninstall ] && fail "--join installs and joins; it doesn't go with uninstall."
     [ -n "$share_string" ] && fail "--join and --add-share don't go together: a joined machine's shared models are added on its site's manager."
-    # Only the token kind is checked, not its version, so later token versions need no installer
-    # change; dotc reads the rest.
-    case "$join_token" in
-      dcjoin*) ;;
-      *) fail "The --join value isn't a join token. Copy the whole command again from the console's Add machine or 'dotc node add'." ;;
-    esac
   fi
 
   if [ -n "$share_string" ]; then
@@ -546,7 +535,8 @@ print_next_steps() {
     command_line "dotcore"
     info "To add this machine to an existing site instead:"
     info "  1. On the manager, run: $(style 1 '1;36' 'dotc node add')"
-    info "  2. Run the 'dotc node join' command it prints, here. It starts Dotcore once joined."
+    info "  2. Run 'dotc node join' here and paste the join token when asked. It starts Dotcore"
+    info "     once joined."
   fi
 }
 
@@ -599,29 +589,28 @@ countdown() {
 }
 
 # Hands this terminal over to dotc to join the site: the development environment's when the user
-# picked it, else the one just installed. dotc asks its questions, waits for the operator's
-# approval, then starts the node. Nothing of the installer runs after it, so the retry steps print
-# first.
+# picked it, else the one just installed. dotc asks for the join token and its questions, waits for
+# the operator's approval, then starts the node. Nothing of the installer runs after it, so the
+# retry steps print first.
 join_site() {
-  info "dotc asks a few questions, then waits for the operator to approve this machine on the"
-  info "manager. Dotcore starts once the machine joins."
+  info "dotc asks for the join token, shown by the console's Add machine or 'dotc node add' on the"
+  info "manager, then a few questions. Once the operator approves this machine, Dotcore starts."
   if "$use_dev_tools"; then
-    info "If the join fails, run 'dotc node join' in this environment with the options it suggests:"
-    info "the same token while it's valid, else a new command from the console's Add machine or"
-    info "'dotc node add'."
+    info "If the join fails, run 'dotc node join' in this environment with the options it suggests."
+    info "Paste the same token while it's valid, else a new one from the console or 'dotc node add'."
 
-    exec dotc node join --token "$join_token" </dev/tty
+    exec dotc node join </dev/tty
   fi
 
   info "If the join fails, open a new terminal to have 'dotc' on your PATH, then run 'dotc node join'"
-  info "with the options it suggests: the same token while it's valid, else a new command from the"
-  info "console's Add machine or 'dotc node add'."
+  info "with the options it suggests. Paste the same token while it's valid, else a new one from the"
+  info "console or 'dotc node add'."
 
   # dotc finds the packaged dotcore on PATH to start the node; an `env -i` shell may not export
   # PATH, so it is exported explicitly.
   PATH="$bundle/bin:$PATH"
   export PATH
-  exec "$bundle/bin/dotc" node join --token "$join_token" </dev/tty
+  exec "$bundle/bin/dotc" node join </dev/tty
 }
 
 # Adds the shared model with the Dotcore found: to the running site right away, else by starting
