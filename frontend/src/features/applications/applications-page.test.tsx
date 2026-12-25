@@ -27,12 +27,14 @@ import {
   PauseDeploymentResponseSchema,
   RemoveApplicationDeploymentResponseSchema,
   ResumeDeploymentResponseSchema,
+  RevealApplicationDeploymentSecretResponseSchema,
 } from "@/gen/dotcore/application/v1/service_pb";
 import {
   ApplicationDeploymentStateSchema,
   ApplicationLifecycleState,
   ApplicationReadinessState,
 } from "@/gen/dotcore/application/v1/state_pb";
+import { ApplicationGraphSchema } from "@/gen/dotcore/catalog/v1/application_pb";
 import { ListApplicationsResponseSchema } from "@/gen/dotcore/catalog/v1/service_pb";
 import { ExactPlacementSchema } from "@/gen/dotcore/deployment/v1/placement_pb";
 import {
@@ -113,6 +115,48 @@ describe("ApplicationsPage", () => {
       "href",
       "/apps/catalog?panel=apps%2Fdeployment%3Aopen-webui-deployment&panel=app-catalog%2Fcatalog%3Aopen-webui",
     );
+  });
+
+  it("reads an app's secret parameter only when it is revealed", async () => {
+    const user = setupUser();
+    const application = app("notes", "Notes");
+    application.graph = create(ApplicationGraphSchema, {
+      parameters: [
+        {
+          displayName: "Admin password",
+          parameterId: "admin-password",
+          parameterType: { case: "secret", value: { minimumLength: 8 } },
+        },
+      ],
+    });
+    const deployed = deployment(
+      application,
+      ApplicationLifecycleState.READY,
+      ApplicationReadinessState.READY,
+    );
+    deployed.setSecretParameterIds = ["admin-password"];
+    const client = clientFor([application], [deployed]);
+    const reveal = vi.fn<ApplicationClient["application"]["revealApplicationDeploymentSecret"]>(
+      () =>
+        Promise.resolve(
+          create(RevealApplicationDeploymentSecretResponseSchema, { value: "made-up-password" }),
+        ),
+    );
+    client.application.revealApplicationDeploymentSecret = reveal;
+    renderAppsSection({
+      client,
+      initialEntry: "/apps?panel=apps%2Fdeployment%3Anotes-deployment",
+    });
+
+    const button = await screen.findByRole("button", { name: "Reveal Admin password" });
+    expect(reveal).not.toHaveBeenCalled();
+    await user.click(button);
+
+    expect(await screen.findByText("made-up-password")).toBeVisible();
+    expect(reveal).toHaveBeenCalledExactlyOnceWith({
+      applicationDeploymentId: "notes-deployment",
+      parameterId: "admin-password",
+    });
   });
 
   it("offers Deploy as links to the Apps Catalog in the header and empty state", async () => {

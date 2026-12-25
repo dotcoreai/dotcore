@@ -1,6 +1,7 @@
 import { ArrowRightIcon } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 
+import type { ParameterSecrets } from "@/components/parameters/parameters";
 import { Button } from "@/components/ui/button";
 import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
@@ -70,6 +71,7 @@ export function DeploymentOverview({
   memory,
   requests,
   schedulingRules,
+  secrets,
   onOpenConfiguration,
   onOpenLogs,
   onShare,
@@ -88,6 +90,8 @@ export function DeploymentOverview({
   requests?: ReactNode;
   /** The rules targeting the deployment; the section is hidden without any. */
   schedulingRules?: readonly RuleMention[];
+  /** The secret engine parameters the deployment holds. */
+  secrets?: ParameterSecrets;
   onOpenConfiguration?: () => void;
   onOpenLogs?: () => void;
   /** Opens the share dialog; the section's Share action is hidden without it. */
@@ -247,7 +251,7 @@ export function DeploymentOverview({
           </DetailList>
         </section>
       ) : null}
-      {model ? <DeploymentParametersSection snapshot={model} /> : null}
+      {model ? <DeploymentParametersSection secrets={secrets} snapshot={model} /> : null}
       <section aria-labelledby="deployment-identity-heading">
         <InspectorSectionHeader headingId="deployment-identity-heading" title="Deployment" />
         <DetailList>

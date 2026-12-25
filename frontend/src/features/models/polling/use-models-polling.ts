@@ -11,6 +11,7 @@ import {
   withoutSettled,
   withOverlay,
 } from "@/features/deployments/deployment-overlays";
+import { hasSavedApiKey } from "@/features/models/upstream/upstream-form";
 import {
   type ModelDeployment,
   ModelDeploymentDesiredState,
@@ -95,13 +96,15 @@ export function useModelsPolling(
   };
 
   /** Shows an accepted endpoint edit until the stream shows the new endpoint. */
-  const applyDeploymentEndpointOverlay = (
-    modelDeploymentId: string,
-    configuration: UpstreamModelDesiredConfiguration,
-  ) => {
-    applyContentOverlay(modelDeploymentId, {
-      apply: (streamed) => ({ ...streamed, upstreamDesiredConfiguration: configuration }),
-      shown: (streamed) => matchesEndpoint(streamed.upstreamDesiredConfiguration, configuration),
+  const applyDeploymentEndpointOverlay = (accepted: ModelDeployment) => {
+    const { setSecrets, upstreamDesiredConfiguration } = accepted;
+    if (!upstreamDesiredConfiguration) return;
+
+    applyContentOverlay(accepted.modelDeploymentId, {
+      apply: (streamed) => ({ ...streamed, setSecrets, upstreamDesiredConfiguration }),
+      shown: (streamed) =>
+        matchesEndpoint(streamed.upstreamDesiredConfiguration, upstreamDesiredConfiguration) &&
+        hasSavedApiKey(streamed) === hasSavedApiKey(accepted),
     });
   };
 

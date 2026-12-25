@@ -33,8 +33,6 @@ import { modelInspectorPanelId } from "@/features/models/inspector/model-inspect
 import { FriendModelSource } from "@/features/models/upstream/friend-model-source";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 
-import { isFriendModel } from "./friend-model";
-
 /**
  * Shows an upstream model deployment: its routes, its upstream source and its request metrics,
  * with Chat as the primary action and Edit and Teardown in the menu.
@@ -102,7 +100,7 @@ export function UpstreamInspector({
                 <Detail label="Routes" value={<RouteMentions routes={containingRoutes} />} />
               </DetailList>
             </section>
-            {isFriendModel(deployment) ? (
+            {deployment.friendModel ? (
               <FriendModelSource deployment={deployment} />
             ) : (
               <section aria-labelledby="upstream-source-heading">

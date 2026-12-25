@@ -22,6 +22,13 @@ import {
 import type { FieldErrors } from "@/lib/form-validation";
 import { isSizeUnit } from "@/lib/format";
 
+/** The secret parameters an owner holds, whose values are read apart from the owner itself. */
+export interface ParameterSecrets {
+  readValue: (parameterId: string) => Promise<string>;
+  /** IDs of the secret parameters that hold a value. */
+  setIds: ReadonlySet<string>;
+}
+
 interface ParametersFormProps {
   /** Errors keyed by parameter ID. */
   errors: FieldErrors;
@@ -108,29 +115,38 @@ export function RangeFact({ maximum, minimum, unit }: RangeBounds) {
 
 /**
  * Detail rows for retained parameter values, in view order; a missing or mistyped value is skipped.
- * A secret is masked until revealed and empty text reads as Empty.
+ * A set secret is masked until revealed, and none shows without `secrets`; empty text reads as Empty.
  */
 export function ParametersDetails({
   parameters,
+  secrets,
   values,
 }: {
   parameters: readonly ParameterView[];
+  secrets?: ParameterSecrets;
   values: ReadonlyMap<string, ParameterViewValue>;
 }) {
   return parameters.map((parameter) => {
-    const value = values.get(parameter.id);
-    const displayValue = parameterDisplayValue(parameter, value);
-    if (displayValue === undefined) return null;
-
     if (parameter.type.kind === "secret") {
+      if (!secrets?.setIds.has(parameter.id)) return null;
+
       return (
         <Detail
           key={parameter.id}
           label={parameter.label}
-          value={<SecretValue label={parameter.label} value={displayValue} />}
+          value={
+            <SecretValue
+              label={parameter.label}
+              readValue={() => secrets.readValue(parameter.id)}
+            />
+          }
         />
       );
     }
+
+    const displayValue = parameterDisplayValue(parameter, values.get(parameter.id));
+    if (displayValue === undefined) return null;
+
     return (
       <Detail
         key={parameter.id}

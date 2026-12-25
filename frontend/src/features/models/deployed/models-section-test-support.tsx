@@ -188,6 +188,7 @@ export function renderModelsSection({
       removeModelDeployment: vi.fn(),
       pauseModel: vi.fn(),
       resumeModel: vi.fn(),
+      revealModelDeploymentSecret: vi.fn(),
     },
     logs,
   };

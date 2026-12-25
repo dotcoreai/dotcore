@@ -17,7 +17,9 @@ import {
   type ModelDeployment,
   ModelDeploymentDesiredState,
   ModelDeploymentSchema,
+  ModelDeploymentSecretSchema,
   UpstreamModelDesiredConfigurationSchema,
+  UpstreamModelSecret,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ListModelDeploymentsResponseSchema } from "@/gen/dotcore/model/v1/service_pb";
 import { timing } from "@/lib/timing";
@@ -137,14 +139,12 @@ describe("useModelsPolling", () => {
     expect(shown()).toBe("a:paused:renamed elsewhere");
   });
 
-  it("keeps an endpoint edit until the stream shows the new endpoint, ignoring the API key", async () => {
+  it("keeps an endpoint edit until the stream shows the new endpoint", async () => {
     const { watch } = await renderHook();
     watch.payload("modelDeployments", deployments(upstream("a", "https://old.example")));
     await flush();
 
-    act(() =>
-      polling().applyDeploymentEndpointOverlay("a", endpoint("https://new.example", "key")),
-    );
+    act(() => polling().applyDeploymentEndpointOverlay(upstream("a", "https://new.example")));
     watch.payload("modelDeployments", deployments(upstream("a", "https://old.example")));
     await flush();
     expect(baseUrl()).toBe("https://new.example");
@@ -154,6 +154,31 @@ describe("useModelsPolling", () => {
     watch.payload("modelDeployments", deployments(upstream("a", "https://other.example")));
     await flush();
     expect(baseUrl()).toBe("https://other.example");
+  });
+
+  it("keeps a removed API key gone until the stream no longer names it", async () => {
+    const withKey = upstream("a", "https://same.example");
+    withKey.setSecrets = [
+      create(ModelDeploymentSecretSchema, {
+        secret: { case: "upstream", value: UpstreamModelSecret.API_KEY },
+      }),
+    ];
+    const setSecrets = () => polling().snapshot?.runningModels[0]?.setSecrets;
+    const { watch } = await renderHook();
+    watch.payload("modelDeployments", deployments(withKey));
+    await flush();
+    expect(setSecrets()).toEqual(withKey.setSecrets);
+
+    act(() => polling().applyDeploymentEndpointOverlay(upstream("a", "https://same.example")));
+    watch.payload("modelDeployments", deployments(withKey));
+    await flush();
+    expect(setSecrets()).toEqual([]);
+
+    watch.payload("modelDeployments", deployments(upstream("a", "https://same.example")));
+    await flush();
+    watch.payload("modelDeployments", deployments(withKey));
+    await flush();
+    expect(setSecrets()).toEqual(withKey.setSecrets);
   });
 
   it("keeps the last deployments and reports them failed while the watch reconnects", async () => {
@@ -298,9 +323,8 @@ function upstream(modelDeploymentId: string, url: string): ModelDeployment {
   });
 }
 
-function endpoint(url: string, apiKey = "") {
+function endpoint(url: string) {
   return create(UpstreamModelDesiredConfigurationSchema, {
-    apiKey,
     endpoint: { baseUrl: url },
     upstreamModelId: "upstream-model",
   });
@@ -330,6 +354,7 @@ function clientFor(listModels: ModelClient["catalog"]["listModels"]): ModelClien
       pauseModel: vi.fn(),
       removeModelDeployment: vi.fn(),
       resumeModel: vi.fn(),
+      revealModelDeploymentSecret: vi.fn(),
       updateModelDeployment: vi.fn(),
       updateModelDeploymentMetadata: vi.fn(),
     },

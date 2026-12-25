@@ -1,10 +1,15 @@
 import { create } from "@bufbuild/protobuf";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ParameterVisibility } from "@/gen/dotcore/catalog/v1/parameter_pb";
-import { ResolvedLocalModelDeploymentSnapshotSchema } from "@/gen/dotcore/model/v1/deployment_pb";
+import {
+  ModelDeploymentSchema,
+  ResolvedLocalModelDeploymentSnapshotSchema,
+} from "@/gen/dotcore/model/v1/deployment_pb";
+import { setupUser } from "@/test/user";
 
+import { deploymentParameterSecrets } from "./deployment-parameter-secrets";
 import { DeploymentParametersSection } from "./engine-parameters";
 
 const uint = (parameterId: string, displayName: string, visibility: ParameterVisibility) => ({
@@ -41,7 +46,6 @@ const snapshot = create(ResolvedLocalModelDeploymentSnapshotSchema, {
       { parameterId: "engine-hidden", value: { case: "unsignedInteger", value: 1n } },
       { parameterId: "profile-hidden", value: { case: "unsignedInteger", value: 2n } },
       { parameterId: "profile-shown", value: { case: "unsignedInteger", value: 5n } },
-      { parameterId: "key", value: { case: "string", value: "s3cretvalue-abc" } },
     ],
   },
   profileEngineParameterDefaults: {
@@ -58,8 +62,18 @@ const snapshot = create(ResolvedLocalModelDeploymentSnapshotSchema, {
 });
 
 describe("DeploymentParametersSection", () => {
-  it("lists visible parameters in schema order without tags and with a masked secret", () => {
-    render(<DeploymentParametersSection snapshot={snapshot} />);
+  it("lists visible parameters in schema order without tags and with a masked secret", async () => {
+    const user = setupUser();
+    const readSecret = vi.fn(() => Promise.resolve("s3cretvalue-abc"));
+    const deployment = create(ModelDeploymentSchema, {
+      setSecrets: [{ secret: { case: "engineParameterId", value: "key" } }],
+    });
+    render(
+      <DeploymentParametersSection
+        secrets={deploymentParameterSecrets(deployment, readSecret)}
+        snapshot={snapshot}
+      />,
+    );
 
     const rows = screen
       .getAllByRole("term")
@@ -70,7 +84,13 @@ describe("DeploymentParametersSection", () => {
       ["Profile shown", "5"],
       ["API key", "••••••••"],
     ]);
-    expect(screen.queryByText("s3cretvalue-abc")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reveal API key" })).toBeVisible();
+    expect(readSecret).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Reveal API key" }));
+    expect(await screen.findByText("s3cretvalue-abc")).toBeVisible();
+    expect(readSecret).toHaveBeenCalledExactlyOnceWith({
+      case: "engineParameterId",
+      value: "key",
+    });
   });
 });

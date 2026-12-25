@@ -30,6 +30,7 @@ import {
   UpstreamModelDeploymentSnapshotSchema,
   UpstreamModelDesiredConfigurationSchema,
   UpstreamModelInputCapabilitiesSchema,
+  UpstreamModelSecret,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { ModelDeploymentStateSchema, ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
 import { fieldError } from "@/lib/field-message";
@@ -47,6 +48,7 @@ import { UpstreamDeployDialog } from "./upstream-deploy-dialog";
 import { UpstreamEditInspector } from "./upstream-edit-inspector";
 import {
   defaultUpstreamForm,
+  needsApiKey,
   toUpstreamConfiguration,
   type UpstreamFormValues,
   validateModelId,
@@ -70,6 +72,7 @@ function values(overrides: Partial<UpstreamFormValues> = {}): UpstreamFormValues
     upstreamModelId: "private-model",
     baseUrl: "https://endpoint.example/v1",
     apiKey: "secret-key",
+    removeApiKey: false,
     supportsText: true,
     supportsImage: true,
     locality: UpstreamModelLocality.PRIVATE,
@@ -79,6 +82,8 @@ function values(overrides: Partial<UpstreamFormValues> = {}): UpstreamFormValues
     ...overrides,
   };
 }
+
+const readApiKey = () => Promise.resolve("stored-secret");
 
 function hasRenderPhaseUpdateWarning(calls: unknown[][]): boolean {
   return calls.some((call) => {
@@ -96,6 +101,7 @@ function GuardedUpstreamEdit() {
   const navigation = usePanelNavigation();
   return (
     <UpstreamEditInspector
+      onReadApiKey={readApiKey}
       metadata={{ displayName: "Upstream model" }}
       onSaveMetadata={() => Promise.resolve({ displayName: "Upstream model" })}
       deployment={upstreamDeployment()}
@@ -146,6 +152,7 @@ function TerminalUpstreamEdit({ save }: { save: DeferredSave }) {
       </button>
       <LocationProbe />
       <UpstreamEditInspector
+        onReadApiKey={readApiKey}
         metadata={{ displayName: "Upstream model" }}
         deployment={deployment}
         onBack={navigation.back}
@@ -218,9 +225,9 @@ function upstreamDeployment() {
       },
     }),
     state: create(ModelDeploymentStateSchema, { status: ModelDeploymentStatus.READY }),
+    setSecrets: [{ secret: { case: "upstream", value: UpstreamModelSecret.API_KEY } }],
     upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
       upstreamModelId: "private-model",
-      apiKey: "stored-secret",
       inputCapabilities: create(UpstreamModelInputCapabilitiesSchema, {
         supportsText: true,
         supportsImage: false,
@@ -672,6 +679,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           deployment={upstreamDeployment()}
           onBack={vi.fn()}
@@ -696,15 +704,16 @@ describe("generic upstream endpoint UI", () => {
     ).toBeTruthy();
 
     await user.click(within(inspector).getByRole("button", { name: "Reveal API key" }));
-    expect(within(inspector).getByText("stored-secret")).toBeVisible();
+    expect(await within(inspector).findByText("stored-secret")).toBeVisible();
   });
 
   it("shows Not configured when the upstream deployment has no API key", async () => {
     const deployment = upstreamDeployment();
-    deployment.upstreamDesiredConfiguration!.apiKey = "";
+    deployment.setSecrets = [];
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           deployment={deployment}
           onBack={vi.fn()}
@@ -730,6 +739,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           deployment={upstreamDeployment()}
           onBack={vi.fn()}
@@ -745,11 +755,83 @@ describe("generic upstream endpoint UI", () => {
     await waitForInspectorFocus(inspector);
     const baseUrl = within(inspector).getByLabelText("Base URL");
     await user.clear(baseUrl);
-    await user.type(baseUrl, "https://updated.example/v1");
+    await user.type(baseUrl, "https://endpoint.example/v2");
     await user.keyboard("{Enter}");
 
     await waitFor(() => expect(onSaveEndpoint).toHaveBeenCalledOnce());
     expect(onSaveMetadata).not.toHaveBeenCalled();
+  });
+
+  it("asks for a key of its own, or none, when the address changes", async () => {
+    const user = setupUser();
+    const onSaveEndpoint = vi.fn().mockResolvedValue(false);
+    render(
+      <MemoryRouter>
+        <UpstreamEditInspector
+          onReadApiKey={readApiKey}
+          metadata={{ displayName: "Upstream model" }}
+          deployment={upstreamDeployment()}
+          onBack={vi.fn()}
+          onOpenChange={vi.fn()}
+          onSaveEndpoint={onSaveEndpoint}
+          onSaveMetadata={() => Promise.resolve({ displayName: "Upstream model" })}
+          open
+          openerRef={createRef()}
+        />
+      </MemoryRouter>,
+    );
+    const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
+    await waitForInspectorFocus(inspector);
+    const baseUrl = within(inspector).getByLabelText("Base URL");
+    const apiKey = within(inspector).getByLabelText("API key");
+    const save = within(inspector).getByRole("button", { name: "Save endpoint" });
+    await user.clear(baseUrl);
+    await user.type(baseUrl, "https://other.example/v1");
+    await user.click(save);
+
+    expect(onSaveEndpoint).not.toHaveBeenCalled();
+    expect(apiKey).toHaveFocus();
+    expect(apiKey).toHaveAttribute("placeholder", "Key for this address");
+    expect(apiKey).toHaveAccessibleDescription(
+      "The saved key is only for the saved address. Enter a key for this one, or remove the saved key.",
+    );
+
+    await user.type(apiKey, "other-key");
+    expect(apiKey).not.toHaveAttribute("aria-invalid");
+    await user.click(save);
+    expect(onSaveEndpoint).toHaveBeenLastCalledWith(
+      expect.objectContaining({ apiKey: "other-key", removeApiKey: false }),
+    );
+
+    await user.click(within(inspector).getByRole("switch", { name: "Remove the saved key" }));
+    expect(apiKey).toBeDisabled();
+    await user.click(save);
+    expect(onSaveEndpoint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        apiKey: "",
+        baseUrl: "https://other.example/v1",
+        removeApiKey: true,
+      }),
+    );
+  });
+
+  it("needs a new key only when the scheme, host or port changes", () => {
+    const saved = { baseUrl: "https://endpoint.example/v1", hasApiKey: true };
+    const needs = (baseUrl: string, overrides: Partial<UpstreamFormValues> = {}) =>
+      needsApiKey(values({ apiKey: "", baseUrl, ...overrides }), saved);
+
+    expect(needs("https://endpoint.example:443/v2")).toBe(false);
+    expect(needs("http://endpoint.example/v1")).toBe(true);
+    expect(needs("https://other.example/v1")).toBe(true);
+    expect(needs("https://endpoint.example:8443/v1")).toBe(true);
+    expect(needs("https://other.example/v1", { apiKey: "other-key" })).toBe(false);
+    expect(needs("https://other.example/v1", { removeApiKey: true })).toBe(false);
+    expect(
+      needsApiKey(values({ apiKey: "", baseUrl: "https://other.example/v1" }), {
+        ...saved,
+        hasApiKey: false,
+      }),
+    ).toBe(false);
   });
 
   it("runs endpoint validation and focuses the first invalid field on Enter", async () => {
@@ -758,6 +840,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           deployment={upstreamDeployment()}
           onBack={vi.fn()}
@@ -1015,6 +1098,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "Upstream model" })}
           deployment={upstreamDeployment()}
@@ -1029,7 +1113,13 @@ describe("generic upstream endpoint UI", () => {
     const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
     expect(
       Array.from(inspector.querySelectorAll("label"), (label) => label.textContent?.trim()),
-    ).toEqual(["Deployment name", "Base URL", "Upstream model ID", "API key"]);
+    ).toEqual([
+      "Deployment name",
+      "Base URL",
+      "Upstream model ID",
+      "API key",
+      "Remove the saved key",
+    ]);
     expect(within(inspector).getByRole("textbox", { name: "Deployment name" })).toHaveAttribute(
       "id",
       "deployment-name",
@@ -1061,17 +1151,15 @@ describe("generic upstream endpoint UI", () => {
     const friend = create(ModelDeploymentSchema, {
       ...upstreamDeployment(),
       modelDeploymentName: "gemma",
+      friendModel: true,
       upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
-        apiKey: "share-token-credential",
-        endpoint: create(OpenAiCompatibleEndpointConfigurationSchema, {
-          tailcatAddress: "address-credential",
-        }),
         upstreamModelId: "gemma",
       }),
     });
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "gemma" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "gemma" })}
           deployment={friend}
@@ -1088,7 +1176,6 @@ describe("generic upstream endpoint UI", () => {
       Array.from(inspector.querySelectorAll("label"), (label) => label.textContent?.trim()),
     ).toEqual(["Deployment name"]);
     expect(within(inspector).queryByRole("heading", { name: "Endpoint" })).not.toBeInTheDocument();
-    expect(inspector).not.toHaveTextContent("credential");
   });
 
   it("validates blank Base URL before model ID, focuses it, and skips the endpoint RPC", async () => {
@@ -1097,6 +1184,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "Upstream model" })}
           deployment={upstreamDeployment()}
@@ -1132,6 +1220,7 @@ describe("generic upstream endpoint UI", () => {
           element: (
             <PanelNavigationProvider>
               <UpstreamEditInspector
+                onReadApiKey={readApiKey}
                 metadata={{ displayName: "Upstream model" }}
                 deployment={upstreamDeployment()}
                 onBack={vi.fn()}
@@ -1177,6 +1266,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Upstream model" }}
           deployment={upstreamDeployment()}
           onBack={vi.fn()}
@@ -1218,6 +1308,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           deployment={upstreamDeployment()}
           metadata={{ displayName: "Upstream model" }}
           onBack={vi.fn()}
@@ -1266,6 +1357,7 @@ describe("generic upstream endpoint UI", () => {
     render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           deployment={upstreamDeployment()}
           metadata={{ displayName: "Upstream model" }}
           onBack={vi.fn()}
@@ -1295,6 +1387,7 @@ describe("generic upstream endpoint UI", () => {
     const { rerender } = render(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Initial name" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "Initial name" })}
           deployment={initial}
@@ -1312,6 +1405,7 @@ describe("generic upstream endpoint UI", () => {
     rerender(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "Projected name" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "Projected name" })}
           deployment={create(ModelDeploymentSchema, {
@@ -1340,6 +1434,7 @@ describe("generic upstream endpoint UI", () => {
     rerender(
       <MemoryRouter>
         <UpstreamEditInspector
+          onReadApiKey={readApiKey}
           metadata={{ displayName: "New authoritative name" }}
           onSaveMetadata={() => Promise.resolve({ displayName: "New authoritative name" })}
           deployment={create(ModelDeploymentSchema, {
@@ -1509,6 +1604,7 @@ describe("generic upstream endpoint UI", () => {
           value={{ page: "models", screen: "deployment", resourceId: "deployment-1" }}
         >
           <UpstreamEditInspector
+            onReadApiKey={readApiKey}
             metadata={{ displayName: "Upstream model" }}
             onSaveMetadata={() => Promise.resolve({ displayName: "Upstream model" })}
             deployment={upstreamDeployment()}
@@ -1579,8 +1675,8 @@ describe("generic upstream endpoint UI", () => {
 
     const inspector = screen.getByRole("complementary", { name: "Upstream model · Edit" });
     const baseUrl = within(inspector).getByLabelText("Base URL");
-    fireEvent.change(baseUrl, { target: { value: "https://accepted.example/v1" } });
-    await waitFor(() => expect(baseUrl).toHaveValue("https://accepted.example/v1"));
+    fireEvent.change(baseUrl, { target: { value: "https://endpoint.example/accepted" } });
+    await waitFor(() => expect(baseUrl).toHaveValue("https://endpoint.example/accepted"));
     await user.click(within(inspector).getByRole("button", { name: "Save endpoint" }));
     expect(screen.getByRole("button", { name: "Saving endpoint…" })).toBeDisabled();
 

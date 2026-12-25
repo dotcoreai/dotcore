@@ -41,6 +41,7 @@ type GeneratedApplicationDeploymentServiceClient = Pick<
   | "removeApplicationDeployment"
   | "pauseDeployment"
   | "resumeDeployment"
+  | "revealApplicationDeploymentSecret"
 >;
 type ApplicationDeploymentLogClient = DeploymentLogOperations;
 
@@ -76,6 +77,7 @@ export function createApplicationClient(
           await application.createApplicationDeployment(request),
         ),
       removeApplicationDeployment: application.removeApplicationDeployment,
+      revealApplicationDeploymentSecret: application.revealApplicationDeploymentSecret,
       updateApplicationDeploymentMetadata: async (deploymentId, update) => {
         const requestedName = normalizeDeploymentName(update.metadata.displayName);
         const response = await application.updateApplicationDeploymentMetadata({

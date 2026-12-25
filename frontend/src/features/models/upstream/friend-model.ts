@@ -45,11 +45,6 @@ export interface ShareRefusal {
   text: string;
 }
 
-/** Whether the deployment is a friend's model: an upstream model reached through a model share. */
-export function isFriendModel(deployment: ModelDeployment): boolean {
-  return Boolean(deployment.upstreamDesiredConfiguration?.endpoint?.tailcatAddress);
-}
-
 /** The connection to the sharing site at the last health check; "Checking" before the first. */
 export function friendConnectionView(
   observation: SharingSiteObservation | undefined,

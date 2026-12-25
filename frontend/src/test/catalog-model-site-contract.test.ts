@@ -55,6 +55,7 @@ describe("separate catalog and model read contracts", () => {
       "UpdateApplicationDeploymentMetadata",
       "ListApplicationTargets",
       "GetApplicationDeploymentDefaults",
+      "RevealApplicationDeploymentSecret",
     ]);
     expect(
       fieldNumbers(
@@ -110,6 +111,7 @@ describe("separate catalog and model read contracts", () => {
       "ReadDeploymentLogs",
       "FollowDeploymentLogs",
       "UpdateModelDeploymentMetadata",
+      "RevealModelDeploymentSecret",
     ]);
     expect(
       method(file_dotcore_application_v1_service, "ReadDeploymentLogs").proto.serverStreaming,
@@ -178,6 +180,8 @@ describe("separate catalog and model read contracts", () => {
       "UpdateModelDeploymentResponse",
       "RemoveModelDeploymentRequest",
       "RemoveModelDeploymentResponse",
+      "RevealModelDeploymentSecretRequest",
+      "RevealModelDeploymentSecretResponse",
       "PauseModelRequest",
       "PauseModelResponse",
       "ResumeModelRequest",
@@ -298,6 +302,7 @@ describe("separate catalog and model read contracts", () => {
       "ModelDeployment",
       "ModelDeploymentDeclaration",
       "ModelDeploymentIntent",
+      "ModelDeploymentSecret",
       "ModelDeploymentSnapshot",
       "OpenAiCompatibleEndpointConfiguration",
       "PortableModelArtifactBinding",
@@ -376,6 +381,8 @@ describe("separate catalog and model read contracts", () => {
       "started_context_advisory",
       "engine_start",
       "engine_ready_at",
+      "set_secrets",
+      "friend_model",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),
@@ -391,7 +398,7 @@ describe("separate catalog and model read contracts", () => {
     ).toEqual(["deployment", "already_added"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "UpdateModelDeploymentRequest")),
-    ).toEqual(["model_deployment_id", "upstream_desired_configuration"]);
+    ).toEqual(["model_deployment_id", "upstream_desired_configuration", "remove_api_key"]);
     expectLogContract(file_dotcore_model_v1_service, "model_deployment_id");
     expectLogContract(file_dotcore_application_v1_service, "application_deployment_id");
     expect(

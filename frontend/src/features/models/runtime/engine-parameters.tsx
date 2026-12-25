@@ -1,6 +1,10 @@
 import type { RefObject } from "react";
 
-import { ParametersDetails, ParametersForm } from "@/components/parameters/parameters";
+import {
+  ParametersDetails,
+  type ParameterSecrets,
+  ParametersForm,
+} from "@/components/parameters/parameters";
 import { DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
 import {
@@ -127,11 +131,14 @@ export function EngineParametersForm({
   );
 }
 
+/** Every engine parameter a deployment retained, hidden ones included, as detail rows. */
 export function EngineParametersDetails({
   schema,
+  secrets,
   values,
 }: {
   schema: EngineParameterSchema | undefined;
+  secrets?: ParameterSecrets;
   values: ParameterValues | undefined;
 }) {
   if (!schema || !values) return null;
@@ -139,6 +146,7 @@ export function EngineParametersDetails({
   return (
     <ParametersDetails
       parameters={engineParameterViews(schema.parameters)}
+      secrets={secrets}
       values={parameterValueMap(values.values)}
     />
   );
@@ -149,8 +157,10 @@ export function EngineParametersDetails({
  * for its profile, in schema order, read from the snapshot alone.
  */
 export function DeploymentParametersSection({
+  secrets,
   snapshot,
 }: {
+  secrets?: ParameterSecrets;
   snapshot: ResolvedLocalModelDeploymentSnapshot;
 }) {
   const { engineParameterSchema: schema, engineParameterValues: values } = snapshot;
@@ -161,14 +171,16 @@ export function DeploymentParametersSection({
     (parameter) => effectiveVisibility(parameter, overrides) !== ParameterVisibility.HIDDEN,
   );
   const retained = parameterValueMap(values.values);
-  const views = engineParameterViews(shown).filter((view) => retained.has(view.id));
+  const views = engineParameterViews(shown).filter(
+    (view) => retained.has(view.id) || secrets?.setIds.has(view.id),
+  );
   if (!views.length) return null;
 
   return (
     <section aria-labelledby="deployment-parameters-heading">
       <InspectorSectionHeader headingId="deployment-parameters-heading" title="Parameters" />
       <DetailList>
-        <ParametersDetails parameters={views} values={retained} />
+        <ParametersDetails parameters={views} secrets={secrets} values={retained} />
       </DetailList>
     </section>
   );

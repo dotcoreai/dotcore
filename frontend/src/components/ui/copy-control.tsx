@@ -1,9 +1,10 @@
 import { CopyIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
+import { ActionFeedback } from "@/components/ui/action-feedback";
 import { Button } from "@/components/ui/button";
+import { useActionFeedback } from "@/hooks/use-action-feedback";
 import { writeClipboard } from "@/lib/clipboard";
-import { timing } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 
 type CopyControlProps = {
@@ -21,18 +22,21 @@ type InlineCopyControlProps = CopyControlProps & {
   className?: string;
 };
 
-type CopyFeedback = "failure" | "success" | undefined;
+type IconCopyControlProps = {
+  label: string;
+  readValue: () => Promise<string>;
+};
 
 /**
  * Makes an inline value and its copy affordance one accessible, clickable control.
  * Its content remains ordinary text, so browser selection and context-menu copy behavior are preserved.
  */
 function InlineCopyControl({ children, className, label, value }: InlineCopyControlProps) {
-  const { copy, feedback } = useCopyFeedback(value);
+  const { copy, feedback } = useCopyFeedback(() => value);
 
   return (
     <span className={cn("relative inline-flex", className)}>
-      <Feedback feedback={feedback} />
+      <ActionFeedback text={feedback} />
       {/* Inline values stack in rows about 0.5rem apart, so the tap area stops at the gap rather
           than covering the neighbouring value. */}
       <Button
@@ -55,11 +59,11 @@ function InlineCopyControl({ children, className, label, value }: InlineCopyCont
  * a button, preserving code selection and context-menu copy behavior.
  */
 function CodeCopyControl({ className, label, value }: CodeCopyControlProps) {
-  const { copy, feedback } = useCopyFeedback(value);
+  const { copy, feedback } = useCopyFeedback(() => value);
 
   return (
     <span className="relative inline-flex">
-      <Feedback feedback={feedback} />
+      <ActionFeedback text={feedback} />
       <Button
         aria-label={`Copy ${label}`}
         className={cn("cursor-pointer", className)}
@@ -76,13 +80,13 @@ function CodeCopyControl({ className, label, value }: CodeCopyControlProps) {
   );
 }
 
-/** An icon-only copy button for a value that must not be rendered, such as a secret. */
-function IconCopyControl({ label, value }: CopyControlProps) {
-  const { copy, feedback } = useCopyFeedback(value);
+/** An icon-only copy button for a value read only when copied, such as a secret. */
+function IconCopyControl({ label, readValue }: IconCopyControlProps) {
+  const { copy, feedback } = useCopyFeedback(readValue);
 
   return (
     <span className="relative inline-flex">
-      <Feedback feedback={feedback} />
+      <ActionFeedback alignEnd text={feedback} />
       <Button
         aria-label={`Copy ${label}`}
         className="cursor-pointer"
@@ -98,37 +102,16 @@ function IconCopyControl({ label, value }: CopyControlProps) {
   );
 }
 
-function Feedback({ feedback }: { feedback: CopyFeedback }) {
-  if (!feedback) return null;
-
-  return (
-    <span className="absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-md">
-      <span aria-live="polite" role="status">
-        {feedback === "success" ? "Copied to clipboard" : "Could not copy to clipboard. Try again."}
-      </span>
-    </span>
-  );
-}
-
-function useCopyFeedback(value: string) {
-  const [feedback, setFeedback] = useState<CopyFeedback>();
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => {
-    return () => clearTimeout(timer.current);
-  }, []);
+function useCopyFeedback(readValue: () => Promise<string> | string) {
+  const { feedback, showFeedback } = useActionFeedback();
 
   const copy = async () => {
-    clearTimeout(timer.current);
-
     try {
-      await writeClipboard(value);
-      setFeedback("success");
+      await writeClipboard(await readValue());
+      showFeedback("Copied to clipboard");
     } catch {
-      setFeedback("failure");
+      showFeedback("Could not copy to clipboard. Try again.");
     }
-
-    timer.current = setTimeout(() => setFeedback(undefined), timing().copyFeedbackMs);
   };
 
   return { copy, feedback };

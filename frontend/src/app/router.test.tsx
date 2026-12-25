@@ -101,6 +101,7 @@ const deterministicModelClient: ModelClient = {
     updateModelDeploymentMetadata: () => Promise.reject(new Error("metadata not configured")),
     pauseModel: () => Promise.reject(new Error("pause not configured")),
     resumeModel: () => Promise.reject(new Error("resume not configured")),
+    revealModelDeploymentSecret: () => Promise.reject(new Error("reveal not configured")),
   },
 };
 
@@ -156,6 +157,7 @@ const deterministicApplicationClient: ApplicationClient = {
     updateApplicationDeploymentMetadata: () => Promise.reject(new Error("metadata not configured")),
     pauseDeployment: () => Promise.reject(new Error("pause not configured")),
     resumeDeployment: () => Promise.reject(new Error("resume not configured")),
+    revealApplicationDeploymentSecret: () => Promise.reject(new Error("reveal not configured")),
   },
   site: {
     listConfiguredExecutionTargets: () =>

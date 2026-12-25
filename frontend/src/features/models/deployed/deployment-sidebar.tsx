@@ -17,6 +17,7 @@ import {
 } from "@/features/models/inspector/deployment-model-inspector";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
 import { useSharedModelsPolling } from "@/features/models/polling/models-polling-context";
+import { deploymentParameterSecrets } from "@/features/models/runtime/deployment-parameter-secrets";
 import { activeShareSummaries } from "@/features/models/sharing/active-shares";
 import { createModelShare } from "@/features/models/sharing/create-model-share";
 import {
@@ -29,6 +30,8 @@ import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import {
   type ModelDeployment,
   ModelDeploymentDesiredState,
+  type ModelDeploymentSecret,
+  UpstreamModelSecret,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
 import { usePanelNavigation } from "@/panels/panel-navigation";
@@ -202,6 +205,17 @@ export function DeploymentSidebar({
     machineList,
     selectedDeployment?.intent?.placement?.siteNodeId,
   );
+  // Deployments never carry secret values, so each is read when the operator asks to see it.
+  const readSecret = async (
+    deployment: ModelDeployment,
+    secret: ModelDeploymentSecret["secret"],
+  ) => {
+    const { value } = await client.model.revealModelDeploymentSecret({
+      modelDeploymentId: deployment.modelDeploymentId,
+      secret: { secret },
+    });
+    return value;
+  };
   const schedulingRules = useWatchedSchedulingRules({
     enabled: selectedDeployment?.snapshot?.source.case === "local",
   })?.value?.rules;
@@ -373,6 +387,9 @@ export function DeploymentSidebar({
             onOpenChange={onInspectorOpenChange}
             onOpenConfiguration={() => openChildScreen(selectedDeployment, "configuration")}
             onOpenLogs={() => openChildScreen(selectedDeployment, "logs")}
+            secrets={deploymentParameterSecrets(selectedDeployment, (secret) =>
+              readSecret(selectedDeployment, secret),
+            )}
             onPause={() => {
               void pause(selectedDeployment);
             }}
@@ -483,6 +500,7 @@ export function DeploymentSidebar({
       ) : null}
       {editingDeployment && selectedDeployment?.snapshot?.source.case === "upstream" ? (
         <UpstreamEditInspector
+          key={selectedDeployment.modelDeploymentId}
           deployment={selectedDeployment}
           error={upstreamError}
           onBack={() => {
@@ -493,6 +511,12 @@ export function DeploymentSidebar({
             if (!open) requestCloseSelection();
           }}
           metadata={{ displayName: modelDeploymentPresentationName(selectedDeployment) }}
+          onReadApiKey={() =>
+            readSecret(selectedDeployment, {
+              case: "upstream",
+              value: UpstreamModelSecret.API_KEY,
+            })
+          }
           onSaveEndpoint={(values) => updateUpstream(selectedDeployment, values)}
           onSaveMetadata={(update) => updateMetadata(selectedDeployment, update)}
           open

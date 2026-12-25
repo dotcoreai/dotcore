@@ -357,7 +357,6 @@ function externalDeployment(id: string, provider: string) {
     }),
     upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
       upstreamModelId: "private-model-id",
-      apiKey: "private-api-key",
       endpoint: create(OpenAiCompatibleEndpointConfigurationSchema, {
         baseUrl: "https://private.example.test/v1",
       }),
@@ -401,6 +400,7 @@ function clients(
       removeModelDeployment: vi.fn(),
       pauseModel: vi.fn(),
       resumeModel: vi.fn(),
+      revealModelDeploymentSecret: vi.fn(),
     },
   };
   return { model, route };

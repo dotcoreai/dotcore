@@ -53,6 +53,7 @@ type GeneratedModelDeploymentServiceClient = Pick<
   | "removeModelDeployment"
   | "pauseModel"
   | "resumeModel"
+  | "revealModelDeploymentSecret"
 > & {
   /** Creates a local deployment from explicit model, profile, pool, and exposure selections. */
   createLocalModelDeployment?: (
@@ -148,6 +149,7 @@ export function createModelClient(
         );
       },
       removeModelDeployment: model.removeModelDeployment,
+      revealModelDeploymentSecret: model.revealModelDeploymentSecret,
       pauseModel: async (request) =>
         validatePauseModelResponse(
           request.modelDeploymentId ?? "",

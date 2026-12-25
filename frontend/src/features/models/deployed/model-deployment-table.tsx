@@ -19,7 +19,7 @@ import { upstreamLocalityLabel } from "@/domain/upstream-presentation";
 import { MeasuredCell } from "@/features/metrics/card-panel";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
 import { modelInspectorPanelId } from "@/features/models/inspector/model-inspector-panel";
-import { FRIEND_MODEL_NAME, isFriendModel } from "@/features/models/upstream/friend-model";
+import { FRIEND_MODEL_NAME } from "@/features/models/upstream/friend-model";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { SchedulingRuleView } from "@/gen/dotcore/scheduling/v1/rules_pb";
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
@@ -241,7 +241,7 @@ export function modelDeploymentRows(
       displayName,
       machineId: siteNodeId,
       machineName: upstream
-        ? isFriendModel(deployment)
+        ? deployment.friendModel
           ? "Friend"
           : "Upstream"
         : siteNodeId
@@ -268,7 +268,7 @@ function localDetail(deployment: ModelDeployment): string | undefined {
  * serving it and where that provider runs.
  */
 function upstreamDetail(deployment: ModelDeployment): string {
-  if (isFriendModel(deployment)) return FRIEND_MODEL_NAME;
+  if (deployment.friendModel) return FRIEND_MODEL_NAME;
 
   const boundary = deployment.upstreamDesiredConfiguration?.boundary;
   const locality = boundary ? upstreamLocalityLabel(boundary.locality) : undefined;

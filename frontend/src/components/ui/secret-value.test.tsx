@@ -7,38 +7,53 @@ import { setupUser } from "@/test/user";
 
 const SECRET = "hunter2-sentinel";
 
-function attributeText(root: HTMLElement): string {
-  return [...root.querySelectorAll("*")]
-    .flatMap((element) => [...element.attributes].map((attribute) => attribute.value))
-    .join("\n");
-}
-
 describe("SecretValue", () => {
+  const readValue = vi.fn<() => Promise<string>>();
   const writeClipboard = vi.fn<typeof clipboard.writeClipboard>();
 
   beforeEach(() => {
+    readValue.mockReset().mockResolvedValue(SECRET);
     writeClipboard.mockReset().mockResolvedValue(undefined);
     vi.spyOn(clipboard, "writeClipboard").mockImplementation(writeClipboard);
   });
 
-  it("keeps the value out of the DOM text and accessible names until revealed", async () => {
+  it("reads the value only when revealed and drops it when hidden", async () => {
     const user = setupUser();
-    const { container } = render(<SecretValue label="Password" value={SECRET} />);
+    const { container } = render(<SecretValue label="Password" readValue={readValue} />);
 
-    expect(container.textContent).not.toContain(SECRET);
-    expect(attributeText(container)).not.toContain(SECRET);
+    expect(readValue).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Reveal Password" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Copy Password" })).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Reveal Password" }));
-    expect(screen.getByText(SECRET)).toBeVisible();
+    expect(await screen.findByText(SECRET)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Hide Password" }));
     expect(container.textContent).not.toContain(SECRET);
+
+    await user.click(screen.getByRole("button", { name: "Reveal Password" }));
+    expect(await screen.findByText(SECRET)).toBeVisible();
+    expect(readValue).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays masked and says so when the value can't be read", async () => {
+    const user = setupUser();
+    readValue.mockRejectedValue(new Error("manager stopped"));
+    render(<SecretValue label="Password" readValue={readValue} />);
+
+    await user.click(screen.getByRole("button", { name: "Reveal Password" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Could not reveal Password. Try again.",
+    );
+    expect(screen.getByRole("button", { name: "Reveal Password" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   it("copies the value without revealing it", async () => {
     const user = setupUser();
-    const { container } = render(<SecretValue label="Password" value={SECRET} />);
+    const { container } = render(<SecretValue label="Password" readValue={readValue} />);
 
     await user.click(screen.getByRole("button", { name: "Copy Password" }));
 

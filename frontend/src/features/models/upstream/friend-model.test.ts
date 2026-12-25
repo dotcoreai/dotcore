@@ -2,32 +2,14 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import {
-  ModelDeploymentSchema,
-  OpenAiCompatibleEndpointConfigurationSchema,
-  UpstreamModelDesiredConfigurationSchema,
-} from "@/gen/dotcore/model/v1/deployment_pb";
-import {
   SharedModelState,
   SharingSiteConnection,
   SharingSiteObservationSchema,
 } from "@/gen/dotcore/model/v1/state_pb";
 
-import { friendConnectionView, isFriendModel, sharedModelStateLabel } from "./friend-model";
+import { friendConnectionView, sharedModelStateLabel } from "./friend-model";
 
 describe("friend models", () => {
-  it("tells a friend's model from a URL upstream by its tailcat address", () => {
-    const upstream = (endpoint: { baseUrl?: string; tailcatAddress?: string }) =>
-      create(ModelDeploymentSchema, {
-        upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
-          endpoint: create(OpenAiCompatibleEndpointConfigurationSchema, endpoint),
-        }),
-      });
-
-    expect(isFriendModel(upstream({ tailcatAddress: "tc1.address" }))).toBe(true);
-    expect(isFriendModel(upstream({ baseUrl: "https://example.test/v1" }))).toBe(false);
-    expect(isFriendModel(create(ModelDeploymentSchema))).toBe(false);
-  });
-
   it.each([
     [SharingSiteConnection.UNSPECIFIED, "Checking", undefined],
     [SharingSiteConnection.CONNECTING, "Connecting", undefined],

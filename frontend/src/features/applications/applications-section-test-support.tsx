@@ -251,6 +251,7 @@ export function clientFor(
       ),
       pauseDeployment: vi.fn(() => Promise.reject(new Error("pause not configured"))),
       resumeDeployment: vi.fn(() => Promise.reject(new Error("resume not configured"))),
+      revealApplicationDeploymentSecret: vi.fn(),
     },
   };
 }
