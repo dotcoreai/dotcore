@@ -270,6 +270,7 @@ impl ModelRealizerInner {
             workload,
             None,
             false,
+            None,
             retained,
         )
         .await
@@ -291,6 +292,7 @@ impl ModelRealizerInner {
         workload: &dotcore_runtime::ObservedWorkload,
         exit_status: Option<i64>,
         out_of_memory_killed: bool,
+        exited_at: Option<SystemTime>,
         failure: CrashFailure,
         engine_reported: bool,
         operation: &LifecycleOperationToken,
@@ -305,6 +307,7 @@ impl ModelRealizerInner {
                 out_of_memory_killed,
                 refusal: output.refusal.clone(),
             },
+            exited_at,
         );
         let recorded = self.commit_status_operation(operation, binding, || {
             apply_crash_failure(self.state.as_ref(), desired, |previous| {

@@ -36,6 +36,9 @@ pub struct ServingWindow {
     pub hour: u32,
     pub start_since_ready_ms: u64,
     pub end_since_ready_ms: Option<u64>,
+
+    /// Where the readings end: the engine's reported exit when known, else the window's end.
+    pub measured_end_since_ready_ms: Option<u64>,
     pub stop: Option<Stop>,
     pub peak: Option<MemoryPeak>,
     pub samples: Vec<ServingSample>,
@@ -45,7 +48,7 @@ pub struct ServingWindow {
 impl ServingWindow {
     /// Whether the engine stopped as the hour opened, so there was nothing to measure in it.
     pub(super) fn is_empty(&self) -> bool {
-        self.end_since_ready_ms == Some(self.start_since_ready_ms) && self.peak.is_none()
+        self.measured_end_since_ready_ms == Some(self.start_since_ready_ms) && self.peak.is_none()
     }
 }
 
@@ -101,14 +104,22 @@ pub(super) fn collect<'a>(
                             StopReason::Unspecified | StopReason::BackendDown
                         ) =>
                     {
-                        stop.since_ready_ms
-                            .filter(|at| (start..start + HOUR_MS).contains(at))
+                        stop.since_ready_ms.filter(|&seen| {
+                            let exit = stop.exit_since_ready_ms.unwrap_or(seen);
+                            start <= exit && exit <= seen && seen < start + HOUR_MS
+                        })
                     }
                     _ => None,
                 };
+                // A stopped engine holds no memory, so its readings are due only until its exit.
+                let measured_end = memory
+                    .stop
+                    .and_then(|stop| stop.exit_since_ready_ms)
+                    .filter(|_| end.is_some())
+                    .or(end);
                 let samples = memory.peak.as_ref().map_or_else(Vec::new, |peak| {
                     // An unobserved stop leaves only lower bounds from the enclosing hour.
-                    let duration = end.unwrap_or(start + HOUR_MS) - start;
+                    let duration = measured_end.unwrap_or(start + HOUR_MS) - start;
                     let mut samples = startup::serving_samples(manifest, launch, peak, duration);
                     for sample in &mut samples {
                         sample.complete &= end.is_some();
@@ -120,6 +131,7 @@ pub(super) fn collect<'a>(
                     hour: memory.hour_since_ready,
                     start_since_ready_ms: start,
                     end_since_ready_ms: end,
+                    measured_end_since_ready_ms: measured_end,
                     stop: memory.stop,
                     peak: memory.peak.clone(),
                     samples,

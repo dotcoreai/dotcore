@@ -225,9 +225,14 @@ impl AcceleratorAttribution {
     }
 
     /// Ends the deployment's launch: its engine exited or Dotcore stopped it.
-    pub(super) fn engine_ended(&self, deployment_id: &str, end: LaunchEnd) {
+    pub(super) fn engine_ended(
+        &self,
+        deployment_id: &str,
+        end: LaunchEnd,
+        exited_at: Option<SystemTime>,
+    ) {
         if let Some(launches) = &self.launches {
-            launches.ended(deployment_id, end);
+            launches.ended(deployment_id, end, exited_at);
         }
     }
 
@@ -236,10 +241,11 @@ impl AcceleratorAttribution {
         &self,
         deployment_id: &str,
         end: LaunchEnd,
+        exited_at: Option<SystemTime>,
         refusal: Option<super::launch_records::StartupRefusalRead>,
     ) {
         if let Some(launches) = &self.launches {
-            launches.ended_with_refusal(deployment_id, end, refusal);
+            launches.ended_with_refusal(deployment_id, end, exited_at, refusal);
         }
     }
 
@@ -347,10 +353,11 @@ impl AcceleratorAttribution {
         }
     }
 
-    /// Forgets a deployment the realizer removed, ending its launch as stopped.
-    pub(super) fn forget(&self, deployment_id: &str) {
+    /// Forgets a deployment the realizer removed or paused, ending its launch as stopped, with
+    /// when its engine exited if the runtime told.
+    pub(super) fn forget(&self, deployment_id: &str, exited_at: Option<SystemTime>) {
         self.forget_processes(deployment_id);
-        self.engine_ended(deployment_id, LaunchEnd::Stopped);
+        self.engine_ended(deployment_id, LaunchEnd::Stopped, exited_at);
     }
 
     /// Forgets the deployment's process identities and runtime readings; an unknown observation
@@ -1644,7 +1651,7 @@ pub(in crate::model) mod tests {
         fixture.track(running(41, 700));
         let collection = fixture.read_and_publish().await;
 
-        fixture.attribution.forget("deployment-a");
+        fixture.attribution.forget("deployment-a", None);
 
         assert_eq!(fixture.projection(&collection), pending_memory());
         fixture.read_and_publish().await;
@@ -1752,7 +1759,7 @@ pub(in crate::model) mod tests {
         });
         gate.reached.notified().await;
 
-        fixture.attribution.forget("deployment-a");
+        fixture.attribution.forget("deployment-a", None);
         gate.release.notify_one();
         reading.await.expect("reading task");
         publish_node_a(&fixture.publisher, Vec::new());

@@ -782,6 +782,10 @@ pub enum WorkloadObservation {
 
         /// Whether an out-of-memory killer ended its last run; false when the runtime can't tell.
         out_of_memory_killed: bool,
+
+        /// When the last process of its last run was seen to end; `None` when the runtime can't
+        /// tell, or knows only when its first process ended.
+        exited_at: Option<SystemTime>,
     },
 
     /// A known workload is observed but cannot currently serve.
@@ -804,6 +808,7 @@ impl WorkloadObservation {
             workload,
             exit_status: None,
             out_of_memory_killed: false,
+            exited_at: None,
         }
     }
 }

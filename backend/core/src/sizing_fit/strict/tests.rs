@@ -473,6 +473,35 @@ fn ready_to_stop_takes_the_highest_hour_and_the_reading_at_ready() {
 }
 
 #[test]
+fn ready_to_stop_measures_until_the_reported_exit_and_never_past_the_seen_stop() {
+    let catalog = fixture::catalog();
+    let (manifest, candidate, lines) = ready_to_stop_case(EvidenceQuantity::AttributedBytes);
+    // The readings cover the first 10 ms.
+    for (seen, exit, complete) in [
+        (300, Some(10), true),
+        (300, None, false),
+        (300, Some(200), false),
+        (9, Some(10), false),
+    ] {
+        let mut lines = lines.clone();
+        let Some(Line::Memory(memory)) = &mut lines[1].line else {
+            unreachable!()
+        };
+        let stop = memory.stop.as_mut().unwrap();
+        stop.since_ready_ms = Some(seen);
+        stop.exit_since_ready_ms = exit;
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert_eq!(report.evidence.passed(), complete, "{seen} {exit:?}");
+        let window = &report.evidence.cells[0].serving.as_ref().unwrap().windows[0];
+        assert_eq!(
+            window.end_since_ready_ms,
+            exit.is_none_or(|exit| exit <= seen).then_some(seen),
+            "{seen} {exit:?}"
+        );
+    }
+}
+
+#[test]
 fn ready_to_stop_refuses_an_incomplete_window_but_keeps_its_comparison() {
     let catalog = fixture::catalog();
     for (quantity, pool, error) in [
@@ -840,6 +869,7 @@ fn ordinary_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
             reason: StopReason::Stopped.into(),
             since_ready_ms: Some(10),
             exit_code: None,
+            exit_since_ready_ms: None,
         }),
         ..Default::default()
     }));

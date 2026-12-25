@@ -28,6 +28,9 @@ pub(super) struct Capture {
     pub(super) started: Instant,
     pub(super) completed: Instant,
     pub(super) interrupted: bool,
+
+    /// Whether the runtime named the engine's own process during the pass.
+    pub(super) attributed: bool,
     hardware: Option<Instant>,
     cutoff: Option<Instant>,
     read: Acquisition,
@@ -244,6 +247,7 @@ pub(super) async fn read(
         Some(root) if observation.and_then(|o| o.process.as_ref()) == Some(root) => Ok(()),
         Some(_) => Err(ReadGapReason::OwnershipLost),
     };
+    let attributed = ownership.is_ok();
     let identities = expected.iter().cloned().collect::<BTreeSet<_>>();
     let facts = &plan.facts;
     let read = Acquisition::capture(
@@ -278,6 +282,7 @@ pub(super) async fn read(
         started,
         completed: clock.now(),
         interrupted,
+        attributed,
         cutoff,
         hardware,
         read,
@@ -285,6 +290,6 @@ pub(super) async fn read(
     })
 }
 
-fn millis(time: Duration) -> u64 {
+pub(super) fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }

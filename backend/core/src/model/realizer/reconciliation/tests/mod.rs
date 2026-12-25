@@ -2707,6 +2707,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
                     workload: identity.clone(),
                     exit_status: Some(17),
                     out_of_memory_killed: false,
+                    exited_at: None,
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
                 start_results: Arc::default(),
@@ -3550,6 +3551,7 @@ impl CrashHarness {
             workload: self.workload.clone(),
             exit_status: Some(exit_status),
             out_of_memory_killed: false,
+            exited_at: None,
         }
     }
 
@@ -3704,6 +3706,7 @@ async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
         workload: harness.workload.clone(),
         exit_status: Some(9),
         out_of_memory_killed: false,
+        exited_at: None,
     });
 
     assert_eq!(
@@ -4293,6 +4296,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
                     workload: identity.clone(),
                     exit_status: Some(17),
                     out_of_memory_killed: false,
+                    exited_at: None,
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
                 start_results: Arc::default(),
@@ -6288,6 +6292,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
         workload: identity.clone(),
         exit_status: Some(0),
         out_of_memory_killed: false,
+        exited_at: None,
     }]];
     current.fail_next(TestFailure::Current);
     assert!(reconstructed.inner.reconcile().await.is_err());

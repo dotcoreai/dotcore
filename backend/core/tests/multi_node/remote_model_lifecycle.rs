@@ -1434,6 +1434,7 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
                 reason: StopReason::BackendDown as i32,
                 since_ready_ms: None,
                 exit_code: None,
+                exit_since_ready_ms: None,
             }),
         }]
     );

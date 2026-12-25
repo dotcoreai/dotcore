@@ -7,6 +7,8 @@
 //! stopped engine restarts spends crash budget, so the pass asks the crash tracker for it, and
 //! the stopped action turns that answer into what the pass does.
 
+use std::time::SystemTime;
+
 use dotcore_domain::deployment::crash::{CrashDecision, CrashFailure};
 use dotcore_proto::dotcore::model::v1::{
     ModelDeploymentActivationPhase, ModelDeploymentState, ModelDeploymentStatus,
@@ -44,6 +46,7 @@ pub(super) enum WorkloadTransition {
         workload: ObservedWorkload,
         exit_status: Option<i64>,
         out_of_memory_killed: bool,
+        exited_at: Option<SystemTime>,
     },
 
     /// A resume waits to start the stopped workload.
@@ -58,6 +61,7 @@ pub(super) enum WorkloadTransition {
         workload: ObservedWorkload,
         exit_status: Option<i64>,
         out_of_memory_killed: bool,
+        exited_at: Option<SystemTime>,
     },
 
     /// The workload is starting or running.
@@ -176,10 +180,12 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
             workload,
             exit_status,
             out_of_memory_killed,
+            exited_at,
         } if start_unconfirmed => WorkloadTransition::StartUnconfirmed {
             workload,
             exit_status,
             out_of_memory_killed,
+            exited_at,
         },
         WorkloadObservation::Stopped { workload, .. } if resume_start => {
             WorkloadTransition::ResumeStart {
@@ -191,11 +197,13 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
             workload,
             exit_status,
             out_of_memory_killed,
+            exited_at,
         } => WorkloadTransition::Stopped {
             execution_target_id,
             workload,
             exit_status,
             out_of_memory_killed,
+            exited_at,
         },
         observation @ (WorkloadObservation::Starting(_) | WorkloadObservation::Running(_)) => {
             WorkloadTransition::Running(observation)
@@ -280,6 +288,7 @@ mod tests {
             workload: workload.clone(),
             exit_status: Some(9),
             out_of_memory_killed: false,
+            exited_at: None,
         };
         let unknown = WorkloadObservation::Unknown {
             workload_id: WorkloadId("unknown".to_owned()),
@@ -385,6 +394,7 @@ mod tests {
                     workload: current.clone(),
                     exit_status: Some(9),
                     out_of_memory_killed: false,
+                    exited_at: None,
                 },
             ),
             (
@@ -670,6 +680,7 @@ mod tests {
             workload: workload.clone(),
             exit_status: Some(9),
             out_of_memory_killed: false,
+            exited_at: None,
         }
     }
 }

@@ -168,7 +168,7 @@ async fn a_read_in_flight_at_ready_or_stop_cannot_supply_either_peak() {
     node.set_engine((41, 700), 3_000, 250);
     node.advance(HOUR - Duration::from_millis(100));
     node.reading(3).await;
-    records.ended("deployment", LaunchEnd::Stopped);
+    records.ended("deployment", LaunchEnd::Stopped, None);
     node.advance(Duration::from_millis(100));
     release.send(()).unwrap();
     let lines = node.lines(3).await;
@@ -387,7 +387,7 @@ async fn delayed_ready_is_not_startup_and_an_hour_crossing_pass_is_not_a_peak() 
         first.read_quality.as_ref().unwrap().attempted_reads,
         Some(2)
     );
-    records.ended("deployment", LaunchEnd::Stopped);
+    records.ended("deployment", LaunchEnd::Stopped, None);
     let lines = node.lines(4).await;
     let hours = memory_lines(&lines);
     assert_eq!(hours[1].1.hour_since_ready, 1);
@@ -547,6 +547,7 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
             refusal: None,
             out_of_memory_killed: false,
         },
+        None,
     );
     let lines = node.lines(1).await;
 
@@ -629,7 +630,7 @@ async fn a_start_number_assigned_after_ready_is_published_and_announced() {
     })
     .await;
 
-    records.ended("deployment", LaunchEnd::Stopped);
+    records.ended("deployment", LaunchEnd::Stopped, None);
     assert_eq!(
         (
             records.identity("deployment", 3),
@@ -667,6 +668,7 @@ async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
             refusal: None,
             out_of_memory_killed: false,
         },
+        None,
     );
     let written_before_figures = node.written().len();
     let _ = figures.send(EngineFigures::Vllm(VllmFigures {
@@ -739,15 +741,15 @@ async fn a_blocked_sink_never_holds_up_the_hooks_reconciliation_calls() {
     let calls = tokio::task::spawn_blocking(move || {
         records.started(first, &desired(), &docker_target(), &engine(41, 700));
         records.ready("deployment", None, no_figures);
-        records.ended("deployment", LaunchEnd::Stopped);
+        records.ended("deployment", LaunchEnd::Stopped, None);
         records.started(second, &desired(), &docker_target(), &engine(42, 900));
-        records.ended("deployment", LaunchEnd::Stopped);
+        records.ended("deployment", LaunchEnd::Stopped, None);
         records.discovered([(
             "deployment",
             true,
             &WorkloadObservation::stopped(engine(40, 500)),
         )]);
-        records.ended("other", LaunchEnd::Stopped);
+        records.ended("other", LaunchEnd::Stopped, None);
         (node, records)
     });
     let (node, _records) = real_time::bound(Duration::from_secs(10), calls)
@@ -811,6 +813,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
             refusal: None,
             out_of_memory_killed: false,
         },
+        None,
     );
     // Nothing of the crashed engine stays published.
     let after_crash = records.identity("deployment", 3);
@@ -969,6 +972,7 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
             }),
             out_of_memory_killed: false,
         },
+        None,
     );
     let lines = node.lines(1).await;
 
@@ -1030,6 +1034,7 @@ async fn an_out_of_memory_kill_is_the_failed_starts_reason_over_what_the_engine_
                 line: "free memory on device is less than desired".to_owned(),
             }),
         },
+        None,
     );
     let lines = node.lines(1).await;
 
@@ -1126,6 +1131,7 @@ async fn a_new_start_is_recorded_while_the_prior_starts_refusal_is_pending() {
             out_of_memory_killed: false,
             refusal: None,
         },
+        None,
         Some(Box::new(move |range| {
             Box::pin(async move {
                 report_window.send(range).expect("refusal window");
@@ -1208,7 +1214,7 @@ async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one
             &engine(41, 700),
         );
         node.reading(1).await;
-        records.ended("deployment", LaunchEnd::Stopped);
+        records.ended("deployment", LaunchEnd::Stopped, None);
         let lines = node.lines(1).await;
 
         let Some(Line::Launch(launch)) = &lines[0].0.line else {
@@ -1292,7 +1298,7 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
     node.reading(7).await;
     node.advance(Duration::from_secs(10 * 60));
     node.reading(8).await;
-    records.ended("deployment", LaunchEnd::Stopped);
+    records.ended("deployment", LaunchEnd::Stopped, None);
     let lines = node.lines(3).await;
 
     assert_eq!(hour[1], lines[1], "the hour is written when it closes");
@@ -1343,11 +1349,215 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
                         reason: StopReason::Stopped.into(),
                         since_ready_ms: Some(6_000_000),
                         exit_code: None,
+                        exit_since_ready_ms: None,
                     }),
                 },
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn slots_are_due_only_until_the_engine_exited() {
+    use ReadGapReason::OwnershipLost;
+    let killed = LaunchEnd::Exited {
+        exit_status: Some(137),
+        out_of_memory_killed: false,
+        refusal: None,
+    };
+    // Passes from the third second on, when the engine exited as the runtime reports it, when its
+    // stop was seen, then the slots read, the missed ones and their span, and the exit recorded.
+    let cases = [
+        (
+            "a clean stop",
+            vec![None],
+            Some(2_400),
+            3_300,
+            LaunchEnd::Stopped,
+            (3, None, Some(2_400)),
+        ),
+        (
+            "a slow stop holding more memory, then a slow removal",
+            vec![Some(1_500), Some(2_000), None, None],
+            Some(4_500),
+            6_200,
+            LaunchEnd::Stopped,
+            (5, None, Some(4_500)),
+        ),
+        (
+            "a crash noticed later",
+            vec![None, None, None],
+            Some(2_001),
+            5_900,
+            killed,
+            (3, None, Some(2_001)),
+        ),
+        (
+            "a slot missed before the exit",
+            vec![None, None],
+            Some(3_700),
+            4_100,
+            LaunchEnd::Stopped,
+            (3, Some((1, 3_000, 3_700)), Some(3_700)),
+        ),
+        (
+            "a slot missed while the engine went on",
+            vec![None, Some(1_500), None],
+            Some(4_500),
+            5_100,
+            LaunchEnd::Stopped,
+            (4, Some((1, 3_000, 4_000)), Some(4_500)),
+        ),
+        (
+            "an unknown exit",
+            vec![None],
+            None,
+            3_300,
+            LaunchEnd::Stopped,
+            (3, Some((1, 3_000, 3_300)), None),
+        ),
+        (
+            "an exit before a reading of the engine",
+            vec![Some(1_500), None],
+            Some(2_400),
+            4_300,
+            LaunchEnd::Stopped,
+            (4, Some((1, 4_000, 4_300)), None),
+        ),
+    ];
+    for (name, passes, exit, seen, end, (usable, missed, recorded)) in cases {
+        let node = Node::new(None);
+        let records = node.records();
+        node.set_engine((41, 700), 1_000, 100);
+        records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+        node.reading(1).await;
+        records.ready("deployment", None, no_figures);
+        node.reading(2).await;
+        node.lines(1).await;
+        let ready = node.clock.wall_now();
+        let highest = passes.iter().flatten().max().copied().unwrap_or(1_000);
+        let last_pass = 2_000 + 1_000 * passes.len() as u64;
+        for (count, gpu) in [Some(1_000), Some(1_000)]
+            .into_iter()
+            .chain(passes)
+            .enumerate()
+        {
+            match gpu {
+                Some(gpu) => node.set_engine((41, 700), gpu, 100),
+                None => node.set_exited(),
+            }
+            node.advance(Duration::from_secs(1));
+            node.reading(3 + count).await;
+        }
+        node.advance(Duration::from_millis(seen - last_pass));
+        records.ended(
+            "deployment",
+            end,
+            exit.map(|exit| ready + Duration::from_millis(exit)),
+        );
+
+        let lines = node.lines(2).await;
+        let hours = memory_lines(&lines);
+        let [(_, line)] = hours.as_slice() else {
+            panic!("{name}: one stop line")
+        };
+        let stop = line.stop.unwrap();
+        assert_eq!(stop.since_ready_ms, Some(seen), "{name}");
+        assert_eq!(stop.exit_since_ready_ms, recorded, "{name}");
+        let peak = line.peak.as_ref().unwrap();
+        assert_eq!(peak.highest, Some(reading(highest, 100)), "{name}");
+        let quality = peak.read_quality.as_ref().unwrap();
+        let count = missed.map_or(0, |(count, ..)| count);
+        assert_eq!(quality.attempted_reads, Some(usable + count), "{name}");
+        for pool in &quality.pools {
+            assert_eq!(pool.usable_reads, Some(usable), "{name}");
+            assert_eq!(pool.missed_slots, Some(count), "{name}");
+            assert_eq!(
+                pool.first_missed_offset_ms
+                    .zip(pool.last_missed_end_offset_ms),
+                missed.map(|(_, start, end)| (start, end)),
+                "{name}"
+            );
+            assert_eq!(
+                pool.gaps().collect::<Vec<_>>(),
+                missed
+                    .map(|_| OwnershipLost)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_exit_in_an_hour_already_closed_leaves_the_next_hours_slot_missed() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.advance(Duration::from_secs(120));
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    records.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.lines(1).await;
+    let exited_at = node.clock.wall_now() + HOUR - Duration::from_millis(500);
+    node.set_exited();
+    node.advance(HOUR);
+    node.reading(3).await;
+    node.lines(2).await;
+    node.advance(Duration::from_millis(200));
+    records.ended("deployment", LaunchEnd::Stopped, Some(exited_at));
+
+    let lines = node.lines(3).await;
+    let hours = memory_lines(&lines);
+    assert_eq!(hours[0].1.stop, None);
+    let (_, last) = &hours[1];
+    assert_eq!(last.hour_since_ready, 1);
+    assert_eq!(
+        last.stop,
+        Some(Stop {
+            reason: StopReason::Stopped.into(),
+            since_ready_ms: Some(3_600_200),
+            exit_code: None,
+            exit_since_ready_ms: None,
+        })
+    );
+    let quality = last.peak.as_ref().unwrap().read_quality.as_ref().unwrap();
+    assert!(
+        quality
+            .pools
+            .iter()
+            .all(|pool| pool.missed_slots == Some(1))
+    );
+}
+
+#[tokio::test]
+async fn late_wakes_never_add_up_to_a_slot_without_a_reading() {
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    records.ready("deployment", None, no_figures);
+    node.reading(2).await;
+    node.lines(1).await;
+    // Each wake comes 400 ms into its slot.
+    node.advance(Duration::from_millis(1_400));
+    node.reading(3).await;
+    for count in 4..=8 {
+        node.advance(Duration::from_secs(1));
+        node.reading(count).await;
+    }
+    node.advance(Duration::from_millis(100));
+    records.ended("deployment", LaunchEnd::Stopped, None);
+
+    let lines = node.lines(2).await;
+    let hours = memory_lines(&lines);
+    let quality = hours[0].1.peak.as_ref().unwrap().read_quality.as_ref();
+    for pool in &quality.unwrap().pools {
+        assert_eq!((pool.usable_reads, pool.missed_slots), (Some(7), Some(0)));
+    }
 }
 
 #[tokio::test]
@@ -1376,6 +1586,7 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
                 out_of_memory_killed,
                 refusal: None,
             },
+            None,
         );
         let lines = node.lines(2).await;
 
@@ -1398,6 +1609,7 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
                         reason: reason.into(),
                         since_ready_ms: Some(5_000),
                         exit_code: exit_status,
+                        exit_since_ready_ms: None,
                     }),
                 },
             )],
@@ -1442,7 +1654,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
     node.reading(5).await;
     node.advance(Duration::from_secs(30 * 60));
     node.reading(6).await;
-    after.ended("deployment", LaunchEnd::Stopped);
+    after.ended("deployment", LaunchEnd::Stopped, None);
     let lines = node.lines(4).await;
 
     assert_eq!(continued.ready_at, Some(t0() + Duration::from_secs(120)));
@@ -1501,6 +1713,7 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
                         reason: StopReason::Stopped.into(),
                         since_ready_ms: Some(2 * 60 * 60 * 1_000),
                         exit_code: None,
+                        exit_since_ready_ms: None,
                     }),
                 },
             ),
@@ -1527,6 +1740,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
         workload: engine(41, 700),
         exit_status: Some(137),
         out_of_memory_killed: true,
+        exited_at: None,
     };
 
     let after = node.records();
@@ -1541,6 +1755,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
             out_of_memory_killed: true,
             refusal: None,
         },
+        None,
     );
     let lines = node.lines(3).await;
     let again = node.records();
@@ -1578,6 +1793,7 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
                         reason: StopReason::BackendDown.into(),
                         since_ready_ms: None,
                         exit_code: Some(137),
+                        exit_since_ready_ms: None,
                     }),
                 },
             ),
@@ -1609,7 +1825,7 @@ async fn an_engine_seen_running_after_a_restart_is_closed_when_dotcore_stops_it(
         node.closings(&after, 1).await;
         if declared {
             assert_eq!(node.written().len(), 1, "a running engine stays open");
-            after.ended("deployment", LaunchEnd::Stopped);
+            after.ended("deployment", LaunchEnd::Stopped, None);
         }
         let lines = node.lines(2).await;
 
@@ -1625,6 +1841,7 @@ async fn an_engine_seen_running_after_a_restart_is_closed_when_dotcore_stops_it(
                         reason: StopReason::Stopped.into(),
                         since_ready_ms: Some(5 * 60 * 1_000),
                         exit_code: None,
+                        exit_since_ready_ms: None,
                     }),
                 },
             )],
@@ -1674,6 +1891,7 @@ async fn after_a_backend_restart_the_same_engine_keeps_its_start_number_and_read
             refusal: None,
             out_of_memory_killed: false,
         },
+        None,
     );
     after.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = node.identity(&after).await;
@@ -1771,6 +1989,7 @@ async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_nu
             refusal: None,
             out_of_memory_killed: false,
         },
+        None,
     );
     after.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = node.identity(&after).await;
@@ -1883,6 +2102,7 @@ async fn an_engine_found_running_records_nothing_of_the_memory_before_it_started
             out_of_memory_killed: false,
             refusal: None,
         },
+        None,
     );
     let lines = node.launches(1).await;
 
@@ -1973,7 +2193,7 @@ async fn a_launch_is_starting_until_its_engine_is_ready_or_ends() {
     let ready = records.starting("deployment");
     records.started(node.mark(), &desired(), &docker_target(), &engine(42, 900));
     let restarted = records.starting("deployment");
-    records.ended("deployment", LaunchEnd::Stopped);
+    records.ended("deployment", LaunchEnd::Stopped, None);
 
     assert_eq!(
         [
@@ -2131,6 +2351,13 @@ impl Node {
                 message: "unavailable".to_owned(),
             });
         *self.memory.sample.lock().expect("sample") = unavailable;
+        *self.port.host.lock().expect("host") = None;
+    }
+
+    /// The engine's process is gone, with its GPU rows and host memory.
+    fn set_exited(&self) {
+        *self.port.process.lock().unwrap() = None;
+        *self.memory.sample.lock().expect("sample") = sample((41, 700), None);
         *self.port.host.lock().expect("host") = None;
     }
 

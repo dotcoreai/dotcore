@@ -855,7 +855,7 @@ mod tests {
 
         controller
             .inner
-            .finalize_absent(&teardown, None)
+            .finalize_absent(&teardown, None, None)
             .expect("node cleanup result");
         let after = current.snapshot().expect("state after cleanup");
         assert_eq!(

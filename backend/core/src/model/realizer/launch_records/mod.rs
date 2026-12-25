@@ -72,9 +72,7 @@ use tokio::sync::{Notify, OnceCell, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use self::memory_lines::{
-    Closing, DiscoveredState, DiscoveredWorkload, MemoryHours, OpenLaunches, stop_of,
-};
+use self::memory_lines::{Closing, DiscoveredState, DiscoveredWorkload, MemoryHours, OpenLaunches};
 use super::accelerator_memory::ProcessMemoryPort;
 use crate::{
     dispatch::model::RuntimeTargetMap,
@@ -312,6 +310,7 @@ impl LaunchRecords {
                 LaunchEnd::ReadinessRejected(report),
                 self.context.recording.clock.as_ref(),
                 None,
+                None,
             );
             drop(launches);
             self.context.notify_changed();
@@ -352,9 +351,11 @@ impl LaunchRecords {
     }
 
     /// Ends the deployment's launch, which then writes how its startup ended, or its stop line
-    /// once ready. An end with no tracked launch may close the deployment's open launch on disk.
-    pub(super) fn ended(&self, deployment_id: &str, end: LaunchEnd) {
-        self.ended_with_refusal(deployment_id, end, None);
+    /// once ready. `exited_at` is when the runtime saw the engine's last process end, which can be
+    /// well before this call. An end with no tracked launch may close the deployment's open launch
+    /// on disk.
+    pub(super) fn ended(&self, deployment_id: &str, end: LaunchEnd, exited_at: Option<SystemTime>) {
+        self.ended_with_refusal(deployment_id, end, exited_at, None);
     }
 
     /// Ends this launch and lets its task obtain a refusal for that start's own output window.
@@ -362,6 +363,7 @@ impl LaunchRecords {
         &self,
         deployment_id: &str,
         end: LaunchEnd,
+        exited_at: Option<SystemTime>,
         refusal: Option<StartupRefusalRead>,
     ) {
         let at = self.context.recording.clock.wall_now();
@@ -369,7 +371,12 @@ impl LaunchRecords {
         let tracked = launches.remove(deployment_id);
         match tracked {
             Some(tracked) => {
-                tracked.end(end, self.context.recording.clock.as_ref(), refusal);
+                tracked.end(
+                    end,
+                    self.context.recording.clock.as_ref(),
+                    exited_at,
+                    refusal,
+                );
                 drop(launches);
                 self.context.notify_changed();
             }
@@ -507,7 +514,7 @@ impl LaunchRecords {
             } else {
                 LaunchEnd::Stopped
             };
-            replaced.end(end, self.context.recording.clock.as_ref(), None);
+            replaced.end(end, self.context.recording.clock.as_ref(), None, None);
         }
         let (keyed, next) = oneshot::channel();
         let previous = self
@@ -756,13 +763,22 @@ struct TrackedLaunch {
 }
 
 impl TrackedLaunch {
-    fn end(&self, end: LaunchEnd, clock: &dyn Clock, refusal: Option<StartupRefusalRead>) {
+    fn end(
+        &self,
+        end: LaunchEnd,
+        clock: &dyn Clock,
+        exited_at: Option<SystemTime>,
+        refusal: Option<StartupRefusalRead>,
+    ) {
         let mut signals = self.shared.signals();
         if signals.end.is_none() {
+            let (instant, at) = (clock.now(), clock.wall_now());
             signals.end = Some(EndSignal {
                 end,
-                at: clock.wall_now(),
-                instant: clock.now(),
+                at,
+                instant,
+                exited: exited_at
+                    .and_then(|exited_at| instant.checked_sub(at.duration_since(exited_at).ok()?)),
                 refusal,
             });
         }
@@ -810,6 +826,9 @@ struct Signals {
 /// How and when the launch's engine ended.
 struct EndSignal {
     instant: Instant,
+
+    /// When the runtime saw the engine's last process end, on the clock readings are taken on.
+    exited: Option<Instant>,
     end: LaunchEnd,
     at: SystemTime,
     refusal: Option<StartupRefusalRead>,
@@ -1114,6 +1133,14 @@ impl RecordedLaunch {
     fn startup_ended(&self) -> bool {
         self.written_day.is_some()
     }
+
+    /// When to read memory after `now`: at the next slot of a launch with hours, else an
+    /// `interval` later.
+    fn next_reading(&self, now: Instant, interval: Duration) -> Instant {
+        self.hours
+            .as_ref()
+            .map_or(now + interval, |hours| hours.next_reading(now))
+    }
 }
 
 /// Records one launch from its start, or rediscovery, until its engine ends. Readings go on at
@@ -1200,13 +1227,6 @@ async fn record_launch_until_ended(
             } else {
                 None
             };
-            if let (Some(hours), Some(capture)) = (&mut launch.hours, &capture)
-                && let Some(closed) = hours.add(&plan.facts, capture)
-            {
-                context
-                    .write_memory(launch.record.key.clone(), closed, clock.wall_now())
-                    .await;
-            }
             let mut startup = Startup {
                 outcome: StartupOutcome::Ready.into(),
                 started_context: report.context,
@@ -1214,6 +1234,13 @@ async fn record_launch_until_ended(
                 ..Default::default()
             };
             launch.seal_startup(&plan, instant, capture.as_ref(), &mut startup);
+            if let (Some(hours), Some(capture)) = (&mut launch.hours, capture)
+                && let Some(closed) = hours.add(&plan.facts, capture)
+            {
+                context
+                    .write_memory(launch.record.key.clone(), closed, clock.wall_now())
+                    .await;
+            }
             let ready = PendingReady {
                 startup,
                 at: ready_at,
@@ -1232,7 +1259,7 @@ async fn record_launch_until_ended(
             } else {
                 write_ready(&context, &plan, &shared, &mut launch, ready, None).await;
             }
-            next_reading = clock.now() + timing.ready_reading_interval;
+            next_reading = launch.next_reading(clock.now(), timing.ready_reading_interval);
         }
         if let Some(end) = end {
             finish(
@@ -1273,7 +1300,7 @@ async fn record_launch_until_ended(
             launch
                 .hours
                 .as_mut()
-                .and_then(|hours| hours.add(&plan.facts, &capture))
+                .and_then(|hours| hours.add(&plan.facts, capture))
         };
         if let Some(written) = &launch.written_day
             && *written != record_day(wall)
@@ -1290,13 +1317,13 @@ async fn record_launch_until_ended(
         } else {
             timing.startup_reading_interval
         };
-        next_reading = started + interval;
         let now = clock.now();
-        if next_reading <= now {
-            // Readings that fell behind, as after a stalled read, resume from now without
-            // catching up.
-            next_reading = now + interval;
-        }
+        // Readings that fell behind, as after a stalled read, resume from now without catching up.
+        next_reading = if launch.hours.is_none() && started + interval > now {
+            started + interval
+        } else {
+            launch.next_reading(now, interval)
+        };
     }
 }
 
@@ -1360,6 +1387,7 @@ async fn finish(
 ) {
     let EndSignal {
         instant,
+        exited,
         mut end,
         at,
         refusal,
@@ -1394,8 +1422,7 @@ async fn finish(
         context.write(line, at).await;
     }
     if let Some(hours) = &mut launch.hours {
-        let since_ready = hours.since_ready(instant);
-        let (closed, stop) = hours.stop(stop_of(&end, since_ready), since_ready);
+        let (closed, stop) = hours.stop(&end, instant, exited);
         if let Some(closed) = closed {
             context
                 .write_memory(launch.record.key.clone(), closed, at)

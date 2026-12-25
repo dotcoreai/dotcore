@@ -17,14 +17,17 @@ use dotcore_domain::timing::TelemetryTiming;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     LaunchKey, MemoryLine, RecordLine, Stop, StopReason, record_line::Line,
 };
+use tokio::time::Instant;
 
-use super::{Capture, LaunchEnd, LaunchFacts, ScheduledPeak, WorkloadInstance, ready_at};
+use super::{
+    Capture, LaunchEnd, LaunchFacts, ScheduledPeak, WorkloadInstance, acquisition::millis, ready_at,
+};
 use crate::telemetry::{RecordedLine, new_record_id};
 
 /// The hours of one ready launch: the open hour's highest readings, and the hours an earlier
 /// backend already wrote lines for.
 pub(super) struct MemoryHours {
-    ready: tokio::time::Instant,
+    ready: Instant,
     resumed: bool,
     timing: TelemetryTiming,
 
@@ -32,11 +35,14 @@ pub(super) struct MemoryHours {
     written_through: Option<u32>,
 
     open: Option<OpenHour>,
+
+    /// When the last pass that found the engine's process completed.
+    last_attributed: Option<Instant>,
 }
 
 impl MemoryHours {
     pub(super) fn new(
-        ready: tokio::time::Instant,
+        ready: Instant,
         timing: TelemetryTiming,
         written_through: Option<u32>,
     ) -> Self {
@@ -46,56 +52,73 @@ impl MemoryHours {
             timing,
             written_through,
             open: None,
+            last_attributed: None,
         }
     }
 
     /// A pass belongs to the hour it started in only if it completed there too.
     /// The first pass after a restart cannot recover the lost part of the open hour.
-    pub(super) fn add(&mut self, facts: &LaunchFacts, capture: &Capture) -> Option<MemoryLine> {
+    pub(super) fn add(&mut self, facts: &LaunchFacts, capture: Capture) -> Option<MemoryLine> {
         let started = capture.started.checked_duration_since(self.ready)?;
         let completed = capture.completed.checked_duration_since(self.ready)?;
+        let interrupted = capture.interrupted;
         let hour = self.hour_of(started);
         let closed = self.close_before(hour);
         if Some(hour) <= self.written_through {
             return closed;
         }
         let interval = self.timing.ready_reading_interval;
-        let crossed = self.hour_of(completed) != hour;
         let open = self.open.get_or_insert_with(|| {
             let mut peak = facts.peak(interval);
             if std::mem::take(&mut self.resumed) {
                 peak.recorder_gap();
             }
-            OpenHour { hour, peak }
+            OpenHour {
+                hour,
+                peak,
+                unattributed: Vec::new(),
+            }
         });
-        if crossed || capture.interrupted {
-            open.peak.omit_attempt();
+        if capture.attributed && !interrupted {
+            self.last_attributed = Some(capture.completed);
+            open.settle(self.ready, self.timing, None);
+            open.record(&capture, self.ready, self.timing);
         } else {
-            capture.add(
-                &mut open.peak,
-                self.ready + self.timing.memory_line_interval * hour,
-                interval,
-            );
+            open.unattributed.push(capture);
         }
         // A terminal signal can precede the return of a blocked read. Only the signal
         // can close that last hour; the late return cannot move it into a later one.
-        if capture.interrupted {
+        if interrupted {
             closed
         } else {
             closed.or_else(|| self.close_before(self.hour_of(completed)))
         }
     }
 
-    pub(super) fn since_ready(&self, at: tokio::time::Instant) -> Duration {
-        at.saturating_duration_since(self.ready)
+    /// The start of the sampling slot after the one holding `now`. Following the slots rather than
+    /// the last reading keeps late wakes from adding up until a slot has no reading.
+    pub(super) fn next_reading(&self, now: Instant) -> Instant {
+        let interval = self.timing.ready_reading_interval;
+        let into_slot = self.since_ready(now).as_nanos() % interval.as_nanos();
+        now + interval - Duration::from_nanos(u64::try_from(into_slot).expect("sampling interval"))
     }
 
-    /// The stop line holds only its own hour's observations, never a previous hour's peak.
+    /// The stop line holds only its own hour's observations, never a previous hour's peak. No
+    /// reading is due once the engine `exited`, so its hour ends there; without a usable exit time
+    /// it ends when the stop was `seen`, and a slot without a reading counts as missed.
     pub(super) fn stop(
         &mut self,
-        stop: Stop,
-        elapsed: Duration,
+        end: &LaunchEnd,
+        seen: Instant,
+        exited: Option<Instant>,
     ) -> (Option<MemoryLine>, MemoryLine) {
+        let exited = exited.filter(|&exited| self.can_end_at(exited, seen));
+        let mut stop = stop_of(end, self.since_ready(seen));
+        stop.exit_since_ready_ms = exited.map(|exited| millis(self.since_ready(exited)));
+        if let Some(open) = &mut self.open {
+            open.settle(self.ready, self.timing, exited);
+        }
+        let elapsed = self.since_ready(exited.unwrap_or(seen));
         let hour = self.hour_of(elapsed);
         let closed = self.close_before(hour);
         let peak = self
@@ -118,11 +141,20 @@ impl MemoryHours {
         )
     }
 
+    /// Whether the last hour can end at `exited` instead of when the stop was `seen`: no pass found
+    /// the engine later, and the exit's own hour can't already be closed.
+    fn can_end_at(&self, exited: Instant, seen: Instant) -> bool {
+        (self.ready..=seen).contains(&exited)
+            && self.last_attributed.is_none_or(|last| last <= exited)
+            && self.hour_of(self.since_ready(exited)) == self.hour_of(self.since_ready(seen))
+    }
+
     fn close_before(&mut self, hour: u32) -> Option<MemoryLine> {
         if self.open.as_ref()?.hour >= hour {
             return None;
         }
-        let open = self.open.take()?;
+        let mut open = self.open.take()?;
+        open.settle(self.ready, self.timing, None);
         self.written_through = Some(open.hour);
         Some(MemoryLine {
             scenario: None,
@@ -130,6 +162,10 @@ impl MemoryHours {
             peak: Some(open.peak.finish(self.timing.memory_line_interval).0),
             stop: None,
         })
+    }
+
+    fn since_ready(&self, at: Instant) -> Duration {
+        at.saturating_duration_since(self.ready)
     }
 
     fn hour_of(&self, elapsed: Duration) -> u32 {
@@ -145,22 +181,48 @@ fn hour_of(elapsed: Duration, timing: TelemetryTiming) -> u32 {
 struct OpenHour {
     hour: u32,
     peak: ScheduledPeak,
+
+    /// Passes since the last one that found the engine's process. Only how the launch goes on tells
+    /// whether the engine still ran, and so whether their slots were due.
+    unattributed: Vec<Capture>,
+}
+
+impl OpenHour {
+    /// Counts the passes that didn't find the engine, except those started once it had `exited`.
+    fn settle(&mut self, ready: Instant, timing: TelemetryTiming, exited: Option<Instant>) {
+        for capture in std::mem::take(&mut self.unattributed) {
+            if exited.is_none_or(|exited| capture.started < exited) {
+                self.record(&capture, ready, timing);
+            }
+        }
+    }
+
+    fn record(&mut self, capture: &Capture, ready: Instant, timing: TelemetryTiming) {
+        let start = ready + timing.memory_line_interval * self.hour;
+        if capture.interrupted || capture.completed >= start + timing.memory_line_interval {
+            self.peak.omit_attempt();
+        } else {
+            capture.add(&mut self.peak, start, timing.ready_reading_interval);
+        }
+    }
 }
 
 /// Why a launch's engine stopped, as its end says, with the time from ready until the stop was
 /// seen.
-pub(super) fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
-    let since_ready_ms = Some(u64::try_from(since_ready.as_millis()).unwrap_or(u64::MAX));
+fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
+    let since_ready_ms = Some(millis(since_ready));
     match end {
         LaunchEnd::Stopped => Stop {
             reason: StopReason::Stopped.into(),
             since_ready_ms,
             exit_code: None,
+            exit_since_ready_ms: None,
         },
         LaunchEnd::Unknown | LaunchEnd::ReadinessRejected(_) => Stop {
             reason: StopReason::Unknown.into(),
             since_ready_ms,
             exit_code: None,
+            exit_since_ready_ms: None,
         },
         LaunchEnd::Exited {
             exit_status,
@@ -175,6 +237,7 @@ pub(super) fn stop_of(end: &LaunchEnd, since_ready: Duration) -> Stop {
             .into(),
             since_ready_ms,
             exit_code: exit_status.and_then(|status| i32::try_from(status).ok()),
+            exit_since_ready_ms: None,
         },
     }
 }
@@ -336,6 +399,7 @@ impl OpenLaunch {
                         reason: StopReason::BackendDown.into(),
                         since_ready_ms: None,
                         exit_code: exit_code.and_then(|status| i32::try_from(status).ok()),
+                        exit_since_ready_ms: None,
                     },
                     *at,
                 )

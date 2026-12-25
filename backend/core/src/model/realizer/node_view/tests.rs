@@ -398,6 +398,7 @@ fn a_failed_record_reports_whether_its_workload_process_exists_from_discovery() 
             workload: engine,
             exit_status: Some(1),
             out_of_memory_killed: false,
+            exited_at: None,
         }]);
     let exited = reported(&fixture);
     fixture.workload_processes.observe([]);

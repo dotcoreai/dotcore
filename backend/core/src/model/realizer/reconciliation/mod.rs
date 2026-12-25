@@ -11,6 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use dotcore_artifact::{
@@ -2443,14 +2444,21 @@ impl ModelRealizerInner {
                 })??;
                 Ok(ReconcileOutcome::Pending)
             }
-            PausedObservation::Absent
+            observation @ (PausedObservation::Absent
             | PausedObservation::Exact(TargetObservation {
                 observation: WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_),
                 ..
-            }) => {
+            })) => {
+                let exited_at = match observation {
+                    PausedObservation::Exact(TargetObservation {
+                        observation: WorkloadObservation::Stopped { exited_at, .. },
+                        ..
+                    }) => exited_at,
+                    _ => None,
+                };
                 let retired = self.commit_operation(&operation, || {
                     if let Some(attribution) = &self.accelerator_attribution {
-                        attribution.forget(&desired.model_deployment_id);
+                        attribution.forget(&desired.model_deployment_id, exited_at);
                     }
                     let retired = self
                         .engine_integrations
@@ -2633,6 +2641,7 @@ impl ModelRealizerInner {
                 workload,
                 exit_status,
                 out_of_memory_killed,
+                exited_at,
             } => {
                 self.forget_announced_workload(desired);
                 Ok(Some(TransitionedWorkload::from(
@@ -2640,6 +2649,7 @@ impl ModelRealizerInner {
                         workload,
                         exit_status,
                         out_of_memory_killed,
+                        exited_at,
                     },
                 )))
             }
@@ -2684,6 +2694,7 @@ impl ModelRealizerInner {
                 workload,
                 exit_status,
                 out_of_memory_killed,
+                exited_at,
             } => self
                 .restart_stopped_workload(
                     desired,
@@ -2695,6 +2706,7 @@ impl ModelRealizerInner {
                     workload,
                     exit_status,
                     out_of_memory_killed,
+                    exited_at,
                     activation_state,
                 )
                 .await
@@ -2732,6 +2744,7 @@ impl ModelRealizerInner {
         workload: dotcore_runtime::ObservedWorkload,
         exit_status: Option<i64>,
         out_of_memory_killed: bool,
+        exited_at: Option<SystemTime>,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<TransitionedWorkload, ModelLifecycleError> {
         self.forget_announced_workload(desired);
@@ -2744,6 +2757,7 @@ impl ModelRealizerInner {
                             workload,
                             exit_status,
                             out_of_memory_killed,
+                            exited_at,
                         },
                         crash: Some(failure),
                     });
@@ -2762,6 +2776,7 @@ impl ModelRealizerInner {
                     out_of_memory_killed,
                     refusal: None,
                 },
+                exited_at,
                 refusal,
             );
         }
@@ -3090,6 +3105,7 @@ impl ModelRealizerInner {
                     workload,
                     exit_status,
                     out_of_memory_killed,
+                    exited_at,
                 },
             ) => {
                 self.record_crash_failure(
@@ -3099,6 +3115,7 @@ impl ModelRealizerInner {
                     workload,
                     *exit_status,
                     *out_of_memory_killed,
+                    *exited_at,
                     failure,
                     engine_stop_confirmed,
                     &operation,
@@ -3408,9 +3425,10 @@ impl ModelRealizerInner {
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         end: crate::model::realizer::launch_records::LaunchEnd,
+        exited_at: Option<SystemTime>,
     ) {
         if let Some(attribution) = &self.accelerator_attribution {
-            attribution.engine_ended(&desired.model_deployment_id, end);
+            attribution.engine_ended(&desired.model_deployment_id, end, exited_at);
         }
     }
 }

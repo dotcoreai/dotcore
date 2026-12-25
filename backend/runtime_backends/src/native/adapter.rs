@@ -495,6 +495,9 @@ impl NativeRuntimeBackend {
                 // macOS ends a process for memory pressure with a plain kill, which it can't tell
                 // apart from any other.
                 out_of_memory_killed: false,
+                // The launcher records when the workload's first process ended, which other
+                // processes of its group can outlive.
+                exited_at: None,
             },
             WorkloadState::Lost => WorkloadObservation::stopped(identity),
             WorkloadState::Absent { .. } => {
@@ -1079,6 +1082,7 @@ mod tests {
                 workload: expected_identity(&launch),
                 exit_status: Some(0),
                 out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         assert_eq!(restarted, WorkloadObservation::Running(restarted_identity));
@@ -1295,6 +1299,7 @@ mod tests {
                 workload: expected_identity(&launch),
                 exit_status: Some(7),
                 out_of_memory_killed: false,
+                exited_at: None,
             }]
         );
         restarted
@@ -1749,6 +1754,7 @@ mod tests {
                 workload: expected_identity(&launch),
                 exit_status: Some(1),
                 out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         native
@@ -2265,6 +2271,7 @@ mod tests {
                 workload: expected_identity(&launch),
                 exit_status: Some(3),
                 out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         native.backend.remove_workload(&id).await.expect("remove");

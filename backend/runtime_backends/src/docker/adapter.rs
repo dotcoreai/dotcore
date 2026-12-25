@@ -1303,6 +1303,7 @@ impl<C: DockerClient> DockerAdapter<C> {
                 workload: known.identity,
                 exit_status: inspection.exit_status,
                 out_of_memory_killed: inspection.out_of_memory_killed,
+                exited_at: inspection.exited_at,
             });
         }
         let loopback_endpoints = loopback_endpoints(&known, &inspection)?;
@@ -1496,7 +1497,7 @@ mod tests {
             Arc, Mutex,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
-        time::UNIX_EPOCH,
+        time::{SystemTime, UNIX_EPOCH},
     };
 
     use anyhow::anyhow;
@@ -2837,19 +2838,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopped_inspection_exposes_terminal_exit_status_and_out_of_memory_kill() {
-        for killed in [false, true] {
+    async fn stopped_inspection_exposes_how_and_when_the_container_ended() {
+        let ended = UNIX_EPOCH + Duration::from_secs(1_704_067_200);
+        for (killed, exited_at) in [(false, Some(ended)), (true, None)] {
             assert_eq!(
-                stopped_inspection(Some(17), killed).await,
-                (Some(17), killed)
+                stopped_inspection(Some(17), killed, exited_at).await,
+                (Some(17), killed, exited_at)
             );
         }
     }
 
-    /// The exit status and out-of-memory kill a stopped container's inspection reports.
-    async fn stopped_inspection(exit_status: Option<i64>, killed: bool) -> (Option<i64>, bool) {
+    /// The exit status, out-of-memory kill and end a stopped container's inspection reports.
+    async fn stopped_inspection(
+        exit_status: Option<i64>,
+        killed: bool,
+        exited_at: Option<SystemTime>,
+    ) -> (Option<i64>, bool, Option<SystemTime>) {
         let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
         client.stopped_exit_status = exit_status;
+        client.exited_at = exited_at;
         client.out_of_memory_killed = killed;
         let adapter = DockerAdapter::new(client, config());
         let workload_id = WorkloadId("dotcore_site-one_deployment-one_1".to_owned());
@@ -2874,12 +2881,13 @@ mod tests {
             workload,
             exit_status,
             out_of_memory_killed,
+            exited_at,
         } = observation
         else {
             panic!("expected a stopped workload");
         };
         assert_eq!(workload.workload_id, workload_id);
-        (exit_status, out_of_memory_killed)
+        (exit_status, out_of_memory_killed, exited_at)
     }
 
     fn known_workload_id() -> WorkloadId {
@@ -2973,6 +2981,7 @@ mod tests {
         host_port: Arc<Mutex<u16>>,
         stopped_exit_status: Option<i64>,
         out_of_memory_killed: bool,
+        exited_at: Option<SystemTime>,
         bind_sources: Vec<std::path::PathBuf>,
         stats: Option<DockerContainerStats>,
         inspections: Arc<std::sync::atomic::AtomicUsize>,
@@ -3001,6 +3010,7 @@ mod tests {
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 out_of_memory_killed: false,
+                exited_at: None,
                 bind_sources: Vec::new(),
                 stats: None,
                 inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -3125,6 +3135,7 @@ mod tests {
                 running: self.stopped_exit_status.is_none(),
                 exit_status: self.stopped_exit_status,
                 out_of_memory_killed: self.out_of_memory_killed,
+                exited_at: self.exited_at,
                 process_id: self.stopped_exit_status.is_none().then(std::process::id),
                 host_ports: BTreeMap::from([(8080, *self.host_port.lock().expect("host port"))]),
                 bind_sources: self.bind_sources.clone(),

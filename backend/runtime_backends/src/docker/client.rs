@@ -393,6 +393,7 @@ impl DockerClient for LocalDockerClient {
             .then(|| response.state.as_ref().and_then(|state| state.exit_code))
             .flatten();
         let out_of_memory_killed = out_of_memory_killed(running, response.state.as_ref());
+        let exited_at = exited_at(running, response.state.as_ref());
         let bind_sources = response
             .mounts
             .iter()
@@ -411,6 +412,7 @@ impl DockerClient for LocalDockerClient {
             process_id,
             exit_status,
             out_of_memory_killed,
+            exited_at,
             host_ports,
             bind_sources,
         })
@@ -796,6 +798,14 @@ fn out_of_memory_killed(running: bool, state: Option<&ContainerState>) -> bool {
     !running && state.and_then(|state| state.oom_killed) == Some(true)
 }
 
+/// When a stopped container's last run ended, as Docker records it. A container's processes all
+/// end before its first one is reaped, so none outlives this time. A container that never ran has
+/// a time before the Unix epoch, which doesn't parse.
+fn exited_at(running: bool, state: Option<&ContainerState>) -> Option<SystemTime> {
+    let finished_at = state.filter(|_| !running)?.finished_at.as_deref()?;
+    humantime::parse_rfc3339(finished_at).ok()
+}
+
 fn listed_container(container: ContainerSummary) -> DockerContainer {
     let names = container.names.unwrap_or_default();
     DockerContainer {
@@ -932,6 +942,9 @@ pub(super) struct ContainerInspection {
 
     /// Whether an out-of-memory killer ended the stopped container's last run.
     pub(super) out_of_memory_killed: bool,
+
+    /// When the stopped container's last run ended.
+    pub(super) exited_at: Option<SystemTime>,
 
     pub(super) process_id: Option<u32>,
     pub(super) host_ports: BTreeMap<u16, u16>,
@@ -1429,7 +1442,7 @@ mod tests {
         CONTAINER_EXISTENCE_INSPECTION, ClientError, DockerClient, DockerContainer,
         DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest, DockerLogFramer,
         DockerLogStreamKind, GroupContainerOwnership, LocalDockerClient, bounded_operation,
-        group_container_create_body, individual_container_create_body, listed_container,
+        exited_at, group_container_create_body, individual_container_create_body, listed_container,
         out_of_memory_killed, owned_network_inspection_options, strict_loopback_host_ports,
         without_docker_desktop_annotations,
     };
@@ -1448,6 +1461,24 @@ mod tests {
         assert!(!out_of_memory_killed(false, Some(&state(None))));
         assert!(!out_of_memory_killed(false, None));
         assert!(!out_of_memory_killed(true, Some(&state(Some(true)))));
+    }
+
+    #[test]
+    fn only_a_stopped_container_that_ran_reports_when_it_ended() {
+        let state = |finished_at: &str| bollard::models::ContainerState {
+            finished_at: Some(finished_at.to_owned()),
+            ..bollard::models::ContainerState::default()
+        };
+        let ended = state("2024-01-01T00:00:00.25Z");
+
+        assert_eq!(
+            exited_at(false, Some(&ended)),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_704_067_200_250))
+        );
+        // A running container keeps the end of its previous run.
+        assert_eq!(exited_at(true, Some(&ended)), None);
+        assert_eq!(exited_at(false, Some(&state("0001-01-01T00:00:00Z"))), None);
+        assert_eq!(exited_at(false, None), None);
     }
 
     #[test]
