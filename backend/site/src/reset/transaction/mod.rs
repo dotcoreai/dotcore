@@ -735,9 +735,7 @@ fn reset_lock_error(error: crate::initial::input_store::SiteInputLockError) -> S
         crate::initial::input_store::SiteInputLockError::Storage(source) => {
             SiteResetLockError::Storage(source)
         }
-        error @ crate::initial::input_store::SiteInputLockError::Held { .. } => {
-            SiteResetLockError::Storage(anyhow::Error::new(error))
-        }
+        error => SiteResetLockError::Storage(anyhow::Error::new(error)),
     }
 }
 

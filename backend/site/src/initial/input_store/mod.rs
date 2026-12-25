@@ -54,6 +54,18 @@ pub enum SiteInputLockError {
     #[error("site input lock failed: {0}")]
     Storage(#[source] anyhow::Error),
 
+    /// A symbolic link names a different sibling lock from the directory it points to.
+    #[error("the site directory {} must not be a symbolic link", path.display())]
+    LinkedRoot { path: PathBuf },
+
+    /// The local inputs do not identify the site manager.
+    #[error("{} does not identify the site manager", path.display())]
+    NotManagerSite {
+        path: PathBuf,
+        #[source]
+        source: anyhow::Error,
+    },
+
     /// A site writer still held the lock when the bounded wait ended.
     #[error("site input lock {} still held after {waited:?}; another site command is writing the site", path.display())]
     Held {
@@ -100,6 +112,25 @@ pub fn try_acquire_exclusive_site_lock(
     Ok(acquired.then_some(SiteInputLock { file }))
 }
 
+/// Takes the exclusive lock of an existing manager site without waiting. Confirms the local
+/// binding identifies its manager while the lock is held, before the caller changes any state.
+pub fn try_acquire_exclusive_manager_site_lock(
+    site_root: &Path,
+) -> Result<Option<SiteInputLock>, SiteInputLockError> {
+    let site_root = lockable_site_root(site_root)?;
+    let invalid_site = |source| SiteInputLockError::NotManagerSite {
+        path: site_root.clone(),
+        source,
+    };
+    // Avoid creating even a sibling lock for a directory without site inputs.
+    require_manager_input_files(&site_root).map_err(invalid_site)?;
+    let Some(lock) = try_acquire_exclusive_site_lock(&site_root)? else {
+        return Ok(None);
+    };
+    validate_manager_identity(&site_root).map_err(invalid_site)?;
+    Ok(Some(lock))
+}
+
 /// Takes the exclusive lock for one writer transaction. A running backend holds its shared lock
 /// until it stops, so a running site is refused at once; another writer holds the lock only for
 /// one short transaction, so this waits a bounded time for it.
@@ -136,7 +167,7 @@ fn acquire_exclusive_site_lock(site_root: &Path) -> Result<SiteInputLock, Initia
 }
 
 fn ensure_existing_site_lock_available(site_root: &Path) -> Result<(), InitialSiteWriteError> {
-    let lock_path = PathBuf::from(format!("{}.lock", site_root.display()));
+    let lock_path = site_lock_path(&lockable_site_root(site_root)?);
     reject_symlink(&lock_path).map_err(InitialSiteWriteError::Storage)?;
     let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
         Ok(file) => file,
@@ -156,8 +187,9 @@ fn open_site_lock(
     site_root: &Path,
     create_missing_parent: bool,
 ) -> Result<(File, PathBuf), SiteInputLockError> {
-    prepare_lock_parent(site_root, create_missing_parent).map_err(SiteInputLockError::Storage)?;
-    let lock_path = PathBuf::from(format!("{}.lock", site_root.display()));
+    let site_root = lockable_site_root(site_root)?;
+    prepare_lock_parent(&site_root, create_missing_parent).map_err(SiteInputLockError::Storage)?;
+    let lock_path = site_lock_path(&site_root);
     reject_symlink(&lock_path).map_err(SiteInputLockError::Storage)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -280,7 +312,7 @@ impl InitialSiteInputWriter {
         match inspect_site_target(site_root)? {
             SiteTarget::Absent => {
                 self.create_locked(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Published)
+                Ok(InitialSiteWriteOutcome::Created)
             }
             SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
@@ -321,7 +353,7 @@ impl InitialSiteInputWriter {
                     InitialSiteWriteError::ExistingTrustInvalid(anyhow::Error::new(error))
                 })?;
                 self.replace_locked(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Published)
+                Ok(InitialSiteWriteOutcome::Replaced)
             }
         }
     }
@@ -821,7 +853,16 @@ pub enum InitialSiteWriteError {
 
     /// Advisory lock acquisition failed.
     #[error(transparent)]
-    Lock(#[from] SiteInputLockError),
+    Lock(SiteInputLockError),
+}
+
+impl From<SiteInputLockError> for InitialSiteWriteError {
+    fn from(error: SiteInputLockError) -> Self {
+        match error {
+            SiteInputLockError::LinkedRoot { path } => Self::Symlink { path },
+            error => Self::Lock(error),
+        }
+    }
 }
 
 /// Result of a read-only initialization-if-missing inspection.
@@ -840,8 +881,11 @@ pub enum InitialSitePresence {
     reason = "the successful initialization outcome returns the complete validated input bundle"
 )]
 pub enum InitialSiteWriteOutcome {
-    /// The requested inputs were created or guardedly replaced.
-    Published,
+    /// The requested inputs created a new site.
+    Created,
+
+    /// The inputs were replaced without creating a new site.
+    Replaced,
 
     /// Existing valid inputs already matched and were left unchanged.
     AlreadyInitialized(InitialSiteInputs),
@@ -964,7 +1008,67 @@ fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWr
         || !site.application_deployments.is_empty()
         || !site.inference_routes.is_empty()
         || !site.scheduling_rules.is_empty()
-        || !site.model_shares.is_empty())
+        || !site.model_shares.is_empty()
+        || !site.api_keys.is_empty())
+}
+
+fn lockable_site_root(site_root: &Path) -> Result<PathBuf, SiteInputLockError> {
+    // Inspect the final component itself and derive the same sibling lock even when the supplied
+    // path ends with a separator or `.`. Links above the site are intentional.
+    let root: PathBuf = site_root.components().collect();
+    if root.file_name().is_none() {
+        return Err(SiteInputLockError::Storage(anyhow!(
+            "the site directory {} must have a name",
+            site_root.display()
+        )));
+    }
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(SiteInputLockError::LinkedRoot { path: root })
+        }
+        Ok(_) => Ok(root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(root),
+        Err(error) => Err(SiteInputLockError::Storage(
+            anyhow::Error::new(error)
+                .context(format!("inspect the site directory {}", root.display())),
+        )),
+    }
+}
+
+fn site_lock_path(site_root: &Path) -> PathBuf {
+    let mut name = site_root
+        .file_name()
+        .expect("checked site directory name")
+        .to_os_string();
+    name.push(".lock");
+    site_root.with_file_name(name)
+}
+
+fn require_manager_input_files(site_root: &Path) -> anyhow::Result<()> {
+    for name in [SITE_FILE, NODE_FILE] {
+        let path = site_root.join(name);
+        let metadata = fs::symlink_metadata(&path).map_err(|source| {
+            anyhow::Error::new(source).context(format!("read site input {}", path.display()))
+        })?;
+        if !metadata.is_file() {
+            return Err(anyhow!(
+                "site input {} must be a regular file",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_manager_identity(site_root: &Path) -> anyhow::Result<()> {
+    require_manager_input_files(site_root)?;
+    let site = decode_site(&site_root.join(SITE_FILE))?;
+    let configuration = dotcore_proto::yaml::from_file(&site_root.join(NODE_FILE))?;
+    let node = crate::node::binding::bound_site_node(&site, &configuration)?;
+    if node.declaration.site_manager.is_none() {
+        return Err(anyhow!("node {} is not the site manager", node.node_id));
+    }
+    Ok(())
 }
 
 fn reject_symlink(path: &Path) -> anyhow::Result<()> {

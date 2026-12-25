@@ -2882,14 +2882,10 @@ async fn referenced_application_route_cannot_be_deleted_until_application_remove
     backend.stop().await;
 }
 
-type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-    tonic::transport::Channel,
->;
+type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 type ApplicationClient =
-    dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient<
-        tonic::transport::Channel,
-    >;
+    dotcore_proto::dotcore::application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 fn configure_route_name_application(root: &Path) {
     let source =
@@ -3560,17 +3556,9 @@ async fn served_chat(address: SocketAddr, model_id: &str) -> serde_json::Value {
     let body = format!(
         "{{\"model\":\"{model_id}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hello\"}}]}}"
     );
-    let mut stream = tokio::net::TcpStream::connect(address)
+    let mut stream = support::inference::client(address)
         .await
-        .expect("Inference router connection");
-    stream
-        .write_all(
-            format!(
-                "POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        )
+        .send("POST", "/v1/chat/completions", body.as_bytes())
         .await
         .expect("Inference router request");
     let mut response = Vec::new();

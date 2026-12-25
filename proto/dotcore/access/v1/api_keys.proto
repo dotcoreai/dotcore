@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package dotcore.access.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Creates, lists and revokes inference-only keys for an admitted management caller.
+service ApiKeyService {
+  rpc CreateApiKey(CreateApiKeyRequest) returns (CreateApiKeyResponse);
+  rpc ListApiKeys(ListApiKeysRequest) returns (ListApiKeysResponse);
+  rpc RevokeApiKey(RevokeApiKeyRequest) returns (RevokeApiKeyResponse);
+}
+
+// Creates a key for the caller, with no expiry unless one is requested.
+message CreateApiKeyRequest {
+  // Display name, unique among the owner's usable keys.
+  string name = 1;
+
+  // Optional future time at which the key stops working.
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+// Returns the key's metadata and the only copy of its bearer credential the server gives out.
+message CreateApiKeyResponse {
+  // Metadata for the new key.
+  ApiKey key = 1;
+
+  // Inference bearer credential. The server stores its verifier, not this value.
+  string secret = 2;
+}
+
+// Lists the caller's keys, including expired and revoked keys, without their credentials.
+message ListApiKeysRequest {}
+
+// Metadata for keys the caller may manage, in creation order.
+message ListApiKeysResponse {
+  // Stored keys; no secret or verifier can appear in these records.
+  repeated ApiKey keys = 1;
+}
+
+// Permanently revokes a key the caller may manage. Repeating the call keeps the original revocation.
+message RevokeApiKeyRequest {
+  // Stable identifier of the key, not its bearer credential.
+  string api_key_id = 1;
+}
+
+// Metadata for the revoked key.
+message RevokeApiKeyResponse {
+  // The key as retained after revocation.
+  ApiKey key = 1;
+}
+
+// Management metadata for one inference-only key.
+message ApiKey {
+  // Stable site-wide identifier.
+  string api_key_id = 1;
+
+  // Operator-chosen display name.
+  string name = 2;
+
+  // Stable user identity; absent for keys created before an open site has an administrator.
+  optional string owner_user_id = 3;
+
+  // Time the key was created.
+  google.protobuf.Timestamp created_at = 4;
+
+  // Time the key stops working, absent if it has no expiry.
+  google.protobuf.Timestamp expires_at = 5;
+
+  // Approximate time of the last accepted inference use, absent until use is recorded.
+  google.protobuf.Timestamp last_used_at = 6;
+
+  // Time of permanent revocation, absent if never revoked.
+  google.protobuf.Timestamp revoked_at = 7;
+}
+
+// Internal site record for one inference-only key; never a management response.
+message StoredApiKey {
+  // Metadata for the key.
+  ApiKey key = 1;
+
+  // Lowercase hexadecimal SHA-256 of the full bearer credential.
+  string token_sha256 = 2;
+}

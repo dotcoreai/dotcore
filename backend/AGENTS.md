@@ -14,7 +14,7 @@ backend/
 │   ├── src/serving_state/  serving targets, deployment request activity, wake signals
 │   ├── src/route_manager/  inference routes
 │   ├── src/scheduler/      model scheduler: scheduling rules, automatic pauses and wakes
-│   ├── src/access/         identity and access: model shares, share tokens and strings, the share access decision
+│   ├── src/access/         identity, sign-in, inference keys, model shares, bearer tokens
 │   ├── src/upstream_endpoint.rs    upstream addresses and the capability to reach a sharing site's tunnel
 │   ├── src/site_sharing/   tunnels between sites: the sharing site's server, the receiving site's clients, their stored identities
 │   ├── src/router/         inference request handling
@@ -47,7 +47,8 @@ backend/
 
 ## Workflow
 
-- Use `just backend::<recipe>` from the repository root. Before completing backend changes, run `format`, `clippy`, `test` and `build`.
+- Run `just backend::<recipe>` from the repository root. Narrow tests by package, test binary or name, for example `just backend::test -p dotcore --test backend -E 'test(ready_upstream_metadata_update)'`. Filters apply to nextest. Workspace doctests still run.
+- Before completing backend changes, run `just backend::check` (format, Clippy and tests) and `just backend::build`. `just check` already includes `backend::check`.
 - Development builds carry line tables only; use the `debugging` Cargo profile when you need full debug symbols.
 - Follow [`dev/AGENTS.md`](../dev/AGENTS.md) for the development stack, the workspace environment and `DOTCORE_BACKEND_RUN_MODE`. Composition owns the `DOTCORE_*` variables the backend reads; `dev/workspace-environment.mjs` derives them.
 - Every crate is published to crates.io, and each one must build from its own package: no build input outside its folder. `proto/dotcore` is a link to the repository's contracts for that reason; keep it a link. A new workspace crate:
@@ -71,6 +72,7 @@ backend/
 - Run blocking work outside async executors, bound its concurrency by its physical owner, and keep cancellation and partial failure observable. [`proto/AGENTS.md`](../proto/AGENTS.md) owns each operation's latency and cost contract.
 - Workload containers never use container DNS for site host names: the launch names them in `host_aliases`, and the hosting node's runtime resolves and pins them as host entries.
 - Deployment secret values travel in `SecretValue` (`dotcore-domain`) from where a controller reads them for a launch to the runtime backend. Only the code handing a value to a workload, a client or the deployment record calls `expose()`; never hash a secret into an identity that leaves the node, such as a launch generation.
+- Authentication is a saved site policy, protected by default. Only explicit opt-out during site setup allows anonymous management; a missing or invalid protected account must stop startup. Changing the account and its policy requires the stopped site's exclusive lock.
 - Only `backend/nvml` depends on `nvml-wrapper` and discovers the vendor library, in code. Every other crate goes through `dotcore-nvml`; never rely on `LD_LIBRARY_PATH` or `opengl-driver` paths.
 - Keep hardware behind a description. Only the code that reads real hardware (`nvml`, the `node_hardware` collectors and the runtime backends) touches the actual GPU or computer; everything else works from the machine description and never checks for a specific vendor, GPU model or the local computer. When a hardware difference matters and the description can't express it, extend the description (or the simulated runtime) so it can, rather than adding code for one machine.
 - Prefer trait objects at injectable boundaries that are not performance-sensitive. Keep a generic only for a measured performance need or an ownership or lifetime constraint, and document why; declare a generic struct parameter's single trait role as a bound on the struct.

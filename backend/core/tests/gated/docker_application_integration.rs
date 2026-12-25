@@ -65,7 +65,8 @@ use tonic::{Code, Request};
 
 use crate::support;
 
-type ApplicationClient = ApplicationDeploymentServiceClient<tonic::transport::Channel>;
+type ApplicationClient =
+    ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TARGET_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2914,7 +2915,7 @@ async fn http_get(endpoint: &str) -> Result<String, String> {
 
 async fn wait_for_fixture_route(
     client: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> Result<dotcore_proto::dotcore::inference::v1::InferenceRoute, String> {
     timeout(READY_TIMEOUT, async {
@@ -3581,6 +3582,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3624,6 +3626,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3657,6 +3660,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3716,6 +3720,7 @@ graph:
       artifact:
 {artifact}      command: ["sh", "-ec"]
       arguments: ["trap 'exit 0' TERM; printf 'beta stdout\\n'; printf 'beta stderr\\n' >&2; sleep 120 & wait $!"]
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "alpha"
     portName: "http"
@@ -3763,6 +3768,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "published"
     portName: "http"
@@ -3797,6 +3803,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "gpu"
     portName: "http"
@@ -3865,6 +3872,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -4411,6 +4419,7 @@ fn materialize_temporary_site_configuration(
     support::install_manager_trust(root);
     fs::copy(fixture.join("node.yaml"), root.join("node.yaml"))
         .map_err(|error| format!("copy Docker node fixture: {error}"))?;
+    support::management::administer_site(root);
     Ok(())
 }
 

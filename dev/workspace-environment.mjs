@@ -209,7 +209,7 @@ export const ENVIRONMENT_VARIABLE_SCHEMA = Object.freeze({
     precedence: ".env.local overrides the generated host and port value.",
     purpose: "Public ingress HTTP origin that browsers open.",
     validation: "http://{host}:{publicPort}.",
-    consumer: "Frontend Vite server asset origin and helper status output.",
+    consumer: "Frontend Vite server asset origin, the development no-auth backend's allowed origins, and helper status output.",
   },
   DOTCORE_WORKER_DIR: {
     kind: "derived",

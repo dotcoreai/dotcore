@@ -44,18 +44,26 @@ fn configuration(setup: &LaunchSetup<'_>, inherited: Option<&str>) -> anyhow::Re
         .collect::<Map<_, _>>();
     // The provider shape matches the console's connection example. The model is chosen here
     // rather than with an argument, which would come before the operator's subcommand.
-    let ours = json!({
+    let provider_id = setup
+        .auth
+        .map_or("dotcore", |auth| auth.provider_id.as_str());
+    let mut ours = json!({
         "$schema": "https://opencode.ai/config.json",
         "provider": {
-            "dotcore": {
+            (provider_id): {
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "Dotcore",
                 "options": { "baseURL": setup.base_url },
                 "models": models,
             },
         },
-        "model": format!("dotcore/{}", setup.selected),
+        "model": format!("{provider_id}/{}", setup.selected),
     });
+
+    if let Some(auth) = setup.auth {
+        // The provider's env lookup keeps the value out of inline configuration and debug config.
+        ours["provider"][provider_id]["env"] = json!([auth.key_env]);
+    }
 
     let Some(inherited) = inherited else {
         return Ok(ours);
@@ -89,6 +97,7 @@ mod tests {
     fn setup() -> LaunchSetup<'static> {
         LaunchSetup {
             base_url: "http://127.0.0.1:50052/v1".to_owned(),
+            auth: None,
             routes: vec!["chat", "code"],
             selected: "code",
             selected_context: None,

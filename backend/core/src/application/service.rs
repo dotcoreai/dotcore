@@ -10,6 +10,7 @@ use std::{
 use dotcore_proto::dotcore::application::v1::{
     ApplicationTargetOption, CreateApplicationDeploymentRequest,
     CreateApplicationDeploymentResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    GetApplicationDeploymentDefaultsRequest, GetApplicationDeploymentDefaultsResponse,
     GetApplicationDeploymentRequest, GetApplicationDeploymentResponse,
     ListApplicationDeploymentsRequest, ListApplicationDeploymentsResponse,
     ListApplicationTargetsRequest, ListApplicationTargetsResponse, PauseDeploymentRequest,
@@ -26,7 +27,7 @@ use tracing::debug;
 use super::{
     ApplicationDeploymentLogController, ApplicationLifecycleController, ApplicationLifecycleError,
     InferenceRouteResolutionError,
-    lifecycle::{ApplicationPlanningInputs, ApplicationTargetInputs},
+    lifecycle::{ApplicationDeploymentLogin, ApplicationPlanningInputs, ApplicationTargetInputs},
     recommend_application_targets,
 };
 
@@ -113,6 +114,24 @@ impl ApplicationServiceContract for ApplicationService {
             .map_err(|error| error.to_tonic_status())
     }
 
+    async fn get_application_deployment_defaults(
+        &self,
+        request: Request<GetApplicationDeploymentDefaultsRequest>,
+    ) -> Result<Response<GetApplicationDeploymentDefaultsResponse>, Status> {
+        let login = self
+            .planning_inputs
+            .deployment_login(&request.into_inner().application_id)
+            .map_err(|error| error.to_tonic_status())?;
+        let mut defaults = GetApplicationDeploymentDefaultsResponse::default();
+        match login {
+            ApplicationDeploymentLogin::Switch(value) => defaults.login_default = Some(value),
+            ApplicationDeploymentLogin::AlwaysOn => {}
+            ApplicationDeploymentLogin::None => {
+                defaults.warning = Some("This app has no login of its own.".to_owned());
+            }
+        }
+        Ok(Response::new(defaults))
+    }
     async fn list_application_targets(
         &self,
         request: Request<ListApplicationTargetsRequest>,
@@ -1069,6 +1088,12 @@ mod tests {
     }
 
     impl ApplicationPlanningInputs for TestController {
+        fn deployment_login(
+            &self,
+            _application_id: &str,
+        ) -> Result<super::ApplicationDeploymentLogin, ApplicationLifecycleError> {
+            Ok(super::ApplicationDeploymentLogin::AlwaysOn)
+        }
         /// Gathers nothing, as when the target observations are unavailable.
         fn planning_inputs<'a>(
             &'a self,

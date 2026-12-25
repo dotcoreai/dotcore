@@ -178,7 +178,7 @@ fn an_empty_site_folder_is_initialized_as_a_new_site() {
         writer
             .initialize(&initialized, &initial_site_inputs(), &request, false)
             .expect("initialize empty folder"),
-        InitialSiteWriteOutcome::Published
+        InitialSiteWriteOutcome::Created
     ));
     assert_eq!(
         directory_entries(&initialized),
@@ -318,7 +318,7 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
     assert_eq!(
         outcomes
             .iter()
-            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::Published))
+            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::Created))
             .count(),
         1
     );
@@ -425,7 +425,7 @@ fn replacement_refuses_state_a_backend_run_left_and_otherwise_keeps_trust() {
         writer
             .initialize(&root, &inputs, &request, true)
             .expect("input-only replacement"),
-        InitialSiteWriteOutcome::Published
+        InitialSiteWriteOutcome::Replaced
     ));
     assert_eq!(
         fs::read(root.join("trust/site-ca.der")).unwrap(),
@@ -700,6 +700,41 @@ fn shared_site_lock_excludes_initialization_and_lock_file_is_not_stale_state() {
     InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
         .create(&root, &initial_site_inputs())
         .expect("unlocked lock file does not imply stale ownership");
+}
+
+#[test]
+fn shared_site_lock_refuses_linked_roots_and_shares_custody_through_linked_parents() {
+    let fixture = SiteRoot::new();
+    let parent = fixture.root.join("parent");
+    let root = parent.join("site");
+    fs::create_dir_all(&root).expect("site folder");
+    let alias = fixture.root.join("alias");
+    symlink(&root, &alias).expect("linked site root");
+    let linked_parent = fixture.root.join("linked-parent");
+    symlink(&parent, &linked_parent).expect("linked parent");
+    let root_under_link = linked_parent.join("site/");
+
+    for linked_root in [&alias, &alias.join("."), &alias.join("")] {
+        let error = acquire_shared_site_lock(linked_root, Duration::ZERO)
+            .expect_err("never lock a linked site root");
+        assert!(error.to_string().contains("must not be a symbolic link"));
+    }
+    assert!(!fixture.root.join("alias.lock").exists());
+
+    let running = acquire_shared_site_lock(&root_under_link, Duration::ZERO)
+        .expect("start under a linked parent");
+    assert!(
+        super::try_acquire_exclusive_site_lock(&root)
+            .expect("site lock probe")
+            .is_none()
+    );
+    assert!(!root.join(".lock").exists());
+    drop(running);
+    assert!(
+        super::try_acquire_exclusive_site_lock(&root)
+            .expect("site lock probe")
+            .is_some()
+    );
 }
 
 #[test]

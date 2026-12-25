@@ -6,12 +6,13 @@ use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::{
     ApplicationDependencyCondition, ApplicationEndpointProtocol, ApplicationGraph,
     ApplicationSecretForm, ApplicationService, ParameterVisibility,
-    application_configuration_binding, parameter_definition::ParameterType,
+    application_configuration_binding, application_graph::Login, application_secret_binding,
+    parameter_definition::ParameterType,
 };
 
 use super::service::validate_application_service;
 use crate::OciArtifactPolicy;
-use crate::parameter_groups::validate_parameter_groups;
+use crate::parameter_groups::{enabler, validate_parameter_groups};
 use crate::typed_parameters::{
     BCRYPT_MAXIMUM_SECRET_BYTES, default_value, is_secret, validate_parameter_definition,
 };
@@ -41,6 +42,7 @@ pub(super) fn validate_application_graph(
     }
     validate_primary_endpoint(graph, has_duplicate_services, &mut errors);
     validate_parameters(graph, &mut errors);
+    validate_login(graph, &mut errors);
     if !has_duplicate_services && application_dependencies_are_cyclic(graph, &service_names) {
         errors.push(anyhow::anyhow!(
             "application service dependencies must be acyclic"
@@ -49,6 +51,25 @@ pub(super) fn validate_application_graph(
     errors
 }
 
+fn validate_login(graph: &ApplicationGraph, errors: &mut Vec<anyhow::Error>) {
+    match &graph.login {
+        Some(Login::LoginSwitchParameterId(id)) => {
+            if !graph.parameters.iter().any(|parameter| {
+                parameter.parameter_id == *id
+                    && matches!(parameter.parameter_type, Some(ParameterType::Boolean(_)))
+                    && enabler(parameter, &graph.parameter_groups).is_none()
+            }) {
+                errors.push(anyhow::anyhow!(
+                    "application login switch {id:?} must name an unconditional boolean parameter"
+                ));
+            }
+        }
+        Some(Login::LoginAlwaysOn(_) | Login::NoLogin(_)) => {}
+        None => errors.push(anyhow::anyhow!(
+            "application graph must declare its login capability"
+        )),
+    }
+}
 fn validate_service_identity<'a>(
     service: &'a ApplicationService,
     service_names: &mut BTreeSet<&'a str>,
@@ -184,9 +205,9 @@ fn validate_primary_endpoint(
 
 /// Checks parameter definitions, each shown as basic or advanced and, except a secret, with a
 /// default, their groups and conditions, and that bindings and parameters reference each other
-/// exactly: every binding names a declared parameter, secrets only through secret bindings and
-/// other parameters only through configuration bindings, and every parameter supplies at least one
-/// binding.
+/// exactly: every parameter source names a declared parameter, secrets only through secret bindings
+/// and other parameters only through configuration bindings. Every parameter supplies at least
+/// one binding.
 fn validate_parameters(graph: &ApplicationGraph, errors: &mut Vec<anyhow::Error>) {
     let mut parameter_ids = BTreeSet::new();
     for definition in &graph.parameters {
@@ -258,7 +279,10 @@ fn validate_parameters(graph: &ApplicationGraph, errors: &mut Vec<anyhow::Error>
         }
         for binding in &service.secret_bindings {
             let binding_name = &binding.binding_name;
-            let id = binding.parameter_id.as_str();
+            let Some(application_secret_binding::Source::ParameterId(id)) = &binding.source else {
+                continue;
+            };
+            let id = id.as_str();
             referenced_ids.insert(id);
             match parameter_kinds.get(id) {
                 None => errors.push(anyhow::anyhow!(

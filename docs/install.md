@@ -29,9 +29,9 @@ You get two commands:
 
 ## First run
 
-Run `dotcore` to start. The first time, it sets up your site, which is the group of machines Dotcore manages. It also asks which address to listen on, so pick one on a network you trust (more in [Security](#security)).
+Run `dotcore` to start. The first time, it sets up your site, the group of machines Dotcore manages. Guided setup asks you to create an administrator and choose an address on a network you trust (more in [Security](#security)).
 
-Once it's up, open the console at the address it prints. **Get started** is the quickest way to your first model.
+Once it's up, open the console at the address it prints and sign in with your administrator account. **Get started** is the quickest way to your first model.
 
 ## Add this machine to a site
 
@@ -39,7 +39,11 @@ Already have a site running on another machine? Don't install this one on its ow
 
 ## Security
 
-Dotcore has no login yet. Anyone who can reach the address you picked during setup can use your models and change your site. Keep it on a network you trust, like your home or office network. [SECURITY.md](../SECURITY.md) has the details.
+Sign in to manage your site. The console also uses your session to call models; other tools can use an [API key](usage.md#use-it-from-your-tools). Plain HTTP does not encrypt your password, key or other traffic. Use a trusted network or provide HTTPS through a trusted proxy. See [Security](../SECURITY.md).
+
+To reset the administrator password, stop the site and run `dotc site administrator` on the machine that hosts it. This also ends existing sessions. Run the same command to create an administrator and enable sign-in on a site created without it, then start the site again.
+
+For scripted site creation or reset, `dotc site init` and `dotc site reset` offer `--no-auth` with explicit workload choices. This saves the choice across restarts and lets anyone who can reach the site manage it and use its models. It is not part of guided setup. See the commands' `--help` for options.
 
 ## Update
 

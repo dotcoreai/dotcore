@@ -28,6 +28,8 @@ pub struct Timing {
     pub terminal: TerminalTiming,
     pub scheduling: SchedulingTiming,
     pub sharing: SharingTiming,
+    pub sign_in: SignInTiming,
+    pub api_key: ApiKeyTiming,
 }
 
 impl Timing {
@@ -160,6 +162,23 @@ impl Timing {
                 tunnel_idle: Duration::from_secs(20 * 60),
                 revoked_share_grace: Duration::from_secs(3 * 60),
             },
+            sign_in: SignInTiming {
+                session_idle: Duration::from_secs(7 * 24 * 60 * 60),
+                session_max_age: Duration::from_secs(30 * 24 * 60 * 60),
+                session_use_record_interval: Duration::from_secs(60 * 60),
+                session_write_retry: Duration::from_secs(2),
+                free_failures: 5,
+                failure_backoff: Backoff {
+                    initial: Duration::from_secs(2),
+                    max: Duration::from_secs(5 * 60),
+                },
+                failure_memory: Duration::from_secs(60 * 60),
+                password_checks: 2,
+                waiting_password_checks: 8,
+            },
+            api_key: ApiKeyTiming {
+                expiry_wall_recheck: Duration::from_secs(1),
+            },
         }
     }
 
@@ -287,6 +306,24 @@ impl Timing {
             < self.model.upstream_healthy_interval * 2 + self.model.upstream_retry.initial
         {
             return Err(TimingError::SharingRevokedGrace);
+        }
+        let sign_in = &self.sign_in;
+        if sign_in.session_use_record_interval.is_zero()
+            || sign_in.session_write_retry.is_zero()
+            || sign_in.session_use_record_interval >= sign_in.session_idle
+            || sign_in.session_idle > sign_in.session_max_age
+        {
+            return Err(TimingError::SignInSessions);
+        }
+        if sign_in.failure_backoff.initial.is_zero()
+            || sign_in.failure_backoff.max < sign_in.failure_backoff.initial
+            || sign_in.failure_memory < sign_in.failure_backoff.max
+            || sign_in.password_checks == 0
+        {
+            return Err(TimingError::SignInFailures);
+        }
+        if self.api_key.expiry_wall_recheck.is_zero() {
+            return Err(TimingError::ApiKeyWallRecheck);
         }
         Ok(())
     }
@@ -420,6 +457,10 @@ impl Timing {
                 tunnel_ping_interval: Duration::from_millis(200),
                 ..production.sharing
             },
+            // Tests that cross a session's lifetime or a source's pause advance a controlled
+            // clock instead.
+            sign_in: production.sign_in,
+            api_key: production.api_key,
         }
     }
 
@@ -519,6 +560,21 @@ pub enum TimingError {
          site's next health check, and its retry after one failed probe, has heard it"
     )]
     SharingRevokedGrace,
+
+    #[error(
+        "a session's use must be recorded more often than its idle expiry, which must not outlast \
+         its maximum age; the session write retry must be nonzero"
+    )]
+    SignInSessions,
+
+    #[error(
+        "a slowed-down source's pauses must be nonzero, its longest pause at least the first and \
+         its failures remembered at least that long, and at least one password check must run"
+    )]
+    SignInFailures,
+
+    #[error("the wall-clock recheck interval for inference API key expiry must be nonzero")]
+    ApiKeyWallRecheck,
 }
 
 /// Heartbeats a live node sends within the node silence, so missing all but one still keeps it
@@ -866,6 +922,45 @@ pub struct SharingTiming {
     /// receiving site's next health check hears the revocation instead of finding the site
     /// offline.
     pub revoked_share_grace: Duration,
+}
+
+/// Lifetimes of console sessions, and how repeated failed sign-ins slow down their source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInTiming {
+    /// How long a session lasts without being used.
+    pub session_idle: Duration,
+
+    /// How long a session lasts at most after its sign-in, however often it is used.
+    pub session_max_age: Duration,
+
+    /// How often a session in use has its last use written to the access store, so an idle
+    /// session survives a restart within this much of its idle expiry.
+    pub session_use_record_interval: Duration,
+
+    /// Time between attempts to save session changes when the access store cannot be written.
+    pub session_write_retry: Duration,
+
+    /// Failed sign-ins one source address may make before it is slowed down.
+    pub free_failures: u32,
+
+    /// Pauses a slowed-down source must wait after each further failure before it may try again.
+    pub failure_backoff: Backoff,
+
+    /// How long a source's failures are remembered after its last one.
+    pub failure_memory: Duration,
+
+    /// Most password checks that run at once; each holds the slow hash's memory.
+    pub password_checks: usize,
+
+    /// Most sign-ins that wait for a password check at once; more are refused as busy.
+    pub waiting_password_checks: usize,
+}
+
+/// Expiry timing for user inference keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyTiming {
+    /// Longest interval between wall-clock checks while an expiring key is in use.
+    pub expiry_wall_recheck: Duration,
 }
 
 /// Pauses before an attempt runs again while it fails or leaves work pending: the first pause,
@@ -1252,6 +1347,47 @@ mod tests {
                 |timing| timing.model.friend_retry_max = timing.model.upstream_retry.initial / 2
             ),
             Err(TimingError::FriendRetry)
+        );
+
+        let sessions = Err(TimingError::SignInSessions);
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_write_retry = Duration::ZERO),
+            sessions
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_use_record_interval = Duration::ZERO),
+            sessions
+        );
+        assert_eq!(
+            checked(|timing| {
+                timing.sign_in.session_use_record_interval = timing.sign_in.session_idle
+            }),
+            sessions
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.session_idle = timing.sign_in.session_max_age * 2),
+            sessions
+        );
+        let failures = Err(TimingError::SignInFailures);
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_backoff.initial = Duration::ZERO),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_backoff.max = Duration::from_millis(1)),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.failure_memory = Duration::from_secs(1)),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.sign_in.password_checks = 0),
+            failures
+        );
+        assert_eq!(
+            checked(|timing| timing.api_key.expiry_wall_recheck = Duration::ZERO),
+            Err(TimingError::ApiKeyWallRecheck)
         );
         assert_eq!(Timing::production().check(), Ok(()));
 

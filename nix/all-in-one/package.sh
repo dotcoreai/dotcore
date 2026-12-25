@@ -5,6 +5,7 @@ set -Eeuo pipefail
 
 work=$(mktemp -d "${TMPDIR:?}/dotcore-package.XXXXXXXX")
 launcher=${DOTCORE_PACKAGE_LAUNCHER:?launcher is required}
+dotc=${DOTCORE_PACKAGE_BACKEND_COMMAND:?backend command is required}
 launcher_pid=''
 add_pid=''
 cleanup() {
@@ -156,19 +157,108 @@ expect_init_env '0.0.0.0:50053 unset unset' "${inherited[@]}" "$init_fixture" \
   --private-addr 0.0.0.0:50053 --management-port 6101 --inference-port 6102
 rm -rf -- "$markers"
 # A manager always serves its private listener, so the site needs the trust `site init` creates.
+# Protected setup requires an administrator; authentication can only be disabled explicitly.
+administrator_password='package smoke administrator password'
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
-  "${DOTCORE_PACKAGE_BACKEND_COMMAND:?backend command is required}" site init --non-interactive \
+  "$dotc" site init --non-interactive \
   --site-dir "$DOTCORE_SITE_DIR" --host 127.0.0.1 --inference simulated --applications simulated \
+  --administrator-password-stdin <<<"$administrator_password" \
   >"$work/site-init.out" 2>"$work/site-init.err" || fail "site init failed: $(cat "$work/site-init.err")"
-site_before=$(sha256sum "$DOTCORE_SITE_DIR/site.yaml" "$DOTCORE_SITE_DIR/node.yaml")
-cp -R "$DOTCORE_SITE_DIR" "$work/site-before"
+# The fixture intentionally adds an API key. Check that the launcher leaves all other site inputs
+# unchanged. Canonical site YAML writes record lists under a top-level field.
+site_fingerprint() {
+  sed '/^apiKeys:/,/^[[:alpha:]]/{ /^apiKeys:/d; /^[[:alpha:]]/!d; }' "$DOTCORE_SITE_DIR/site.yaml" |
+    sha256sum || return 1
+  sha256sum "$DOTCORE_SITE_DIR/node.yaml"
+}
+site_before=$(site_fingerprint)
+
+# The empty gRPC-Web request frame stays separate from the authorization header on stdin.
+list_models_request="$work/list-models-request"
+printf '\0\0\0\0\0' >"$list_models_request"
 
 # Asks the management listener on a loopback port for the catalog over gRPC-Web, as the console
-# does through Caddy.
+# does through Caddy, with the local credential of the running site in the folder $2.
 list_models() {
-  printf '\0\0\0\0\0' | curl -fsS --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
-    -H 'x-grpc-web: 1' --data-binary @- \
+  local credential
+  credential=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["credential"])' \
+    "$2/access/local-credential.json") || return 1
+  printf 'Authorization: Bearer %s\n' "$credential" |
+    curl -fsS --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
+      -H 'x-grpc-web: 1' -H @- --data-binary "@$list_models_request" \
+      "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
+}
+
+# Asks the same without a credential. Browser requests can name the console host while dialing loopback.
+list_models_anonymously() {
+  local -a headers=()
+  if [[ -n ${2:-} ]]; then headers+=(-H "Origin: $2"); fi
+  if [[ -n ${3:-} ]]; then headers+=(-H "Host: $3"); fi
+  curl -fsS -D - --max-time 5 -H 'Content-Type: application/grpc-web+proto' \
+    -H 'x-grpc-web: 1' "${headers[@]}" --data-binary "@$list_models_request" \
     "http://127.0.0.1:$1/dotcore.catalog.v1.CatalogService/ListModels"
+}
+
+# Issue only for the temporary site, using the CLI's local management credential. Keep the returned
+# secret in the shell and pass its header on stdin, not in curl's process arguments.
+create_inference_key() {
+  "$dotc" api-key create --name 'Package smoke' --site-dir "$1" --manager "127.0.0.1:$2" \
+    --yaml --reveal-secrets 2>/dev/null |
+    sed -nE 's/^secret: (dotcore_[[:alnum:]_-]+)$/\1/p'
+}
+
+curl_with_key() {
+  local key=$1
+  shift
+  if [[ -n "$key" ]]; then
+    printf 'Authorization: Bearer %s\n' "$key" | curl -H @- "$@"
+  else
+    curl "$@"
+  fi
+}
+
+assert_empty_model_list() {
+  python3 - "$1" <<'PY'
+import json
+from pathlib import Path
+import sys
+assert json.loads(Path(sys.argv[1]).read_text()) == {"object": "list", "data": []}, "fresh route table changed"
+PY
+}
+
+assert_inference_refused() {
+  local authority=$1 key=${2:-} status
+  status=$(curl_with_key "$key" -sS --max-time 5 -o "$work/inference-refusal" -w '%{http_code}' \
+    -H "Host: $authority" "http://127.0.0.1:${authority##*:}/v1/models") ||
+    fail "inference request failed for $authority"
+  [[ "$status" == 401 ]] || fail "inference on $authority returned HTTP $status, expected 401"
+  python3 - "$work/inference-refusal" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+error = json.loads(Path(sys.argv[1]).read_text())["error"]
+assert error["type"] == "authentication_error", "wrong inference error type"
+assert isinstance(error["message"], str) and error["message"], "missing inference error message"
+assert "param" in error and "code" in error, "not an OpenAI error"
+PY
+}
+
+# The console, and only the console, carries the browser protections: scripts could read the session
+# token, so the policy allows only its own files and forbids framing.
+assert_browser_protections() {
+  local public=$1 key=$2 path headers
+  for path in / /console /assets-missing; do
+    headers=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$public$path" | tr -d '\r')
+    for line in \
+      "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'" \
+      'referrer-policy: no-referrer' 'x-content-type-options: nosniff' 'x-frame-options: DENY'; do
+      grep -Fxiq -- "$line" <<< "$headers" || fail "console path $path lacks '$line': $headers"
+    done
+  done
+  headers=$(curl_with_key "$key" -fsS --max-time 5 -D - -o /dev/null "http://127.0.0.1:$public/v1/models")
+  ! grep -qi 'content-security-policy\|x-frame-options' <<< "$headers" ||
+    fail "inference response carries the console policy: $headers"
 }
 
 # The startup banner names the console and the API at the node host, and none of the internal
@@ -179,8 +269,8 @@ assert_banner() {
   [[ -n "$banner" ]] || fail "no startup banner: $(tail -n 20 "$log")"
   for line in "  Dotcore is running" "  Console     http://$host:$public" \
     "  OpenAI API  http://$host:$public/v1" \
-    "  Warning: no login or TLS yet. Anyone who can reach $host" \
-    "  can use your models and change your site."; do
+    "  Warning: HTTP is not encrypted. Others on the network can read credentials and traffic." \
+    "  If authentication is disabled, anyone who can reach the site can change it and use your models."; do
     grep -Fxq -- "$line" <<< "$banner" || fail "banner lacks '$line': $banner"
   done
   ! grep -q $'\e' <<< "$banner" || fail "redirected banner has color codes: $banner"
@@ -221,11 +311,11 @@ for ((retry = 0; retry < 5; retry++)); do
     --management-port "$management" \
     >"$work/launcher.out" 2>"$work/launcher.err" &
   launcher_pid=$!
-  for ((attempt = 0; attempt < 300; attempt++)); do
-    if curl -fs --max-time 1 "http://127.0.0.1:$public/" >"$work/index" &&
-      curl -fs --max-time 1 "http://127.0.0.1:$public/v1/models" >"$work/public-models" &&
-      curl -fs --max-time 1 "http://127.0.0.1:$inference/v1/models" >"$work/direct-models" &&
-      grep -Fq 'Dotcore is running' "$work/launcher.err"; then
+  deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    # The banner follows backend listener readiness; the console response confirms Caddy is ready.
+    if grep -Fq 'Dotcore is running' "$work/launcher.err" &&
+      curl -fs --max-time 1 "http://127.0.0.1:$public/" >"$work/index"; then
       ready=true
       break
     fi
@@ -247,27 +337,36 @@ assert_node_host_only "$public" "$inference"
 
 # Exercise the packaged Caddy routes and both selected listeners, not backend semantics.
 grep -Fqi '<!doctype html>' "$work/index" || fail 'production frontend was not served'
-[[ $(cat "$work/public-models") == "$(cat "$work/direct-models")" ]] || fail 'public and direct inference disagree'
-python3 - "$work/public-models" <<'PY'
-import json
-from pathlib import Path
-import sys
-assert json.loads(Path(sys.argv[1]).read_text()) == {"object": "list", "data": []}, "fresh route table changed"
-PY
+inference_key=$(create_inference_key "$DOTCORE_SITE_DIR" "$management") || fail 'could not issue a fixture API key'
+[[ -n "$inference_key" ]] || fail 'the fixture API key was not returned'
+for port in "$public" "$inference"; do
+  assert_inference_refused "127.0.0.1:$port"
+  curl_with_key "$inference_key" -fsS --max-time 5 "http://127.0.0.1:$port/v1/models" >"$work/models-$port" ||
+    fail "inference on port $port refused the fixture API key"
+done
+cmp -s "$work/models-$public" "$work/models-$inference" || fail 'public and direct inference disagree'
+assert_empty_model_list "$work/models-$public"
 curl -fsS "http://127.0.0.1:$public/config.js" |
   grep -Fq 'window.__DOTCORE_CONFIG__ = {"managementOrigin":"same-origin","inferenceOrigin":"same-origin"};' ||
   fail 'packaged frontend configuration is not same-origin'
-list_models "$public" >"$work/list-models" || fail 'Management did not respond through Caddy'
+list_models "$public" "$DOTCORE_SITE_DIR" >"$work/list-models" || fail 'Management did not respond through Caddy'
 grep -aqE 'grpc-status: ?0' "$work/list-models" || fail 'Management did not respond through Caddy'
-list_models "$management" | grep -aqE 'grpc-status: ?0' || fail 'launcher ignored --management-port'
+list_models "$management" "$DOTCORE_SITE_DIR" | grep -aqE 'grpc-status: ?0' || fail 'launcher ignored --management-port'
+for port in "$public" "$management"; do
+  list_models_anonymously "$port" | tr -d '\r' | grep -aqiE '^grpc-status: ?16$' ||
+    fail "management on port $port answered a call without a credential"
+done
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$public/console") == 200 ]] ||
   fail 'Console fallback is unavailable'
-[[ $(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$public/v1/unknown") == 404 ]] ||
+[[ $(curl_with_key "$inference_key" -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:$public/v1/unknown") == 404 ]] ||
   fail 'unknown inference path fell through to the frontend'
 catalog_model=$(sed -nE 's/^modelId: "(.*)"$/\1/p' \
   "$(find "${DOTCORE_PACKAGE_CATALOG:?Catalog is required}/models" -name '*.yaml' | sort | head -n 1)")
 [[ -n "$catalog_model" ]] || fail 'packaged catalog has no model to look for'
 grep -aFq "$catalog_model" "$work/list-models" || fail "packaged catalog was not selected: no $catalog_model"
+assert_browser_protections "$public" "$inference_key"
+unset inference_key
 assert_banner "$work/launcher.err" 127.0.0.1 "$public"
 
 # A normal stop must release the private stage and every listener.
@@ -275,8 +374,8 @@ kill -TERM "$launcher_pid"
 wait "$launcher_pid" || fail 'launcher did not stop normally'
 launcher_pid=''
 [[ -z $(find "$XDG_RUNTIME_DIR" -mindepth 1 -print -quit) ]] || fail 'private frontend stage remains'
-[[ "$site_before" == "$(sha256sum "$DOTCORE_SITE_DIR/site.yaml" "$DOTCORE_SITE_DIR/node.yaml")" ]] ||
-  fail "existing site inputs changed: $(diff -ru "$work/site-before" "$DOTCORE_SITE_DIR" | head -n 40) launcher stderr: $(tail -n 5 "$work/launcher.err")"
+[[ "$site_before" == "$(site_fingerprint)" ]] ||
+  fail 'existing site inputs changed outside the fixture API key'
 python3 - "$public" "$inference" "$management" <<'PY'
 import socket
 import sys
@@ -291,25 +390,27 @@ PY
 
 # A node added through the running manager records the port its private listener binds; the manager
 # binds the port the launcher gets as --private-addr or inherits, and the site default otherwise.
-dotc=${DOTCORE_PACKAGE_BACKEND_COMMAND:?backend command is required}
 port_site="$work/port-site"
 port_node="$work/port-node"
 port_token="$work/port-join.token"
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive \
   --site-dir "$port_site" --host 127.0.0.1 --inference simulated --applications simulated \
+  --administrator-password-stdin <<<"$administrator_password" \
   >"$work/port-init.out" 2>"$work/port-init.err" ||
   fail "site init failed: $(cat "$work/port-init.err")"
 read -r private_port node_private_port _ < <(ports)
 
-# Starts the manager on the port site in one listener mode and sets bound_port once its private
-# listener accepts connections and the launcher printed its summary, then stops it; with `keep` it
-# keeps running and port_management names its management port. Every listener binds 127.0.0.1, the
-# only loopback address macOS configures by default. A diagnosed bind collision retries.
+# Starts the manager on the port site and records its private, management and public ports once
+# the private listener accepts connections and the launcher prints its summary. With `keep` the
+# manager stays running. A diagnosed bind collision retries.
 bound_port=''
 port_management=''
+port_inference=''
+port_public=''
 start_port_manager() {
-  local mode=$1 keep=${2:-} log="$work/port-$1.err" public inference management bound='' ready retry
+  local mode=$1 keep=${2:-} access=${3:-} inference_host=${4:-127.0.0.1}
+  local log="$work/port-$mode.err" public inference management bound='' ready retry
   local -a run
   for ((retry = 0; retry < 5; retry++)); do
     read -r public inference management < <(ports)
@@ -318,7 +419,7 @@ start_port_manager() {
         run=(env -u DOTCORE_PRIVATE_ADDR "$launcher" --public-port "$public" --inference-port "$inference"
           --management-port "$management" --private-addr "127.0.0.1:$private_port") ;;
       inherited)
-        run=(env DOTCORE_PUBLIC_PORT="$public" DOTCORE_INFERENCE_ADDR="127.0.0.1:$inference"
+        run=(env DOTCORE_PUBLIC_PORT="$public" DOTCORE_INFERENCE_ADDR="$inference_host:$inference"
           DOTCORE_MANAGEMENT_ADDR="127.0.0.1:$management" DOTCORE_PRIVATE_ADDR="127.0.0.1:$private_port"
           "$launcher") ;;
       default)
@@ -351,21 +452,23 @@ start_port_manager() {
   done
   "$ready" || fail "$mode manager bind-collision retries exhausted"
 
-  # An inherited run serves every listener where its variables say, and its summary names them.
+  # An inherited run serves every listener where its variables say.
   if [[ "$mode" == inherited ]]; then
     curl -fsS --max-time 5 "http://127.0.0.1:$public/" | grep -Fqi '<!doctype html>' ||
       fail 'inherited DOTCORE_PUBLIC_PORT does not serve the console'
-    curl -fsS --max-time 5 "http://127.0.0.1:$inference/v1/models" >/dev/null ||
-      fail 'inherited DOTCORE_INFERENCE_ADDR does not serve inference'
-    list_models "$public" | grep -aqE 'grpc-status: ?0' ||
-      fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
-    list_models "$management" | grep -aqE 'grpc-status: ?0' ||
-      fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
-    assert_banner "$log" 127.0.0.1 "$public"
+    if [[ "$access" != open ]]; then
+      assert_inference_refused "127.0.0.1:$inference"
+      list_models "$public" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+        fail 'inherited DOTCORE_MANAGEMENT_ADDR is not reached through Caddy'
+      list_models "$management" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+        fail 'inherited DOTCORE_MANAGEMENT_ADDR is not where management listens'
+    fi
   fi
 
   bound_port=$bound
   port_management=$management
+  port_inference=$inference
+  port_public=$public
   if [[ "$keep" == keep ]]; then return; fi
   kill -TERM "$launcher_pid"
   wait "$launcher_pid" || fail "$mode manager did not stop normally"
@@ -376,7 +479,8 @@ start_port_manager() {
 start_port_manager flagged keep
 [[ "$bound_port" == "$private_port" ]] ||
   fail "manager private listener bound port $bound_port with --private-addr, expected $private_port"
-"$dotc" node add --manager "127.0.0.1:$port_management" --yes --token-file "$port_token" \
+"$dotc" node add --site-dir "$port_site" --manager "127.0.0.1:$port_management" --yes \
+  --token-file "$port_token" \
   >"$work/port-add.out" 2>"$work/port-add.err" &
 add_pid=$!
 for ((attempt = 0; attempt < 300; attempt++)); do
@@ -404,6 +508,7 @@ launcher_pid=''
 start_port_manager inherited
 [[ "$bound_port" == "$recorded_port" ]] ||
   fail "manager private listener bound port $bound_port with an inherited address, joined node recorded $recorded_port"
+assert_banner "$work/port-inherited.err" 127.0.0.1 "$port_public"
 
 # With neither, the manager falls back to 50053, so the comparisons above detect a mismatch.
 start_port_manager default
@@ -561,3 +666,61 @@ kill -0 "$add_command_pid" || fail 'the add is not running'
 stop_share_manager
 ! kill -0 "$add_command_pid" 2>/dev/null || fail 'the add survived the launcher'
 [[ ! -e "$share_input" ]] || fail 'interrupted add left the original share file'
+
+# Explicitly disabled authentication survives restarts and is restored by creating an administrator.
+port_site="$work/open-site"
+if env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
+  "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
+  --inference simulated --applications simulated >"$work/default-init.out" 2>"$work/default-init.err"; then
+  fail 'non-interactive setup disabled authentication without an explicit choice'
+fi
+env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
+  "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
+  --inference simulated --applications simulated --no-auth >"$work/open-init.out" 2>"$work/open-init.err" ||
+  fail "open site init failed: $(cat "$work/open-init.err")"
+# The console uses the listener's canonical name, or the node host for a wildcard listener.
+for inference_address in 'LocalHost.' 0.0.0.0; do
+  case "$inference_address" in
+    LocalHost.) console_host=localhost ;;
+    0.0.0.0) console_host=127.0.0.1 ;;
+  esac
+  start_port_manager inherited keep open "$inference_address"
+  assert_banner "$work/port-inherited.err" "$console_host" "$port_public"
+  console_authority="$console_host:$port_public"
+  for authority in "$console_authority" "$console_host:$port_inference"; do
+    curl -fsS --max-time 5 -H "Host: $authority" \
+      "http://127.0.0.1:${authority##*:}/v1/models" >"$work/open-models" ||
+      fail "open inference refused an anonymous call for $authority"
+    assert_empty_model_list "$work/open-models"
+    assert_inference_refused "$authority" not-a-valid-key
+  done
+  for authority in "$console_authority" "127.0.0.1:$port_management"; do
+    list_models_anonymously "${authority##*:}" '' "$authority" >"$work/open-response" ||
+      fail "open management request failed for $authority"
+    tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
+      fail "open management refused an anonymous call for $authority (inference host $inference_address): $(python3 -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[-200:]))' "$work/open-response")"
+  done
+  list_models_anonymously "$port_public" "http://$console_authority" "$console_authority" >"$work/open-response" ||
+    fail 'browser-origin management request failed'
+  tr -d '\r' <"$work/open-response" | grep -aqiE 'grpc-status: ?0' ||
+    fail "open management refused the packaged console origin http://$console_authority"
+  list_models_anonymously "$port_public" 'http://foreign.example:1234' "$console_authority" >"$work/foreign-response" ||
+    fail 'foreign-origin management request failed'
+  tr -d '\r' <"$work/foreign-response" | grep -aqiE '^grpc-status: ?7$' ||
+    fail 'open management accepted a foreign browser origin'
+  kill -TERM "$launcher_pid"
+  wait "$launcher_pid" || fail 'open manager did not stop normally'
+  launcher_pid=''
+done
+"$dotc" site administrator --site-dir "$port_site" --administrator-password-stdin <<<"$administrator_password" \
+  >"$work/administrator.out" 2>"$work/administrator.err" || fail "administrator setup failed: $(cat "$work/administrator.err")"
+start_port_manager inherited keep
+for port in "$port_public" "$port_management"; do
+  list_models_anonymously "$port" | tr -d '\r' | grep -aqiE '^grpc-status: ?16$' ||
+    fail "management on port $port remained open after administrator setup"
+  list_models "$port" "$port_site" | grep -aqE 'grpc-status: ?0' ||
+    fail "management on port $port refused the local credential"
+done
+kill -TERM "$launcher_pid"
+wait "$launcher_pid" || fail 'protected manager did not stop normally'
+launcher_pid=''

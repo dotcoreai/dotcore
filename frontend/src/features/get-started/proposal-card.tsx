@@ -18,7 +18,7 @@ import {
   ModelsSectionIcon,
   PreferencesSectionIcon,
 } from "@/components/ui/section-icons";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, StatusText } from "@/components/ui/status-badge";
 import {
   deploymentSiteNodeId,
   modelDeploymentPresentationName,
@@ -306,7 +306,7 @@ function AppItem({
   app: AppProposal;
   machineName: (siteNodeId: string) => string;
 }) {
-  const { application, runsOnCpu, target } = app;
+  const { application, loginWarning, runsOnCpu, target } = app;
   const name = application.displayName || application.applicationId;
 
   return (
@@ -320,6 +320,9 @@ function AppItem({
       </div>
       {application.description ? (
         <p className="-mt-1 text-[12.5px] text-muted-foreground">{application.description}</p>
+      ) : null}
+      {target && loginWarning ? (
+        <StatusText status={{ label: loginWarning, tone: "warning" }} />
       ) : null}
       {!target ? (
         <Notice tone="warning">

@@ -1,7 +1,7 @@
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import { ModelShareService } from "@/gen/dotcore/access/v1/model_shares_pb";
 
 export type ModelShareClient = Pick<
@@ -9,17 +9,11 @@ export type ModelShareClient = Pick<
   "createModelShare" | "revokeModelShare"
 >;
 
-const modelShareServerUrl = resolveManagementOrigin(
-  import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN,
-  {
-    allowTestFallback: import.meta.env.MODE === "test",
-    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-  },
-);
-
 /** Creates the model share client against the management origin the console was served with. */
-export function createModelShareClient(baseUrl = modelShareServerUrl): ModelShareClient {
-  const generatedClient = createClient(ModelShareService, createConsoleTransport(baseUrl));
+export function createModelShareClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): ModelShareClient {
+  const generatedClient = createClient(ModelShareService, createConsoleTransport(endpoint));
 
   return {
     createModelShare: (request, options) => generatedClient.createModelShare(request, options),

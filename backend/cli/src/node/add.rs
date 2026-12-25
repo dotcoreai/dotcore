@@ -23,14 +23,14 @@ use dotcore_proto::dotcore::site::v1::{
     site_membership_service_client::SiteMembershipServiceClient, watch_join_response,
 };
 use dotcore_site::{membership::join::JoinToken, node::folder::CertificateFingerprint};
-use tonic::{Code, Streaming, transport::Channel};
+use tonic::{Code, Streaming};
 
 use serde::Serialize;
 
 use super::{Notices, boxed, fingerprint_facts, fingerprint_grid, progress, write_stdout};
 use crate::{
     RootPathArgs,
-    management::{ManagementError, ManagerArgs, single_line},
+    management::{ManagementError, ManagerArgs, ManagerChannel, single_line},
     output::{OutputFormat, plain_text, require_consent, write_yaml},
     site::parse_absolute_path,
     terminal::{ConfirmPrompt, Message, PromptError, Terminal, open_terminal},
@@ -142,7 +142,7 @@ impl<'a> AddedDocument<'a> {
 
 /// Announces the join command, then answers each proposal until the join ends.
 async fn run_join(
-    joins: &mut SiteMembershipServiceClient<Channel>,
+    joins: &mut SiteMembershipServiceClient<ManagerChannel>,
     started: dotcore_proto::dotcore::site::v1::StartJoinResponse,
     arguments: &NodeAddArgs,
     format: OutputFormat,
@@ -191,7 +191,7 @@ async fn run_join(
 
 /// Reads the join's states until it ends, deciding on each proposal that awaits approval.
 async fn follow(
-    joins: &mut SiteMembershipServiceClient<Channel>,
+    joins: &mut SiteMembershipServiceClient<ManagerChannel>,
     join_id: &str,
     watch: &mut Streaming<WatchJoinResponse>,
     yes: bool,

@@ -525,6 +525,11 @@ mod tests {
                 .map(|accelerator| (*accelerator).to_owned())
                 .collect(),
             graph: Some(ApplicationGraph {
+                login: Some(
+                    dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                        dotcore_proto::google::protobuf::Empty {},
+                    ),
+                ),
                 services: vec![service("web"), service("worker")],
                 ..Default::default()
             }),

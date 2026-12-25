@@ -129,6 +129,11 @@ impl BackendConfiguration {
         configuration.dotcore_sources = dotcore_sources;
         if let BackendRole::Manager(server) = &mut configuration.role {
             server.private_listener = ManagerPrivateListener::from_value(private.as_deref())?;
+            if let Some(public_origin) = read(PUBLIC_ORIGIN_ENV)? {
+                server
+                    .allowed_origins
+                    .push(origin_header(&public_origin, PUBLIC_ORIGIN_ENV)?);
+            }
         }
         Ok(configuration)
     }
@@ -157,15 +162,7 @@ impl BackendConfiguration {
         let management_bind_address = specific_bind_address(&management, MANAGEMENT_ADDR_ENV)?;
         let inference_bind_address = bind_address(&inference, INFERENCE_ADDR_ENV)?;
         let allowed_origins = origin
-            .map(|origin| {
-                validate_origin(&origin)?;
-                origin.parse::<HeaderValue>().map_err(|error| {
-                    configuration_source(
-                        format!("invalid {FRONTEND_ORIGIN_ENV} value {origin:?}"),
-                        error,
-                    )
-                })
-            })
+            .map(|origin| origin_header(&origin, FRONTEND_ORIGIN_ENV))
             .transpose()?
             .into_iter()
             .collect();
@@ -298,6 +295,9 @@ pub const PRIVATE_ADDR_ENV: &str = "DOTCORE_PRIVATE_ADDR";
 /// composition depends on them.
 pub const DEFAULT_PRIVATE_PORT: u16 = 50053;
 pub const DEV_SOURCE_FLAKE_ENV: &str = "DOTCORE_DEV_SOURCE_FLAKE";
+
+/// The ingress origin allowed to send management requests.
+pub const PUBLIC_ORIGIN_ENV: &str = "DOTCORE_PUBLIC_ORIGIN";
 pub const PACKAGED_SOURCE_FLAKE_ENV: &str = "DOTCORE_PACKAGED_SOURCE_FLAKE";
 
 /// Role a node folder plays, derived from its contents.
@@ -349,13 +349,21 @@ fn specific_bind_address(
     Ok(address)
 }
 
-/// Checks that the frontend origin is `http://host:port` with a SiteNode host in canonical form,
-/// since browsers send the origin lowercased and CORS compares it byte for byte.
-fn validate_origin(origin: &str) -> Result<(), BackendConfigurationError> {
+/// Converts a configured console origin to its canonical HTTP header.
+fn origin_header(origin: &str, variable: &str) -> Result<HeaderValue, BackendConfigurationError> {
+    validate_http_origin(origin, variable)?;
+    origin.parse().map_err(|error| {
+        configuration_source(format!("invalid {variable} value {origin:?}"), error)
+    })
+}
+
+/// Checks that `origin`, read from `variable`, is `http://host:port` with a SiteNode host in
+/// canonical form.
+fn validate_http_origin(origin: &str, variable: &str) -> Result<(), BackendConfigurationError> {
     let invalid = || {
         configuration_error(format!(
-            "{FRONTEND_ORIGIN_ENV} must be an http origin with a lowercase IPv4 address or host \
-             name and a port, got {origin:?}"
+            "{variable} must be an http origin with a lowercase IPv4 address or host name and a \
+             port, got {origin:?}"
         ))
     };
     let (host, port) = origin
@@ -644,6 +652,37 @@ mod tests {
             ManagerPrivateListener::Configured("0.0.0.0:50053".parse().expect("private address"))
         );
         assert_eq!(manager(&[(PRIVATE_ADDR_ENV, "0.0.0.0:6000")]).port(), 6000);
+    }
+
+    #[test]
+    fn manager_accepts_configured_console_origins_and_worker_ignores_them() {
+        let manager = site_directory("public-origin-manager", &[dotcore_site::SITE_FILE]);
+        let joined = site_directory("public-origin-worker", &[WORKER_MANIFEST_FILE]);
+        let variables = [
+            (dotcore_domain::CATALOG_DIR, "/catalog"),
+            (MANAGEMENT_ADDR_ENV, "manager.example:50051"),
+            (INFERENCE_ADDR_ENV, "0.0.0.0:50052"),
+            (FRONTEND_ORIGIN_ENV, "http://manager.example:5173"),
+            (PUBLIC_ORIGIN_ENV, "http://manager.example:8080"),
+        ];
+
+        let configuration = from_environment(&manager, &variables).expect("manager configuration");
+        let BackendRole::Manager(server) = configuration.role else {
+            panic!("manager role");
+        };
+        assert_eq!(
+            server.allowed_origins,
+            [
+                HeaderValue::from_static("http://manager.example:5173"),
+                HeaderValue::from_static("http://manager.example:8080"),
+            ]
+        );
+
+        let invalid_origin = [(PUBLIC_ORIGIN_ENV, "null")];
+        let malformed = [&variables[..4], &invalid_origin].concat();
+        assert!(from_environment(&manager, &malformed).is_err());
+        let worker = from_environment(&joined, &invalid_origin).expect("worker ignores the origin");
+        assert!(matches!(worker.role, BackendRole::JoinedNode { .. }));
     }
 
     #[test]

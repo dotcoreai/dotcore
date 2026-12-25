@@ -12,12 +12,66 @@ mod support;
 use ApplicationDeploymentDesiredState::{Paused, Present, Teardown};
 
 use support::{
-    command::dotc_at,
+    command::dotc_completing,
     simulated_manager::{
         APPLICATION_NAME, APPLICATION_TARGET_ID, NODE_NAME, SETTINGS_APPLICATION_ID,
         SimulatedManager,
     },
 };
+
+#[test]
+fn protected_completion_reads_the_configured_or_explicit_site() {
+    let manager = SimulatedManager::start();
+    let site = manager.site_dir();
+    let site = site.to_str().expect("site path");
+    let equal_option = format!("--site-dir={site}");
+    let address = format!("localhost:{}", manager.address().port());
+    let missing_site = tempfile::tempdir().expect("another site directory");
+    let expected = "settings-fixture\tSettings fixture\n";
+
+    for (words, environment_site, candidates) in [
+        (&["app", "deploy", "set"][..], manager.site_dir(), expected),
+        (
+            &["--site-dir", site, "app", "deploy", "set"],
+            missing_site.path().to_owned(),
+            expected,
+        ),
+        (
+            &["app", "deploy", &equal_option, "set"],
+            missing_site.path().to_owned(),
+            expected,
+        ),
+        (
+            &["app", "deploy", "set"],
+            missing_site.path().to_owned(),
+            "",
+        ),
+        (
+            &["app", "deploy", "--site-dir", "relative", "set"],
+            manager.site_dir(),
+            "",
+        ),
+    ] {
+        let result = dotc_completing(&address, words)
+            .env("DOTCORE_SITE_DIR", environment_site)
+            .output()
+            .expect("complete");
+        assert_eq!(result.status.code(), Some(0), "{words:?}");
+        assert_eq!(text(&result.stderr), "", "{words:?}");
+        assert_eq!(text(&result.stdout), candidates, "{words:?}");
+    }
+
+    let result = dotc_completing(
+        "127.0.0.1:0",
+        &["app", "deploy", "--manager", &address, "set"],
+    )
+    .env("DOTCORE_SITE_DIR", site)
+    .output()
+    .expect("complete at the selected manager");
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(text(&result.stderr), "");
+    assert_eq!(text(&result.stdout), expected);
+}
 
 #[test]
 fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_teardown() {
@@ -36,7 +90,15 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
         .expect("published endpoint")
         .url;
 
-    let list = run(&manager, &["list"]);
+    // The workspace supplies a host name through the environment, without a numeric override.
+    let list = manager
+        .dotc("application", &["list"])
+        .env(
+            "DOTCORE_MANAGEMENT_ADDR",
+            format!("localhost:{}", manager.address().port()),
+        )
+        .output()
+        .expect("list applications through the configured host name");
     assert_eq!(text(&list.stderr), "");
     assert_eq!(list.status.code(), Some(0));
     assert_eq!(text(&list.stdout), list_row(&id, "Ready"));
@@ -123,11 +185,15 @@ fn application_commands_drive_a_simulated_deployment_through_pause_resume_and_te
 }
 
 #[test]
-fn app_deploy_from_flags_with_wait_runs_the_deployment_with_its_settings() {
-    let manager = SimulatedManager::start();
+fn application_login_settings_are_independent_of_site_authentication() {
+    for required in [true, false] {
+        assert_application_login_settings(&SimulatedManager::start_with_authentication(required));
+    }
+}
 
+fn assert_application_login_settings(manager: &SimulatedManager) {
     let deployed = run(
-        &manager,
+        manager,
         &[
             "deploy",
             SETTINGS_APPLICATION_ID,
@@ -170,7 +236,7 @@ fn app_deploy_from_flags_with_wait_runs_the_deployment_with_its_settings() {
         "{stdout}"
     );
 
-    let show = run(&manager, &["show", "Team chat"]);
+    let show = run(manager, &["show", "Team chat"]);
 
     assert_eq!(text(&show.stderr), "");
     assert_eq!(show.status.code(), Some(0));
@@ -259,7 +325,8 @@ fn shown(facts: &[(&str, &str)]) -> String {
 
 /// Runs `dotc application <arguments>` against the manager without any terminal.
 fn run(manager: &SimulatedManager, arguments: &[&str]) -> Output {
-    dotc_at("application", &manager.address().to_string(), arguments)
+    manager
+        .dotc("application", arguments)
         .output()
         .expect("run dotc application")
 }

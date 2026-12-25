@@ -103,6 +103,7 @@ async fn application_artifact_verification_failure_fails_the_deployment_without_
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1735,6 +1736,7 @@ async fn unknown_group_after_restart_is_rehydrated_before_present_or_absent_reco
             current,
             runtimes.build(),
             ApplicationControllerConfiguration {
+                login_default: Default::default(),
                 target_capabilities: test_target_capability_source(),
                 configuration_sources: ApplicationConfigurationSources::default(),
                 inference_route_resolver: test_inference_route_resolver(),
@@ -1787,6 +1789,7 @@ async fn cold_absent_reconciliation_passes_stable_identity_to_runtime_cleanup() 
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1984,6 +1987,7 @@ async fn teardown_startup_allows_target_drift_and_retains_missing_runtime_for_re
         missing_current.clone(),
         crate::dispatch::application::ApplicationRuntimeMapBuilder::new().build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2068,6 +2072,7 @@ async fn teardown_retries_exact_network_only_residue_and_finalizes_records() {
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2604,6 +2609,7 @@ async fn present_completes_in_process_network_only_residue_after_failed_removal(
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2799,11 +2805,15 @@ fn secret_bindings_attach_apart_from_configuration() {
     graph.services[0]
         .secret_bindings
         .push(ApplicationSecretBinding {
-            binding_name: "password".to_owned(),
-            environment_variable: "SECRET_VALUE".to_owned(),
-            parameter_id: "password".to_owned(),
-            form: ApplicationSecretForm::Plain as i32,
-        });
+        binding_name: "password".to_owned(),
+        environment_variable: "SECRET_VALUE".to_owned(),
+        source: Some(
+            dotcore_proto::dotcore::catalog::v1::application_secret_binding::Source::ParameterId(
+                "password".to_owned(),
+            ),
+        ),
+        form: ApplicationSecretForm::Plain as i32,
+    });
     let values = [string_parameter("password", "typed-password")];
 
     assert_eq!(
@@ -2811,7 +2821,12 @@ fn secret_bindings_attach_apart_from_configuration() {
         []
     );
     assert_eq!(
-        secret_attachments(application.graph.as_ref().expect("graph"), &values).expect("secrets"),
+        secret_attachments(
+            application.graph.as_ref().expect("graph"),
+            &values,
+            "deployment"
+        )
+        .expect("secrets"),
         [ApplicationSecretAttachment {
             service_name: "web".to_owned(),
             binding_name: "password".to_owned(),
@@ -4640,6 +4655,7 @@ async fn invalid_persisted_oci_artifact_never_mutates_the_runtime() {
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -4891,6 +4907,7 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
         current,
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::new(
                 dotcore_domain::SiteNodeHost::parse("192.0.2.10").expect("manager host"),
@@ -5389,6 +5406,7 @@ async fn reconcile_after_target_change(
         current.clone(),
         runtimes.build(),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),

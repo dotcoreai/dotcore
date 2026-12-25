@@ -1,7 +1,7 @@
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import { MetricsService } from "@/gen/dotcore/metrics/v1/service_pb";
 
 type MetricsServiceClient = Pick<
@@ -13,13 +13,10 @@ export interface MetricsClient {
   metrics: MetricsServiceClient;
 }
 
-const metricsServerUrl = resolveManagementOrigin(import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN, {
-  allowTestFallback: import.meta.env.MODE === "test",
-  allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-});
-
-export function createMetricsClient(baseUrl = metricsServerUrl): MetricsClient {
-  const transport = createConsoleTransport(baseUrl);
+export function createMetricsClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): MetricsClient {
+  const transport = createConsoleTransport(endpoint);
   const metrics = createClient(MetricsService, transport);
 
   return {

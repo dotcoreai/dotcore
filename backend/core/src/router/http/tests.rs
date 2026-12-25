@@ -157,7 +157,7 @@ fn request_head_debug_redacts_the_authorization_value() {
 async fn a_chat_streams_over_a_duplex_stream() {
     let router = MeteredRouter::start().await;
     let (mut client, handler) = router
-        .serve_over_duplex(chat_request(true), &super::PublicListenerPolicy)
+        .serve_over_duplex(chat_request(true), &AllowTestRequests)
         .await;
     let mut upstream = router.next_upstream_call().await;
 
@@ -184,6 +184,238 @@ async fn a_chat_streams_over_a_duplex_stream() {
 }
 
 #[tokio::test]
+async fn public_policy_refuses_every_route_before_reading_the_body() {
+    let router = MeteredRouter::start().await;
+    for (method, path) in [
+        ("GET", "/v1/models"),
+        ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/responses"),
+        ("POST", "/v1/systemone"),
+        ("POST", "/v1/unknown"),
+    ] {
+        let (mut client, handler) = serve_public_test(
+            &router,
+            public_test_policy(false, |_| None),
+            &format!("{method} {path} HTTP/1.1\r\nHost: site.test\r\nContent-Length: 128\r\n\r\n"),
+        )
+        .await;
+        assert_public_refusal(
+            &mut client,
+            handler,
+            "401 Unauthorized",
+            "authentication_error",
+        )
+        .await;
+    }
+    assert!(router.published.rows().is_empty());
+    assert!(router.node.invoker.invoked_models().is_empty());
+}
+
+#[tokio::test]
+async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_sites() {
+    use super::public::PublicInferencePolicy;
+
+    let router = MeteredRouter::start().await;
+    for (headers, open, status) in [
+        ("Host: direct.test:50052\r\n", true, "200 OK"),
+        (
+            "Host: site.test:080\r\nOrigin: http://SITE.test:80\r\n",
+            true,
+            "200 OK",
+        ),
+        (
+            "Host: site.test\r\nAuthorization: Bearer sample-inference-key\r\n",
+            false,
+            "200 OK",
+        ),
+        (
+            "Host: site.test\r\nAuthorization: Basic synthetic\r\n",
+            true,
+            "401 Unauthorized",
+        ),
+        (
+            "Host: site.test\r\nAuthorization: Bearer synthetic\r\n",
+            true,
+            "401 Unauthorized",
+        ),
+        (
+            "Host: site.test\r\nAuthorization: Bearer sample-inference-key\r\nAuthorization: Bearer sample-inference-key\r\n",
+            true,
+            "401 Unauthorized",
+        ),
+        ("Host: foreign.test\r\n", true, "403 Forbidden"),
+        (
+            "Host: foreign.test\r\nAuthorization: Bearer sample-inference-key\r\n",
+            false,
+            "403 Forbidden",
+        ),
+        ("Host: site.test\r\nOrigin: null\r\n", true, "403 Forbidden"),
+        (
+            "Host: site.test\r\nOrigin: https://site.test\r\n",
+            true,
+            "403 Forbidden",
+        ),
+        (
+            "Host: site.test\r\nHost: site.test\r\n",
+            true,
+            "403 Forbidden",
+        ),
+        (
+            "Host: site.test\r\nOrigin: http://site.test\r\nOrigin: http://site.test\r\n",
+            true,
+            "403 Forbidden",
+        ),
+        ("", true, "403 Forbidden"),
+    ] {
+        let policy: PublicInferencePolicy = public_test_policy(open, |token| {
+            (token == "sample-inference-key").then(|| Box::pin(std::future::pending()) as _)
+        });
+        let (mut client, handler) = serve_public_test(
+            &router,
+            policy,
+            &format!("GET /v1/models HTTP/1.1\r\n{headers}\r\n"),
+        )
+        .await;
+        let response = public_test_answer(&mut client, handler).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+            "{response}"
+        );
+        assert!(!response.contains("sample-inference-key"));
+    }
+}
+
+#[tokio::test]
+async fn ending_a_public_credential_cancels_an_admitted_request_waiting_for_its_body() {
+    let router = MeteredRouter::start().await;
+    let admitted = Arc::new(tokio::sync::Notify::new());
+    let ended = tokio_util::sync::CancellationToken::new();
+    let policy = public_test_policy(false, {
+        let admitted = admitted.clone();
+        let ended = ended.clone();
+        move |token| {
+            assert_eq!(token, "sample-inference-key");
+            admitted.notify_one();
+            Some(Box::pin(ended.clone().cancelled_owned()))
+        }
+    });
+    let (mut client, handler) = serve_public_test(
+        &router,
+        policy,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: 128\r\n\r\n",
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), admitted.notified())
+        .await
+        .expect("admission checked");
+    ended.cancel();
+    assert_public_refusal(
+        &mut client,
+        handler,
+        "401 Unauthorized",
+        "authentication_error",
+    )
+    .await;
+    assert!(router.published.rows().is_empty());
+}
+
+#[tokio::test]
+async fn ending_a_public_credential_cancels_a_target_before_its_response_starts() {
+    let router = MeteredRouter::start_with(Script::AwaitCancellation).await;
+    let ended = tokio_util::sync::CancellationToken::new();
+    let policy = public_test_policy(false, {
+        let ended = ended.clone();
+        move |_| Some(Box::pin(ended.clone().cancelled_owned()))
+    });
+    let body = r#"{"model":"fallback","messages":[{"role":"user","content":"Hello"}]}"#;
+    let request = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len(),
+    );
+    let (mut client, handler) = serve_public_test(&router, policy, &request).await;
+    router.wait_for_local_invocation().await;
+    ended.cancel();
+
+    assert_public_refusal(
+        &mut client,
+        handler,
+        "401 Unauthorized",
+        "authentication_error",
+    )
+    .await;
+    assert_eq!(
+        router.node.invoker.cancellation().await,
+        RequestCancellationReason::CredentialEnded
+    );
+}
+
+#[tokio::test]
+async fn ending_a_public_credential_cuts_both_sse_formats_off_before_buffered_frames() {
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            r#"{"model":"fallback","messages":[{"role":"user","content":"Hello"}],"stream":true}"#,
+        ),
+        (
+            "/v1/responses",
+            r#"{"model":"fallback","input":"Hello","store":false,"stream":true}"#,
+        ),
+    ] {
+        let text = |text| {
+            Event::TextDelta(ChatTextDelta {
+                choice_index: 0,
+                role: None,
+                content: Some(chat_text_delta::Content::TextContent(text)),
+            })
+        };
+        let router = MeteredRouter::start_with(Script::StreamThenAwaitCancellation(vec![
+            Event::Started(ChatStreamStarted {
+                completion_id: "completion-a".to_owned(),
+                model_id: "fallback".to_owned(),
+                created_at_unix_seconds: 7,
+            }),
+            // Another frame is already queued behind one too large for the test socket.
+            text("first frame ".repeat(1_024)),
+            text("buffered frame must not be sent".to_owned()),
+        ]))
+        .await;
+        let ended = tokio_util::sync::CancellationToken::new();
+        let policy = public_test_policy(false, {
+            let ended = ended.clone();
+            move |_| Some(Box::pin(ended.clone().cancelled_owned()))
+        });
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len(),
+        );
+        let (mut client, handler) = serve_public_test(&router, policy, &request).await;
+        let status = b"HTTP/1.1 200 OK\r\n";
+        let mut prefix = vec![0; status.len()];
+        tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut prefix))
+            .await
+            .expect("stream committed")
+            .expect("response status");
+        assert_eq!(prefix, status);
+        ended.cancel();
+
+        let remaining = public_test_answer(&mut client, handler).await;
+        assert!(
+            !remaining.contains("buffered frame must not be sent"),
+            "{path}"
+        );
+        assert!(
+            !remaining.contains("[DONE]") && !remaining.contains("response.completed"),
+            "{path}"
+        );
+        assert!(!remaining.contains("401 Unauthorized"), "{path}");
+        assert_eq!(
+            router.node.invoker.cancellation().await,
+            RequestCancellationReason::CredentialEnded
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_duplicate_authorization_share_version_or_content_length_is_answered_with_400() {
     let router = MeteredRouter::start().await;
     let cases = [
@@ -203,9 +435,7 @@ async fn a_duplicate_authorization_share_version_or_content_length_is_answered_w
 
     for (headers, message) in cases {
         let request = format!("POST /v1/models HTTP/1.1\r\n{headers}\r\n{{}}");
-        let (mut client, handler) = router
-            .serve_over_duplex(request, &super::PublicListenerPolicy)
-            .await;
+        let (mut client, handler) = router.serve_over_duplex(request, &AllowTestRequests).await;
         let mut received = Vec::new();
         tokio::time::timeout(WAIT_DEADLINE, client.read_to_end(&mut received))
             .await
@@ -2811,7 +3041,7 @@ impl MeteredRouter {
                 writer,
                 router,
                 Duration::from_secs(3600),
-                &super::PublicListenerPolicy,
+                &AllowTestRequests,
             )
             .await
         });
@@ -2974,6 +3204,20 @@ impl RouterClient {
     }
 }
 
+struct AllowTestRequests;
+
+impl RequestHeadPolicy for AllowTestRequests {
+    fn header_deadline(&self) -> Option<Duration> {
+        None
+    }
+
+    fn check(
+        &self,
+        _head: &OpenAiRequestHead,
+    ) -> Result<super::policy::RequestAccess, crate::router::openai::OpenAiResponse> {
+        Ok(super::policy::RequestAccess::AnyRoute(None))
+    }
+}
 /// A policy that refuses every request with a 403.
 struct DenyAll;
 
@@ -2992,6 +3236,73 @@ impl RequestHeadPolicy for DenyAll {
             "Denied by test policy.",
         ))
     }
+}
+
+fn public_test_policy(
+    open: bool,
+    verify: impl Fn(&str) -> Option<super::policy::CredentialEnded> + Send + Sync + 'static,
+) -> super::public::PublicInferencePolicy {
+    super::public::PublicInferencePolicy::new(
+        open,
+        ["direct.test:50052".parse().expect("direct authority")],
+        ["http://site.test".parse().expect("configured ingress")],
+        verify,
+    )
+}
+
+async fn serve_public_test(
+    router: &MeteredRouter,
+    policy: super::public::PublicInferencePolicy,
+    request: &str,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<Result<(), super::ConnectionError>>,
+) {
+    let (mut client, server) = tokio::io::duplex(2048);
+    let router = router.router.clone();
+    let handler = tokio::spawn(async move {
+        let (reader, writer) = tokio::io::split(server);
+        super::handle_inference_connection(reader, writer, router, Duration::from_secs(60), &policy)
+            .await
+    });
+    client
+        .write_all(request.as_bytes())
+        .await
+        .expect("send request");
+    (client, handler)
+}
+
+async fn public_test_answer(
+    client: &mut tokio::io::DuplexStream,
+    handler: tokio::task::JoinHandle<Result<(), super::ConnectionError>>,
+) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut received = String::new();
+        client
+            .read_to_string(&mut received)
+            .await
+            .expect("HTTP response");
+        handler.await.expect("connection task").expect("served");
+        received
+    })
+    .await
+    .expect("request finishes without additional client bytes")
+}
+
+async fn assert_public_refusal(
+    client: &mut tokio::io::DuplexStream,
+    handler: tokio::task::JoinHandle<Result<(), super::ConnectionError>>,
+    status: &str,
+    kind: &str,
+) {
+    let received = public_test_answer(client, handler).await;
+    let (head, body) = received.split_once("\r\n\r\n").expect("HTTP response");
+    assert!(
+        head.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+        "{received}"
+    );
+    let body: serde_json::Value = serde_json::from_str(body).expect("OpenAI error JSON");
+    assert_eq!(body["error"]["type"], kind);
 }
 
 /// A chat request to the `chat` route as raw HTTP.

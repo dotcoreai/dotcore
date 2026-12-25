@@ -339,13 +339,8 @@ remaining_timeout() {
 # unless an inherited inference address moved the listeners to another specific address. Colors
 # follow the rule of dotc's guided prompts: a terminal, NO_COLOR unset or empty, a usable TERM.
 print_banner() {
-  local url_host="$node_host" site_display="$site_dir"
+  local url_host="$public_origin_host" site_display="$site_dir"
   local bold='' dim='' cyan='' green='' yellow='' reset=''
-
-  if "$inference_addr_inherited" && [[ "$public_host" != 0.0.0.0 ]] \
-    && [[ "${DOTCORE_INFERENCE_ADDR%:*}" != "$node_host" ]]; then
-    url_host="$public_host"
-  fi
   if [[ -n "${HOME:-}" && "$site_dir" == "$HOME"/* ]]; then
     site_display="~${site_dir#"$HOME"}"
   fi
@@ -365,8 +360,8 @@ print_banner() {
     2. Point any OpenAI-compatible client at the API URL above
     3. Add a machine: run ${bold}${cyan}dotc node add${reset}
 
-  ${yellow}Warning: no login or TLS yet. Anyone who can reach $url_host
-  can use your models and change your site.${reset}
+  ${yellow}Warning: HTTP is not encrypted. Others on the network can read credentials and traffic.
+  If authentication is disabled, anyone who can reach the site can change it and use your models.${reset}
 
   ${dim}Site folder: $site_display - Ctrl+C to stop${reset}
 
@@ -574,13 +569,20 @@ mkfifo "$readiness_fifo"
 if [[ -z "${DOTCORE_MANAGEMENT_ADDR:-}" ]]; then
   export DOTCORE_MANAGEMENT_ADDR="127.0.0.1:$management_port"
 fi
-inference_addr_inherited=false
 if [[ -z "${DOTCORE_INFERENCE_ADDR:-}" ]]; then
   export DOTCORE_INFERENCE_ADDR="$node_host:$inference_port"
-else
-  inference_addr_inherited=true
 fi
 unset DOTCORE_FRONTEND_ORIGIN
+
+# The packaged console and ingress share this origin, regardless of the caller's development shell.
+public_origin_host="${DOTCORE_INFERENCE_ADDR%:*}"
+if [[ "$public_origin_host" == 0.0.0.0 ]]; then
+  public_origin_host="$node_host"
+else
+  # Match BindAddress: lowercase ASCII and strip one trailing dot, without changing the bind setting.
+  public_origin_host="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<< "${public_origin_host%.}")"
+fi
+export DOTCORE_PUBLIC_ORIGIN="http://$public_origin_host:$public_port"
 
 "$dotc_command" ${path_args[@]+"${path_args[@]}"} server start >"$readiness_fifo" &
 backend_pid=$!

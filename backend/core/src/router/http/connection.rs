@@ -65,17 +65,53 @@ where
             )),
             None => head.await,
         };
-    let head = match head {
+    let mut head = match head {
         Ok(head) => head,
         Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
-    let access = match policy.check(&head) {
+    if let Some(message) = head.malformed_authorization() {
+        let response = policy.malformed_authorization(message);
+        return watchers.finish_write(write_openai_response(&mut writer, response).await);
+    }
+    if let Err(error) = policy.check_body_framing(&head) {
+        return answer_read_failure(&mut writer, &watchers, error).await;
+    }
+    let mut access = match policy.check(&head) {
         Ok(access) => access,
         Err(response) => {
             return watchers.finish_write(write_openai_response(&mut writer, response).await);
         }
     };
-    let body = match read_openai_request_body(&mut reader, &head, &mut cancellation).await {
+    head.discard_authorization();
+    let ended = watchers.watch_credential(access.take_credential_end());
+    let request = handle_admitted_request(reader, writer, &router, head, access, watchers);
+    tokio::pin!(request);
+    if let Some(ended) = ended {
+        // Observe the credential in the same task, before polling the request again. A
+        // separate watcher task could lose the race to a buffered frame ready to be sent.
+        tokio::select! {
+            biased;
+            () = ended => {}
+            result = &mut request => return result,
+        }
+    }
+    request.await
+}
+
+async fn handle_admitted_request<R, W>(
+    mut reader: R,
+    mut writer: W,
+    router: &crate::router::selection::InferenceRouter,
+    mut head: super::request::OpenAiRequestHead,
+    access: super::policy::RequestAccess,
+    mut watchers: RequestWatchers,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let mut cancellation = watchers.subscribe();
+    let body = match read_openai_request_body(&mut reader, &mut head, &mut cancellation).await {
         Ok(body) => body,
         Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
     };
@@ -86,7 +122,7 @@ where
     let tool_namespaces;
     let (route, request) = match decoded {
         Ok(OpenAiRequest::Models) => {
-            let response = access.models(&router);
+            let response = access.models(router);
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
         Ok(OpenAiRequest::Chat(request)) => (
@@ -123,7 +159,7 @@ where
             scope,
         },
         &mut writer,
-        &router,
+        router,
         cancellation,
         &span,
         &mut watchers,
@@ -141,6 +177,7 @@ async fn answer_unrouted<W: AsyncWrite + Unpin>(
 ) -> Result<(), ConnectionError> {
     let (_, route) = watch::channel(None);
     let cancellation = crate::router::cancellation::RequestCancellation::new(cancellation, route);
+    let cancellation = watchers.with_credential(cancellation);
     let (result, _) = write_response(writer, response, None, cancellation, span).await;
     watchers.finish_write(result)
 }
@@ -277,6 +314,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         );
         meter.start_attempt(lease.target());
         let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
+        let target_cancellation = watchers.with_credential(target_cancellation);
         // Replacing the previous attempt's claim ends the request on that deployment.
         _activity = Some(activity);
         let attempt = crate::router::adapters::invoke(

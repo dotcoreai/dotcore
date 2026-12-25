@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use tokio::runtime::{Builder, Runtime};
 
+mod api_key;
 mod application;
 mod code;
 mod completion;
@@ -112,6 +113,10 @@ pub enum Command {
     #[command(visible_alias = "app", alias = "applications")]
     Application(application::ApplicationCommand),
 
+    /// Manage API keys for the site's inference API
+    #[command(alias = "api-keys")]
+    ApiKey(api_key::ApiKeyCommand),
+
     /// Inspect and change the scheduling rules of the running site, which pause and wake model
     /// deployments automatically
     Scheduler(scheduler::SchedulerCommand),
@@ -173,6 +178,9 @@ pub fn build_runtime() -> Result<Runtime> {
 pub async fn dispatch(cli: Cli) -> Result<()> {
     let paths = &cli.paths;
     let format = cli.output_format();
+    if let Ok(site_dir) = paths.site_dir() {
+        management::use_local_site(site_dir);
+    }
     if let Some(guide) = cli.skill_group {
         return skill::print_group(&Cli::parser(), guide);
     }
@@ -182,10 +190,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     match command {
         Command::Config(command) => command.dispatch(paths, format),
         Command::Server(command) => command.dispatch(paths).await,
-        Command::Site(command) => command.dispatch(paths, format).await,
+        Command::Site(command) => command.dispatch(paths, format, cli.verbose).await,
         Command::Node(command) => command.dispatch(paths, format).await,
         Command::Model(command) => command.dispatch(format).await,
         Command::Application(command) => command.dispatch(format).await,
+        Command::ApiKey(command) => command.dispatch(format).await,
         Command::Scheduler(command) => command.dispatch(format).await,
         Command::Code(command) => command.dispatch(paths).await,
         Command::Dev(command) => command.dispatch(paths, format).await,
@@ -307,7 +316,17 @@ fn quiet_by_default(words: &[String]) -> bool {
             Some("node"),
             Some("add" | "join" | "remove" | "leave" | "list")
         ) | (
-            Some("model" | "application" | "app" | "scheduler" | "code" | "gc" | "hardware"),
+            Some(
+                "model"
+                    | "application"
+                    | "app"
+                    | "api-key"
+                    | "api-keys"
+                    | "scheduler"
+                    | "code"
+                    | "gc"
+                    | "hardware"
+            ),
             _
         )
     )
@@ -331,6 +350,7 @@ impl Command {
             | Self::Node(_)
             | Self::Model(_)
             | Self::Application(_)
+            | Self::ApiKey(_)
             | Self::Scheduler(_)
             | Self::Gc(_)
             | Self::Hardware(_) => true,
@@ -517,6 +537,7 @@ impl Cli {
             Command::Application(command) => command.argument_contract_error(),
             Command::Scheduler(command) => command.argument_contract_error(),
             Command::Config(_)
+            | Command::ApiKey(_)
             | Command::Server(_)
             | Command::Code(_)
             | Command::Dev(_)
@@ -655,6 +676,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--site-dir",
             "/tmp/site",
             "--inference",
@@ -762,6 +784,7 @@ mod tests {
         "dotc server start: Run the bare backend server process for a site folder",
         "dotc site init: Create a site with its signing key and this machine's node identity",
         "dotc site reset: Start a fresh site, replacing the current one after confirmation",
+        "dotc site administrator: Create the site's administrator or set a new password, with the site stopped",
         "dotc site delete: Delete a stopped site, its runtime resources and its caches",
         "dotc site validate: Validate the site's input bundle without starting services",
         "dotc node add: Allow one new machine to join the site",
@@ -792,6 +815,9 @@ mod tests {
         "dotc application teardown: Remove an application deployment and its workloads after confirmation",
         "dotc application logs: Print the recent log lines of an application deployment",
         "dotc application wait: Wait for an application deployment to be ready or to fail",
+        "dotc api-key create: Create an API key for inference and show its secret once",
+        "dotc api-key list: List API keys and their metadata without secrets",
+        "dotc api-key revoke: Revoke an API key by ID after confirmation",
         "dotc scheduler list: List the scheduling rules with their kind, settings and targets",
         "dotc scheduler show: Show one scheduling rule by name or ID, with the live status of its targets",
         "dotc scheduler create: Create a rule: idle (the default) or a swap group",

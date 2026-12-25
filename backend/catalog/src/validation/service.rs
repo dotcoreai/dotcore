@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use dotcore_domain::valid_id;
 use dotcore_proto::dotcore::catalog::v1::{
     ApplicationInferenceRouteProjection, ApplicationSecretForm, ApplicationService,
-    application_configuration_binding, application_deployment_input,
+    application_configuration_binding, application_deployment_input, application_secret_binding,
     application_service_artifact::Kind as ServiceArtifactKind,
 };
 
@@ -146,14 +146,30 @@ fn validate_bindings(service: &ApplicationService, errors: &mut Vec<anyhow::Erro
             "secret",
             errors,
         );
-        if !matches!(
-            ApplicationSecretForm::try_from(binding.form),
-            Ok(ApplicationSecretForm::Plain | ApplicationSecretForm::Bcrypt)
-        ) {
-            errors.push(anyhow::anyhow!(
-                "application secret binding {:?} requires a known form",
+        match binding.source.as_ref() {
+            Some(application_secret_binding::Source::ParameterId(_)) => {
+                if !matches!(
+                    binding.form(),
+                    ApplicationSecretForm::Plain | ApplicationSecretForm::Bcrypt
+                ) {
+                    errors.push(anyhow::anyhow!(
+                        "application secret binding {:?} requires a known form",
+                        binding.binding_name
+                    ));
+                }
+            }
+            Some(application_secret_binding::Source::InferenceApiKey(_)) => {
+                if binding.form() != ApplicationSecretForm::Plain {
+                    errors.push(anyhow::anyhow!(
+                        "application inference key binding {:?} requires plain form",
+                        binding.binding_name
+                    ));
+                }
+            }
+            None => errors.push(anyhow::anyhow!(
+                "application secret binding {:?} requires exactly one source",
                 binding.binding_name
-            ));
+            )),
         }
     }
 }

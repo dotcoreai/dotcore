@@ -84,7 +84,7 @@ const ENGINE_SELECTION_KEY: &str = "engine";
 const READY_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-pub type ModelClient = ModelDeploymentServiceClient<tonic::transport::Channel>;
+pub type ModelClient = ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 /// A temporary qualification site copied from a fixture, with its execution targets on the native
 /// Docker platform, the master and site catalog view, the development source its backends build
@@ -178,6 +178,7 @@ impl QualificationSite {
             }
             Err(error) => errors.push(format!("connect Docker for cleanup: {error}")),
         }
+        crate::support::management::forget_site(&self.root);
         if let Err(error) = fs::remove_dir_all(&self.root)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -223,6 +224,7 @@ pub fn materialize_site(
     crate::support::install_manager_trust(root);
     fs::copy(source.join("node.yaml"), root.join("node.yaml"))
         .with_context(|| format!("copy {fixture} node binding"))?;
+    crate::support::management::administer_site(root);
     if source.join("catalog").is_dir() {
         copy_directory(&source.join("catalog"), &root.join("catalog"))
             .with_context(|| format!("copy {fixture} site catalog"))?;

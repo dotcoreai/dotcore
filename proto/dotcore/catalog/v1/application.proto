@@ -8,6 +8,7 @@ import "dotcore/catalog/v1/oci.proto";
 import "dotcore/catalog/v1/parameter.proto";
 import "dotcore/catalog/v1/recommendation.proto";
 import "dotcore/catalog/v1/storage.proto";
+import "google/protobuf/empty.proto";
 
 // An immutable artifact-manager catalog declaration for an approved application release.
 message Application {
@@ -54,6 +55,18 @@ message ApplicationGraph {
 
   // Groups presenting consecutive parameters together, in display order; plain or switched.
   repeated ParameterGroup parameter_groups = 4;
+
+  // The app's own login, independent of site access.
+  oneof login {
+    // The app offers a login controlled by this unconditional boolean parameter.
+    string login_switch_parameter_id = 5;
+
+    // The app always requires its own login.
+    google.protobuf.Empty login_always_on = 6;
+
+    // The app does not offer its own login.
+    google.protobuf.Empty no_login = 7;
+  }
 }
 
 // One named service in an immutable application graph.
@@ -80,7 +93,7 @@ message ApplicationService {
   // Writable storage the apps controller attaches to this service.
   repeated StorageBinding storage_bindings = 7;
 
-  // Secret parameters this service receives, each in the form it needs.
+  // Deployment secrets this service receives, each in the form it needs.
   repeated ApplicationSecretBinding secret_bindings = 8;
 
   // Conditions on named services that must hold before this service starts.
@@ -186,7 +199,7 @@ enum ApplicationInferenceRouteProjection {
   APPLICATION_INFERENCE_ROUTE_PROJECTION_ROUTE_NAME = 1;
 }
 
-// Declares one secret parameter's environment destination and the form the service receives.
+// Declares one secret source, its environment destination and the form the service receives.
 message ApplicationSecretBinding {
   // Stable binding name, unique within the service.
   string binding_name = 1;
@@ -194,8 +207,13 @@ message ApplicationSecretBinding {
   // Environment variable that receives the secret in its form.
   string environment_variable = 2;
 
-  // Graph secret parameter whose value supplies this binding.
-  string parameter_id = 3;
+  oneof source {
+    // Graph secret parameter whose value supplies this binding.
+    string parameter_id = 3;
+
+    // Inference-only key generated once per deployment; requires plain form.
+    google.protobuf.Empty inference_api_key = 5;
+  }
 
   // Form of the value the service receives.
   ApplicationSecretForm form = 4;

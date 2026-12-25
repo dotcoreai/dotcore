@@ -6,10 +6,12 @@
 
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use tracing::Span;
 
 use super::{
     connection::{ChatRoute, OpenAiRoute, selection_response},
+    errors::OpenAiBodyReadError,
     request::OpenAiRequestHead,
     share::{SharedRoute, SharedRouteAccess, not_found},
 };
@@ -21,6 +23,8 @@ use crate::{
     },
 };
 
+/// Notification that the admitted credential no longer grants access. It carries no credential.
+pub(super) type CredentialEnded = BoxFuture<'static, ()>;
 /// Decides from a request's head whether the request may go on to have its body read, and what
 /// it may reach.
 pub(crate) trait RequestHeadPolicy: Send + Sync {
@@ -28,24 +32,40 @@ pub(crate) trait RequestHeadPolicy: Send + Sync {
     /// it.
     fn header_deadline(&self) -> Option<Duration>;
 
+    /// Checks any framing constraints the listener applies before admission, without reading the body.
+    fn check_body_framing(&self, _head: &OpenAiRequestHead) -> Result<(), OpenAiBodyReadError> {
+        Ok(())
+    }
+
     /// Allows the request with what it may reach, or returns the response that refuses it.
     fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse>;
+
+    /// Answers malformed authorization. Existing listeners retain their request error.
+    fn malformed_authorization(&self, message: &'static str) -> OpenAiResponse {
+        openai::error(400, "invalid_request_error", message)
+    }
 }
 
 /// What an admitted request may reach.
 pub(crate) enum RequestAccess {
     /// Every public endpoint and every enabled route, by its name.
-    AnyRoute,
+    AnyRoute(Option<CredentialEnded>),
 
     /// Model discovery and chat for the one route a model share allows.
     SharedRoute(SharedRouteAccess),
 }
 
 impl RequestAccess {
+    pub(super) fn take_credential_end(&mut self) -> Option<CredentialEnded> {
+        match self {
+            Self::AnyRoute(ended) => ended.take(),
+            Self::SharedRoute(_) => None,
+        }
+    }
     /// Model discovery as this access shows it.
     pub(super) fn models(&self, router: &InferenceRouter) -> OpenAiResponse {
         match self {
-            Self::AnyRoute => openai::models(router.available_models()),
+            Self::AnyRoute(_) => openai::models(router.available_models()),
             Self::SharedRoute(shared) => shared.models(router),
         }
     }
@@ -57,7 +77,7 @@ impl RequestAccess {
         request: &InferenceRequest,
     ) -> Result<RouteScope<'_>, OpenAiResponse> {
         match self {
-            Self::AnyRoute => Ok(RouteScope::Any),
+            Self::AnyRoute(_) => Ok(RouteScope::Any),
             Self::SharedRoute(shared) => match route {
                 OpenAiRoute::Chat(ChatRoute::Completions) => shared
                     .admit_chat(request.model_id())
@@ -69,19 +89,6 @@ impl RequestAccess {
                 }
             },
         }
-    }
-}
-
-/// The public inference listener's policy: it admits every request to every route.
-pub(crate) struct PublicListenerPolicy;
-
-impl RequestHeadPolicy for PublicListenerPolicy {
-    fn header_deadline(&self) -> Option<Duration> {
-        None
-    }
-
-    fn check(&self, _head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
-        Ok(RequestAccess::AnyRoute)
     }
 }
 

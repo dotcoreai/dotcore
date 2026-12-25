@@ -581,6 +581,7 @@ fn complete_application() -> Application {
         license: None,
         version: "1.0.0".to_owned(),
         graph: Some(ApplicationGraph {
+            login: Some(dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(dotcore_proto::google::protobuf::Empty {})),
             services: vec![
                 ApplicationService {
                     service_name: "database".to_owned(),

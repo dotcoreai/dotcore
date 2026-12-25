@@ -910,6 +910,11 @@ fn show_prints_only_retained_parameters() {
         ..Default::default()
     };
     snapshot.graph = Some(ApplicationGraph {
+        login: Some(
+            dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                dotcore_proto::google::protobuf::Empty {},
+            ),
+        ),
         parameters: vec![
             member(
                 "require-login",
@@ -1043,6 +1048,11 @@ fn deployment_with_parameters() -> ApplicationDeployment {
     let mut deployment = local_application_deployment("app-1", "Chat", Ready, Present);
     let snapshot = deployment.snapshot.as_mut().expect("seeded snapshot");
     snapshot.graph = Some(ApplicationGraph {
+        login: Some(
+            dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                dotcore_proto::google::protobuf::Empty {},
+            ),
+        ),
         parameters: vec![
             definition(
                 "web-search",

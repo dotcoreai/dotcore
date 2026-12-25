@@ -730,7 +730,7 @@ async fn load_deployment(
 
 async fn create_route(
     routes: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
     name: &str,
     enabled: bool,
@@ -753,7 +753,7 @@ async fn create_route(
 /// router's ready targets, which catch up with a deployment's Ready status asynchronously.
 async fn wait_for_available_route(
     routes: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
     inference_route_id: &str,
 ) -> dotcore_proto::dotcore::inference::v1::InferenceRouteView {
@@ -803,7 +803,7 @@ fn single_groups(deployment_id: &str) -> Vec<FallbackGroup> {
 
 async fn route_snapshot(
     routes: &dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> Vec<dotcore_proto::dotcore::inference::v1::InferenceRouteView> {
     let mut routes = routes.clone();

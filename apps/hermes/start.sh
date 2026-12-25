@@ -30,9 +30,10 @@ if [ ! -d /opt/data ]; then
   exit 73
 fi
 
-# Hermes lists a provider's models from its /models endpoint only when the provider has an API key.
-# The Dotcore inference API requires no key, so this fixed non-secret placeholder enables that list.
-placeholder_api_key=dotcore-no-key
+if [ -z "${HERMES_INFERENCE_API_KEY:-}" ]; then
+  printf '%s\n' 'HERMES_INFERENCE_API_KEY must be set.' >&2
+  exit 64
+fi
 
 umask 022
 trap 'rm -f "$temporary"' EXIT HUP INT TERM
@@ -47,7 +48,7 @@ auxiliary:
 providers:
   dotcore:
     base_url: "$inference_url"
-    api_key: "$placeholder_api_key"
+    api_key: "\${HERMES_INFERENCE_API_KEY}"
 EOF
   if [ -n "$model" ]; then
     cat <<EOF

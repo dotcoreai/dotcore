@@ -36,7 +36,10 @@ use dotcore_proto::dotcore::{
         application_runtime_binding, execution_target, model_runtime_binding,
     },
 };
-use dotcore_proto::yaml::{self, RestrictedYamlError};
+use dotcore_proto::{
+    google::protobuf::Timestamp,
+    yaml::{self, RestrictedYamlError},
+};
 use url::Url;
 
 use crate::{repository::SiteRepositoryError, route_identity};
@@ -245,7 +248,8 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
     validate_inference_routes(&site.inference_routes, &route_deployments)?;
     validate_application_route_bindings(&site.application_deployments, &site.inference_routes)?;
     validate_scheduling_rules(site, &local_deployments)?;
-    validate_model_shares(site, &local_deployments)
+    validate_model_shares(site, &local_deployments)?;
+    validate_api_keys(site)
 }
 
 fn validate_scheduling_rules(
@@ -393,6 +397,55 @@ fn validate_model_share_shape(share: &ModelShare) -> Result<(), SiteRepositoryEr
     }
     if share.created_at.is_none() {
         return invalid_site(format!("site.yaml model share {id:?} has no creation time"));
+    }
+    Ok(())
+}
+
+/// Whether a persisted API key time is in the supported protobuf range after the Unix epoch.
+pub fn is_valid_api_key_timestamp(time: &Timestamp) -> bool {
+    (0..=253_402_300_799).contains(&time.seconds) && (0..1_000_000_000).contains(&time.nanos)
+}
+
+fn validate_api_keys(site: &Site) -> Result<(), SiteRepositoryError> {
+    let mut ids = BTreeSet::new();
+    for record in &site.api_keys {
+        let Some(key) = &record.key else {
+            return invalid_site("site.yaml API key record has no metadata");
+        };
+        if !valid_id(&key.api_key_id) || !ids.insert(&key.api_key_id) {
+            return invalid_site("site.yaml API key has an invalid or duplicated id");
+        }
+        if !is_valid_display_name(&key.name)
+            || key.owner_user_id.as_ref().is_some_and(String::is_empty)
+        {
+            return invalid_site("site.yaml API key has an invalid name or owner");
+        }
+        if record.token_sha256.len() != 64
+            || !record
+                .token_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return invalid_site("site.yaml API key has an invalid token hash");
+        }
+        if !key
+            .created_at
+            .as_ref()
+            .is_some_and(is_valid_api_key_timestamp)
+            || [&key.expires_at, &key.last_used_at, &key.revoked_at]
+                .into_iter()
+                .flatten()
+                .any(|time| !is_valid_api_key_timestamp(time))
+        {
+            return invalid_site("site.yaml API key has an invalid timestamp");
+        }
+        // Keep only the hour of use, not a timestamp on each individual request.
+        if key
+            .last_used_at
+            .is_some_and(|time| time.seconds % 3_600 != 0 || time.nanos != 0)
+        {
+            return invalid_site("site.yaml API key last use must be rounded down to a UTC hour");
+        }
     }
     Ok(())
 }

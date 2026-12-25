@@ -1262,6 +1262,8 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
     );
 
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests
             .iter()
@@ -1644,8 +1646,13 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
     assert_eq!(failed_update.code(), tonic::Code::FailedPrecondition);
     upstream.set_outage(false);
 
+    let before_restart = support::inference::client(backend.inference_address()).await;
     let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
     assert!(persisted.contains("fixture-secret-do-not-log"));
+    assert!(
+        !persisted.contains(before_restart.key()),
+        "site storage contains the fixture key"
+    );
     assert_owner_only(&fixture.join("site.yaml"));
     let probe_count_before_restart = upstream
         .requests()
@@ -1681,6 +1688,11 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
         },
     )
     .await;
+    let after_restart = support::inference::client(restarted.inference_address()).await;
+    assert!(
+        before_restart.key() == after_restart.key(),
+        "a fixture reuses its inference key across a restart",
+    );
     let mut restarted_model = restarted.model_client();
     // The retained record reads Ready until the fresh preflight fails, so Unavailable proves
     // the probe ran and was classified before the served model list is checked.
@@ -1813,6 +1825,8 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         )
     };
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests.iter().map(share_headers).collect::<Vec<_>>(),
         requests
@@ -2064,7 +2078,7 @@ async fn a_friends_route_checks_early_and_sends_the_request_once_before_the_peri
 async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_revoked() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, true).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
 
@@ -2489,7 +2503,7 @@ async fn a_friend_request_wakes_the_owners_model_and_a_dropped_request_releases_
     let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0).with_model_transition_gates();
     runtime.release_preparation_gate();
     runtime.release_readiness_gate();
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_runtime = Some(runtime.clone());
     })
     .await;
@@ -2589,7 +2603,7 @@ async fn net_friend_stream_survives_five_minutes() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2674,7 +2688,7 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2737,7 +2751,7 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
 async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipient_restart() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let mut owner = RelaySite::start_sharing(&relay).await;
+    let mut owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let local = create_ready_local_model(
         &mut owner.backend.model_client(),
@@ -2846,7 +2860,7 @@ async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipi
 async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_route() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let mut owner_models = owner.backend.model_client();
     create_ready_local_model(
@@ -2959,7 +2973,7 @@ async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_ro
 async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_returns() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let upstream = ScriptedUpstream::start().await;
     let mut owner_models = owner.backend.model_client();
@@ -3782,13 +3796,11 @@ fn assert_owner_only(path: &Path) {
     );
 }
 
-type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-    tonic::transport::Channel,
->;
+type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 type ShareClient =
     dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >;
 
 async fn wait_for_lifecycle(
@@ -3931,6 +3943,19 @@ fn streamed_answer(body: &[u8]) -> (Vec<String>, String) {
         .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
         .collect();
     (models, text)
+}
+
+fn assert_caller_key_absent(requests: &[CapturedRequest], key: &str) {
+    assert!(
+        requests.iter().all(|request| {
+            request.headers.values().all(|value| !value.contains(key))
+                && !request
+                    .body
+                    .windows(key.len())
+                    .any(|part| part == key.as_bytes())
+        }),
+        "the provider or share endpoint received the public inference key",
+    );
 }
 
 /// Sends one request to the share port of the sharing site at `address` with `token`, through a
@@ -4143,15 +4168,19 @@ struct RelaySite {
 
 impl RelaySite {
     /// A site that runs simulated models and shares them.
-    async fn start_sharing(relay: &LocalRelay) -> Self {
-        Self::start_sharing_with(relay, |_| {}).await
+    async fn start_sharing(relay: &LocalRelay, authentication_disabled: bool) -> Self {
+        Self::start_sharing_with(relay, authentication_disabled, |_| {}).await
     }
 
     async fn start_sharing_with(
         relay: &LocalRelay,
+        authentication_disabled: bool,
         configure: impl FnOnce(&mut BackendTestOverrides),
     ) -> Self {
         let fixture = support::temporary_fast_fixture();
+        if authentication_disabled {
+            support::management::opt_out_site(&fixture);
+        }
         fs::set_permissions(fixture.join("site.yaml"), fs::Permissions::from_mode(0o600))
             .expect("Site permissions");
         Self::start(relay, fixture, ManualClock::new(), true, configure).await
@@ -4423,19 +4452,11 @@ async fn send_request_at(
     path: &str,
     body: &[u8],
 ) -> TcpStream {
-    let mut stream = TcpStream::connect(address)
+    support::inference::client(address)
         .await
-        .expect("inference connection");
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
+        .send(method, path, body)
         .await
-        .expect("inference request");
-    stream.write_all(body).await.expect("inference body");
-    stream
+        .expect("inference request")
 }
 
 async fn read_response(mut stream: TcpStream, timeout: Duration) -> HttpResponse {

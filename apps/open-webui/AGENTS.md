@@ -11,9 +11,8 @@
   a fresh data folder, which each deployment has. A data folder opened with login off holds a
   default admin that stays valid and skips the parameters' admin. `WEBUI_ADMIN_NAME`,
   `WEBUI_SECRET_KEY` and `DEFAULT_USER_ROLE` stay unbound.
-* Configuration bindings set every Open WebUI environment value, persistent configuration is off,
-  and `OPENAI_API_BASE_URL` gets the site's inference endpoint. Data lives at
-  `/app/backend/data`.
+* Persistent configuration is off. The catalog binds the site's inference URL and the
+  deployment's inference key to the environment. Data lives at `/app/backend/data`.
 
 ## Update
 

@@ -652,6 +652,7 @@ graph:
         - bindingName: "fixture-flag"
           environmentVariable: "FIXTURE_FLAG"
           literalValue: "false"
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"

@@ -604,6 +604,25 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             (verdict, manager_message(message), next)
         }
+        ManagementError::LocalCredentialReadTask { .. }
+        | ManagementError::LocalCredentialReadTimedOut { .. } => (
+            "Couldn't finish reading the site's local credential".to_owned(),
+            Vec::new(),
+            vec![NextStep::new("Try the command again")],
+        ),
+        ManagementError::LocalCredentialUnreadable { .. } => (
+            "Can't read the site's local credential".to_owned(),
+            vec![Message::Info(
+                "  Only the site's owner can use dotc, on the machine where the site runs"
+                    .to_owned(),
+            )],
+            Vec::new(),
+        ),
+        ManagementError::LocalCredentialInvalid { .. } => (
+            "The site's local credential is not usable".to_owned(),
+            Vec::new(),
+            vec![NextStep::new("Restart the site")],
+        ),
         ManagementError::NotAccepted { action, desired } => (
             format!("The manager did not accept the request to {action}"),
             vec![Message::Info(format!("  Its desired state is {desired}"))],

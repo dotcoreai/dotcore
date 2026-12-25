@@ -236,6 +236,7 @@ fn backend_configuration_reads_each_process_input_once() {
             crate::telemetry::TELEMETRY_DIR,
             DEV_SOURCE_FLAKE_ENV,
             super::configuration::PACKAGED_SOURCE_FLAKE_ENV,
+            super::configuration::PUBLIC_ORIGIN_ENV,
         ]
     );
     assert_eq!(configuration.site_paths.root, Path::new("/site"));
@@ -264,7 +265,7 @@ fn backend_configuration_reads_each_process_input_once() {
     );
     assert_eq!(
         reads.len(),
-        13,
+        14,
         "using the snapshot performs no further reads"
     );
 }
@@ -366,6 +367,7 @@ async fn backend_composition_loads_catalog_once_for_all_capabilities() {
     )
     .expect("Engine fixture");
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
+    crate::test_support::set_up_site_administrator(&root);
 
     // Master catalog wiring: the composition loads the real master catalog once.
     let master = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
@@ -581,6 +583,7 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )
     .expect("owner-only upstream site fixture");
+    crate::test_support::set_up_site_administrator(&root);
     let master = empty_master_catalog(&root);
     let configuration = SitePaths::from_values(
         Some(root.to_str().expect("Site path")),
@@ -1477,6 +1480,235 @@ async fn prepared_backend_retains_and_releases_the_site_input_lock() {
     fs::remove_dir_all(root).expect("test fixture cleanup");
 }
 
+#[tokio::test]
+async fn a_second_manager_on_distinct_ports_cannot_replace_the_local_credential() {
+    use dotcore_domain::test_support::ports::reserve_port;
+
+    let (root, configuration) = complete_backend_test_configuration();
+    let backend = Backend::prepare(configuration.clone(), std::future::pending())
+        .await
+        .expect("first manager");
+    let credential_path = root.join("access/local-credential.json");
+    let first_credential = fs::read(&credential_path).expect("first manager credential");
+    let [management, inference, private] = std::array::from_fn(|_| reserve_port());
+    let alternate = BackendConfiguration {
+        role: BackendRole::Manager(ServerConfiguration {
+            management_bind_address: format!("127.0.0.1:{}", management.port())
+                .parse()
+                .expect("management bind"),
+            inference_bind_address: format!("127.0.0.1:{}", inference.port())
+                .parse()
+                .expect("inference bind"),
+            private_listener: ManagerPrivateListener::SiteDefault {
+                port: private.port(),
+            },
+            allowed_origins: Vec::new(),
+        }),
+        ..configuration
+    };
+
+    let result = Backend::prepare(alternate.clone(), std::future::pending()).await;
+
+    assert!(matches!(
+        result,
+        Err(CompositionError::CurrentState(crate::model::current_state::CurrentStateError::Storage(source)))
+            if source.root_cause().to_string() == "current state is already locked"
+    ));
+    assert!(fs::read(&credential_path).expect("credential retained") == first_credential);
+    drop(backend);
+    let owner_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("state.pb.lock"))
+        .expect("owner lock file");
+    dotcore_domain::real_time::bound(Duration::from_secs(5), async {
+        loop {
+            match owner_lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    dotcore_domain::real_time::pause(Duration::from_millis(5)).await
+                }
+                Err(error) => panic!("could not probe owner state custody: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("first manager released owner state custody");
+    owner_lock.unlock().expect("release custody probe");
+    let replacement = Backend::prepare(alternate, std::future::pending())
+        .await
+        .expect("alternate ports work after the first manager stops");
+    assert_eq!(
+        replacement.addresses().management.expect("bound").port(),
+        management.port()
+    );
+    assert_eq!(
+        replacement.addresses().inference.expect("bound").port(),
+        inference.port()
+    );
+    assert_eq!(
+        replacement.addresses().private.expect("bound").port(),
+        private.port()
+    );
+    assert!(fs::read(&credential_path).expect("new credential") != first_credential);
+    drop(replacement);
+    fs::remove_dir_all(root).expect("test fixture cleanup");
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn grpc_web_carries_retry_duration_and_confirmed_sign_out_failure() {
+    use dotcore_domain::real_time;
+    use dotcore_proto::dotcore::access::v1::{
+        SignInRequest, session_service_client::SessionServiceClient,
+    };
+
+    const CONSOLE_ORIGIN: &str = "http://127.0.0.1:5173";
+    let (root, configuration) = complete_backend_test_configuration();
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let clock = dotcore_domain::clock::VirtualClock::starting_at(
+        std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+    );
+    let options = BackendOptions::test();
+    let overrides = BackendTestOverrides {
+        clock: Some(Arc::new(clock.clone())),
+        ..BackendTestOverrides::default()
+    };
+    let backend = Backend::prepare_with_overrides(
+        configuration,
+        async {
+            let _ = shutdown.await;
+        },
+        options,
+        overrides,
+    )
+    .await
+    .expect("prepared backend");
+    let address = backend.addresses().management.expect("management address");
+    let serving = tokio::spawn(backend.serve());
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("HTTP client");
+    let web_request = |method| {
+        http.post(format!(
+            "http://{address}/dotcore.access.v1.SessionService/{method}"
+        ))
+        .header("origin", CONSOLE_ORIGIN)
+        .header("content-type", "application/grpc-web+proto")
+        .header("x-grpc-web", "1")
+        .body(vec![0_u8; 5])
+    };
+    let mut sessions = real_time::bound(
+        Duration::from_secs(5),
+        SessionServiceClient::connect(format!("http://{address}")),
+    )
+    .await
+    .expect("connection deadline")
+    .expect("session client");
+    let session = real_time::bound(
+        Duration::from_secs(5),
+        sessions.sign_in(SignInRequest {
+            username: "fixture-admin".into(),
+            password: "fixture password long".into(),
+        }),
+    )
+    .await
+    .expect("sign-in deadline")
+    .expect("sign in")
+    .into_inner();
+
+    for _ in 0..=options.timing.sign_in.free_failures {
+        let bad_password = web_request("SignIn").send().await.expect("refusal");
+        assert_eq!(
+            bad_password.headers().get("grpc-status").expect("status"),
+            "16"
+        );
+        assert!(!bad_password.headers().contains_key("retry-after"));
+    }
+    let rounded_wait = options.timing.sign_in.failure_backoff.initial.as_secs();
+    clock.advance(Duration::from_millis(1));
+    let slowed = web_request("SignIn")
+        .send()
+        .await
+        .expect("throttled sign-in");
+    assert_eq!(slowed.headers().get("grpc-status").expect("status"), "8");
+    let delay = slowed
+        .headers()
+        .get("retry-after")
+        .expect("retry duration")
+        .to_str()
+        .expect("ASCII")
+        .parse::<u64>()
+        .expect("whole seconds");
+    assert_eq!(delay, rounded_wait);
+
+    let session_path = root.join("access/sessions.json");
+    let saved = root.join("access/sessions.backup");
+    fs::rename(&session_path, &saved).expect("protect sessions fixture");
+    fs::create_dir(&session_path).expect("block the session file replacement");
+    let sign_out = || {
+        web_request("SignOut")
+            .bearer_auth(&session.session_token)
+            .send()
+    };
+    let unwritten = sign_out().await.expect("unwritten sign-out response");
+    assert_eq!(
+        unwritten.headers().get("grpc-status").expect("status"),
+        "14"
+    );
+    assert_eq!(
+        unwritten
+            .headers()
+            .get("dotcore-sign-out-persistence")
+            .expect("persistence outcome"),
+        "failed"
+    );
+    let refused = sign_out().await.expect("refusal of revoked session");
+    assert_eq!(refused.headers().get("grpc-status").expect("status"), "16");
+    assert!(
+        !refused
+            .headers()
+            .contains_key("dotcore-sign-out-persistence")
+    );
+    fs::remove_dir(&session_path).expect("unblock writes");
+    fs::rename(saved, session_path).expect("restore sessions fixture");
+
+    for (response, metadata) in [
+        (slowed, "retry-after"),
+        (unwritten, "dotcore-sign-out-persistence"),
+    ] {
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .expect("allowed origin"),
+            CONSOLE_ORIGIN
+        );
+        let exposed = response
+            .headers()
+            .get("access-control-expose-headers")
+            .expect("exposed headers")
+            .to_str()
+            .expect("ASCII");
+        assert!(
+            exposed
+                .split(',')
+                .map(str::trim)
+                .any(|header| header == metadata)
+        );
+    }
+    drop(sessions);
+    drop(http);
+    stop.send(()).expect("stop the backend");
+    real_time::bound(Duration::from_secs(5), serving)
+        .await
+        .expect("backend stopped")
+        .expect("serving task")
+        .expect("clean shutdown");
+    fs::remove_dir_all(root).expect("test fixture cleanup");
+}
 #[test]
 fn composition_preserves_typed_runtime_failures() {
     let error = CompositionError::from(crate::dispatch::model::RuntimeTargetError::Adapter {
@@ -1542,6 +1774,7 @@ fn complete_backend_test_configuration() -> (PathBuf, BackendConfiguration) {
     dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
     let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("Site fixture");
     ManagerTrust::create(&root, &site).expect("manager fixture trust");
+    crate::test_support::set_up_site_administrator(&root);
     let configuration = BackendConfiguration {
         site_paths: backend_test_site_paths(&root),
         telemetry_directory: None,

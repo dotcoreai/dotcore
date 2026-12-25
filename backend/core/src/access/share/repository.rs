@@ -19,7 +19,7 @@ use dotcore_site::{
     validation::{ModelShareConflict, ModelShareConflictKind, is_valid_display_name},
 };
 
-use super::token::ShareToken;
+use crate::access::token::BearerToken;
 
 /// Model share access to the shared site store.
 #[derive(Clone)]
@@ -64,7 +64,7 @@ impl ModelShareRepository {
                 let shared_name = shared_name_for(transaction, inference_route_id, shared_name)?;
                 let model_share_id = next_share_id(transaction.shares);
                 let token =
-                    ShareToken::generate(&model_share_id).map_err(ModelShareError::Randomness)?;
+                    BearerToken::generate(&model_share_id).map_err(ModelShareError::Randomness)?;
                 let share = ModelShare {
                     model_share_id,
                     inference_route_id: inference_route_id.to_owned(),
@@ -139,7 +139,7 @@ impl ModelShareRepository {
 /// A share just accepted, with the token only its creation ever sees.
 pub(super) struct CreatedShare {
     pub(super) share: ModelShare,
-    pub(super) token: ShareToken,
+    pub(super) token: BearerToken,
 
     /// The sharing site's identity.
     pub(super) site_id: String,

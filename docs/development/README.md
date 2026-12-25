@@ -32,6 +32,8 @@ just dev::up
 
 - `just dev::site-init` and `just dev::site-reset` set up or reset the site. They ask what it runs: simulated models and apps work on any machine.
 - Stop the stack with `just dev::down` before a reset.
+- Development site setup explicitly disables authentication, so calls without a credential manage the site in every backend build.
+- To work on sign-in, stop the stack and run `just dev::site-sign-in`: the backend then starts with sign-in. `just dev::site-reset` goes back to no sign-in.
 - Simulated models run on simulated hardware instead of the real GPUs: any set of GPUs on one simulated host, or a whole machine such as a GB10 or a Mac. Pass it as the inference choice, such as `just dev::site-reset simulated:rtx-5090,simulated:rtx-4090 docker`; `dotc site init --help` lists the names. Bare `simulated` is one RTX 5090. Asked interactively, the recipes list it beside the real GPUs.
 
 ## Adding models and apps

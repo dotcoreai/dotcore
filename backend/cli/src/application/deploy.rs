@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use clap::Args;
 use dotcore_catalog::{
     parameter_groups::{enabled_parameters, enabler},
-    typed_parameters::{canonical_text, default_value, is_secret},
+    typed_parameters::{canonical_text, is_secret},
 };
 use dotcore_proto::dotcore::{
     application::v1::{ApplicationDeployment, CreateApplicationDeploymentRequest},
@@ -33,7 +33,9 @@ use crate::{
     },
     output::{LazyTerminal, OutputFormat, present, write_yaml},
     parameters::{SECRET_MASK, mask_secret_values},
-    terminal::{Message, TerminalCondition, controlling_terminal_condition, open_terminal},
+    terminal::{
+        Message, TerminalCondition, controlling_terminal_condition, notify_stderr, open_terminal,
+    },
 };
 
 /// Arguments for deploying an application.
@@ -136,6 +138,12 @@ pub(crate) async fn application_deploy(
     let mut payload = AppPayload::from_settings(&selection.application, &arguments.settings)?;
     payload.name.clone_from(&arguments.name);
 
+    if let Some(warning) = &selection.defaults.warning {
+        notify_stderr(
+            &[Message::Warning(warning.clone())],
+            &format!("Warning: {warning}"),
+        );
+    }
     if arguments.dry_run {
         return report_dry_run(&selection, &payload, format);
     }
@@ -260,7 +268,7 @@ fn report_dry_run(
     }
 
     let mut messages = vec![Message::KeyValues(summary(selection, payload))];
-    messages.extend(parameter_table(&selection.application, payload));
+    messages.extend(parameter_table(selection, payload));
     messages.extend(storage_table(&selection.application, payload));
     messages.push(Message::Info(
         "The manager checks these values when the deployment is created.".to_owned(),
@@ -311,7 +319,8 @@ fn summary(selection: &Selection, payload: &AppPayload) -> Vec<(String, String)>
 
 /// The parameters an override can set, each with the value the deployment would take, what it
 /// accepts, and whether it is advanced or off until another parameter switches it on.
-fn parameter_table(application: &Application, payload: &AppPayload) -> Vec<Message> {
+fn parameter_table(selection: &Selection, payload: &AppPayload) -> Vec<Message> {
+    let application = &selection.application;
     let definitions = parameter_definitions(application);
     if definitions.is_empty() {
         return Vec::new();
@@ -321,7 +330,7 @@ fn parameter_table(application: &Application, payload: &AppPayload) -> Vec<Messa
         .as_ref()
         .map(|graph| graph.parameter_groups.as_slice())
         .unwrap_or_default();
-    let values = taken_values(definitions, payload);
+    let values = taken_values(selection, definitions, payload);
     let enabled = enabled_parameters(definitions, groups, &values);
     let rows = definitions
         .iter()
@@ -407,7 +416,11 @@ fn storage_table(application: &Application, payload: &AppPayload) -> Vec<Message
 
 /// The values the deployment would take: each parameter's default, replaced by the payload's
 /// value when it sets one.
-fn taken_values(definitions: &[ParameterDefinition], payload: &AppPayload) -> Vec<ParameterValue> {
+fn taken_values(
+    selection: &Selection,
+    definitions: &[ParameterDefinition],
+    payload: &AppPayload,
+) -> Vec<ParameterValue> {
     definitions
         .iter()
         .filter_map(|definition| {
@@ -417,10 +430,12 @@ fn taken_values(definitions: &[ParameterDefinition], payload: &AppPayload) -> Ve
                 .find(|value| value.parameter_id == definition.parameter_id)
                 .cloned()
                 .or_else(|| {
-                    default_value(definition).map(|value| ParameterValue {
-                        parameter_id: definition.parameter_id.clone(),
-                        value: Some(value),
-                    })
+                    selection
+                        .parameter_default(definition)
+                        .map(|value| ParameterValue {
+                            parameter_id: definition.parameter_id.clone(),
+                            value: Some(value),
+                        })
                 })
         })
         .collect()

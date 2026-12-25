@@ -70,6 +70,8 @@ removing it is not an irreversible action and needs no approval.
   helpers or by hand-editing its files.
 - Simulated inference runs on simulated hardware, chosen as `simulated:<name>` inference choices (`dotc site init --help` lists the names). Compose the GPUs a check needs rather than defaulting to a whole machine. It replaces the node's real GPUs, so never pair it with `nvidia` or `apple` inference on one node; use a cluster with a simulated worker.
 - Stop the stack with `just dev::down` before a reset, then retry if the site lock is held.
+- Development site recipes pass `--no-auth`, explicitly disabling authentication in every build.
+  `just dev::site-sign-in` creates an administrator and restores authentication until the next reset.
 - Run destructive recipes non-interactively: `DOTCORE_YES=1` plus both runtime choices, such as
   `DOTCORE_YES=1 just dev::site-reset simulated docker`.
 
@@ -134,4 +136,7 @@ hosts by themselves, within the [workspace sandbox](#workspace-sandbox).
 
 ## Changing the development tooling
 
+- Keep `just dev::test` independent of the backend build. Use a fake `dotc` to check the arguments a
+  recipe passes. The dev shell's `dotc` runs `nix run .#dotc`, which can trigger a release build in
+  CI. Test real CLI behavior in `backend/cli/tests/`, where Cargo already builds the binary.
 - Run `just dev::test` after changing anything in `dev/`.

@@ -2,12 +2,12 @@
 
 Apps run next to your models and use them. Deploy one from **Apps**, then **Catalog**, or with `dotc app deploy`.
 
-| App                       | What it's for                                  | Login                         |
-| ------------------------- | ---------------------------------------------- | ----------------------------- |
-| [Open WebUI](#open-webui) | Chat with your models                          | Optional, set when you deploy |
-| [ComfyUI](#comfyui)       | Generate images and video from workflows       | None                          |
-| [Hermes](#hermes)         | An AI agent with tools, memory and a dashboard | Set when you deploy           |
-| [n8n](#n8n)               | Automate workflows that call your models       | Set when you deploy           |
+| App                      | What it's for                                 | Login                             |
+| ------------------------ | --------------------------------------------- | --------------------------------- |
+| [Open WebUI](#open-webui) | Chat with your models                         | On by default; set at deployment  |
+| [ComfyUI](#comfyui)       | Generate images and video from workflows      | None                              |
+| [Hermes](#hermes)         | An AI agent with tools, memory and a dashboard | Required                          |
+| [n8n](#n8n)               | Automate workflows that call your models      | Required                          |
 
 ## Open WebUI
 
@@ -16,7 +16,7 @@ Upstream: [Open WebUI](https://github.com/open-webui/open-webui).
 **Using it**
 
 - Open it from the console. It opens straight into the chat, with your routes listed as models.
-- To require a login, turn on **Require login** when you deploy. Sign in with the email and password in the deployment's sidebar.
+- **Require login** is on by default. If it's on, sign in with the email and password in the deployment's sidebar.
 
 **Good to know**
 

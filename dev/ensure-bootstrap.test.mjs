@@ -84,7 +84,7 @@ async function fixture(t) {
 
 const frontendInstall = ["npm ci"];
 const siteInit = [
-  "dotc site init --site-dir SITE --catalog-dir CATALOG --host 192.0.2.44 --inference simulated --applications simulated --non-interactive",
+  "dotc site init --site-dir SITE --catalog-dir CATALOG --host 192.0.2.44 --inference simulated --applications simulated --non-interactive --no-auth",
 ];
 
 /** Keeps the lines the bootstrap step prints, dropping the recipe command lines just echoes. */

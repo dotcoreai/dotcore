@@ -890,6 +890,7 @@ pub(super) fn manager_controller(
         desired,
         current,
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities,
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1189,6 +1190,7 @@ where
         current,
         target_runtimes(runtime),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -1217,6 +1219,7 @@ where
         current,
         target_runtimes(runtime),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver,
@@ -1241,6 +1244,7 @@ where
         desired,
         current,
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities: test_target_capability_source(),
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -2961,6 +2965,7 @@ pub(super) fn controller_for_application_and_target_source(
         desired,
         InMemoryCurrentState::new("site-one").expect("current repository"),
         ApplicationControllerConfiguration {
+            login_default: Default::default(),
             target_capabilities,
             configuration_sources: ApplicationConfigurationSources::default(),
             inference_route_resolver: test_inference_route_resolver(),
@@ -3151,7 +3156,7 @@ pub(super) fn application_with_storage_choices() -> Application {
 pub(super) fn application_with_secret_parameters() -> Application {
     use dotcore_proto::dotcore::catalog::v1::{
         ApplicationSecretBinding, ApplicationSecretForm, ParameterDefinition, ParameterVisibility,
-        TextParameterSchema, parameter_definition::ParameterType,
+        TextParameterSchema, application_secret_binding, parameter_definition::ParameterType,
     };
 
     let mut application = application();
@@ -3187,20 +3192,24 @@ pub(super) fn application_with_secret_parameters() -> Application {
         ApplicationSecretBinding {
             binding_name: "password".to_owned(),
             environment_variable: "PASSWORD".to_owned(),
-            parameter_id: "password".to_owned(),
+            source: Some(application_secret_binding::Source::ParameterId(
+                "password".to_owned(),
+            )),
             form: ApplicationSecretForm::Plain as i32,
         },
         ApplicationSecretBinding {
             binding_name: "password-hash".to_owned(),
             environment_variable: "PASSWORD_HASH".to_owned(),
-            parameter_id: "password".to_owned(),
+            source: Some(application_secret_binding::Source::ParameterId(
+                "password".to_owned(),
+            )),
             form: ApplicationSecretForm::Bcrypt as i32,
         },
     ];
     application
 }
 
-/// The secret-parameter test application with a boolean `login` switch, off by default and bound
+/// The secret-parameter test application with a boolean `login` switch bound
 /// to `LOGIN`, whose switched group holds the `username` and `password` parameters.
 pub(super) fn application_with_login_switch() -> Application {
     use dotcore_proto::dotcore::catalog::v1::{
@@ -3210,6 +3219,11 @@ pub(super) fn application_with_login_switch() -> Application {
 
     let mut application = application_with_secret_parameters();
     let graph = application.graph.as_mut().expect("graph");
+    graph.login = Some(
+        dotcore_proto::dotcore::catalog::v1::application_graph::Login::LoginSwitchParameterId(
+            "login".to_owned(),
+        ),
+    );
     graph.parameters.insert(
         0,
         ParameterDefinition {
@@ -3302,6 +3316,11 @@ pub(super) fn application() -> Application {
         preferred_accelerators: Vec::new(),
         license: None,
         graph: Some(ApplicationGraph {
+            login: Some(
+                dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                    dotcore_proto::google::protobuf::Empty {},
+                ),
+            ),
             services: vec![ApplicationService {
                 service_name: "web".to_owned(),
                 artifact: Some(digest_artifact(

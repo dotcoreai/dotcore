@@ -6,12 +6,15 @@
 
 use std::path::Path;
 
+use anyhow::Context;
+
 use dotcore_site::initial::input_store::{
     InitialSiteInputWriter, InitialSitePresence, InitialSiteWriteError,
 };
 
 use super::{
     HostAwareIdentityGenerator, SiteInitArgs, SiteLocation, SiteResetArgs,
+    administrator::{self, AdministratorPlan},
     collection::{CollectionAdapters, CollectionMode, collect_initial_site},
     output::{SiteDocument, SiteReport},
     recorded_host, reset, system_initial_site_prober, system_listener_host, validator,
@@ -20,7 +23,7 @@ use crate::{
     RootPathArgs,
     hosts::{ListenerHost, SystemHostEnvironment},
     launcher::StartCommand,
-    output::{OutputFormat, write_yaml},
+    output::{LazyTerminal, OutputFormat, write_yaml},
     terminal::open_terminal,
 };
 
@@ -29,6 +32,7 @@ pub(super) async fn initialize(
     arguments: SiteInitArgs,
     paths: &RootPathArgs,
     format: OutputFormat,
+    verbose: bool,
 ) -> anyhow::Result<()> {
     if arguments.replace && arguments.force {
         return reset::reset(
@@ -51,6 +55,15 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
+                let can_ask =
+                    administrator::can_ask(&arguments.configuration, format == OutputFormat::Yaml);
+                administrator::offer(
+                    site_dir,
+                    can_ask,
+                    verbose,
+                    &mut LazyTerminal::new(),
+                    &mut std::io::stdin().lock(),
+                )?;
                 if format == OutputFormat::Yaml {
                     write_yaml(&SiteDocument::at("alreadyInitialized", site_dir)?)?;
                 }
@@ -58,6 +71,9 @@ pub(super) async fn initialize(
             }
         }
     }
+    let plan =
+        AdministratorPlan::from_arguments(&arguments.configuration, format == OutputFormat::Yaml)
+            .context("no way to set up the administrator")?;
     let start = (!arguments.from_launcher).then(|| StartCommand::for_paths(paths));
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
@@ -66,7 +82,7 @@ pub(super) async fn initialize(
     let mode = CollectionMode::select(&arguments.configuration, || {
         terminal.insert(open_terminal()).as_mut()
     })?;
-    initialize_site(
+    let report = initialize_site(
         arguments,
         &location,
         listener.as_ref(),
@@ -77,8 +93,12 @@ pub(super) async fn initialize(
             identities: &mut identities,
         },
     )
-    .await?
-    .print(format, start.as_ref())
+    .await?;
+    drop(terminal);
+    if report.initialized_new_site() {
+        administrator::setup_after_write(site_dir, &plan)?;
+    }
+    report.print(format, start.as_ref())
 }
 
 /// Collects the site in `mode`, then writes it unless an existing site already matches, and

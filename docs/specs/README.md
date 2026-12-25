@@ -20,7 +20,8 @@ Read this page first, then the page for the subject you work on. Terms from the
 | [Runtime](runtime.md) | Starting and stopping workloads on one machine | Runtime backends, engine integration registry |
 | [Inference](inference.md) | Routes and serving requests | Route manager, inference router |
 | [Storage](storage.md) | Artifacts, records, node state, caches, metrics, logs, backups | Artifact manager, site store, node store, observability, backups manager |
-| [Access](access.md) | Identity, machine trust, secrets, entitlement, cloud link | Identity and access manager, cloud connector, metering and entitlement manager |
+| [Access](access.md) | Identity, sign-in, credentials, machine trust, secrets, entitlement, cloud link | Identity and access manager, cloud connector, metering and entitlement manager |
+| [Security](security.md) | What each layer protects, from whom, and what Dotcore trusts | Identity and access manager, with every entry point |
 | [CLI](cli.md) | `dotc`, the command-line client | (client) |
 | [Console](console.md) | The web client | (client) |
 
@@ -49,7 +50,8 @@ flowchart TB
   authority and the entry points clients use. A site may have no worker nodes.
 - Every node, the site manager node included, runs model and application deployments.
 - Clients own no product state. The management API, the inference API, the share entry point and
-  app access are separate entry points. They aren't extra components or required network hops.
+  app access are separate entry points with separate access policies ([security](security.md)). They
+  aren't extra components or required network hops.
 - Other Dotcore sites reach only the routes you share with them, through the share entry point
   ([access](access.md#sharing-a-model)).
 - These are logical boundaries. Packaging, which process hosts a component, and where an adapter
@@ -64,8 +66,8 @@ flowchart TB
 - Team managers decide access and resource allocation.
 
 People reach Dotcore through three clients: the console for graphical management and visibility,
-the CLI for local administration and scripts, and the APIs for programmatic management, inference
-and app access. Inference clients include SDKs, applications and evaluation harnesses.
+the CLI for local administration and scripts, and the APIs for inference and app access. Inference
+clients include SDKs, applications and evaluation harnesses.
 
 ## Principles
 

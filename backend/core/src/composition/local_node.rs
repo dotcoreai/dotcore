@@ -927,6 +927,7 @@ impl LocalNodeSite {
             std::fs::copy(source.join(file), root.join(file)).expect("fixture file");
         }
         dotcore_catalog::test_support::write_single_release_lines(&root.join("catalog"));
+        crate::test_support::set_up_site_administrator(&root);
         let master = root.join("master-catalog");
         dotcore_catalog::test_support::create_empty_catalog_source(&master);
         dotcore_catalog::test_support::write_hardware_classes(&master);
@@ -1186,6 +1187,7 @@ graph:
               projection: "APPLICATION_INFERENCE_ROUTE_PROJECTION_ROUTE_NAME"
       storageBindings: [{ bindingName: "data", displayName: "Data", description: "Application files.", mountPath: "/data", kind: "STORAGE_KIND_DATA", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }]
       readiness: { httpGet: { portName: "http", path: "/health" } }
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"

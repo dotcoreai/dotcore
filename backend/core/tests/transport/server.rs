@@ -98,9 +98,18 @@ async fn only_manager_exposes_management_and_inference_apis() {
     ))
     .expect("manager management endpoint");
 
-    let mut manager_catalog = CatalogServiceClient::connect(manager_endpoint.uri().to_owned())
-        .await
-        .expect("manager management API connection");
+    let mut manager_catalog =
+        CatalogServiceClient::new(support::management::with_local_credential(
+            manager_endpoint
+                .connect()
+                .await
+                .expect("manager management API connection"),
+            harness
+                .manager()
+                .addresses()
+                .management
+                .expect("management listener"),
+        ));
     let manager_models = manager_catalog
         .list_models(ListModelsRequest {})
         .await
@@ -113,16 +122,14 @@ async fn only_manager_exposes_management_and_inference_apis() {
             .any(|model| model.model_id == "fixture-model")
     );
 
-    let http = reqwest::Client::new();
-    let manager_inference = http
-        .get(format!(
-            "http://{}/v1/models",
-            harness
-                .manager()
-                .addresses()
-                .inference
-                .expect("inference listener")
-        ))
+    let inference_address = harness
+        .manager()
+        .addresses()
+        .inference
+        .expect("inference listener");
+    let manager_inference = support::inference::client(inference_address)
+        .await
+        .request(reqwest::Method::GET, "/v1/models")
         .send()
         .await
         .expect("manager inference API connection");
@@ -416,11 +423,13 @@ async fn async_openai_client_runs_simulated_model_and_streamed_tool_chat() {
     let inference_address = backend.addresses().inference.expect("inference listener");
     let mut server = tokio::spawn(backend.serve());
 
+    let fixture_client = support::inference::client(inference_address).await;
     let client = Client::with_config(
         OpenAIConfig::new()
-            .with_api_key("test")
+            .with_api_key(fixture_client.key())
             .with_api_base(format!("http://{inference_address}/v1")),
-    );
+    )
+    .with_http_client(support::inference::http_client());
     let models = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if server.is_finished() {
@@ -1401,9 +1410,8 @@ async fn manager_backend_server_streams_resource_watches() {
     let mut server = tokio::spawn(backend.serve());
 
     // Created before the clock moves: a collection stamped ahead of real time reads as stale.
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{address}"))
-        .await
-        .expect("model API connection");
+    let mut models =
+        ModelDeploymentServiceClient::new(support::management::management_channel(address).await);
     let deployment_id = models
         .create_model_deployment(CreateModelDeploymentRequest {
             source: Some(
@@ -1536,9 +1544,7 @@ async fn manager_backend_server_streams_resource_watches() {
     let hidden = ConsoleSettings {
         get_started_hidden: true,
     };
-    let accepted = SiteServiceClient::connect(format!("http://{address}"))
-        .await
-        .expect("site API connection")
+    let accepted = SiteServiceClient::new(support::management::management_channel(address).await)
         .update_console_settings(UpdateConsoleSettingsRequest {
             settings: Some(hidden),
             update_mask: Some(FieldMask {
@@ -1789,7 +1795,12 @@ async fn grpc_web_response(
     server: &mut tokio::task::JoinHandle<Result<(), CompositionError>>,
 ) -> Vec<u8> {
     let mut stream = management_connection(address, server).await;
-    stream.write_all(request).await.expect("gRPC-Web request");
+    stream
+        .write_all(&crate::support::management::authorized_http_request(
+            address, request,
+        ))
+        .await
+        .expect("gRPC-Web request");
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
         .await
@@ -1844,7 +1855,9 @@ impl GrpcWebStream {
         };
         stream
             .connection
-            .write_all(request)
+            .write_all(&crate::support::management::authorized_http_request(
+                address, request,
+            ))
             .await
             .expect("gRPC-Web request");
         let headers_end = loop {

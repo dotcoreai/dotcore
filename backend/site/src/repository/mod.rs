@@ -12,7 +12,7 @@ use dotcore_domain::inference_route::{RouteUnloadPlan, classify_unload};
 use dotcore_domain::scheduling_rule::remove_deployments;
 use dotcore_proto::{
     dotcore::{
-        access::v1::ModelShare,
+        access::v1::{ModelShare, StoredApiKey},
         application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
         inference::v1::InferenceRoute,
         model::v1::{
@@ -377,6 +377,29 @@ impl SiteRepository {
         Ok(result)
     }
 
+    /// Runs an access-manager-defined mutation of user API keys only. Accepted changes notify
+    /// observers even when writing the site fails.
+    pub fn mutate_api_keys<T, E: std::error::Error + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Vec<StoredApiKey>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
+        let mut candidate = current.site.clone();
+        let result = operation(&mut candidate.api_keys).map_err(ScopedSiteMutationError::Owner)?;
+        if candidate == current.site {
+            self.flush(&mut current)
+                .map_err(ScopedSiteMutationError::Repository)?;
+            return Ok(result);
+        }
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let contents = yaml::to_string(&candidate)
+            .map_err(SiteRepositoryError::SerializeYaml)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        self.persist_mutation(&mut current, candidate, &contents)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        Ok(result)
+    }
+
     /// Runs a membership mutation: adding a joined node with its execution targets, replacing a
     /// declared node's addresses, or replacing a node's execution targets. The operation runs under
     /// the site lock and sees the deployments read-only, so what it checks holds until the change
@@ -708,6 +731,15 @@ impl SiteRepository {
     ) -> Result<T, SiteRepositoryError> {
         let current = lock(&self.state)?;
         Ok(read(&current.site.application_deployments))
+    }
+
+    /// Runs a read over the accepted user API keys. The reader may not call back into the store.
+    pub fn with_api_keys<T>(
+        &self,
+        read: impl FnOnce(&[StoredApiKey]) -> T,
+    ) -> Result<T, SiteRepositoryError> {
+        let current = lock(&self.state)?;
+        Ok(read(&current.site.api_keys))
     }
 
     /// Runs `read` over the complete accepted site while holding the site guard, so no site

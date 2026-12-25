@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::bail;
 use dotcore_catalog::{
     parameter_groups::enabled_parameters,
-    typed_parameters::{canonical_text, default_value, is_secret},
+    typed_parameters::{canonical_text, is_secret},
 };
 use dotcore_proto::dotcore::{
     application::v1::ApplicationDeployment,
@@ -374,6 +374,14 @@ impl Wizard<'_> {
             Step::Settings | Step::Advanced => return Vec::new(),
         }
         let mut notes = vec![Message::KeyValues(self.draft.review_facts())];
+        notes.extend(
+            self.draft
+                .selection
+                .defaults
+                .warning
+                .clone()
+                .map(Message::Warning),
+        );
         notes.extend(self.refusal.clone().map(Message::Error));
         notes
     }
@@ -476,7 +484,8 @@ impl Draft {
             .map(|definition| {
                 (
                     definition.parameter_id.clone(),
-                    default_value(definition)
+                    selection
+                        .parameter_default(definition)
                         .map(|value| canonical_text(&value))
                         .unwrap_or_default(),
                 )
@@ -788,7 +797,10 @@ impl Draft {
                 continue;
             }
             let text = self.values.get(id).map(String::as_str).unwrap_or_default();
-            let default = default_value(definition).map(|value| canonical_text(&value));
+            let default = self
+                .selection
+                .parameter_default(definition)
+                .map(|value| canonical_text(&value));
             if text.is_empty() || Some(text) == default.as_deref() {
                 continue;
             }
@@ -847,7 +859,8 @@ impl Draft {
                 {
                     texts.insert(
                         definition.parameter_id.clone(),
-                        default_value(definition)
+                        self.selection
+                            .parameter_default(definition)
                             .map(|value| canonical_text(&value))
                             .unwrap_or_default(),
                     );

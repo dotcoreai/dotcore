@@ -6,7 +6,7 @@
 
 use std::error::Error;
 
-use dotcore::{composition::CompositionError, sizing_fit::FitError};
+use dotcore::{AccessStoreError, composition::CompositionError, sizing_fit::FitError};
 use dotcore_site::{
     initial::input_store::InitialSiteWriteError,
     membership::{
@@ -51,6 +51,10 @@ const REMOVE_LEAVE_THEN_JOIN: &str = " using `dotc node remove` on the manager, 
 
 /// Returns the text that completes the remedy of a backend error, starting with its separator.
 fn command_hint(error: &(dyn Error + 'static)) -> Option<&'static str> {
+    if let Some(error) = error.downcast_ref::<AccessStoreError>() {
+        return matches!(error, AccessStoreError::AdministratorMissing)
+            .then_some(" with `dotc site administrator`");
+    }
     if let Some(error) = error.downcast_ref::<SiteRepositoryError>() {
         return matches!(error, SiteRepositoryError::SchemaMismatch(_)).then_some(SITE_RESET);
     }
@@ -131,7 +135,11 @@ fn deployment_hint(error: &(dyn Error + 'static)) -> Option<String> {
             ManagementError::Call { group, code, .. } => {
                 (*code == Code::NotFound).then(|| see_list(*group))
             }
-            ManagementError::NotAccepted { .. } => None,
+            ManagementError::NotAccepted { .. }
+            | ManagementError::LocalCredentialReadTask { .. }
+            | ManagementError::LocalCredentialReadTimedOut { .. }
+            | ManagementError::LocalCredentialUnreadable { .. }
+            | ManagementError::LocalCredentialInvalid { .. } => None,
         };
     }
     if let Some(error) = error.downcast_ref::<ReferenceError>() {

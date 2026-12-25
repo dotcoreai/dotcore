@@ -75,7 +75,7 @@ fn hw_docker_site_init_replace_force_removes_residue_like_reset() {
     let _serial = DOCKER_TEST_LOCK.lock().expect("Docker test lock");
     let fixture = DockerResetFixture::new(prepare_docker_fixture_image());
     fixture.create();
-    let command = ["site", "init", "--replace", "--force"];
+    let command = ["site", "init", "--no-auth", "--replace", "--force"];
 
     let unconfirmed = fixture.fresh_site_output(&command, false);
 
@@ -351,7 +351,7 @@ impl NodeLeaveFixture {
         std::fs::create_dir_all(&self.root).expect("create fixture root");
         let initialized = self
             .dotc()
-            .args(["site", "init", "--site-dir"])
+            .args(["site", "init", "--no-auth", "--site-dir"])
             .arg(&self.site_dir)
             .args([
                 "--inference",
@@ -369,6 +369,15 @@ impl NodeLeaveFixture {
             .output()
             .expect("run dotc site init");
         assert_success("dotc site init", &initialized);
+        // Exercise the protected path: installing an administrator replaces the setup opt-out.
+        dotcore::StoppedSiteAccess::open(&self.site_dir)
+            .expect("open the fixture's access store")
+            .set_administrator(
+                "fixture-admin",
+                &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+            )
+            .expect("fixture administrator");
+        let _ = std::fs::remove_file(format!("{}.lock", self.site_dir.display()));
         self.join_worker();
 
         let site: dotcore_proto::dotcore::site::v1::Site =
@@ -440,6 +449,8 @@ impl NodeLeaveFixture {
             .dotc()
             .args(["node", "add", "--yes", "--manager"])
             .arg(manager.address().to_string())
+            .arg("--site-dir")
+            .arg(&self.site_dir)
             .arg("--token-file")
             .arg(&token_file)
             .stdout(Stdio::piped())
@@ -600,7 +611,7 @@ impl DockerResetFixture {
     }
 
     fn reset_output(&self, yes: bool) -> Output {
-        self.fresh_site_output(&["site", "reset"], yes)
+        self.fresh_site_output(&["site", "reset", "--no-auth"], yes)
     }
 
     /// Runs `subcommand` (`site reset` or `site init --replace --force`) non-interactively.

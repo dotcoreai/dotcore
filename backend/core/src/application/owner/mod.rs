@@ -42,13 +42,15 @@ use dotcore_site::{
 use futures_util::future::BoxFuture;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::application::ApplicationLoginDefault;
 use crate::application::configuration_sources::ApplicationConfigurationSources;
 use crate::application::deployment_state::*;
 use crate::application::errors::{
     ApplicationLifecycleError, TargetIneligibility, configuration, configuration_with_source,
 };
 use crate::application::lifecycle::{
-    ApplicationLifecycleController, ApplicationPlanningInputs, ApplicationTargetInputs,
+    ApplicationDeploymentLogin, ApplicationLifecycleController, ApplicationPlanningInputs,
+    ApplicationTargetInputs,
 };
 use crate::application::realizer::accelerator_memory::node_hosted_projection;
 use crate::application::repository::{
@@ -69,6 +71,7 @@ use projection::project;
 /// Composed controller inputs that are not catalog or site-owned state.
 pub struct ApplicationControllerConfiguration {
     pub configuration_sources: ApplicationConfigurationSources,
+    pub(crate) login_default: ApplicationLoginDefault,
     pub inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     pub target_capabilities: Arc<dyn TargetCapabilitySource>,
     pub secret_generator: Arc<dyn crate::SecretGenerator>,
@@ -101,6 +104,7 @@ impl ApplicationController {
     ) -> Result<Self, ApplicationLifecycleError> {
         let ApplicationControllerConfiguration {
             configuration_sources,
+            login_default,
             inference_route_resolver,
             target_capabilities,
             secret_generator,
@@ -112,6 +116,7 @@ impl ApplicationController {
         let owner = Arc::new(ApplicationOwner {
             catalog,
             configuration_sources,
+            login_default,
             inference_route_resolver,
             target_capabilities,
             secret_generator,
@@ -251,6 +256,21 @@ impl ApplicationLifecycleController for ApplicationController {
 }
 
 impl ApplicationPlanningInputs for ApplicationController {
+    fn deployment_login(
+        &self,
+        application_id: &str,
+    ) -> Result<ApplicationDeploymentLogin, ApplicationLifecycleError> {
+        validate_id(application_id)?;
+        let application = operations::resolve_application(&self.owner, application_id)?;
+        let graph = application
+            .graph
+            .as_ref()
+            .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
+        Ok(parameters::deployment_login(
+            graph,
+            self.owner.login_default,
+        ))
+    }
     fn planning_inputs<'a>(
         &'a self,
         application_id: &'a str,
@@ -267,6 +287,7 @@ impl ApplicationPlanningInputs for ApplicationController {
 struct ApplicationOwner {
     catalog: Arc<Catalog>,
     configuration_sources: ApplicationConfigurationSources,
+    login_default: ApplicationLoginDefault,
     inference_route_resolver: Arc<dyn InferenceRouteResolver>,
     target_capabilities: Arc<dyn TargetCapabilitySource>,
     secret_generator: Arc<dyn crate::SecretGenerator>,

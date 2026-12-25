@@ -54,16 +54,13 @@ function emptyDiagnostics(): DiagnosticLogOperations {
 }
 
 describe("ProfileMenu", () => {
-  it("identifies the static operator through an accessible trigger and menu", async () => {
+  it("offers console settings without an operator identity", async () => {
     const user = setupUser();
     renderProfileMenu();
 
-    const trigger = screen.getByRole("button", { name: "Open profile menu" });
-    expect(trigger).toHaveTextContent("LU");
-    expect(trigger).toHaveTextContent("Local user");
-    expect(trigger).toHaveTextContent("Administrator");
-    expect(trigger.querySelector(".console-profile-copy")).toBeInTheDocument();
-    expect(trigger.querySelector(".console-profile-avatar")).toHaveTextContent("LU");
+    const trigger = screen.getByRole("button", { name: "Open console menu" });
+    expect(trigger).not.toHaveTextContent("Administrator");
+    expect(trigger.querySelector(".console-profile-avatar svg")).toBeInTheDocument();
 
     await user.click(trigger);
 
@@ -84,6 +81,7 @@ describe("ProfileMenu", () => {
     expect(items.map((item) => item.textContent)).toEqual([
       "Get started",
       "Preferences",
+      "API keys",
       "Site logs",
       "Dark mode",
     ]);
@@ -112,7 +110,7 @@ describe("ProfileMenu", () => {
         await waitFor(() =>
           expect(screen.getByRole("menuitem", { name: "Get started" })).toHaveFocus(),
         );
-        await user.keyboard("{ArrowDown}{ArrowDown}");
+        await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
         await waitFor(() =>
           expect(screen.getByRole("menuitem", { name: "Site logs" })).toHaveFocus(),
         );
@@ -126,7 +124,7 @@ describe("ProfileMenu", () => {
       const initialUrl = window.location.href;
       renderProfileMenu(emptyDiagnostics());
 
-      const trigger = screen.getByRole("button", { name: "Open profile menu" });
+      const trigger = screen.getByRole("button", { name: "Open console menu" });
       await openLogs(user, trigger);
 
       const dialog = await screen.findByRole("dialog", { name: "Site logs" });
@@ -150,7 +148,7 @@ describe("ProfileMenu", () => {
     const user = setupUser();
     renderProfileMenu();
 
-    const trigger = screen.getByRole("button", { name: "Open profile menu" });
+    const trigger = screen.getByRole("button", { name: "Open console menu" });
     await user.click(trigger);
     const darkMode = screen.getByRole("menuitemcheckbox", { name: "Dark mode" });
 
@@ -169,7 +167,7 @@ describe("ProfileMenu", () => {
     const user = setupUser();
     renderProfileMenu();
 
-    const trigger = screen.getByRole("button", { name: "Open profile menu" });
+    const trigger = screen.getByRole("button", { name: "Open console menu" });
     await user.click(trigger);
     expect(screen.getByRole("menu")).toBeVisible();
 

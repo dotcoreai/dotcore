@@ -120,6 +120,22 @@ describe("runStreamLoop", () => {
     stop();
   });
 
+  it("never retries an unauthenticated stream, even after visibility changes", async () => {
+    const harness = new Harness();
+    const stop = harness.run({ terminalCodes: [] });
+    await flush();
+
+    harness.streams[0].fail(new ConnectError("The session ended", Code.Unauthenticated));
+    await flush();
+    setVisibility("hidden");
+    setVisibility("visible");
+    await advance(30_000);
+
+    expect(harness.streams).toHaveLength(1);
+    expect(harness.failures).toEqual([{ code: Code.Unauthenticated, terminal: true }]);
+    stop();
+  });
+
   it("honors the caller's terminal codes", async () => {
     const harness = new Harness();
     const stop = harness.run({ terminalCodes: [Code.InvalidArgument] });

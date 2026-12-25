@@ -27,7 +27,7 @@ use dotcore_site::{
         session::{ManagerNodeControlClient, NodeControlObservations, NodeControlSessionTask},
     },
     private_transport::JoinGate,
-    store::prepare_joined_node_store,
+    store::{FileCurrentState, prepare_joined_node_store},
     view::fencing::NodeIncarnation,
     worker_channels::WorkerChannels,
 };
@@ -55,7 +55,10 @@ pub struct Backend {
     server: crate::server::Server,
     observers: ObserverStarters,
     _logging: crate::logging::BackendLogging,
-    _site_input_lock: Option<SiteInputLock>,
+
+    /// This run's local credential, removed when the backend stops.
+    _local_credential: Option<PublishedLocalCredential>,
+    session_writes: Option<SessionWriteLifetime>,
     _worker_custody: Option<WorkerNodeCustody>,
     _lifecycle: BackendLifecycleHandles,
 }
@@ -237,6 +240,10 @@ impl Backend {
         })?;
         super::node_binding::require_full_site_manager(&configuration.site_paths.root)?;
         let current = super::open_owner_state(&configuration.site_paths)?;
+        let custody = Arc::new(ManagerWriteCustody {
+            _site_input_lock: site_input_lock,
+            _owner_state: current.clone(),
+        });
         let site = super::loading::load_backend_site(&configuration.site_paths)?.snapshot()?;
         let logging_retention_days = super::node_binding::validated_logging_retention_days_for(
             &configuration.site_paths.root,
@@ -296,6 +303,7 @@ impl Backend {
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
+                session_write_custody: Some(custody.clone()),
             },
             inference_port,
             settings,
@@ -304,6 +312,113 @@ impl Backend {
             worker_channels,
         )
         .await?;
+        let credential_addresses = transports
+            .local_management_addresses()
+            .map_err(crate::server::ServerError::from)?;
+        let inference_addresses = transports
+            .local_inference_addresses()
+            .map_err(crate::server::ServerError::from)?;
+        let coding_agents = crate::access::CodingAgentCredentials::open(
+            configuration.site_paths.root.clone(),
+            custody.clone(),
+        )
+        .await
+        .map_err(|error| {
+            super::CompositionError::composition_with_source(
+                "coding-agent credential storage",
+                error,
+            )
+        })?;
+        let management_hosts = addresses
+            .management
+            .into_iter()
+            .flat_map(|address| {
+                let configured = server
+                    .management_bind_address
+                    .host()
+                    .map(|host| format!("{host}:{}", address.port()));
+                std::iter::once(address.to_string()).chain(configured)
+            })
+            .chain(credential_addresses.iter().map(ToString::to_string));
+        let inference_policy = {
+            let direct_authorities = inference_addresses
+                .iter()
+                .map(ToString::to_string)
+                .chain(
+                    server
+                        .inference_bind_address
+                        .host()
+                        .map(|host| format!("{host}:{inference_port}")),
+                )
+                .chain(
+                    site.nodes
+                        .iter()
+                        .filter(|node| node.site_manager.is_some())
+                        .map(|node| format!("{}:{inference_port}", node.host)),
+                )
+                .map(|host| host.parse::<http::uri::Authority>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|source| {
+                    super::CompositionError::composition_with_source(
+                        "validate inference listener authorities",
+                        source,
+                    )
+                })?;
+            let origins = server
+                .allowed_origins
+                .iter()
+                .map(|origin| {
+                    origin
+                        .to_str()
+                        .ok()
+                        .and_then(|origin| origin.parse::<http::Uri>().ok())
+                        .ok_or_else(|| {
+                            super::CompositionError::composition(
+                                "invalid configured inference ingress origin",
+                            )
+                        })
+                })
+                .collect::<CompositionResult<Vec<_>>>()?;
+            let site = &capabilities.manager.site_repository;
+            let user_keys = crate::access::UserApiKeyAdmission::new(
+                site.clone(),
+                Arc::clone(&clock),
+                timing.api_key,
+                custody.clone(),
+            )?;
+            let app_keys = crate::access::ApplicationKeyAdmission::new(site)?;
+            let sign_in = capabilities.manager.sign_in.clone();
+            let coding_agents = coding_agents.clone();
+            crate::router::http::PublicInferencePolicy::new(
+                sign_in.authentication_disabled(),
+                direct_authorities,
+                origins,
+                move |presented| -> Option<futures_util::future::BoxFuture<'static, ()>> {
+                    if let Some(ended) = sign_in.admit_inference_session(presented) {
+                        return Some(Box::pin(ended));
+                    }
+                    if let Some(ended) = user_keys.admit(presented) {
+                        return Some(Box::pin(ended));
+                    }
+                    app_keys
+                        .admit(presented)
+                        .or_else(|| coding_agents.admit(presented))
+                        .map(|ended| Box::pin(ended.cancelled_owned()) as _)
+                },
+            )
+        };
+        let session_writes = SessionWriteLifetime {
+            sign_in: capabilities.manager.sign_in.clone(),
+            custody,
+        };
+        let admission = crate::access::ManagementAdmission::new(
+            capabilities.manager.sign_in.clone(),
+            management_hosts,
+            &server.allowed_origins,
+        );
+        let local_credential =
+            publish_local_credential(&session_writes, credential_addresses, inference_addresses)
+                .await?;
         // Joins record into the manager's site and trust each joined node in the listener's live
         // pins; the listener admits joining machines while any join holds its gate open.
         let join_gate = JoinGate::default();
@@ -357,11 +472,16 @@ impl Backend {
             PrivateListener::new(private_configuration, private_routes, &timing);
         private_listener.join_gate = join_gate;
         private_listener.membership = Some(Arc::new(membership));
+        let public = crate::server::PublicServices {
+            allowed_origins: server.allowed_origins,
+            admission,
+            routes: routes.add_service(coding_agents.into_server()),
+            router,
+            inference_policy,
+        };
         let server = crate::server::Server::prepare(
             transports,
-            server.allowed_origins,
-            routes,
-            Some(router),
+            Some(public),
             Some(private_listener),
             shutdown,
         )
@@ -380,7 +500,8 @@ impl Backend {
             server,
             observers,
             _logging: logging,
-            _site_input_lock: Some(site_input_lock),
+            _local_credential: Some(local_credential),
+            session_writes: Some(session_writes),
             _worker_custody: None,
             _lifecycle: lifecycle,
         })
@@ -419,6 +540,9 @@ impl Backend {
             result = self.server.serve() => result.map_err(super::CompositionError::from),
             () = observer_tasks.removed_from_site() => Err(super::CompositionError::RemovedFromSite),
         };
+        if let Some(session_writes) = &self.session_writes {
+            session_writes.sign_in.shutdown_session_writes().await;
+        }
         if let Err(error) = &result {
             error!(event_kind = "backend_server_failed", error = %error, "backend server failed");
         }
@@ -559,8 +683,6 @@ where
     let mut addresses = transports.addresses();
     let server = crate::server::Server::prepare(
         transports,
-        Vec::new(),
-        tonic::service::Routes::default(),
         None,
         Some(PrivateListener::new(
             private_configuration,
@@ -577,10 +699,35 @@ where
         server,
         observers: ObserverStarters::joined_node_worker(starters),
         _logging: logging,
-        _site_input_lock: None,
+        _local_credential: None,
+        session_writes: None,
         _worker_custody: Some(custody),
         _lifecycle: BackendLifecycleHandles::Worker { _node: node },
     })
+}
+
+/// Removes the credential before releasing site custody, even if preparation was cancelled.
+struct PublishedLocalCredential {
+    _file: crate::access::LocalCredentialFile,
+    _custody: Arc<ManagerWriteCustody>,
+}
+
+/// Closes the session writer if serving is dropped. Dispatched writes retain a separate lease.
+struct SessionWriteLifetime {
+    sign_in: crate::access::SignInManager,
+    custody: Arc<ManagerWriteCustody>,
+}
+
+impl Drop for SessionWriteLifetime {
+    fn drop(&mut self) {
+        self.sign_in.stop_session_writes();
+    }
+}
+
+/// Keeps stopped-site changes and competing starts out while the manager can still write.
+struct ManagerWriteCustody {
+    _site_input_lock: SiteInputLock,
+    _owner_state: FileCurrentState,
 }
 
 pub(super) enum BackendLifecycleHandles {
@@ -942,6 +1089,31 @@ fn manager_private_bind_failure(
         ))),
         _ => error.into(),
     }
+}
+
+/// Records this run's local credential with the management addresses it is valid at, off the
+/// async executor.
+async fn publish_local_credential(
+    writes: &SessionWriteLifetime,
+    addresses: Vec<std::net::SocketAddr>,
+    inference_addresses: Vec<std::net::SocketAddr>,
+) -> CompositionResult<PublishedLocalCredential> {
+    let sign_in = writes.sign_in.clone();
+    let custody = Arc::clone(&writes.custody);
+    tokio::task::spawn_blocking(move || {
+        let file = sign_in.publish_local_credential(addresses, inference_addresses)?;
+        Ok::<_, crate::access::AccessStoreError>(PublishedLocalCredential {
+            _file: file,
+            _custody: custody,
+        })
+    })
+    .await
+    .map_err(|error| {
+        super::CompositionError::composition_with_source("publish the local credential", error)
+    })?
+    .map_err(|error| {
+        super::CompositionError::composition_with_source("publish the local credential", error)
+    })
 }
 
 /// Resolves a listener address when the backend starts, failing with the generic listener

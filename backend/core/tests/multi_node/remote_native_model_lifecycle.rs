@@ -33,8 +33,7 @@ use dotcore_proto::dotcore::{
 };
 use prost::Message as _;
 use support::{ProcessTestControls, TwoProcessObservationHarness, WorkerModelTarget};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tonic::transport::Channel;
+use tokio::io::AsyncReadExt as _;
 
 use crate::support;
 
@@ -83,9 +82,9 @@ async fn a_worker_pins_its_development_source_nix_engine_once_across_its_lifecyc
         .expect("management listener");
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id =
         create_worker_deployment(&mut models, WorkerModelTarget::SimulatedDarwin).await;
@@ -267,9 +266,9 @@ async fn a_mac_worker_serves_a_native_engine_through_the_manager_and_keeps_it_ac
     seed_fake_weights(&cache_root);
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id = create_worker_deployment(&mut models, WorkerModelTarget::AppleNative).await;
     let ready = wait_for_manager_status_within(
@@ -625,7 +624,7 @@ fn read_record<R: StoredRecord>(directory: &Path) -> Option<R> {
 
 /// Creates the fixture deployment on the worker's `target`, exposed at [`ROUTE_NAME`].
 async fn create_worker_deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     target: WorkerModelTarget,
 ) -> String {
     models
@@ -692,7 +691,7 @@ fn nix_event_kinds(records: &[serde_json::Value]) -> Vec<String> {
 }
 
 async fn wait_for_manager_status(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
 ) -> ModelDeployment {
@@ -702,7 +701,7 @@ async fn wait_for_manager_status(
 /// Polls the manager list until the deployment reaches `expected`, reporting the last listed
 /// deployment on timeout.
 async fn wait_for_manager_status_within(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
     deadline: Duration,
@@ -740,7 +739,7 @@ async fn wait_for_manager_status_within(
 }
 
 async fn wait_for_manager_absence(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) {
     tokio::time::timeout(MILESTONE_DEADLINE, async {
@@ -854,21 +853,11 @@ async fn chat(address: std::net::SocketAddr, route: &str) -> (u16, serde_json::V
     let body = format!(
         r#"{{"model":"{route}","stream":false,"messages":[{{"role":"user","content":"hello"}}]}}"#
     );
-    let mut stream = tokio::net::TcpStream::connect(address)
+    let mut stream = support::inference::client(address)
         .await
-        .expect("inference connection");
-    let head = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
+        .send("POST", "/v1/chat/completions", body.as_bytes())
         .await
-        .expect("chat request head");
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .expect("chat request body");
+        .expect("chat request");
     let mut response = Vec::new();
     tokio::time::timeout(MILESTONE_DEADLINE, stream.read_to_end(&mut response))
         .await

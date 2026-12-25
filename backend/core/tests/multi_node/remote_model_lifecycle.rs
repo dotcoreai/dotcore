@@ -54,7 +54,7 @@ use dotcore_proto::dotcore::{
 use dotcore_proto::google::protobuf::Duration as ProtoDuration;
 use prost::Message;
 use support::{ProcessCommand, ProcessTestControls};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 use crate::support;
 
@@ -111,9 +111,9 @@ async fn manager_created_model_is_realized_only_by_the_provisioned_worker_proces
     // worker observations.
     outlive_worker_capability_max_age().await;
 
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -289,9 +289,9 @@ async fn manager_created_model_is_realized_only_by_the_provisioned_worker_proces
         .management
         .expect("management listener");
     support::wait_for_worker_connection(restarted_manager).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{restarted_manager}"))
-        .await
-        .expect("restarted manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(restarted_manager).await,
+    );
     // The restarted manager holds no worker status yet; the transitions below start from Ready.
     wait_for_manager_status(&mut models, &deployment_id, ModelDeploymentStatus::Ready).await;
     let pause_accepted = models
@@ -660,9 +660,9 @@ async fn one_follow_opened_before_preparation_receives_the_workload_and_its_end(
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
     outlive_worker_capability_max_age().await;
 
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -767,9 +767,9 @@ async fn a_worker_held_at_a_model_transition_gate_still_shuts_down() {
         "the subprocess refused ReleasePreparationGate: model transition gates are not enabled"
     );
 
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -825,9 +825,9 @@ async fn a_worker_deployment_stays_controllable_past_its_action_lease_with_an_un
         .expect("management listener");
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -908,9 +908,9 @@ async fn a_worker_pins_its_local_development_engine_once_across_its_lifecycle() 
         .expect("management listener");
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id = models
         .create_model_deployment(CreateModelDeploymentRequest {
@@ -1090,9 +1090,9 @@ async fn a_worker_on_a_declared_machine_reports_the_expected_memory_its_launch_r
         .expect("management listener");
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
 
     let deployment_id = create_local_deployment(
         &mut models,
@@ -1223,12 +1223,10 @@ async fn manager_falls_back_from_a_worker_only_before_dispatch() {
     let worker_root = harness.worker().site_root().to_owned();
     support::wait_for_worker_connection(manager.management.expect("management listener")).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!(
-        "http://{}",
-        manager.management.expect("management listener")
-    ))
-    .await
-    .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager.management.expect("management listener"))
+            .await,
+    );
     let worker_deployment = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -1241,12 +1239,10 @@ async fn manager_falls_back_from_a_worker_only_before_dispatch() {
         support::hidden_model_exposure(),
     )
     .await;
-    RouteServiceClient::connect(format!(
-        "http://{}",
-        manager.management.expect("management listener")
-    ))
-    .await
-    .expect("manager route API connection")
+    RouteServiceClient::new(
+        support::management::management_channel(manager.management.expect("management listener"))
+            .await,
+    )
     .create_route(CreateRouteRequest {
         name: FALLBACK_ROUTE_NAME.to_owned(),
         enabled: true,
@@ -1500,9 +1496,9 @@ async fn a_split_network_worker_serves_inference_and_logs_through_the_manager() 
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
 
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -1585,9 +1581,9 @@ async fn a_worker_declared_by_host_name_serves_inference_and_logs_through_the_ma
     support::wait_for_worker_connection(manager_address).await;
     support::wait_for_node_realizer_bootstrap(harness.worker().node_state_path()).await;
 
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let deployment_id = create_local_deployment(
         &mut models,
         support::exact_placement(support::WORKER_NODE_ID, support::WORKER_MODEL_TARGET_ID),
@@ -1815,7 +1811,7 @@ impl FollowedSources {
 /// Reads the newest five log entries of a deployment through the manager, before an optional
 /// whole-second boundary.
 async fn read_logs(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     before_timestamp: Option<dotcore_proto::google::protobuf::Timestamp>,
 ) -> Result<ReadDeploymentLogsResponse, tonic::Status> {
@@ -1833,7 +1829,7 @@ async fn read_logs(
 /// Follows a deployment's logs through the manager after simulated line `after`, returning the
 /// first `count` entries, then drops the follow.
 async fn follow_log_contents(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     after: u64,
     count: usize,
@@ -1876,7 +1872,7 @@ async fn follow_log_contents(
 /// Follows one preparation step of a deployment through the manager from its first entry,
 /// returning the first `count` entries, then drops the follow.
 async fn follow_step_contents(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     source_name: &str,
     count: usize,
@@ -2007,7 +2003,7 @@ async fn restart_stopped_worker(harness: &mut support::TwoProcessObservationHarn
 
 /// Creates one local simulated deployment of the fixture model and returns its id.
 async fn create_local_deployment(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     placement: ExactPlacement,
     exposure: ModelDeploymentExposure,
 ) -> String {
@@ -2195,22 +2191,11 @@ async fn send_request(
     path: &str,
     body: &[u8],
 ) -> tokio::net::TcpStream {
-    let mut stream = tokio::net::TcpStream::connect(address)
+    support::inference::client(address)
         .await
-        .expect("inference connection");
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
+        .send(method, path, body)
         .await
-        .expect("inference request head");
-    stream
-        .write_all(body)
-        .await
-        .expect("inference request body");
-    stream
+        .expect("inference request")
 }
 
 async fn outlive_worker_capability_max_age() {
@@ -2219,7 +2204,7 @@ async fn outlive_worker_capability_max_age() {
 
 /// Returns the manager's listed deployment.
 async fn listed_deployment(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) -> ModelDeployment {
     models
@@ -2241,9 +2226,8 @@ async fn deployment_memory_history(
     manager_address: std::net::SocketAddr,
     deployment_id: &str,
 ) -> MetricSeries {
-    let mut metrics = MetricsServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager metrics API connection");
+    let mut metrics =
+        MetricsServiceClient::new(support::management::management_channel(manager_address).await);
     tokio::time::timeout(MILESTONE_DEADLINE, async {
         loop {
             let result = metrics
@@ -2310,7 +2294,7 @@ fn deployment_telemetry(
 }
 
 async fn wait_for_manager_status(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
 ) -> ModelDeployment {
@@ -2341,7 +2325,7 @@ async fn wait_for_manager_status(
 /// Samples the manager list until the deployment reaches `expected`, with `expected_message` when
 /// given, and fails if any status sampled on the way is Unavailable.
 async fn follow_manager_status(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
     expected_message: Option<&str>,
@@ -2382,7 +2366,7 @@ async fn follow_manager_status(
 }
 
 async fn wait_for_manager_absence(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) {
     tokio::time::timeout(MILESTONE_DEADLINE, async {

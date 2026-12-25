@@ -21,6 +21,22 @@ service ApplicationDeploymentService {
   rpc FollowDeploymentLogs(FollowDeploymentLogsRequest) returns (stream FollowDeploymentLogsResponse);
   rpc UpdateApplicationDeploymentMetadata(UpdateApplicationDeploymentMetadataRequest) returns (UpdateApplicationDeploymentMetadataResponse);
   rpc ListApplicationTargets(ListApplicationTargetsRequest) returns (ListApplicationTargetsResponse);
+  rpc GetApplicationDeploymentDefaults(GetApplicationDeploymentDefaultsRequest) returns (GetApplicationDeploymentDefaultsResponse);
+}
+
+// Asks for the site-resolved defaults and warnings before an application deployment is submitted.
+message GetApplicationDeploymentDefaultsRequest {
+  // Immutable catalog application release identifier.
+  string application_id = 1;
+}
+
+// A read-only answer about deploying an application at this site.
+message GetApplicationDeploymentDefaultsResponse {
+  // Site-resolved default of the app's login switch, when it has one.
+  dotcore.catalog.v1.ParameterValue login_default = 1;
+
+  // Factual warning when the app does not offer its own login.
+  optional string warning = 2;
 }
 
 // Asks where one catalog application can run now. A fast, advisory read of current target observations and

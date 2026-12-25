@@ -3,6 +3,7 @@
 use std::io;
 
 use dotcore_domain::deployment::secret::SecretValue;
+use http::{HeaderMap, HeaderName, HeaderValue, header};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     sync::watch,
@@ -11,24 +12,35 @@ use tokio::{
 use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation};
 use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
-/// A parsed inference request head: the request line, the declared body length, the
-/// `Authorization` value, which prints redacted, and the share entry point version and intent a
-/// receiving site names.
+/// A parsed inference request head. Credentials stay redacted and separate from the public
+/// request metadata used for address checks and routing.
 #[derive(Debug)]
 pub(crate) struct OpenAiRequestHead {
     pub(super) method: String,
     pub(super) path: String,
-    authorization: Option<SecretValue>,
+    authorization: Authorization,
+    pub(super) addresses: HeaderMap,
     share_version: Option<String>,
     share_intent: Option<String>,
     content_length: usize,
-    buffered_body: Vec<u8>,
+    read_ahead: Vec<u8>,
 }
 
 impl OpenAiRequestHead {
-    /// The `Authorization` header value, when the request carried one.
+    /// The single valid header value, if the request supplied one.
     pub(crate) fn authorization(&self) -> Option<&SecretValue> {
-        self.authorization.as_ref()
+        match &self.authorization {
+            Authorization::Value(value) => Some(value),
+            Authorization::Absent | Authorization::Malformed(_) => None,
+        }
+    }
+
+    /// Describes ambiguous or unreadable authorization without using its value.
+    pub(super) fn malformed_authorization(&self) -> Option<&'static str> {
+        match self.authorization {
+            Authorization::Malformed(message) => Some(message),
+            _ => None,
+        }
     }
 
     /// The share entry point version the request names, when it names one.
@@ -40,6 +52,31 @@ impl OpenAiRequestHead {
     pub(crate) fn share_intent(&self) -> Option<&str> {
         self.share_intent.as_deref()
     }
+
+    pub(super) fn discard_authorization(&mut self) {
+        self.authorization = Authorization::Absent;
+    }
+
+    /// Validates the declared length against the limit and the bytes already read with the head.
+    pub(super) fn validate_body_framing(&self) -> Result<(), OpenAiBodyReadError> {
+        if self.content_length > MAX_OPENAI_REQUEST_BODY_BYTES {
+            return Err(OpenAiBodyReadError::TooLarge);
+        }
+        if self.read_ahead.len() > self.content_length {
+            return Err(OpenAiBodyReadError::io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "OpenAI request has bytes after its declared body",
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum Authorization {
+    Absent,
+    Value(SecretValue),
+    Malformed(&'static str),
 }
 
 pub(super) async fn read_openai_request_head<R: AsyncRead + Unpin>(
@@ -79,12 +116,16 @@ pub(super) async fn read_openai_request_head<R: AsyncRead + Unpin>(
 
 pub(super) async fn read_openai_request_body<R: AsyncRead + Unpin>(
     reader: &mut R,
-    head: &OpenAiRequestHead,
+    head: &mut OpenAiRequestHead,
     cancellation: &mut watch::Receiver<
         Option<crate::router::cancellation::RequestCancellationReason>,
     >,
 ) -> Result<Vec<u8>, OpenAiBodyReadError> {
-    let mut body = head.buffered_body.clone();
+    if let Some(reason) = *cancellation.borrow() {
+        return Err(OpenAiBodyReadError::Cancelled(reason));
+    }
+    head.validate_body_framing()?;
+    let mut body = std::mem::take(&mut head.read_ahead);
     let mut buffer = [0_u8; 4096];
     while body.len() < head.content_length {
         let read = tokio::select! {
@@ -117,19 +158,18 @@ pub(super) fn path_component(target: &str) -> &str {
 }
 
 pub(super) fn parse_openai_request_head(
-    bytes: Vec<u8>,
+    mut bytes: Vec<u8>,
     header_end: usize,
 ) -> Result<OpenAiRequestHead, OpenAiBodyReadError> {
-    let header = std::str::from_utf8(&bytes[..header_end]).map_err(|error| {
-        OpenAiBodyReadError::source("OpenAI request headers are not UTF-8", error)
-    })?;
-    let mut lines = header.split("\r\n");
-    let request = lines.next().ok_or_else(|| {
-        OpenAiBodyReadError::io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "OpenAI request has no request line",
-        ))
-    })?;
+    let mut lines = bytes[..header_end].split(|byte| *byte == b'\n').peekable();
+    let request = lines.next().unwrap_or_default();
+    let request = if lines.peek().is_some() {
+        request.strip_suffix(b"\r").ok_or_else(invalid_header)?
+    } else {
+        request
+    };
+    let request = std::str::from_utf8(request)
+        .map_err(|error| OpenAiBodyReadError::source("OpenAI request line is not UTF-8", error))?;
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
@@ -141,12 +181,41 @@ pub(super) fn parse_openai_request_head(
         )));
     }
     let mut content_length = None;
-    let mut authorization = None;
+    let mut authorization = Authorization::Absent;
+    let mut addresses = HeaderMap::new();
     let mut share_version = None;
     let mut share_intent = None;
-    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
+    while let Some(line) = lines.next() {
+        let line = if lines.peek().is_some() {
+            line.strip_suffix(b"\r").ok_or_else(invalid_header)?
+        } else {
+            line
+        };
+        let colon = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .ok_or_else(invalid_header)?;
+        let name = HeaderName::from_bytes(&line[..colon]).map_err(|_| invalid_header())?;
+        let value = HeaderValue::from_bytes(trim_ows(&line[colon + 1..]));
+        if name == header::AUTHORIZATION {
+            authorization = match (authorization, value.ok().as_ref().and_then(ascii_value)) {
+                (Authorization::Absent, Some(value)) => {
+                    Authorization::Value(SecretValue::new(value))
+                }
+                (Authorization::Absent, None) => {
+                    Authorization::Malformed("Request has an invalid Authorization header.")
+                }
+                _ => Authorization::Malformed("Request has more than one Authorization header."),
+            };
+            continue;
+        }
+        let value = value.map_err(|_| invalid_header())?;
+        if name == header::HOST || name == header::ORIGIN {
+            addresses.append(name, value);
+            continue;
+        }
+        let value = ascii_value(&value).ok_or_else(invalid_header)?;
+        if name == header::CONTENT_LENGTH {
             let parsed = value.parse::<usize>().map_err(|error| {
                 OpenAiBodyReadError::source("OpenAI content length is invalid", error)
             })?;
@@ -155,19 +224,13 @@ pub(super) fn parse_openai_request_head(
                 parsed,
                 "Request has more than one Content-Length header.",
             )?;
-        } else if name.eq_ignore_ascii_case("authorization") {
-            set_once(
-                &mut authorization,
-                SecretValue::new(value),
-                "Request has more than one Authorization header.",
-            )?;
-        } else if name.eq_ignore_ascii_case(crate::access::SHARE_VERSION_HEADER) {
+        } else if name == crate::access::SHARE_VERSION_HEADER {
             set_once(
                 &mut share_version,
                 value.to_owned(),
                 "Request has more than one share version header.",
             )?;
-        } else if name.eq_ignore_ascii_case(crate::access::SHARE_INTENT_HEADER) {
+        } else if name == crate::access::SHARE_INTENT_HEADER {
             set_once(
                 &mut share_intent,
                 value.to_owned(),
@@ -175,29 +238,36 @@ pub(super) fn parse_openai_request_head(
             )?;
         }
     }
-    let content_length = content_length.unwrap_or(0);
-    if content_length > MAX_OPENAI_REQUEST_BODY_BYTES {
-        return Err(OpenAiBodyReadError::TooLarge);
-    }
-    let body_start = header_end + 4;
-    if bytes.len() - body_start > MAX_OPENAI_REQUEST_BODY_BYTES {
-        return Err(OpenAiBodyReadError::TooLarge);
-    }
-    if bytes.len() - body_start > content_length {
-        return Err(OpenAiBodyReadError::io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "OpenAI request has bytes after its declared body",
-        )));
-    }
+    // Keep only the bounded read-ahead from the final header read. Reading the rest requires
+    // admission.
+    bytes.drain(..header_end + 4);
     Ok(OpenAiRequestHead {
         method,
         path,
         authorization,
+        addresses,
         share_version,
         share_intent,
-        content_length,
-        buffered_body: bytes[body_start..].to_vec(),
+        content_length: content_length.unwrap_or(0),
+        read_ahead: bytes,
     })
+}
+
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while matches!(value.first(), Some(b' ' | b'\t')) {
+        value = &value[1..];
+    }
+    while matches!(value.last(), Some(b' ' | b'\t')) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+fn ascii_value(value: &HeaderValue) -> Option<&str> {
+    value.to_str().ok()
+}
+
+fn invalid_header() -> OpenAiBodyReadError {
+    OpenAiBodyReadError::BadRequest("Request has an invalid HTTP header.")
 }
 
 /// Stores a header's value, refusing the request when the header already appeared.
