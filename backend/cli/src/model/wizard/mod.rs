@@ -41,6 +41,10 @@ use crate::{
 use draft::{Draft, Settled};
 use session::{DraftSession, with_estimator};
 
+// The console shows the same words at its custom arguments box.
+const CUSTOM_ARGUMENTS_WARNING: &str =
+    "Dotcore doesn't check these arguments. Use them at your own risk.";
+
 /// What the operator named on the command line, which the wizard takes without asking.
 #[derive(Clone, Debug, Default)]
 pub(super) struct WizardDefaults {
@@ -399,12 +403,12 @@ impl Wizard<'_> {
         Ok(accepted)
     }
 
-    /// The lines under a step's fields. The command step shows the launch command or why the
-    /// server rejected it; the review shows its facts, every standing warning and a refusal;
-    /// without a live footer it also states the memory.
+    /// The lines under a step's fields. The command step shows the warning on custom arguments,
+    /// then the launch command or why the server rejected it; the review shows its facts, every
+    /// standing warning and a refusal; without a live footer it also states the memory.
     fn notes(&self, step: Step, live: bool) -> Vec<Message> {
         if step == Step::Command {
-            return match &self.command {
+            let command = match &self.command {
                 Some(Ok(lines)) => std::iter::once(Message::Hint("Launch command".to_owned()))
                     .chain(lines.iter().cloned().map(Message::Command))
                     .collect(),
@@ -413,6 +417,8 @@ impl Wizard<'_> {
                 ))],
                 None => Vec::new(),
             };
+            let warning = Message::Warning(CUSTOM_ARGUMENTS_WARNING.to_owned());
+            return std::iter::once(warning).chain(command).collect();
         }
         if step != Step::Review {
             return Vec::new();

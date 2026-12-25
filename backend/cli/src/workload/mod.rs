@@ -156,6 +156,8 @@ struct LaunchArgs {
     /// profile's defaults.
     #[arg(long = "set", value_name = "ID=VALUE", value_parser = Setting::parse)]
     settings: Vec<Setting>,
+    /// An argument added at the end of the engine's launch command, repeated for each one. Dotcore
+    /// doesn't check these arguments; use them at your own risk.
     #[arg(long, action = clap::ArgAction::Append)]
     custom_argument_token: Vec<String>,
 }

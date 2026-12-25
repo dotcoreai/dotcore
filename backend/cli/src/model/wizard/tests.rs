@@ -600,6 +600,7 @@ async fn the_advanced_path_asks_performance_and_the_command_and_deploys_them() {
             .flat_map(Message::plain_lines)
             .collect::<Vec<_>>(),
         [
+            "! Dotcore doesn't check these arguments. Use them at your own risk.",
             "Launch command",
             "  {engine.executable} \\",
             "  --model {artifact:weights} \\",
@@ -692,7 +693,10 @@ async fn a_rejected_command_keeps_the_command_step_open_with_the_reason() {
             .iter()
             .flat_map(Message::plain_lines)
             .collect::<Vec<_>>(),
-        ["✘ The command was rejected: custom argument --bad is not allowed"]
+        [
+            "! Dotcore doesn't check these arguments. Use them at your own risk.",
+            "✘ The command was rejected: custom argument --bad is not allowed"
+        ]
     );
     assert_eq!(
         site.requests().creates,
