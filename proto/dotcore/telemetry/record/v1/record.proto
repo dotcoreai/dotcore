@@ -346,7 +346,8 @@ message MemoryPeak {
   // Highest values over the stretch; absent when no readings were usable.
   MemoryReading highest = 1;
 
-  // Time from the stretch's start to the reading with the highest total.
+  // Time from the stretch's start to the reading with the highest total, which may be in a released
+  // slot.
   uint64 highest_total_offset_ms = 2;
 
   // Readings taken over the stretch; zero when not recorded.
@@ -810,7 +811,7 @@ message PoolReadQuality {
   // Attempts supplying an admissible value, including admissible late values; other attempts omitted this quantity.
   optional uint32 usable_reads = 4;
 
-  // Due slots without an on-time usable reading, including skipped slots.
+  // Due slots without an on-time usable reading, including skipped slots; released slots are apart.
   optional uint32 missed_slots = 5;
 
   // Usable readings completed after their scheduled interval, still inside this peak's window.
@@ -822,7 +823,8 @@ message PoolReadQuality {
   // Last usable reading's acquisition completion offset.
   optional uint64 last_usable_offset_ms = 8;
 
-  // Longest gap between usable acquisitions or to an edge of the window; absent when not known.
+  // Longest gap between usable acquisitions, or to the first released slot's reading or an edge of
+  // the window; absent when not known.
   optional uint64 longest_gap_ms = 9;
 
   // Distinct known reasons for missing or incomparable readings; not an event sequence.
@@ -833,6 +835,15 @@ message PoolReadQuality {
 
   // Exclusive end of the last missed slot, clipped to this window; absent without a known missed slot.
   optional uint64 last_missed_end_offset_ms = 12;
+
+  // Due slots a GPU counts as zero without a measured value: Dotcore had asked the engine to stop,
+  // its process still ran, and a complete process listing no longer showed it on this GPU, nor did
+  // any later one. For a total, slots summing at least one such GPU with really read values.
+  // Neither usable nor missed; absent without one.
+  optional uint32 released_slots = 13;
+
+  // First released slot's acquisition completion offset; absent without one.
+  optional uint64 first_released_offset_ms = 14;
 }
 
 // The recorder's verified inner activity interval and a bounded summary of work demonstrably in flight together.
