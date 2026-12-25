@@ -28,7 +28,8 @@ use bollard::{
     Docker,
     models::SystemInfo,
     query_parameters::{
-        InspectImageOptions, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+        InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+        RemoveContainerOptionsBuilder,
     },
 };
 use dotcore::{composition::DEV_SOURCE_FLAKE_ENV, testing::host_reserve_bytes};
@@ -176,6 +177,20 @@ impl QualificationSite {
                         }
                     }
                     Err(error) => errors.push(format!("list leaked workloads: {error}")),
+                }
+
+                let options = ListNetworksOptionsBuilder::default()
+                    .filters(&filters)
+                    .build();
+                match docker.list_networks(Some(options)).await {
+                    Ok(networks) => {
+                        for id in networks.into_iter().filter_map(|network| network.id) {
+                            if let Err(error) = docker.remove_network(&id).await {
+                                errors.push(format!("remove workload network {id}: {error}"));
+                            }
+                        }
+                    }
+                    Err(error) => errors.push(format!("list workload networks: {error}")),
                 }
             }
             Err(error) => errors.push(format!("connect Docker for cleanup: {error}")),

@@ -41,9 +41,7 @@ use types::*;
 pub(super) use types::{GROUP_SCHEMA, KnownGroup};
 use validation::*;
 use verification::*;
-pub(super) use verification::{
-    expected_group_labels, group_network_has_expected_ownership, validate_reset_unit_network,
-};
+pub(super) use verification::{expected_group_labels, validate_reset_unit_network};
 
 #[cfg(test)]
 mod tests;

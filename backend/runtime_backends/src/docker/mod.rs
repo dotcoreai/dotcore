@@ -21,6 +21,7 @@ mod storage;
 mod storage_cleanup;
 mod validation;
 mod workload_cache;
+mod workload_network;
 
 use anyhow::anyhow;
 

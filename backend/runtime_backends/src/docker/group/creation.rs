@@ -188,7 +188,7 @@ impl<C: DockerClient> DockerAdapter<C> {
             }
             let networks = self.exact_group_networks(&prepared.network_name).await?;
             let network_id = match networks.as_slice() {
-                [] => match self.client.create_group_network(&prepared.network).await {
+                [] => match self.client.create_network(&prepared.network).await {
                     Ok(network_id) => network_id,
                     Err(error) => {
                         let refreshed = self.known_group_from_launch(group).await?;

@@ -23,8 +23,8 @@ use crate::model::deployment_state::{
 /// What the pass does with a deployment's engine, in the order the pass checks it.
 #[derive(Debug, PartialEq)]
 pub(super) enum WorkloadTransition {
-    /// The workload belongs to another generation or runs replaced artifacts: it is stopped and
-    /// removed as far as it still exists, then created again.
+    /// The workload belongs to another generation, runs replaced artifacts or is unusable: it is
+    /// stopped and removed as far as it still exists, then created again.
     ReplaceStale(StaleWorkload),
 
     /// A replacement is due, but the observation names no workload to replace.
@@ -135,6 +135,7 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
     };
     let identity = observation_identity(&observation);
     if input.artifacts_replaced
+        || matches!(observation, WorkloadObservation::Unusable { .. })
         || identity.is_some_and(|workload| {
             workload.correlation.reconcile_generation != input.workload_generation
         })
@@ -145,10 +146,8 @@ pub(super) fn workload_transition(input: WorkloadTransitionInput<'_>) -> Workloa
         return WorkloadTransition::ReplaceStale(StaleWorkload {
             execution_target_id,
             workload,
-            stop: !matches!(
-                observation,
-                WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-            ),
+            stop: !observation.is_stopped()
+                && !matches!(observation, WorkloadObservation::Absent(_)),
             remove: !matches!(observation, WorkloadObservation::Absent(_)),
         });
     }
@@ -470,12 +469,26 @@ mod tests {
                 WorkloadTransition::Observe(WorkloadObservation::Stopping(current.clone())),
             ),
             (
-                "an unavailable workload",
-                Some(WorkloadObservation::Unavailable(current.clone())),
+                "a running unusable workload of the current generation",
+                Some(WorkloadObservation::Unusable {
+                    workload: current.clone(),
+                    running: true,
+                }),
                 None,
                 false,
                 false,
-                WorkloadTransition::Observe(WorkloadObservation::Unavailable(current.clone())),
+                stale_workload(&current, true, true),
+            ),
+            (
+                "a stopped unusable workload a resume waits to start",
+                Some(WorkloadObservation::Unusable {
+                    workload: current.clone(),
+                    running: false,
+                }),
+                Some(&awaiting),
+                false,
+                false,
+                stale_workload(&current, false, true),
             ),
             (
                 "an inconclusive observation",

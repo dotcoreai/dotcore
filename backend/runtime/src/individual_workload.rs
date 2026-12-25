@@ -814,8 +814,12 @@ pub enum WorkloadObservation {
         exited_at: Option<SystemTime>,
     },
 
-    /// A known workload is observed but cannot currently serve.
-    Unavailable(ObservedWorkload),
+    /// A known workload exists but its backend refuses to serve or start it as it is, such as one
+    /// reachable from a network it must be kept off. Its owner replaces it.
+    Unusable {
+        workload: ObservedWorkload,
+        running: bool,
+    },
 
     /// The backend conclusively confirmed that the expected workload no longer exists.
     Absent(ObservedWorkload),
@@ -836,6 +840,15 @@ impl WorkloadObservation {
             out_of_memory_killed: false,
             exited_at: None,
         }
+    }
+
+    /// Whether the workload still exists with nothing of it running, so it can be removed without
+    /// being stopped first.
+    pub fn is_stopped(&self) -> bool {
+        matches!(
+            self,
+            Self::Stopped { .. } | Self::Unusable { running: false, .. }
+        )
     }
 }
 

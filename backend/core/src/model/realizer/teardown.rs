@@ -324,6 +324,10 @@ pub(super) async fn teardown_workload(
             workload: inspected,
             exited_at: exited,
             ..
+        }
+        | WorkloadObservation::Unusable {
+            workload: inspected,
+            running: false,
         } => {
             exited_at = exited;
             remove_and_confirm_absence(
@@ -342,7 +346,7 @@ pub(super) async fn teardown_workload(
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unavailable(_) => false,
+        | WorkloadObservation::Unusable { running: true, .. } => false,
         WorkloadObservation::Unknown { .. } => return Err(TeardownError::InconclusiveInspection),
     };
     runtimes
@@ -365,7 +369,8 @@ async fn stop_and_inspect_workload(
     workload: &dotcore_runtime::ObservedWorkload,
 ) -> Result<WorkloadObservation, TeardownError> {
     match &observation.observation {
-        WorkloadObservation::Stopped { .. } => {
+        WorkloadObservation::Stopped { .. }
+        | WorkloadObservation::Unusable { running: false, .. } => {
             runtimes
                 .inspect_workload(&observation.execution_target_id, &workload.workload_id)
                 .await
@@ -373,7 +378,7 @@ async fn stop_and_inspect_workload(
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unavailable(_) => {
+        | WorkloadObservation::Unusable { running: true, .. } => {
             let stop = runtimes.stop_workload_admitted(
                 operation,
                 &observation.execution_target_id,

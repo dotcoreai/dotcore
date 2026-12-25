@@ -8,7 +8,7 @@ use super::{
     super::{
         adapter::{DockerAcceleratorTransport, DockerRuntimeConfig},
         request::{
-            DockerGroupContainerRequest, DockerGroupNetworkRequest, DockerGroupPort, DockerMount,
+            DockerGroupContainerRequest, DockerGroupPort, DockerMount, DockerNetworkRequest,
             accelerator_device_requests,
         },
         storage::storage_path,
@@ -18,7 +18,7 @@ use super::{
 
 pub(super) struct PreparedGroup {
     pub(super) network_name: String,
-    pub(super) network: DockerGroupNetworkRequest,
+    pub(super) network: DockerNetworkRequest,
     pub(super) units: BTreeMap<WorkloadUnitName, DockerGroupContainerRequest>,
 }
 
@@ -27,9 +27,10 @@ pub(super) fn prepare_group(
     config: &DockerRuntimeConfig,
 ) -> Result<PreparedGroup, RuntimeBackendError> {
     let network_name = format!("dotcore_{}_group_{}", config.site_id, group.group_id.0);
-    let network = DockerGroupNetworkRequest {
+    let network = DockerNetworkRequest {
         name: network_name.clone(),
         labels: group_labels(config, group, None),
+        container_traffic: true,
     };
     // Every unit of a group receives the target's configured accelerator devices, which
     // application targets select only through CDI.

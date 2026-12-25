@@ -1472,9 +1472,11 @@ impl DirectWorkloadFacade {
                         "Runtime create may still complete; recover with the ownership handle",
                     );
                 }
-                // A retry after an interrupted teardown still owes the runner's storage removal.
+                // A retry after an interrupted teardown still owes the runner's storage and network
+                // removal.
                 if transaction.handle().state != DevelopmentOwnershipState::Removed {
                     self.remove_runner_storage(transaction.handle()).await?;
+                    self.runtime.remove_namespace_network().await?;
                 }
                 transition(
                     transaction,
@@ -1535,7 +1537,9 @@ impl DirectWorkloadFacade {
         };
         let active = matches!(
             observations[0],
-            WorkloadObservation::Starting(_) | WorkloadObservation::Running(_)
+            WorkloadObservation::Starting(_)
+                | WorkloadObservation::Running(_)
+                | WorkloadObservation::Unusable { running: true, .. }
         );
         if process.runtime_process_id.is_empty()
             || process.launch_fingerprint != transaction.handle().launch_fingerprint
@@ -1562,10 +1566,9 @@ impl DirectWorkloadFacade {
             Some(process.runtime_process_id.clone()),
             process_id,
         )?;
-        if !matches!(
-            observations[0],
-            WorkloadObservation::Stopped { .. } | WorkloadObservation::Stopping(_)
-        ) && let Err(error) = self.runtime.stop_workload(&observed.workload_id).await
+        if !observations[0].is_stopped()
+            && !matches!(observations[0], WorkloadObservation::Stopping(_))
+            && let Err(error) = self.runtime.stop_workload(&observed.workload_id).await
         {
             mark_dirty(transaction, "Runtime stop did not complete conclusively");
             return Err(error.into());
@@ -1588,7 +1591,7 @@ impl DirectWorkloadFacade {
                 "Runtime workload identity changed during stop inspection",
             );
         };
-        if !matches!(stopped, WorkloadObservation::Stopped { .. }) {
+        if !stopped.is_stopped() {
             return dirty_teardown(
                 transaction,
                 "Runtime did not prove the exact workload stopped",
@@ -1636,6 +1639,7 @@ impl DirectWorkloadFacade {
             );
         }
         self.remove_runner_storage(transaction.handle()).await?;
+        self.runtime.remove_namespace_network().await?;
         transition(
             transaction,
             DevelopmentOwnershipState::Removed,
@@ -2180,6 +2184,12 @@ pub(crate) trait DevelopmentRuntime: RuntimeBackend {
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, DevelopmentProcessFacts>;
+
+    /// Removes the network the namespace's workloads ran on, once none is left. A runtime that
+    /// gives them no network of their own has nothing to remove.
+    fn remove_namespace_network<'a>(&'a self) -> RuntimeFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 impl DevelopmentRuntime for dotcore_runtime_backends::docker::DockerRuntimeBackend {
@@ -2230,6 +2240,10 @@ impl DevelopmentRuntime for dotcore_runtime_backends::docker::DockerRuntimeBacke
                     .collect(),
             })
         })
+    }
+
+    fn remove_namespace_network<'a>(&'a self) -> RuntimeFuture<'a, ()> {
+        Box::pin(self.remove_development_network())
     }
 }
 
@@ -2488,9 +2502,9 @@ fn exact_observed(observation: &WorkloadObservation) -> Option<&dotcore_runtime:
         WorkloadObservation::Starting(observed)
         | WorkloadObservation::Running(observed)
         | WorkloadObservation::Stopping(observed)
-        | WorkloadObservation::Unavailable(observed)
         | WorkloadObservation::Absent(observed) => Some(observed),
-        WorkloadObservation::Stopped { workload, .. } => Some(workload),
+        WorkloadObservation::Stopped { workload, .. }
+        | WorkloadObservation::Unusable { workload, .. } => Some(workload),
         WorkloadObservation::Unknown { .. } => None,
     }
 }

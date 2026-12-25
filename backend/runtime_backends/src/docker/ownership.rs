@@ -14,9 +14,9 @@ use dotcore_runtime::{
 
 use super::{
     adapter::{DockerRuntimeConfig, KnownWorkload},
-    client::DockerContainer,
+    client::{DockerContainer, DockerNetwork},
     group::GROUP_SCHEMA,
-    request::DockerPort,
+    request::{DockerNetworkRequest, DockerPort},
     validation::{validate_name, validate_workload_name},
 };
 
@@ -164,6 +164,19 @@ impl DockerContainer {
             launch_fingerprint: launch_fingerprint.to_owned(),
             managed_node_id: None,
         }))
+    }
+}
+
+impl DockerNetwork {
+    /// Whether this is the bridge network `requested` describes, whatever is attached to it.
+    pub(super) fn matches_request(&self, requested: &DockerNetworkRequest) -> bool {
+        !self.id.is_empty()
+            && self.name == requested.name
+            && self.labels == requested.labels
+            && self.container_traffic == requested.container_traffic
+            && !self.internal
+            && !self.attachable
+            && self.driver == "bridge"
     }
 }
 

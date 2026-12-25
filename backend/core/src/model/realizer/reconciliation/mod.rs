@@ -1912,10 +1912,7 @@ impl ModelRealizerInner {
             let Some(workload) = observation_identity(&observation) else {
                 continue;
             };
-            if !matches!(
-                observation,
-                WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_)
-            ) {
+            if !observation.is_stopped() && !matches!(observation, WorkloadObservation::Absent(_)) {
                 if self.orphan_owner_declared(workload)? {
                     pending = true;
                     continue;
@@ -2441,7 +2438,7 @@ impl ModelRealizerInner {
             })
             | PausedObservation::Exact(TargetObservation {
                 execution_target_id,
-                observation: observation @ WorkloadObservation::Unavailable(_),
+                observation: observation @ WorkloadObservation::Unusable { running: true, .. },
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive paused observation has an identity");
@@ -2463,7 +2460,10 @@ impl ModelRealizerInner {
             }
             observation @ (PausedObservation::Absent
             | PausedObservation::Exact(TargetObservation {
-                observation: WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_),
+                observation:
+                    WorkloadObservation::Stopped { .. }
+                    | WorkloadObservation::Unusable { running: false, .. }
+                    | WorkloadObservation::Absent(_),
                 ..
             })) => {
                 let exited_at = match observation {
@@ -2505,7 +2505,7 @@ impl ModelRealizerInner {
             })
             | PausedObservation::Stale(TargetObservation {
                 execution_target_id,
-                observation: observation @ WorkloadObservation::Unavailable(_),
+                observation: observation @ WorkloadObservation::Unusable { running: true, .. },
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive stale paused observation has an identity");
@@ -3896,12 +3896,15 @@ pub(super) fn paused_initial_state(
                 WorkloadObservation::Starting(_)
                 | WorkloadObservation::Running(_)
                 | WorkloadObservation::Stopping(_)
-                | WorkloadObservation::Unavailable(_),
+                | WorkloadObservation::Unusable { running: true, .. },
             ..
         }) => Ok(pausing_state(None)),
         PausedObservation::Absent
         | PausedObservation::Exact(TargetObservation {
-            observation: WorkloadObservation::Stopped { .. } | WorkloadObservation::Absent(_),
+            observation:
+                WorkloadObservation::Stopped { .. }
+                | WorkloadObservation::Unusable { running: false, .. }
+                | WorkloadObservation::Absent(_),
             ..
         }) => Ok(paused_state(None)),
         PausedObservation::Exact(TargetObservation {

@@ -3937,7 +3937,10 @@ async fn a_runtime_that_starts_on_create_launches_and_tears_down_with_the_same_c
     let removed = facade.teardown(&handle_path).await.expect("teardown");
 
     assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
-    assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+    assert_eq!(
+        runtime.mutations(),
+        ["create", "stop", "remove", "remove-network"]
+    );
 }
 
 #[tokio::test]
@@ -4310,7 +4313,7 @@ async fn teardown_validates_exact_facts_proves_absence_and_is_idempotent() {
     assert_eq!(removed.process_id, Some(4242));
     assert_eq!(
         runtime.mutations.lock().expect("mutations").as_slice(),
-        ["create", "start", "stop", "remove"]
+        ["create", "start", "stop", "remove", "remove-network"]
     );
     let inspection = facade.inspect_handle(&handle_path).await.expect("inspect");
     assert_eq!(inspection.state, DevelopmentInspectionState::Removed);
@@ -4326,7 +4329,7 @@ async fn teardown_validates_exact_facts_proves_absence_and_is_idempotent() {
     assert_eq!(repeated, removed);
     assert_eq!(
         runtime.mutations.lock().expect("mutations").as_slice(),
-        ["create", "start", "stop", "remove"]
+        ["create", "start", "stop", "remove", "remove-network"]
     );
     std::fs::remove_dir_all(cache_root).expect("cache cleanup");
 }
@@ -4385,7 +4388,7 @@ async fn launch_failures_record_attempts_and_leave_exact_recoverable_custody() {
             "create",
             (None, None),
             &["create"][..],
-            &["create", "remove"][..],
+            &["create", "remove", "remove-network"][..],
         ),
         (
             "start",
@@ -4396,7 +4399,7 @@ async fn launch_failures_record_attempts_and_leave_exact_recoverable_custody() {
                 Some("sha256:development-container"),
             ),
             &["create", "start"][..],
-            &["create", "start", "stop", "remove"][..],
+            &["create", "start", "stop", "remove", "remove-network"][..],
         ),
         (
             "inspect",
@@ -4407,7 +4410,7 @@ async fn launch_failures_record_attempts_and_leave_exact_recoverable_custody() {
                 None,
             ),
             &["create"][..],
-            &["create", "remove"][..],
+            &["create", "remove", "remove-network"][..],
         ),
     ] {
         let runtime = Arc::new(RecordingDevelopmentRuntime::fail_at(boundary));
@@ -4483,7 +4486,7 @@ async fn post_rename_handle_sync_failure_is_recoverable_without_runtime_mutation
         .await
         .expect("recover committed handle");
     assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
-    assert!(runtime.mutations.lock().expect("mutations").is_empty());
+    assert_eq!(runtime.mutations(), ["remove-network"]);
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
@@ -6488,6 +6491,14 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 Vec::new()
             },
         })))
+    }
+
+    fn remove_namespace_network<'a>(&'a self) -> RuntimeFuture<'a, ()> {
+        self.mutations
+            .lock()
+            .expect("mutations")
+            .push("remove-network");
+        Box::pin(ready(Ok(())))
     }
 }
 

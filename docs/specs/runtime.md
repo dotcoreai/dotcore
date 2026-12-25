@@ -165,7 +165,9 @@ product state.
 Each backend realizes workloads for one kind of target:
 
 - Docker runs workloads as containers on Linux targets. On a Mac, Dotcore reaches Docker Desktop.
-  Its linux/arm64 target reports no GPU, so GPU apps run on the CPU there.
+  Its linux/arm64 target reports no GPU, so GPU apps run on the CPU there. Engine containers share
+  one network per site and execution target, where no container can reach another, and no container
+  on another network can reach them.
 - Native runs each workload as a host process on the host platform, darwin/arm64 included, held by a
   launcher process per workload.
 - Simulated runs workloads on the node's declared machine. Each running model workload uses its resolved
@@ -181,6 +183,10 @@ Each backend realizes workloads for one kind of target:
 
 - Realize workload intent on infrastructure local to their hosting process.
 - Publish each workload's primary endpoint on the host port its owner asks for.
+- Publish an engine only on its machine's loopback address, where the router calls it. Engines ask
+  for no key, so programs running on that machine can still call them directly.
+- Report an engine container found on any other network as unusable, and never start or serve it. Its
+  controller replaces it.
 - Resolve site host names for their workloads and pin them as host entries.
 - Provision the storage attachments the intent asks for, by kind, namespace and key.
 - Advertise which optional, isolation-affecting realization features they support.

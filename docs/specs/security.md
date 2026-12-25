@@ -50,6 +50,8 @@ What Dotcore protects, and from whom:
   inside its own page, and can't reach management or inference on a site without authentication.
 - **Code in an app** holds at most its deployment's own key, which reaches inference and nothing
   else.
+- **Other containers on a Linux machine**, engines included, can't call an engine running in Docker
+  directly ([runtime](runtime.md#runtime-backends)).
 - **A compromised worker node** holds only its own identity, which reaches only the private
   interfaces its role allows. It is trusted with the workloads placed on it and their secrets, and
   removing the node revokes it ([access](access.md#joining-a-node)).
@@ -77,6 +79,8 @@ What Dotcore trusts, by design:
 
 - **The machine.** Whoever can read the site folder owns the site. Dotcore doesn't protect the site
   folder, or the processes on the site's machines, from someone who controls those machines.
+- **Programs running on the site's machines.** Engines ask for no key, so a program on the same
+  machine can call them directly, without a site credential, whichever user runs it.
 - **People who manage the site.** They can read every secret the site holds and set expert launch
   arguments, which Dotcore doesn't restrict ([models](models.md#resolving-a-deployment)).
 - **Worker nodes** with the workloads placed on them and those workloads' secrets.

@@ -333,7 +333,7 @@ impl AcceleratorAttribution {
             WorkloadObservation::Starting(_)
                 | WorkloadObservation::Running(_)
                 | WorkloadObservation::Stopping(_)
-                | WorkloadObservation::Unavailable(_)
+                | WorkloadObservation::Unusable { running: true, .. }
         )
         .then(|| workload.host_process.clone())
         .flatten();
@@ -851,7 +851,9 @@ fn observation_identity(observation: &WorkloadObservation) -> Option<&ObservedWo
         | WorkloadObservation::Stopped {
             workload: value, ..
         }
-        | WorkloadObservation::Unavailable(value)
+        | WorkloadObservation::Unusable {
+            workload: value, ..
+        }
         | WorkloadObservation::Absent(value) => Some(value),
         WorkloadObservation::Unknown { .. } => None,
     }
@@ -1714,7 +1716,10 @@ pub(in crate::model) mod tests {
         fixture.attribution.observe(
             "deployment-a",
             None,
-            &WorkloadObservation::Unavailable(workload("node-a", "workload-a", 41, 700)),
+            &WorkloadObservation::Unusable {
+                workload: workload("node-a", "workload-a", 41, 700),
+                running: true,
+            },
         );
         let collection = fixture.read_and_publish().await;
 

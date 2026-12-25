@@ -24,6 +24,7 @@ use super::{
     },
     storage::storage_path,
     validation::validate_launch,
+    workload_network::workload_network_name,
 };
 
 #[derive(Clone)]
@@ -46,6 +47,7 @@ pub(super) struct DockerCreateRequest {
     pub(super) mounts: Vec<DockerMount>,
     pub(super) device_requests: Vec<DockerDeviceRequest>,
     pub(super) environment: Vec<String>,
+    pub(super) network_name: String,
     pub(super) ipc_mode: DockerIpcMode,
 }
 
@@ -62,6 +64,7 @@ impl fmt::Debug for DockerCreateRequest {
             .field("mounts", &self.mounts)
             .field("device_requests", &self.device_requests)
             .field("environment", &environment_names(&self.environment))
+            .field("network_name", &self.network_name)
             .field("ipc_mode", &self.ipc_mode)
             .finish()
     }
@@ -128,10 +131,14 @@ pub(super) fn accelerator_device_requests(
     vec![request]
 }
 
+/// One bridge network to create for workloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DockerGroupNetworkRequest {
+pub(super) struct DockerNetworkRequest {
     pub(super) name: String,
     pub(super) labels: BTreeMap<String, String>,
+
+    /// Whether the network's containers can reach each other.
+    pub(super) container_traffic: bool,
 }
 
 /// One container to create for a workload group unit. Its environment may carry secrets, so its
@@ -277,6 +284,7 @@ impl PreparedWorkload {
                     .iter()
                     .map(|(key, value)| format!("{key}={value}"))
                     .collect(),
+                network_name: workload_network_name(&config.site_id, &config.execution_target_id),
                 ipc_mode: match spec.ipc_mode {
                     dotcore_runtime::WorkloadIpcMode::Isolated => DockerIpcMode::Private,
                     dotcore_runtime::WorkloadIpcMode::HostShared => DockerIpcMode::Host,
@@ -906,6 +914,7 @@ mod tests {
             mounts: Vec::new(),
             device_requests: Vec::new(),
             environment: environment.clone(),
+            network_name: "network".to_owned(),
             ipc_mode: DockerIpcMode::Private,
         };
         let group = DockerGroupContainerRequest {

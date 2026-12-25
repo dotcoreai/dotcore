@@ -8,7 +8,7 @@ use dotcore_runtime::{
 use super::super::{
     client::{DockerContainer, DockerNetwork, GroupContainerOwnership},
     ownership::LABEL_SITE,
-    request::DockerGroupNetworkRequest,
+    request::DockerNetworkRequest,
 };
 use super::creation::topological_order;
 
@@ -305,14 +305,15 @@ impl<C: DockerClient> DockerAdapter<C> {
                         error,
                     )
                 })?;
-            let expected = DockerGroupNetworkRequest {
+            let expected = DockerNetworkRequest {
                 name: candidate.network_name(),
                 labels: candidate.network_labels(),
+                container_traffic: true,
             };
             if inspected.id != listed.id
                 || inspected.name != listed.name
                 || inspected.labels != listed.labels
-                || !group_network_has_expected_ownership(&inspected, &expected)
+                || !inspected.matches_request(&expected)
             {
                 return Err(runtime_error(
                     "Docker workload group cleanup network ownership is not exact",
