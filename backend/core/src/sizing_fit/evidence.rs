@@ -78,7 +78,7 @@ pub(super) fn fit_launches(
 pub(super) fn is_fit_point(reading: &LaunchReading<'_>, chosen: &BTreeSet<KeyOf>) -> bool {
     matches!(
         reading.kind,
-        ReadingKind::Startup | ReadingKind::Scenario | ReadingKind::Active
+        ReadingKind::Startup | ReadingKind::Scenario | ReadingKind::Active | ReadingKind::Window
     ) && chosen.contains(&key_of(reading.key))
 }
 

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use dotcore_catalog::Catalog;
+use dotcore_catalog::{Catalog, HOST_MEMORY_RESOURCE};
 use dotcore_proto::dotcore::telemetry::record::v1::{
     CapacityPolicy, CapacityPoolKind, DevelopmentLoad, DevelopmentScenario, EngineCacheState,
     LaunchInputs, LaunchKey, LaunchTimeSpan, Machine, MemoryMethod, MemoryPeak, MemoryQuantity,
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FitReport, FitRequest, ObservedQuantity,
+    FitEquation, FitReport, FitRequest, ObservedQuantity,
     candidate::{CandidateEvaluation, CandidateTarget, SizingCandidate},
     fit_selected,
 };
@@ -104,12 +104,44 @@ pub struct ScenarioIdentity {
     pub number: u32,
 }
 
-/// The phase being compared; a missing active window never falls back to readiness.
+/// The phase being compared. Each names one kind of window, and missing evidence of one phase
+/// never falls back to another.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidencePhase {
+    /// An ordinary deployment's reading once it was ready.
     Ready,
+
+    /// The highest reading while a controlled launch's requests were verified to be running.
     Active,
+
+    /// An ordinary deployment's highest reading from Ready until it stopped.
+    ReadyToStop,
+
+    /// The highest reading of a controlled launch's whole scenario, whatever ran when it peaked.
+    /// The launch is not sampled outside its scenarios, so this is not a Ready to stop peak.
+    Scenario,
+}
+
+impl EvidencePhase {
+    /// Whether the phase reads ordinary deployments rather than controlled launches.
+    pub fn is_ordinary(self) -> bool {
+        matches!(self, Self::Ready | Self::ReadyToStop)
+    }
+
+    /// Whether the peak comes from a whole window, with no evidence of what ran when it occurred.
+    fn is_whole_window(self) -> bool {
+        matches!(self, Self::ReadyToStop | Self::Scenario)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Active => "active",
+            Self::ReadyToStop => "ready_to_stop",
+            Self::Scenario => "scenario",
+        }
+    }
 }
 
 /// The quantity the training equation predicts. Conservative safety is evaluated separately.
@@ -117,6 +149,10 @@ pub enum EvidencePhase {
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceQuantity {
     AttributedBytes,
+
+    /// Host memory owned by the workload beside a dedicated GPU. On unified memory it is part of
+    /// the synchronized total.
+    HostBytes,
     SynchronizedTotal,
 }
 
@@ -124,6 +160,7 @@ impl From<EvidenceQuantity> for ObservedQuantity {
     fn from(quantity: EvidenceQuantity) -> Self {
         match quantity {
             EvidenceQuantity::AttributedBytes => Self::AttributedBytes,
+            EvidenceQuantity::HostBytes => Self::HostBytes,
             EvidenceQuantity::SynchronizedTotal => Self::TotalMemoryUse,
         }
     }
@@ -183,6 +220,13 @@ pub fn fit_strict(
             .errors
             .push("fit selection or quantity does not match the manifest".into());
     }
+    if manifest.quantity == EvidenceQuantity::HostBytes
+        && matches!(&request.equation, FitEquation::Estimate(resource) if resource != HOST_MEMORY_RESOURCE)
+    {
+        evidence.errors.push(format!(
+            "host bytes can only fit the {HOST_MEMORY_RESOURCE} estimate"
+        ));
+    }
     let mut fit = None;
     if manifest
         .cells
@@ -193,7 +237,7 @@ pub fn fit_strict(
             "training cells do not score holdout claims; use a separate check manifest".into(),
         );
     }
-    if manifest.phase == EvidencePhase::Active
+    if manifest.phase != EvidencePhase::Ready
         && manifest.quantity == EvidenceQuantity::AttributedBytes
         && selected.iter().any(|cell| {
             cell.launch
@@ -236,6 +280,7 @@ pub fn fit_strict(
                                 .as_ref()
                                 .or(cell.launch_record_id.as_ref())
                                 == Some(&skipped.record_id)
+                                || cell.serving_custody.contains_key(&skipped.record_id)
                             {
                                 cell.selection = Decision::insufficient(skipped.reason.clone());
                             }
@@ -514,7 +559,8 @@ pub struct StartupObservation {
     pub offset_ms: Option<u64>,
 }
 
-/// The measured value of one pool, with no inferred zero when its reading is unavailable.
+/// The measured value of one pool, with no inferred zero when its reading is unavailable. A
+/// scored prediction also carries the tolerance its signed residual was judged against.
 #[derive(Debug, Serialize)]
 pub struct PoolComparison {
     pub phase: &'static str,
@@ -522,6 +568,7 @@ pub struct PoolComparison {
     pub source: &'static str,
     pub observed_bytes: u64,
     pub residual_bytes: i128,
+    pub tolerance_bytes: Option<u64>,
     pub headroom_bytes: Option<i128>,
     pub complete: bool,
 }

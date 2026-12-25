@@ -37,6 +37,17 @@ pub(super) fn apply(
     {
         return None;
     }
+    if holdouts.phase.is_whole_window() {
+        for (cell, report) in holdouts.cells.iter().zip(&mut evidence.cells) {
+            if cell.claims.allowance_support {
+                report.claims.insert(
+                    "allowance_support",
+                    Decision::insufficient("allowance support needs ready or active evidence"),
+                );
+            }
+        }
+        return None;
+    }
     let serving_required = holdouts.phase == EvidencePhase::Ready
         && holdouts.cells.iter().any(|cell| {
             cell.claims.allowance_support && (cell.claims.window_safety || cell.claims.require_host)

@@ -5,14 +5,13 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
 };
 
 use crate::sizing_fit::{
-    candidate::{CandidateError, CandidateEvaluation, ProjectionOutcome},
+    candidate::{CandidateError, CandidateEvaluation, CandidatePoolEstimate, ProjectionOutcome},
     controlled::sampled_peak,
-    readings::LaunchReading,
+    readings::{HOST_BYTES_READING, LaunchReading},
 };
 
 use super::{
-    CellReport, Decision, EvidenceManifest, EvidencePhase, EvidenceQuantity, PoolComparison,
-    RequiredClaims,
+    CellReport, Decision, EvidenceManifest, EvidenceQuantity, PoolComparison, RequiredClaims,
     selection::{Selected, pool_covered, usable_pool},
 };
 pub(super) fn score(
@@ -25,7 +24,7 @@ pub(super) fn score(
 ) {
     if let Some(tolerance) = required.prediction_tolerance_bytes {
         let observations = selection.reading.as_ref().map_or_else(Vec::new, |reading| {
-            prediction_observations(manifest, reading, &evaluation)
+            prediction_observations(manifest, tolerance, reading, &evaluation)
         });
         let verdict = if observations.is_empty() {
             Decision::insufficient("no eligible observation for the frozen equation")
@@ -144,13 +143,19 @@ pub(super) fn score(
 
 fn prediction_observations(
     manifest: &EvidenceManifest,
+    tolerance: u64,
     reading: &LaunchReading<'_>,
     evaluation: &CandidateEvaluation,
 ) -> Vec<PoolComparison> {
     let mut result = Vec::new();
-    let phase = match manifest.phase {
-        EvidencePhase::Active => "active",
-        EvidencePhase::Ready => "ready",
+    let phase = manifest.phase.name();
+    // Only a whole window's peak can be compared with demand here. The other phases leave headroom
+    // to their window comparisons.
+    let demand = |pool: &CandidatePoolEstimate| {
+        manifest
+            .phase
+            .is_whole_window()
+            .then_some(pool.demand_bytes)
     };
     let unified = reading.unified();
     if unified {
@@ -183,11 +188,31 @@ fn prediction_observations(
                         total.name,
                         total.bytes,
                         pool.raw_bytes,
-                        None,
+                        demand(pool),
                         true,
                     ));
                 }
             }
+        }
+    } else if manifest.quantity == EvidenceQuantity::HostBytes {
+        // Without a host equation the pool's estimate is not a prediction of host memory.
+        if let Some(bytes) = reading.owned_host_bytes()
+            && evaluation.direct_host_prediction
+            && let Some((index, pool)) = evaluation
+                .pools
+                .iter()
+                .enumerate()
+                .find(|(_, pool)| pool.kind == CapacityPoolKind::Host)
+        {
+            result.push(PoolComparison::new(
+                phase,
+                index,
+                HOST_BYTES_READING,
+                bytes,
+                pool.raw_bytes,
+                demand(pool),
+                true,
+            ));
         }
     } else if let Ok(memory) = &reading.reading {
         for (index, (gpu, pool)) in memory
@@ -207,10 +232,13 @@ fn prediction_observations(
                 "accelerator-bytes",
                 gpu.bytes,
                 pool.raw_bytes,
-                None,
+                demand(pool),
                 true,
             ));
         }
+    }
+    for comparison in &mut result {
+        comparison.tolerance_bytes = Some(tolerance);
     }
     result
 }
@@ -372,6 +400,7 @@ impl PoolComparison {
             observed_bytes,
             complete,
             residual_bytes: i128::from(observed_bytes) - i128::from(raw),
+            tolerance_bytes: None,
             headroom_bytes: demand.map(|bytes| i128::from(bytes) - i128::from(observed_bytes)),
         }
     }

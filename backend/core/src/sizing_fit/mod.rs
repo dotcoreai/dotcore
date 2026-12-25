@@ -55,7 +55,9 @@ use serde::Serialize;
 
 use self::{
     evidence::is_fit_point,
-    readings::{KeyOf, LaunchReading, LayerPlacement, ReadingKind, launch_readings},
+    readings::{
+        HOST_BYTES_READING, KeyOf, LaunchReading, LayerPlacement, ReadingKind, launch_readings,
+    },
 };
 use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
@@ -114,6 +116,9 @@ pub enum ObservedQuantity {
     /// Accelerator memory attributed to the workload.
     AttributedBytes,
 
+    /// Host memory the workload owns beside dedicated GPUs.
+    HostBytes,
+
     /// All the memory the workload took from a unified host pool, by its largest reading.
     TotalMemoryUse,
 
@@ -130,6 +135,9 @@ impl FromStr for ObservedQuantity {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value == "attributed-bytes" {
             return Ok(Self::AttributedBytes);
+        }
+        if value == HOST_BYTES_READING {
+            return Ok(Self::HostBytes);
         }
         if value == "total-memory-use" {
             return Ok(Self::TotalMemoryUse);
@@ -149,6 +157,7 @@ impl ObservedQuantity {
     fn name(&self) -> String {
         match self {
             Self::AttributedBytes => "attributed-bytes".to_owned(),
+            Self::HostBytes => HOST_BYTES_READING.to_owned(),
             Self::TotalMemoryUse => "total-memory-use".to_owned(),
             Self::VllmFact(fact) => fact.symbol().to_owned(),
             Self::EngineParameter(parameter) => format!("engine.{parameter}"),
@@ -160,6 +169,7 @@ impl ObservedQuantity {
         reading.reading.as_ref().ok()?;
         match self {
             Self::AttributedBytes => reading.attributed_bytes(),
+            Self::HostBytes => reading.owned_host_bytes(),
             Self::TotalMemoryUse => reading.total_memory_use().map(|total| total.bytes),
             Self::VllmFact(fact) => fact.value(reading.vllm_figures()?),
             Self::EngineParameter(parameter) => reading
@@ -460,7 +470,7 @@ impl ResidualSummary {
     }
 }
 
-/// Attributed memory growth after the fit point, driven by request load the records do not describe.
+/// Growth of the fitted memory after the fit point, driven by request load the records do not describe.
 /// It lists every fitted launch, including those whose growth is unknown.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WarmGrowthReport {
@@ -493,7 +503,7 @@ pub struct RealizationGrowth {
     pub generation: u64,
     pub launch_key: record::LaunchKey,
 
-    /// None when the fit point holds no attributed memory.
+    /// None when the fit point holds no comparable memory.
     pub fit_point_bytes: Option<u64>,
 
     /// None when no later reading can be compared with the fit point, so growth is unknown.
@@ -544,7 +554,7 @@ pub struct SeriesRecords {
 #[derive(Debug, thiserror::Error)]
 pub enum FitError {
     #[error(
-        "unknown observed quantity {0:?}; use attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>"
+        "unknown observed quantity {0:?}; use attributed-bytes, host-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>"
     )]
     UnknownQuantity(String),
 
@@ -783,6 +793,7 @@ fn fit_selected(
                 !reading.controlled() || fit_admission(reading, &selection).is_ok()
             }),
             &fit_records,
+            &request.observed,
         ),
         incomplete_start_peaks: selection
             .matching
@@ -1247,6 +1258,11 @@ fn evaluate(
                 .to_owned(),
         );
     }
+    if reading.unified() && *observed == ObservedQuantity::HostBytes {
+        return Err(
+            "host memory is part of a unified pool's total use; use total-memory-use".to_owned(),
+        );
+    }
     let value = observed
         .value(reading)
         .ok_or_else(|| format!("record has no {}", observed.name()))?;
@@ -1569,6 +1585,7 @@ fn residual_summaries(points: &[FitPointReport]) -> BTreeMap<String, ResidualSum
 fn warm_growth<'a>(
     readings: impl Iterator<Item = &'a LaunchReading<'a>>,
     fit_records: &BTreeSet<KeyOf>,
+    observed: &ObservedQuantity,
 ) -> WarmGrowthReport {
     let mut launches = fit_records
         .iter()
@@ -1578,7 +1595,9 @@ fn warm_growth<'a>(
         if matches!(reading.kind, ReadingKind::StartPeak | ReadingKind::Ready) {
             continue;
         }
-        let bytes = if reading.controlled() && reading.unified() {
+        let bytes = if *observed == ObservedQuantity::HostBytes {
+            reading.owned_host_bytes()
+        } else if reading.controlled() && reading.unified() {
             reading.total_memory_use().map(|reading| reading.bytes)
         } else {
             reading.attributed_bytes()

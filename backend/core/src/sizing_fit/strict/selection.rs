@@ -8,21 +8,24 @@ use dotcore_proto::dotcore::{
     telemetry::record::v1::{
         AttributedScope, DevelopmentScenario, EngineCacheState, EngineFactSource, GpuMemorySource,
         HostMemoryMethod, LaunchKey, LaunchLine, LaunchSource, Machine, MeasurementOutcome,
-        MemoryLine, MemoryMethod, MemoryMode, MemoryPeak, MemoryQuantity, MemoryReading,
-        PoolReadQuality, RecordLine, Startup, StartupOutcome, record_line::Line,
+        MemoryArchitecture, MemoryLine, MemoryMethod, MemoryMode, MemoryPeak, MemoryQuantity,
+        MemoryReading, PoolReadQuality, RecordLine, Startup, StartupOutcome, record_line::Line,
         startup::EngineFigures,
     },
 };
 
 use crate::sizing_fit::{
-    admit,
+    ObservedQuantity, admit,
     controlled::{sampled_peak, total_memory_use, valid_memory},
-    readings::{KeyOf, LaunchReading, LayerPlacement, ReadingKind, key_of, launch_readings},
+    readings::{
+        HOST_BYTES_READING, KeyOf, LaunchReading, LayerPlacement, ReadingKind, key_of,
+        launch_readings,
+    },
 };
 
 use super::{
     AppliedSetting, CellReport, Decision, EvidenceManifest, EvidencePhase, EvidenceQuantity,
-    EvidenceReport, ExpectedCell,
+    EvidenceReport, ExpectedCell, Verdict,
 };
 #[derive(Default)]
 pub(super) struct Selected<'a> {
@@ -71,10 +74,10 @@ pub(super) fn select_cells<'a>(
     for line in lines {
         index.insert(line);
     }
-    let diagnostics = if manifest.phase == EvidencePhase::Active {
-        launch_readings(lines).0
-    } else {
+    let diagnostics = if manifest.phase.is_ordinary() {
         Vec::new()
+    } else {
+        launch_readings(lines).0
     };
     let diagnostics = diagnostics
         .iter()
@@ -273,7 +276,7 @@ fn select_cell<'a>(
         return chosen;
     }
     for id in &attempt.serving_record_ids {
-        let decision = if manifest.phase != EvidencePhase::Ready
+        let decision = if !manifest.phase.is_ordinary()
             || id.is_empty()
             || report.serving_custody.contains_key(id)
         {
@@ -294,7 +297,7 @@ fn select_cell<'a>(
         };
         report.serving_custody.insert(id.clone(), decision);
     }
-    if manifest.phase == EvidencePhase::Ready {
+    if manifest.phase.is_ordinary() {
         let records = index
             .serving
             .get(&key_of(key))
@@ -305,7 +308,10 @@ fn select_cell<'a>(
     }
     let reading = match manifest.phase {
         EvidencePhase::Ready => ready_reading(manifest, cell, line, launch),
-        EvidencePhase::Active => {
+        EvidencePhase::ReadyToStop => {
+            ready_to_stop_reading(manifest, cell, line, launch, index, report)
+        }
+        EvidencePhase::Active | EvidencePhase::Scenario => {
             let result = active_line(cell, index, key);
             match result {
                 Ok((line, memory)) => {
@@ -319,7 +325,7 @@ fn select_cell<'a>(
                         });
                     report.observed_scenario = memory.scenario.clone();
                     report.whole_window = memory.peak.clone();
-                    active_reading(manifest, line, memory, launch, diagnostic)
+                    scenario_reading(manifest, line, memory, launch, diagnostic)
                 }
                 Err(decision) => Err(decision),
             }
@@ -331,7 +337,7 @@ fn select_cell<'a>(
                 EvidenceQuantity::AttributedBytes
                     if manifest.memory_method.gpu_scope() == AttributedScope::Accelerator
                         && reading.reading.as_ref().is_ok_and(|m| m.gpus.len() > 1)
-                        && manifest.phase == EvidencePhase::Active =>
+                        && manifest.phase != EvidencePhase::Ready =>
                 {
                     (Some("independent-device-maxima"), None)
                 }
@@ -345,11 +351,15 @@ fn select_cell<'a>(
                     ),
                     reading.attributed_bytes(),
                 ),
+                EvidenceQuantity::HostBytes => {
+                    (Some(HOST_BYTES_READING), reading.owned_host_bytes())
+                }
                 EvidenceQuantity::SynchronizedTotal => reading
                     .total_memory_use()
                     .map_or((None, None), |total| (Some(total.name), Some(total.bytes))),
             };
-            if chosen.window_verified
+            if manifest.phase == EvidencePhase::Active
+                && chosen.window_verified
                 && let Some((active, window)) = report.selected_bytes.zip(
                     report
                         .whole_window
@@ -377,7 +387,7 @@ fn comparable_window_bytes(
     launch: &LaunchLine,
     peak: &MemoryPeak,
 ) -> Option<u64> {
-    if !complete_quantity(manifest, launch, peak, manifest.quantity) {
+    if !complete_quantity(manifest, launch, peak) {
         return None;
     }
     let (reading, coverage) = sampled_peak(Some(peak)).ok()?;
@@ -387,6 +397,7 @@ fn comparable_window_bytes(
             [gpu] => Some(gpu.bytes),
             _ => None,
         },
+        EvidenceQuantity::HostBytes => reading.host_bytes,
         EvidenceQuantity::SynchronizedTotal => {
             total_memory_use(launch, reading, false).map(|value| value.bytes)
         }
@@ -415,9 +426,10 @@ fn validate_launch(
         .eligibility
         .as_ref()
         .ok_or_else(|| Decision::insufficient("missing launch origin"))?;
-    let origin = match manifest.phase {
-        EvidencePhase::Active => LaunchSource::Development,
-        EvidencePhase::Ready => LaunchSource::Deployment,
+    let origin = if manifest.phase.is_ordinary() {
+        LaunchSource::Deployment
+    } else {
+        LaunchSource::Development
     };
     if eligibility.simulated || eligibility.source() != origin {
         return Err(Decision::contradicted(
@@ -499,6 +511,18 @@ fn validate_launch(
     {
         return Err(Decision::insufficient(
             "missing engine start or comparable machine description",
+        ));
+    }
+    if manifest.quantity == EvidenceQuantity::HostBytes
+        && launch.machine.as_ref().is_some_and(|machine| {
+            machine
+                .gpus
+                .iter()
+                .any(|gpu| gpu.memory_architecture() != MemoryArchitecture::Dedicated)
+        })
+    {
+        return Err(Decision::contradicted(
+            "host_bytes applies only beside dedicated GPUs; unified memory is scored as synchronized_total",
         ));
     }
     if crate::model::engine::EngineContext::configuration_grows_after_ready(
@@ -667,7 +691,101 @@ fn ready_reading<'a>(
     selected_reading(manifest, line, launch, ReadingKind::Startup, None, reading)
 }
 
-fn active_reading<'a>(
+/// The launch's highest reading from Ready on, once every hour up to an observed stop completely
+/// covers the selected quantity.
+fn ready_to_stop_reading<'a>(
+    manifest: &EvidenceManifest,
+    cell: &ExpectedCell,
+    line: &'a RecordLine,
+    launch: &'a LaunchLine,
+    index: &RecordIndex<'a>,
+    report: &CellReport,
+) -> Result<LaunchReading<'a>, Decision> {
+    let ready = ready_reading(manifest, cell, line, launch)?;
+    let serving = report.serving.as_ref().expect("ordinary phase");
+    if serving.timeline.outcome != Verdict::Passed {
+        return Err(serving.timeline.clone());
+    }
+
+    let pools = selected_pools(manifest, launch);
+    let mut readings = vec![LaunchReading {
+        kind: ReadingKind::Window,
+        on_launch_line: false,
+        ..ready
+    }];
+    for window in serving.windows.iter().filter(|window| !window.is_empty()) {
+        if !report.serving_custody.contains_key(&window.record_id) {
+            return Err(Decision::insufficient(format!(
+                "memory record {:?} is not bound to this cell",
+                window.record_id
+            )));
+        }
+        let covered = pools.iter().all(|pool| {
+            window.samples.iter().any(|sample| {
+                sample.complete
+                    && (sample.observation.quantity, sample.observation.gpu_index) == *pool
+            })
+        });
+        let record = index.exact(&window.record_id, ready.key)?;
+        let Some(Line::Memory(MemoryLine {
+            peak:
+                Some(MemoryPeak {
+                    highest: Some(reading),
+                    ..
+                }),
+            ..
+        })) = record.line.as_ref().filter(|_| covered)
+        else {
+            return Err(Decision::insufficient(format!(
+                "hour {} since Ready lacks complete coverage of the selected quantity",
+                window.hour
+            )));
+        };
+        valid_memory(launch, reading, None).map_err(Decision::insufficient)?;
+        readings.push(selected_reading(
+            manifest,
+            record,
+            launch,
+            ReadingKind::Window,
+            None,
+            reading,
+        )?);
+    }
+    if readings.len() == 1 {
+        return Err(Decision::insufficient("no memory reading after Ready"));
+    }
+
+    let device_bytes = |reading: &LaunchReading<'_>| {
+        reading
+            .reading
+            .as_ref()
+            .map(|memory| memory.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let quantity = ObservedQuantity::from(manifest.quantity);
+    let devices = readings.iter().map(device_bytes).collect::<Vec<_>>();
+    let highest = readings
+        .into_iter()
+        .max_by_key(|reading| quantity.value(reading))
+        .expect("at least one reading");
+    // Devices can peak in different hours, and one reading then misses some device's maximum.
+    if manifest.quantity == EvidenceQuantity::AttributedBytes
+        && devices.iter().any(|bytes| {
+            bytes
+                .iter()
+                .zip(device_bytes(&highest))
+                .any(|(bytes, highest)| *bytes > highest)
+        })
+    {
+        return Err(Decision::insufficient(
+            "no single record holds the highest reading of every device",
+        ));
+    }
+    Ok(highest)
+}
+
+/// The peak of a controlled scenario: during its verified activity, or over its whole window.
+fn scenario_reading<'a>(
     manifest: &EvidenceManifest,
     line: &'a RecordLine,
     memory: &'a MemoryLine,
@@ -678,19 +796,34 @@ fn active_reading<'a>(
         .ok_or_else(|| Decision::insufficient("scenario is not joined to a controlled session"))?;
     admit(diagnostic).map_err(Decision::insufficient)?;
     let scenario = memory.scenario.as_ref().expect("checked scenario");
-    let peak = verified_activity(memory, scenario).map_err(Decision::insufficient)?;
+    let peak = if manifest.phase == EvidencePhase::Active {
+        verified_activity(memory, scenario).map_err(Decision::insufficient)?
+    } else {
+        if let Some(reason) = &diagnostic.scenario_exclusion {
+            return Err(Decision::insufficient(reason.clone()));
+        }
+        memory
+            .peak
+            .as_ref()
+            .ok_or_else(|| Decision::insufficient("scenario has no memory peak"))?
+    };
     let (reading, coverage) = sampled_peak(Some(peak)).map_err(Decision::insufficient)?;
     valid_memory(launch, reading, Some(coverage)).map_err(Decision::insufficient)?;
-    if !complete_quantity(manifest, launch, peak, manifest.quantity) {
-        return Err(Decision::insufficient(
-            "verified activity has incomplete or incompatible pool acquisitions",
-        ));
+    if !complete_quantity(manifest, launch, peak) {
+        return Err(Decision::insufficient(format!(
+            "{} window has incomplete or incompatible pool acquisitions",
+            manifest.phase.name()
+        )));
     }
     selected_reading(
         manifest,
         line,
         launch,
-        ReadingKind::Active,
+        if manifest.phase == EvidencePhase::Active {
+            ReadingKind::Active
+        } else {
+            ReadingKind::Window
+        },
         Some(scenario),
         reading,
     )
@@ -714,11 +847,10 @@ fn selected_reading<'a>(
         scenario_exclusion: None,
         reading: Ok(reading),
     };
-    let observed = match manifest.quantity {
-        EvidenceQuantity::AttributedBytes => reading.attributed_bytes(),
-        EvidenceQuantity::SynchronizedTotal => reading.total_memory_use().map(|total| total.bytes),
-    };
-    if observed.is_none() {
+    if ObservedQuantity::from(manifest.quantity)
+        .value(&reading)
+        .is_none()
+    {
         return Err(Decision::insufficient("selected quantity is not available"));
     }
     Ok(reading)
@@ -820,22 +952,28 @@ fn verified_activity<'a>(
     Ok(peak)
 }
 
-fn complete_quantity(
+fn complete_quantity(manifest: &EvidenceManifest, launch: &LaunchLine, peak: &MemoryPeak) -> bool {
+    selected_pools(manifest, launch)
+        .into_iter()
+        .all(|(quantity, index)| pool_covered(manifest, peak, quantity, index))
+}
+
+/// The recorded pools that together measure the manifest's quantity on a validated launch.
+fn selected_pools(
     manifest: &EvidenceManifest,
     launch: &LaunchLine,
-    peak: &MemoryPeak,
-    quantity: EvidenceQuantity,
-) -> bool {
-    match quantity {
+) -> Vec<(MemoryQuantity, Option<u32>)> {
+    match manifest.quantity {
         EvidenceQuantity::AttributedBytes
             if manifest.memory_method.gpu_scope() == AttributedScope::Accelerator =>
         {
-            launch.machine.as_ref().is_some_and(|machine| {
-                (0..machine.gpus.len())
-                    .all(|i| pool_covered(manifest, peak, MemoryQuantity::Gpu, Some(i as u32)))
-            })
+            let machine = launch.machine.as_ref().expect("validated machine");
+            (0..machine.gpus.len())
+                .map(|index| (MemoryQuantity::Gpu, Some(index as u32)))
+                .collect()
         }
-        _ => pool_covered(manifest, peak, MemoryQuantity::Total, None),
+        EvidenceQuantity::HostBytes => vec![(MemoryQuantity::Host, None)],
+        _ => vec![(MemoryQuantity::Total, None)],
     }
 }
 

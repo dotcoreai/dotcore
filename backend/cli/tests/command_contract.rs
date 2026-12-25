@@ -1301,6 +1301,25 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
     );
     assert_eq!(cell["serving"]["batches"][0]["window_record_id"], "last");
     assert_eq!(cell["serving"]["continuity"]["outcome"], "insufficient");
+
+    // The same records score the peak after Ready, 40 bytes above the reading at Ready.
+    let ready = expected.clone();
+    expected["phase"] = json!("ready_to_stop");
+    for (tolerance, passes) in [(40, true), (39, false)] {
+        expected["cells"][0]["claims"]["predictionToleranceBytes"] = json!(tolerance);
+        std::fs::write(&holdouts, expected.to_string()).unwrap();
+        let result = run(&mut check(), passes);
+        let evidence = &result["payload"]["check"]["evidence"];
+        assert_eq!(evidence["phase"], "ready_to_stop");
+        assert_eq!(evidence["quantity"], "attributed_bytes");
+        let scored = &evidence["cells"][0]["observations"][0];
+        assert_eq!(scored["observed_bytes"], 33000);
+        assert_eq!(scored["residual_bytes"], 40);
+        assert_eq!(scored["tolerance_bytes"], tolerance);
+        assert_eq!(scored["headroom_bytes"], 960);
+    }
+    std::fs::write(&holdouts, ready.to_string()).unwrap();
+
     records.pop();
     write_records(&evidence, &records);
     let result = run(&mut check(), false);

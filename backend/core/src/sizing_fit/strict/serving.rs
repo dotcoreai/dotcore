@@ -15,7 +15,7 @@ use super::{
     CandidateEvaluation, CellReport, Decision, EvidenceManifest, PoolComparison, RequiredClaims,
     StartupObservation, Verdict, startup,
 };
-use crate::sizing_fit::{RealizationGrowth, WarmGrowthReport};
+use crate::sizing_fit::{RealizationGrowth, WarmGrowthReport, readings::HOST_BYTES_READING};
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -40,6 +40,13 @@ pub struct ServingWindow {
     pub peak: Option<MemoryPeak>,
     pub samples: Vec<ServingSample>,
     pub comparisons: Vec<PoolComparison>,
+}
+
+impl ServingWindow {
+    /// Whether the engine stopped as the hour opened, so there was nothing to measure in it.
+    pub(super) fn is_empty(&self) -> bool {
+        self.end_since_ready_ms == Some(self.start_since_ready_ms) && self.peak.is_none()
+    }
 }
 
 /// A workload observation compared only to a compatible Ready reading.
@@ -327,9 +334,7 @@ impl ServingReport {
         let mut complete = self.timeline.outcome == Verdict::Passed;
         let mut shortfall = None;
         for window in &mut self.windows {
-            if window.end_since_ready_ms == Some(window.start_since_ready_ms)
-                && window.peak.is_none()
-            {
+            if window.is_empty() {
                 continue;
             }
             for (index, pool) in evaluation.pools.iter().enumerate() {
@@ -423,6 +428,7 @@ fn largest_serving_bytes(cell: &CellReport) -> Option<u64> {
                     Some("accelerator-bytes") => {
                         !multi && s.observation.quantity == MemoryQuantity::Gpu
                     }
+                    Some(HOST_BYTES_READING) => s.observation.quantity == MemoryQuantity::Host,
                     _ => s.observation.quantity == MemoryQuantity::Total,
                 }
         })

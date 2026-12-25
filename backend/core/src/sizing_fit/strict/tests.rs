@@ -1,4 +1,7 @@
-use crate::sizing_fit::candidate::{CandidatePoolEstimate, tests as fixture};
+use crate::sizing_fit::{
+    FitEquation, SeriesSelection,
+    candidate::{CandidatePoolEstimate, tests as fixture},
+};
 use dotcore_catalog::CandidateMemoryEquation;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     ActiveLoadEvidence, AttributedScope, CapacityPoolKind, ConcurrentRequest, Eligibility,
@@ -18,6 +21,7 @@ const GPU: u64 = 20_000_000_000;
 const SYNCHRONIZED: u64 = 21_310_394_368;
 const CONSERVATIVE: u64 = 22_062_575_616;
 const DEMAND: u64 = 22_022_356_992;
+const HOST: u64 = SYNCHRONIZED - GPU;
 
 #[test]
 fn strata_holdout_reports_the_overrun_independently_of_exact_prediction() {
@@ -379,6 +383,434 @@ fn an_ordinary_partial_peak_can_disprove_safety_without_claiming_machine_growth(
     let comparison = &cell.serving.as_ref().unwrap().windows[0].comparisons[0];
     assert_eq!(comparison.headroom_bytes, Some(-7));
     assert!(!comparison.complete);
+}
+
+#[test]
+fn ready_to_stop_scores_the_highest_serving_reading_of_each_quantity() {
+    let catalog = fixture::catalog();
+    for (quantity, source, error, headroom) in [
+        (
+            EvidenceQuantity::AttributedBytes,
+            "accelerator-bytes",
+            100,
+            711_962_524,
+        ),
+        (EvidenceQuantity::HostBytes, "host-bytes", 200, 800),
+        (
+            EvidenceQuantity::SynchronizedTotal,
+            "total-memory-use",
+            300,
+            711_963_324,
+        ),
+    ] {
+        let (mut manifest, candidate, lines) = ready_to_stop_case(quantity);
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert!(report.evidence.passed(), "{quantity:?}: {report:?}");
+        let scored = &report.evidence.cells[0].observations[0];
+        assert_eq!(scored.phase, "ready_to_stop");
+        assert_eq!(scored.source, source);
+        assert_eq!(scored.residual_bytes, error);
+        assert_eq!(scored.tolerance_bytes, Some(300));
+        assert_eq!(scored.headroom_bytes, Some(headroom));
+        assert!(scored.complete);
+
+        manifest.cells[0].claims.prediction_tolerance_bytes = Some(error as u64 - 1);
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert!(!report.evidence.passed());
+        let claims = &report.evidence.cells[0].claims;
+        assert_eq!(claims["prediction"].outcome, Verdict::Contradicted);
+        assert_eq!(claims["window_safety"].outcome, Verdict::Passed);
+    }
+}
+
+#[test]
+fn ready_to_stop_takes_the_highest_hour_and_the_reading_at_ready() {
+    let catalog = fixture::catalog();
+    let (mut manifest, candidate, mut lines) =
+        ready_to_stop_case(EvidenceQuantity::AttributedBytes);
+    let Some(Line::Memory(stop)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    stop.hour_since_ready = 1;
+    stop.stop.as_mut().unwrap().since_ready_ms = Some(3_600_010);
+    let mut peak = memory_peak(0, 3_600_000, &[GPU + 250], HOST, GPU + 250 + HOST, None);
+    peak.coverage = None;
+    lines.push(RecordLine {
+        record_id: "hour".into(),
+        key: lines[0].key.clone(),
+        line: Some(Line::Memory(MemoryLine {
+            peak: Some(peak),
+            ..Default::default()
+        })),
+    });
+    let check = |manifest: &EvidenceManifest, lines: &[RecordLine]| {
+        check_strict(&catalog, &candidate, manifest, lines)
+    };
+
+    let unbound = check(&manifest, &lines);
+    let selection = &unbound.evidence.cells[0].selection;
+    assert_eq!(selection.outcome, Verdict::Insufficient);
+    assert!(selection.reason.as_ref().unwrap().contains("\"hour\""));
+
+    let records = &mut manifest.cells[0]
+        .attempt
+        .as_mut()
+        .unwrap()
+        .serving_record_ids;
+    records.push("hour".into());
+    let report = check(&manifest, &lines);
+    assert!(report.evidence.passed(), "{report:?}");
+    assert_eq!(report.evidence.cells[0].selected_bytes, Some(GPU + 250));
+
+    let Some(Line::Launch(launch)) = &mut lines[0].line else {
+        unreachable!()
+    };
+    let ready = launch.startup.as_mut().unwrap().ready.as_mut().unwrap();
+    ready.gpus[0].bytes = GPU + 260;
+    ready.total_bytes = Some(GPU + 260 + HOST);
+    let report = check(&manifest, &lines);
+    assert_eq!(report.evidence.cells[0].selected_bytes, Some(GPU + 260));
+}
+
+#[test]
+fn ready_to_stop_refuses_an_incomplete_window_but_keeps_its_comparison() {
+    let catalog = fixture::catalog();
+    for (quantity, pool, error) in [
+        (EvidenceQuantity::AttributedBytes, 0, 100),
+        (EvidenceQuantity::HostBytes, 1, 200),
+    ] {
+        for defect in ["teardown slot", "unknown stop", "missing hour"] {
+            let (manifest, candidate, mut lines) = ready_to_stop_case(quantity);
+            let Some(Line::Memory(memory)) = &mut lines[1].line else {
+                unreachable!()
+            };
+            let stop = memory.stop.as_mut().unwrap();
+            match defect {
+                "teardown slot" => {
+                    stop.since_ready_ms = Some(15);
+                    let quality = memory.peak.as_mut().unwrap().read_quality.as_mut().unwrap();
+                    quality.attempted_reads = Some(2);
+                    for pool in &mut quality.pools {
+                        pool.missed_slots = Some(1);
+                        pool.first_missed_offset_ms = Some(10);
+                        pool.last_missed_end_offset_ms = Some(15);
+                        pool.longest_gap_ms = Some(13);
+                        pool.gaps.push(ReadGapReason::OwnershipLost.into());
+                    }
+                }
+                "unknown stop" => stop.since_ready_ms = None,
+                "missing hour" => {
+                    memory.hour_since_ready = 1;
+                    stop.since_ready_ms = Some(3_600_010);
+                }
+                _ => unreachable!(),
+            }
+            let report = check_strict(&catalog, &candidate, &manifest, &lines);
+            let cell = &report.evidence.cells[0];
+            assert!(!report.evidence.passed(), "{defect}");
+            assert_eq!(cell.selection.outcome, Verdict::Insufficient, "{defect}");
+            assert_eq!(cell.selected_bytes, None, "{defect}");
+            assert_eq!(
+                cell.claims["prediction"].outcome,
+                Verdict::Insufficient,
+                "{defect}"
+            );
+            let comparison = &cell.serving.as_ref().unwrap().windows[0].comparisons[pool];
+            assert_eq!(comparison.residual_bytes, error, "{defect}");
+        }
+    }
+}
+
+#[test]
+fn ready_to_stop_overrun_fails_even_within_the_prediction_tolerance() {
+    let (mut manifest, mut candidate, lines) = ready_to_stop_case(EvidenceQuantity::HostBytes);
+    candidate.sizing.host_memory.as_mut().unwrap().allowance = Some("150".into());
+    manifest.candidate_digest = Some(candidate.digest().unwrap());
+    let report = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+    let cell = &report.evidence.cells[0];
+    assert!(!report.evidence.passed());
+    assert_eq!(cell.claims["prediction"].outcome, Verdict::Passed);
+    assert_eq!(cell.claims["window_safety"].outcome, Verdict::Contradicted);
+    assert_eq!(cell.observations[0].headroom_bytes, Some(-50));
+}
+
+#[test]
+fn a_scenario_peak_is_scored_as_its_own_phase_and_never_as_activity() {
+    let catalog = fixture::catalog();
+    for (quantity, source, error) in [
+        (EvidenceQuantity::AttributedBytes, "accelerator-bytes", 100),
+        (EvidenceQuantity::HostBytes, "host-bytes", 200),
+        (EvidenceQuantity::SynchronizedTotal, "total-memory-use", 300),
+    ] {
+        let (mut manifest, candidate, mut lines) = scenario_case(quantity);
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert!(report.evidence.passed(), "{quantity:?}: {report:?}");
+        let cell = &report.evidence.cells[0];
+        assert_eq!(cell.active_to_window_growth_bytes, None);
+        let scored = &cell.observations[0];
+        assert_eq!(scored.phase, "scenario");
+        assert_eq!(scored.source, source);
+        assert_eq!(scored.residual_bytes, error);
+        assert_eq!(scored.tolerance_bytes, Some(300));
+
+        manifest.phase = EvidencePhase::Active;
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        let cell = &report.evidence.cells[0];
+        assert_eq!(
+            cell.claims["prediction"].outcome,
+            Verdict::Insufficient,
+            "{quantity:?}"
+        );
+        assert_eq!(
+            cell.selection.reason.as_deref(),
+            Some("no verified activity; whole-window peaks cannot stand in for it")
+        );
+
+        // A controlled launch is not sampled outside its scenarios.
+        manifest.phase = EvidencePhase::ReadyToStop;
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        assert_eq!(
+            report.evidence.cells[0].selection.outcome,
+            Verdict::Contradicted
+        );
+
+        manifest.phase = EvidencePhase::Scenario;
+        let Some(Line::Memory(memory)) = &mut lines[1].line else {
+            unreachable!()
+        };
+        let quality = memory.peak.as_mut().unwrap().read_quality.as_mut().unwrap();
+        quality.attempted_reads = Some(5);
+        let report = check_strict(&catalog, &candidate, &manifest, &lines);
+        let cell = &report.evidence.cells[0];
+        assert!(!report.evidence.passed());
+        assert_eq!(cell.selected_bytes, None);
+        assert_eq!(cell.claims["prediction"].outcome, Verdict::Insufficient);
+    }
+}
+
+#[test]
+fn a_scenario_peak_needs_the_load_it_declares() {
+    let (manifest, candidate, mut lines) = scenario_case(EvidenceQuantity::HostBytes);
+    let Some(Line::Memory(memory)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    let scenario = memory.scenario.as_mut().unwrap();
+    scenario.observed.as_mut().unwrap().succeeded = 0;
+    let report = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+    let selection = &report.evidence.cells[0].selection;
+    assert_eq!(selection.outcome, Verdict::Insufficient);
+    assert_eq!(
+        selection.reason.as_deref(),
+        Some("scenario: not all started requests succeeded")
+    );
+}
+
+#[test]
+fn host_bytes_are_refused_on_unified_memory_in_every_phase() {
+    let catalog = fixture::catalog();
+    let ordinary = ready_to_stop_case(EvidenceQuantity::HostBytes);
+    let controlled = scenario_case(EvidenceQuantity::HostBytes);
+    for ((mut manifest, candidate, mut lines), phases) in [
+        (ordinary, [EvidencePhase::Ready, EvidencePhase::ReadyToStop]),
+        (controlled, [EvidencePhase::Active, EvidencePhase::Scenario]),
+    ] {
+        set_architecture(&mut lines[0], MemoryArchitecture::Unified);
+        for phase in phases {
+            manifest.phase = phase;
+            let report = check_strict(&catalog, &candidate, &manifest, &lines);
+            let selection = &report.evidence.cells[0].selection;
+            assert_eq!(selection.outcome, Verdict::Contradicted, "{phase:?}");
+            assert!(
+                selection
+                    .reason
+                    .as_ref()
+                    .unwrap()
+                    .contains("synchronized_total"),
+                "{phase:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn whole_window_and_host_training_recovers_exact_constants() {
+    let catalog = fixture::catalog();
+    for phase in [EvidencePhase::ReadyToStop, EvidencePhase::Scenario] {
+        for quantity in [
+            EvidenceQuantity::AttributedBytes,
+            EvidenceQuantity::HostBytes,
+        ] {
+            let case = || match phase {
+                EvidencePhase::Scenario => scenario_case(quantity),
+                _ => ready_to_stop_case(quantity),
+            };
+            let (mut manifest, candidate, _) = case();
+            manifest.cells.clear();
+            manifest.candidate_digest = None;
+            let mut lines = Vec::new();
+            for context in [4_096, 16_384] {
+                let (mut part, _, mut records) = case();
+                let mut cell = part.cells.pop().unwrap();
+                cell.id = context.to_string();
+                cell.claims = RequiredClaims::default();
+                set_reservation(&mut cell.engine_parameter_values, context);
+                let attempt = cell.attempt.as_mut().unwrap();
+                attempt.launch_key.deployment_id = context.to_string();
+                for record in &mut records {
+                    record.record_id = format!("{}-{context}", record.record_id);
+                    record.key = Some(attempt.launch_key.clone());
+                }
+                attempt.launch_record_id = records[0].record_id.clone();
+                match &mut attempt.scenario {
+                    Some(scenario) => scenario.record_id = records[1].record_id.clone(),
+                    None => attempt.serving_record_ids = vec![records[1].record_id.clone()],
+                }
+                let Some(Line::Launch(launch)) = &mut records[0].line else {
+                    unreachable!()
+                };
+                launch
+                    .inputs
+                    .as_mut()
+                    .unwrap()
+                    .engine_parameter_values
+                    .clone_from(&cell.engine_parameter_values);
+                let Some(Line::Memory(memory)) = &mut records[1].line else {
+                    unreachable!()
+                };
+                let reading = memory.peak.as_mut().unwrap().highest.as_mut().unwrap();
+                let (gpu, host) = (7 * 4 * context, 3 * 4 * context);
+                reading.gpus[0].bytes += gpu;
+                *reading.host_bytes.as_mut().unwrap() += host;
+                *reading.total_bytes.as_mut().unwrap() += gpu + host;
+                manifest.cells.push(cell);
+                lines.extend(records);
+            }
+            let request = FitRequest {
+                model_id: candidate.target.model_id.clone(),
+                configuration_id: candidate.target.configuration_id.clone(),
+                hardware_class_id: candidate.target.hardware_class_id.clone(),
+                binding_id: candidate.target.binding_id.clone(),
+                equation: FitEquation::Inline("${fixed} + ${slope} * ${total-context}".into()),
+                parameters: vec!["fixed".into(), "slope".into()],
+                observed: quantity.into(),
+                series: SeriesSelection::AllRealizable,
+                include_custom_argument_records: false,
+                include_simulated_records: false,
+            };
+            let report = fit_strict(&catalog, &request, &manifest, &lines);
+            assert!(report.evidence.passed(), "{phase:?}: {report:?}");
+            let fit = report.fit.unwrap();
+            let (fixed, slope) = match quantity {
+                EvidenceQuantity::HostBytes => (HOST + 200, 3),
+                _ => (GPU + 100, 7),
+            };
+            assert_eq!(
+                fit.joint.parameters,
+                BTreeMap::from([("fixed".into(), fixed), ("slope".into(), slope)])
+            );
+            assert_eq!(fit.point_count, 2);
+            assert_eq!(fit.warm_growth.maximum_growth_bytes, Some(0));
+            assert_eq!(
+                fit.warm_growth.realizations[0].fit_point_bytes,
+                report.evidence.cells[1].selected_bytes
+            );
+
+            let estimate = FitRequest {
+                equation: FitEquation::Estimate("acceleratorMemory".into()),
+                parameters: Vec::new(),
+                ..request
+            };
+            let report = fit_strict(&catalog, &estimate, &manifest, &lines);
+            assert_eq!(
+                report
+                    .evidence
+                    .errors
+                    .contains(&"host bytes can only fit the hostMemory estimate".to_owned()),
+                quantity == EvidenceQuantity::HostBytes
+            );
+        }
+    }
+}
+
+#[test]
+fn allowance_support_is_not_judged_on_a_peak_without_activity() {
+    for (mut manifest, candidate, lines) in [
+        ready_to_stop_case(EvidenceQuantity::HostBytes),
+        scenario_case(EvidenceQuantity::HostBytes),
+    ] {
+        manifest.cells[0].claims.allowance_support = true;
+        let report = check_strict(&fixture::catalog(), &candidate, &manifest, &lines);
+        let claim = &report.evidence.cells[0].claims["allowance_support"];
+        assert_eq!(claim.outcome, Verdict::Insufficient);
+        assert_eq!(
+            claim.reason.as_deref(),
+            Some("allowance support needs ready or active evidence")
+        );
+    }
+}
+
+/// An ordinary deployment that peaks 100 GPU and 200 host bytes above the candidate.
+fn ready_to_stop_case(
+    quantity: EvidenceQuantity,
+) -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
+    let (mut manifest, candidate, mut lines) = ordinary_case();
+    lines.truncate(2);
+    let candidate = score(quantity, &mut manifest, candidate, &mut lines);
+    manifest.phase = EvidencePhase::ReadyToStop;
+    let cell = &mut manifest.cells[0];
+    cell.claims.serving_requests = false;
+    cell.attempt.as_mut().unwrap().serving_record_ids = vec!["stop".into()];
+    let Some(Line::Memory(memory)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    memory.peak = Some(recorder_peak(&[GPU + 100], HOST + 200, None, true));
+    (manifest, candidate, lines)
+}
+
+/// A controlled launch without verified activity that peaks like the ordinary one.
+fn scenario_case(
+    quantity: EvidenceQuantity,
+) -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
+    let (mut manifest, candidate, mut lines) = unified_case();
+    let candidate = score(quantity, &mut manifest, candidate, &mut lines);
+    manifest.phase = EvidencePhase::Scenario;
+    let Some(Line::Memory(memory)) = &mut lines[1].line else {
+        unreachable!()
+    };
+    memory.scenario.as_mut().unwrap().active = None;
+    memory.peak = Some(memory_peak(
+        10,
+        50,
+        &[GPU + 100],
+        HOST + 200,
+        SYNCHRONIZED + 300,
+        None,
+    ));
+    (manifest, candidate, lines)
+}
+
+/// Scores one quantity on the memory it applies to: unified for the total, dedicated otherwise.
+fn score(
+    quantity: EvidenceQuantity,
+    manifest: &mut EvidenceManifest,
+    mut candidate: SizingCandidate,
+    lines: &mut [RecordLine],
+) -> SizingCandidate {
+    candidate.sizing.host_memory.as_mut().unwrap().allowance = Some("1000".into());
+    manifest.candidate_digest = Some(candidate.digest().unwrap());
+    manifest.quantity = quantity;
+    manifest.cells[0].claims.prediction_tolerance_bytes = Some(300);
+    if quantity != EvidenceQuantity::SynchronizedTotal {
+        set_architecture(&mut lines[0], MemoryArchitecture::Dedicated);
+    }
+    candidate
+}
+
+fn set_architecture(line: &mut RecordLine, architecture: MemoryArchitecture) {
+    let Some(Line::Launch(launch)) = &mut line.line else {
+        unreachable!()
+    };
+    launch.machine.as_mut().unwrap().gpus[0].memory_architecture = architecture.into();
 }
 
 fn ordinary_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {

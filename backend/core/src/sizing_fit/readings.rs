@@ -176,6 +176,10 @@ pub(super) enum ReadingKind {
     /// The peak during a scenario's verified active work.
     Active,
 
+    /// The highest readings of a whole window a strict comparison verified: Ready to stop, or one
+    /// controlled scenario. It says nothing of what ran when the memory peaked.
+    Window,
+
     /// An hourly memory line that cannot describe a controlled scenario.
     Unsupported,
 }
@@ -190,6 +194,7 @@ impl ReadingKind {
             Self::Ready => "ready",
             Self::Scenario => "scenario",
             Self::Active => "active",
+            Self::Window => "window",
             Self::Unsupported => "unsupported",
         }
     }
@@ -285,6 +290,15 @@ impl<'a> LaunchReading<'a> {
         self.reading.as_ref().ok()?.host_bytes
     }
 
+    /// Host memory the launch owns beside its dedicated GPUs. None on unified memory, where it is
+    /// part of the total use, or when the launch's method doesn't attribute host memory.
+    pub(super) fn owned_host_bytes(&self) -> Option<u64> {
+        let method = self.launch.memory_method.as_ref()?;
+        (!self.unified() && method.host() == HostMemoryMethod::CgroupChargedLessPageCache)
+            .then(|| self.host_bytes())
+            .flatten()
+    }
+
     /// The deployment generation the reading belongs to, shared by all its engine starts.
     pub(super) fn realization(&self) -> (String, u64) {
         (
@@ -342,8 +356,10 @@ impl<'a> LaunchReading<'a> {
     /// joined to that exact launch. Hourly and legacy follow-up peaks do not carry startup facts.
     pub(super) fn vllm_figures(&self) -> Option<&'a VllmFigures> {
         if !self.on_launch_line
-            && (!matches!(self.kind, ReadingKind::Scenario | ReadingKind::Active)
-                || self.reading.is_err()
+            && (!matches!(
+                self.kind,
+                ReadingKind::Scenario | ReadingKind::Active | ReadingKind::Window
+            ) || self.reading.is_err()
                 || self.scenario_exclusion.is_some())
         {
             return None;
@@ -370,7 +386,7 @@ impl<'a> LaunchReading<'a> {
             return None;
         }
         let reading = self.reading.as_ref().ok()?;
-        if self.kind == ReadingKind::Active {
+        if matches!(self.kind, ReadingKind::Active | ReadingKind::Window) {
             return controlled::total_memory_use(self.launch, reading, false);
         }
         if self.controlled() {

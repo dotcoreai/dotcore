@@ -15,7 +15,7 @@ use dotcore::{
         FitEquation, FitRequest, ObservedQuantity, SeriesSelection,
         candidate::SizingCandidate,
         check, fit, memory_lines_without_launch,
-        strict::{EvidenceManifest, EvidencePhase, check_strict_with_training, fit_strict},
+        strict::{EvidenceManifest, check_strict_with_training, fit_strict},
     },
     telemetry::{MalformedTelemetryLine, RecordLines, TELEMETRY_DIR},
 };
@@ -84,7 +84,10 @@ struct SelectionArgs {
     /// Repeat to merge directories.
     #[arg(long = "telemetry-dir")]
     telemetry_dirs: Vec<PathBuf>,
-    /// Strict experiment criteria and the exact record IDs assigned to each expected cell.
+    /// Strict experiment criteria and the exact record IDs assigned to each expected cell. Its
+    /// phase is ready or ready_to_stop for ordinary deployments, active or scenario for controlled
+    /// launches, and its quantity is attributed_bytes, host_bytes (dedicated GPUs) or
+    /// synchronized_total (unified memory).
     #[arg(long)]
     manifest: Option<PathBuf>,
     /// Independently verified revision of a copied master catalog. The bundled catalog can
@@ -111,7 +114,8 @@ struct SelectionArgs {
     /// Catalog estimate of the binding.
     #[arg(long, default_value = "acceleratorMemory")]
     estimate: String,
-    /// Value to predict: attributed-bytes, total-memory-use, vllm.<fact>, or engine.<parameter>.
+    /// Value to predict: attributed-bytes, host-bytes, total-memory-use, vllm.<fact>, or
+    /// engine.<parameter>. Use host-bytes with the hostMemory estimate on dedicated GPUs.
     /// Use total-memory-use to fit controlled unified memory when the GPU reading measures only
     /// accelerator allocations.
     #[arg(long)]
@@ -366,7 +370,7 @@ fn read_inputs(
     } else {
         catalog
     };
-    let read = if manifest.is_some_and(|m| m.phase == EvidencePhase::Ready) {
+    let read = if manifest.is_some_and(|m| m.phase.is_ordinary()) {
         RecordLines::read_serving_evidence(directories)
     } else if strict {
         RecordLines::read_evidence(directories)
