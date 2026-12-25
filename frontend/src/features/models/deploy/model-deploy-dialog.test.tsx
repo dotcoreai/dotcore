@@ -2252,8 +2252,12 @@ describe("ModelDeployDialog", () => {
       await openAdvancedStep(user, "Command");
       const box = screen.getByRole("textbox", { name: "Custom arguments" });
       expect(box).toHaveAccessibleDescription(
-        "Arguments added at the end of the launch command, one per line or as a pasted command line.",
+        "Arguments added at the end of the launch command, one per line or as a pasted command line. " +
+          "Dotcore doesn't check these arguments. Use them at your own risk.",
       );
+      expect(
+        screen.getByText("Dotcore doesn't check these arguments. Use them at your own risk."),
+      ).toBeVisible();
       expect(box).toHaveAttribute("placeholder", "--temp 0.7\n--top-k 40");
       await user.type(box, "--flag=value{Enter}'  spaced  '{Enter}''");
       // One flag per line with its values, each line but the last ending in a backslash.
