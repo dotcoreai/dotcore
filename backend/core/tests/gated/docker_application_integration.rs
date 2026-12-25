@@ -29,7 +29,7 @@ use dotcore_proto::dotcore::application::v1::{
     ApplicationReadinessState, ApplicationStorageChoice, CreateApplicationDeploymentRequest,
     FollowDeploymentLogsRequest, GetApplicationDeploymentRequest, PauseDeploymentRequest,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveApplicationDeploymentRequest,
-    ResumeDeploymentRequest,
+    ResumeDeploymentRequest, RevealApplicationDeploymentSecretRequest,
     application_deployment_service_client::ApplicationDeploymentServiceClient,
     application_deployment_service_server::ApplicationDeploymentService as ApplicationServiceContract,
 };
@@ -1957,23 +1957,19 @@ async fn hw_docker_secret_parameter_reaches_only_the_container_and_site_yaml() {
             let restart_result = async {
                 let mut applications = restarted.application_client();
                 let retained = wait_for_endpoint_client(&mut applications, &serving_id).await?;
-                let password = retained
-                    .snapshot
-                    .as_ref()
-                    .and_then(|snapshot| {
-                        snapshot
-                            .parameter_values
-                            .iter()
-                            .find(|value| value.parameter_id == "password")
-                    })
-                    .and_then(|value| value.value.clone());
-                if password
-                    != Some(
-                        dotcore_proto::dotcore::catalog::v1::parameter_value::Value::String(
-                            SECRET_SENTINEL.to_owned(),
-                        ),
+                assert_no_sentinel("retained deployment", &format!("{retained:?}"))?;
+                let password = applications
+                    .reveal_application_deployment_secret(
+                        RevealApplicationDeploymentSecretRequest {
+                            application_deployment_id: serving_id.clone(),
+                            parameter_id: "password".to_owned(),
+                        },
                     )
-                {
+                    .await
+                    .map_err(|error| format!("reveal the password: {error}"))?
+                    .into_inner()
+                    .value;
+                if password != SECRET_SENTINEL {
                     return Err("the restart changed the retained secret".to_owned());
                 }
                 let restarted_container =

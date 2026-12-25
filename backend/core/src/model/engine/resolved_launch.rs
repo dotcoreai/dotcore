@@ -38,6 +38,7 @@ use dotcore_proto::dotcore::{
 };
 
 use crate::inference::{ResolvedModelImageInputCapacity, memory_mode::MemoryMode};
+use crate::management_logs::ProtectedLogValues;
 
 /// Fully resolved immutable values required to materialize one runtime launch.
 #[derive(Clone, Debug, PartialEq)]
@@ -533,27 +534,55 @@ pub(crate) fn validate_local_snapshot_with(
 }
 
 /// The secret engine parameter values a local deployment retains, which logs, failure text and
-/// telemetry never show; none for an upstream deployment.
+/// telemetry never show, by parameter ID; none for an upstream deployment.
 pub(crate) fn secret_engine_parameter_values(
     declaration: &ModelDeploymentDeclaration,
-) -> Vec<String> {
-    let Some(Source::Local(local)) = declaration
+) -> BTreeMap<String, String> {
+    match declaration
         .snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.source.as_ref())
-    else {
-        return Vec::new();
+    {
+        Some(Source::Local(local)) => local_secret_values(local),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Removes every secret from a snapshot a client reads but never launches: the secret engine
+/// parameter values, wherever an argument repeats them, and the values of arguments whose flag
+/// names a secret. Returns the IDs of the secret parameters that were set.
+pub(crate) fn withhold_local_secrets(
+    local: &mut ResolvedLocalModelDeploymentSnapshot,
+) -> Vec<String> {
+    let secrets = local_secret_values(local);
+    strip_secret_engine_parameter_values(local);
+
+    let protected = ProtectedLogValues::new(secrets.values().cloned());
+    let withhold = |tokens: &[String]| {
+        mask_sensitive_arguments(tokens)
+            .iter()
+            .map(|token| protected.redact(token))
+            .collect::<Vec<_>>()
     };
-    local
-        .engine_parameter_values
-        .iter()
-        .flat_map(|values| &values.values)
-        .filter(|value| is_secret_value(local, &value.parameter_id))
-        .filter_map(|value| match value.value.as_ref() {
-            Some(EngineParameterValueKind::String(secret)) => Some(secret.clone()),
-            _ => None,
-        })
-        .collect()
+    local.custom_argument_tokens = withhold(&local.custom_argument_tokens);
+    if let Some(plan) = local.desired_launch_plan.as_mut() {
+        // A symbolic token holds its place, so the flag before it masks nothing after it.
+        let tokens = plan
+            .arguments
+            .iter()
+            .map(|argument| match argument.value.as_ref() {
+                Some(ArgumentValue::Literal(literal)) => literal.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>();
+        for (argument, withheld) in plan.arguments.iter_mut().zip(withhold(&tokens)) {
+            if let Some(ArgumentValue::Literal(literal)) = argument.value.as_mut() {
+                *literal = withheld;
+            }
+        }
+    }
+
+    secrets.into_keys().collect()
 }
 
 /// Removes the secret engine parameter values from a snapshot a client reads but never launches.
@@ -738,6 +767,22 @@ pub(crate) fn selected_target_memory_architecture(
     MemoryArchitecture::from_proto(selected_target.accelerator_memory_architecture()).ok_or_else(
         || invalid("local deployment selected target has no accelerator memory architecture"),
     )
+}
+
+/// The nonempty secret engine parameter values the snapshot retains, by parameter ID.
+fn local_secret_values(local: &ResolvedLocalModelDeploymentSnapshot) -> BTreeMap<String, String> {
+    local
+        .engine_parameter_values
+        .iter()
+        .flat_map(|values| &values.values)
+        .filter(|value| is_secret_value(local, &value.parameter_id))
+        .filter_map(|value| match value.value.as_ref() {
+            Some(EngineParameterValueKind::String(secret)) if !secret.is_empty() => {
+                Some((value.parameter_id.clone(), secret.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether the snapshot's retained engine parameter schema declares `parameter_id` as a secret
@@ -1000,7 +1045,7 @@ fn names_location(token: &str) -> bool {
         })
 }
 
-/// Stands in for the value of a sensitive launch flag in recorded custom arguments.
+/// Stands in for the value of a sensitive launch flag in recorded and projected arguments.
 const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
 
 /// Stands for a literal launch argument that names a file system location.

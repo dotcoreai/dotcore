@@ -83,6 +83,7 @@ const MODEL_ROWS: &[&[&str]] = &[
 const APPLICATION_ROWS: &[&[&str]] = &[
     &["binding"],
     &["secret_form"],
+    &["secret_parameters"],
     &["published_port"],
     &["route_link"],
     &["errors"],

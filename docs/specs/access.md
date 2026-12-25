@@ -471,8 +471,12 @@ route.
 - A deployment's secret parameters, such as an app login or an engine key, belong to that
   deployment. Its controller generates or accepts them at creation, keeps them with the
   deployment, and gives each workload only the value or derived form it needs.
-- The management API returns secret parameters masked. Someone who manages the site sees one only
-  by asking for it explicitly. Logs, diagnostics and telemetry never carry them.
+- The management API leaves the secrets of a deployment out of what it returns, its provider key
+  included, and names which ones are set. Someone who manages the site sees one only by asking for
+  it explicitly. A friend's model's share token and address are never shown again. Logs, diagnostics
+  and telemetry never carry any of them.
+- A credential that can't be asked for later, such as an API key or a share string, is returned
+  once, when it's created.
 - Verification and serving each receive only the credential capability they need.
 - Private provider credentials stay apart from inference client credentials and public connection
   information.

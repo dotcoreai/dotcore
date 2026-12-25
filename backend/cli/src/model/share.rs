@@ -8,7 +8,7 @@
 //! add says what became of the model and its exit code tells the outcome apart. On a terminal the
 //! commands print tables and messages, and as plain text without one. Asked for YAML, every
 //! command prints the manager's own response instead (the friend's model as a deployment
-//! document for an add), with credentials masked.
+//! document for an add).
 
 use std::{
     collections::HashMap,
@@ -38,8 +38,8 @@ use dotcore_proto::{
 
 use crate::{
     management::{
-        DeploymentDocument, DeploymentGroup, ManagedDeployment as _, ManagementError, Manager,
-        ManagerArgs, WaitError, WaitTimeout, call_failed, single_line, wait_for,
+        DeploymentDocument, DeploymentGroup, ManagementError, Manager, ManagerArgs, WaitError,
+        WaitTimeout, call_failed, single_line, wait_for,
     },
     output::{LazyTerminal, OutputFormat, confirm, present, require_consent, rfc3339, write_yaml},
     reference::{Referable, ReferenceKind, resolve},
@@ -415,12 +415,11 @@ impl ShareAddOutcome {
 /// deployment itself when no route serves it, or its document when asked for YAML.
 async fn report_already_added(
     manager: &Manager,
-    mut deployment: ModelDeployment,
+    deployment: ModelDeployment,
     already_added: &AlreadyAddedSharedModel,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
-        deployment.mask_secrets();
         let nodes = manager.node_names().await;
         return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }

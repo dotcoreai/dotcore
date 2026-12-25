@@ -1429,6 +1429,14 @@ where
         self.owner.get_deployment(deployment_id)
     }
 
+    fn reveal_secret(
+        &self,
+        deployment_id: String,
+        parameter_id: String,
+    ) -> BoxFuture<'_, Result<String, ApplicationLifecycleError>> {
+        self.owner.reveal_secret(deployment_id, parameter_id)
+    }
+
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,

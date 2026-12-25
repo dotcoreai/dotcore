@@ -511,39 +511,35 @@ fn yaml_lifecycle_verbs_print_the_accepted_deployment_with_its_names() {
 }
 
 #[test]
-fn yaml_list_and_show_mask_secret_values_unless_revealed() {
+fn yaml_show_fills_in_the_secrets_only_when_asked() {
     let deployment = deployment_with_parameters();
     let manager = FakeManager::start(FakeState::with_applications(vec![deployment.clone()]));
+    manager
+        .state()
+        .secrets
+        .insert("admin-password".to_owned(), "s3cretPassw0rd".to_owned());
 
     let listed = run(&manager, &["list", "--yaml"]);
-    let masked = run(&manager, &["show", "Chat", "--yaml"]);
+    let shown = run(&manager, &["show", "Chat", "--yaml"]);
     let revealed = run(&manager, &["show", "Chat", "--yaml", "--reveal-secrets"]);
 
-    let mut revealed_document = serde_json::to_value(&deployment).expect("deployment mapping");
-    revealed_document["siteNodeDisplayName"] = json!("gb10-host");
-    revealed_document["executionTargetDisplayName"] = json!("Docker applications");
-    let mut masked_document = revealed_document.clone();
-    let password = masked_document["snapshot"]["parameterValues"]
-        .as_array_mut()
-        .expect("values")
-        .iter_mut()
-        .find(|value| value["parameterId"] == "admin-password")
-        .expect("password value");
-    assert_eq!(password["string"], "s3cretPassw0rd");
-    password["string"] = json!("********");
+    let mut document = serde_json::to_value(&deployment).expect("deployment mapping");
+    document["siteNodeDisplayName"] = json!("gb10-host");
+    document["executionTargetDisplayName"] = json!("Docker applications");
     assert_eq!(
         support::yaml_documents(&text(&listed.stdout)),
-        [json!({ "deployments": [masked_document.clone()] })]
+        [json!({ "deployments": [document.clone()] })]
     );
     assert_eq!(
-        support::yaml_documents(&text(&masked.stdout)),
-        [masked_document]
+        support::yaml_documents(&text(&shown.stdout)),
+        [document.clone()]
     );
-    assert_eq!(
-        support::yaml_documents(&text(&revealed.stdout)),
-        [revealed_document]
-    );
-    for output in [listed, masked, revealed] {
+    document["snapshot"]["parameterValues"]
+        .as_array_mut()
+        .expect("values")
+        .push(json!({ "parameterId": "admin-password", "string": "s3cretPassw0rd" }));
+    assert_eq!(support::yaml_documents(&text(&revealed.stdout)), [document]);
+    for output in [listed, shown, revealed] {
         assert_eq!(text(&output.stderr), "");
         assert_eq!(output.status.code(), Some(0));
     }
@@ -894,7 +890,6 @@ fn show_prints_parameters_in_catalog_order_with_secrets_masked() {
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
     let stdout = text(&output.stdout);
-    assert!(!stdout.contains("s3cretPassw0rd"), "{stdout}");
     assert_eq!(support::parameter_rows(&stdout), PARAMETER_ROWS_MASKED);
 }
 
@@ -962,6 +957,11 @@ fn show_reveals_secret_parameters_with_the_flag() {
     let manager = FakeManager::start(FakeState::with_applications(vec![
         deployment_with_parameters(),
     ]));
+
+    manager
+        .state()
+        .secrets
+        .insert("admin-password".to_owned(), "s3cretPassw0rd".to_owned());
 
     let output = run(&manager, &["show", "Chat", "--reveal-secrets"]);
 
@@ -1107,8 +1107,8 @@ fn deployment_with_parameters() -> ApplicationDeployment {
         value("memory-limit", Value::UnsignedInteger(2048)),
         value("mode", Value::String("fast".to_owned())),
         value("welcome-note", Value::String(String::new())),
-        value("admin-password", Value::String("s3cretPassw0rd".to_owned())),
     ];
+    deployment.set_secret_parameter_ids = vec!["admin-password".to_owned()];
     deployment
 }
 

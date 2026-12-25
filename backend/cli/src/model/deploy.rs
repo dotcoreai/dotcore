@@ -24,7 +24,6 @@ use serde::Serialize;
 
 use super::{
     context::rejected,
-    document,
     estimate::estimate,
     memory::{engine_decided, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
@@ -36,7 +35,10 @@ use super::{
 };
 use crate::{
     deploy::{PlainValue, Setting},
-    management::{DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, wait_for},
+    management::{
+        DeploymentDocument, DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed,
+        wait_for,
+    },
     output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
     terminal::{
         ConfirmPrompt, Message, PromptError, TerminalCondition, controlling_terminal_condition,
@@ -348,7 +350,7 @@ async fn report_deployed(
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
         let nodes = manager.node_names().await;
-        return write_yaml(&document(deployment, &nodes, false));
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }
     present(&[Message::Success(format!(
         "Deploying {} ({})",

@@ -33,6 +33,9 @@ pub enum ApplicationLifecycleError {
     #[error("Application deployment was not found")]
     NotFound,
 
+    #[error("The application deployment has no value for this secret")]
+    SecretNotSet,
+
     #[error("Application lifecycle operation is not valid for the current state")]
     FailedPrecondition,
 

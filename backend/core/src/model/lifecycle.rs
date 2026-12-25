@@ -7,6 +7,7 @@ use dotcore_catalog::CatalogModelId;
 use dotcore_domain::{deployment::ModelDeploymentId, diagnostic::truncate_utf8_with_ellipsis};
 use dotcore_proto::dotcore::model::v1::{
     CreateUpstreamModelDeploymentRequest, ModelDeployment, UpstreamModelDesiredConfiguration,
+    model_deployment_secret::Secret,
 };
 use dotcore_site::{persistence::SiteStorageError, repository::SiteRepositoryError};
 use futures_util::future::BoxFuture;
@@ -63,10 +64,23 @@ pub trait ModelLifecycleController: Send + Sync {
         patch: dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
+    /// Returns the value of one secret the deployment holds, which its projection withholds. A
+    /// friend's model never reveals its secrets.
+    fn reveal_secret(
+        &self,
+        deployment_id: ModelDeploymentId,
+        secret: Secret,
+    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>>;
+
+    /// Checks the endpoint with the saved configuration as `replacement` changes it, then saves
+    /// exactly what was checked. A part `replacement` leaves out keeps its saved value, and so
+    /// does a blank API key unless `remove_api_key` is set. A friend's model is never updated, and
+    /// a saved API key never goes to an address it wasn't saved for.
     fn update_upstream_model(
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
+        remove_api_key: bool,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn unload_model(
@@ -83,6 +97,24 @@ pub trait ModelLifecycleController: Send + Sync {
         &self,
         deployment_id: ModelDeploymentId,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
+}
+
+/// Why an upstream model's saved configuration can't change as asked. The messages are safe to
+/// show operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UpstreamUpdateRefusal {
+    #[error("A friend's model can only be renamed.")]
+    FriendsModel,
+
+    #[error(
+        "An upstream model can't move to a tailcat address. Add the friend's model from its share string."
+    )]
+    TailcatAddress,
+
+    #[error(
+        "The saved API key is only for the address it was saved with. Enter the key again, or remove it."
+    )]
+    KeySavedForAnotherAddress,
 }
 
 /// What adding a friend's model did.
@@ -162,11 +194,13 @@ pub enum ModelLifecycleError {
         primary_cause: &'static str,
         request_url: Box<str>,
         http_status: Option<u32>,
-        response_body: Option<Box<[u8]>>,
 
         #[source]
         source: Option<anyhow::Error>,
     },
+
+    #[error(transparent)]
+    UpstreamUpdateRefused(#[from] UpstreamUpdateRefusal),
 
     #[error("Model lifecycle configuration failed: {0}")]
     Configuration(#[source] anyhow::Error),
@@ -245,6 +279,12 @@ pub enum ModelLifecycleError {
     #[error("model lifecycle resource was not found")]
     NotFound,
 
+    #[error("The model deployment has no value for this secret")]
+    SecretNotSet,
+
+    #[error("A friend's model never reveals its share token or address")]
+    FriendsSecret,
+
     #[error("model lifecycle operation is not valid for the current state")]
     FailedPrecondition,
 
@@ -287,7 +327,6 @@ impl ModelLifecycleError {
         primary_cause: &'static str,
         request_url: impl Into<Box<str>>,
         http_status: Option<u32>,
-        response_body: Option<Box<[u8]>>,
         source: Option<anyhow::Error>,
     ) -> Self {
         let request_url = normalize_whitespace(&request_url.into());
@@ -297,7 +336,6 @@ impl ModelLifecycleError {
             primary_cause,
             request_url: request_url.into_boxed_str(),
             http_status,
-            response_body,
             source,
         }
     }
@@ -308,7 +346,6 @@ impl ModelLifecycleError {
             primary_cause,
             request_url,
             http_status,
-            response_body,
             ..
         } = self
         else {
@@ -320,15 +357,11 @@ impl ModelLifecycleError {
         } else {
             truncate_utf8_with_ellipsis(request_url, 768)
         };
-        let message = match (http_status, response_body) {
-            (Some(status), Some(body)) => format!(
-                "Upstream endpoint preflight failed: {summary}; request URL: {request_url}; HTTP status: {status}; response: {}",
-                response_excerpt(body),
-            ),
-            (Some(status), None) => format!(
+        let message = match http_status {
+            Some(status) => format!(
                 "Upstream endpoint preflight failed: {summary}; request URL: {request_url}; HTTP status: {status}"
             ),
-            (None, _) => format!(
+            None => format!(
                 "Upstream endpoint preflight failed: {summary}; request URL: {request_url}; cause: {}",
                 truncate_utf8_with_ellipsis(primary_cause, 192),
             ),
@@ -359,9 +392,12 @@ impl ModelLifecycleError {
             Self::ModelNotFound(_)
             | Self::ModelProfileNotFound { .. }
             | Self::ExecutionTargetNotFound(_)
-            | Self::NotFound => ModelLifecycleErrorCategory::NotFound,
+            | Self::NotFound
+            | Self::SecretNotSet => ModelLifecycleErrorCategory::NotFound,
             Self::RouteNameTaken(_) => ModelLifecycleErrorCategory::AlreadyExists,
             Self::FailedPrecondition
+            | Self::UpstreamUpdateRefused(_)
+            | Self::FriendsSecret
             | Self::TargetIncompatible(_)
             | Self::TargetCapability(_)
             | Self::SharedRouteReferences(_)
@@ -470,23 +506,6 @@ impl ModelLifecycleError {
     }
 }
 
-pub(super) fn response_excerpt(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
-    let visible = text
-        .chars()
-        .map(|character| {
-            if character.is_whitespace() {
-                ' '
-            } else if character.is_control() {
-                '�'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    truncate_utf8_with_ellipsis(&normalize_whitespace(&visible), 512)
-}
-
 /// Records the outcome of one model operation on its span, with one event naming the cause of
 /// a failure at the level its category warrants.
 pub(crate) fn record_operation_result<T>(span: &Span, result: &Result<T, ModelLifecycleError>) {
@@ -543,7 +562,7 @@ fn normalize_whitespace(value: &str) -> String {
 mod tests {
     use std::{error::Error as _, io};
 
-    use super::{ModelLifecycleError, ModelLifecycleErrorCategory, response_excerpt};
+    use super::{ModelLifecycleError, ModelLifecycleErrorCategory};
     use crate::model::{
         ModelTeardownApplicationRouteBlocker, declaration_error::ModelDeclarationError,
     };
@@ -634,7 +653,6 @@ mod tests {
             primary_cause,
             request_url,
             http_status,
-            response_body,
             source,
         } = error
         else {
@@ -644,16 +662,7 @@ mod tests {
         assert_eq!(primary_cause, "network connection failed");
         assert_eq!(request_url.as_ref(), "https://provider.example/v1/models");
         assert_eq!(http_status, None);
-        assert!(response_body.is_none());
         assert!(source.is_none());
-    }
-
-    #[test]
-    fn response_excerpt_replaces_binary_and_invalid_prefixes_with_readable_text() {
-        assert_eq!(
-            response_excerpt(b"\0\xff provider\n\tresponse"),
-            "�� provider response"
-        );
     }
 
     #[test]
@@ -681,7 +690,6 @@ mod tests {
             "The endpoint could not be reached",
             "network connection failed",
             "https://provider.example/v1/models",
-            None,
             None,
             source,
         )

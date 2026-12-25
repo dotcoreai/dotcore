@@ -35,6 +35,7 @@ use dotcore_proto::dotcore::model::v1::{
     PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
+    RevealModelDeploymentSecretRequest, RevealModelDeploymentSecretResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
     UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
     create_model_deployment_request::Source as CreateModelDeploymentSource,
@@ -153,6 +154,12 @@ impl ModelDeploymentService {
                         names.join(", ")
                     ))
                 }
+                ModelLifecycleError::UpstreamUpdateRefused(refusal) => {
+                    Status::failed_precondition(refusal.to_string())
+                }
+                ModelLifecycleError::FriendsSecret => {
+                    Status::failed_precondition(error.to_string())
+                }
                 ModelLifecycleError::ModelShareConflict(conflict) => {
                     Status::failed_precondition(conflict.to_string())
                 }
@@ -178,6 +185,7 @@ impl ModelDeploymentService {
                 _ => Status::invalid_argument("model lifecycle request contains an invalid ID"),
             },
             ModelLifecycleErrorCategory::NotFound => match error {
+                ModelLifecycleError::SecretNotSet => Status::not_found(error.to_string()),
                 ModelLifecycleError::ModelNotFound(model_id) => {
                     Status::not_found(format!("Catalog model {model_id:?} was not found"))
                 }
@@ -586,10 +594,16 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         let configuration = request.upstream_desired_configuration.ok_or_else(|| {
             Status::invalid_argument("Upstream model update requires replacement configuration")
         })?;
+        if request.remove_api_key && !configuration.api_key.trim().is_empty() {
+            return Err(Status::invalid_argument(
+                "An upstream model update can't both set and remove the API key",
+            ));
+        }
         self.lifecycle
             .update_upstream_model(
                 ModelDeploymentId(request.model_deployment_id),
                 configuration,
+                request.remove_api_key,
             )
             .await
             .map(|deployment| {
@@ -597,6 +611,22 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                     deployment: Some(deployment),
                 })
             })
+            .map_err(Self::translate_controller_error)
+    }
+
+    async fn reveal_model_deployment_secret(
+        &self,
+        request: Request<RevealModelDeploymentSecretRequest>,
+    ) -> Result<Response<RevealModelDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let secret = request
+            .secret
+            .and_then(|secret| secret.secret)
+            .ok_or_else(|| Status::invalid_argument("Revealing a secret requires naming it"))?;
+        self.lifecycle
+            .reveal_secret(ModelDeploymentId(request.model_deployment_id), secret)
+            .await
+            .map(|value| Response::new(RevealModelDeploymentSecretResponse { value }))
             .map_err(Self::translate_controller_error)
     }
 
@@ -1418,19 +1448,18 @@ mod tests {
             "HTTP response received",
             "https://provider.example/v1/models",
             Some(503),
-            Some(b"temporarily unavailable".to_vec()),
         ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
             status.message(),
-            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: https://provider.example/v1/models; HTTP status: 503; response: temporarily unavailable"
+            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: https://provider.example/v1/models; HTTP status: 503"
         );
         assert_eq!(status.details(), b"");
     }
 
     #[test]
-    fn plain_preflight_message_bounds_multibyte_components_and_normalizes_response_whitespace() {
+    fn plain_preflight_message_bounds_multibyte_components() {
         let summary = Box::leak("é".repeat(300).into_boxed_str());
         let request_url = "u".repeat(800);
         let status = ModelDeploymentService::translate_controller_error(preflight_error(
@@ -1438,10 +1467,9 @@ mod tests {
             "HTTP response received",
             request_url,
             Some(503),
-            Some(b" provider\n\t temporarily   unavailable ".to_vec()),
         ));
         let expected = format!(
-            "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503; response: provider temporarily unavailable",
+            "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503",
             "é".repeat(190),
             "u".repeat(765),
         );
@@ -1462,7 +1490,6 @@ mod tests {
             "The upstream endpoint URL is invalid.",
             raw_request_url,
             None,
-            None,
         ));
         let expected_request_url = format!("{} {}…", "é".repeat(190), "é".repeat(192));
 
@@ -1482,7 +1509,6 @@ mod tests {
             "The endpoint configuration is invalid",
             "The upstream endpoint URL is invalid.",
             "https://[not-an-ipv6-address",
-            None,
             None,
         ));
 
@@ -2209,14 +2235,12 @@ mod tests {
         primary_cause: &'static str,
         request_url: impl Into<Box<str>>,
         http_status: Option<u32>,
-        response_body: Option<Vec<u8>>,
     ) -> ModelLifecycleError {
         ModelLifecycleError::upstream_preflight(
             summary,
             primary_cause,
             request_url,
             http_status,
-            response_body.map(Vec::into_boxed_slice),
             None,
         )
     }
@@ -2743,6 +2767,13 @@ mod tests {
                 proposed_route_name: shared_name,
             })))
         }
+        fn reveal_secret(
+            &self,
+            _deployment_id: ModelDeploymentId,
+            _secret: dotcore_proto::dotcore::model::v1::model_deployment_secret::Secret,
+        ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+            Box::pin(ready(Err(ModelLifecycleError::SecretNotSet)))
+        }
         fn update_metadata(
             &self,
             deployment_id: ModelDeploymentId,
@@ -2774,6 +2805,7 @@ mod tests {
             &self,
             _deployment_id: ModelDeploymentId,
             _replacement: UpstreamModelDesiredConfiguration,
+            _remove_api_key: bool,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             Box::pin(ready(Ok(ModelDeployment::default())))
         }

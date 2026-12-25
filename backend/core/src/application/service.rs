@@ -16,7 +16,8 @@ use dotcore_proto::dotcore::application::v1::{
     ListApplicationTargetsRequest, ListApplicationTargetsResponse, PauseDeploymentRequest,
     PauseDeploymentResponse, ReadDeploymentLogsRequest, ReadDeploymentLogsResponse,
     RemoveApplicationDeploymentRequest, RemoveApplicationDeploymentResponse,
-    ResumeDeploymentRequest, ResumeDeploymentResponse, UpdateApplicationDeploymentMetadataRequest,
+    ResumeDeploymentRequest, ResumeDeploymentResponse, RevealApplicationDeploymentSecretRequest,
+    RevealApplicationDeploymentSecretResponse, UpdateApplicationDeploymentMetadataRequest,
     UpdateApplicationDeploymentMetadataResponse,
     application_deployment_service_server::ApplicationDeploymentService as ApplicationServiceContract,
 };
@@ -154,6 +155,18 @@ impl ApplicationServiceContract for ApplicationService {
                     deployment: Some(deployment),
                 })
             })
+            .map_err(|error| error.to_tonic_status())
+    }
+
+    async fn reveal_application_deployment_secret(
+        &self,
+        request: Request<RevealApplicationDeploymentSecretRequest>,
+    ) -> Result<Response<RevealApplicationDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        self.lifecycle
+            .reveal_secret(request.application_deployment_id, request.parameter_id)
+            .await
+            .map(|value| Response::new(RevealApplicationDeploymentSecretResponse { value }))
             .map_err(|error| error.to_tonic_status())
     }
 
@@ -558,7 +571,7 @@ impl TonicStatusExt for ApplicationLifecycleError {
             | Self::InvalidName
             | Self::InvalidParameter { .. }
             | Self::InvalidStorageChoice { .. } => Status::invalid_argument(self.to_string()),
-            Self::NotFound => Status::not_found(self.to_string()),
+            Self::NotFound | Self::SecretNotSet => Status::not_found(self.to_string()),
             Self::PublishedPortsExhausted => Status::resource_exhausted(self.to_string()),
             Self::InferenceRoute(error) => error.to_tonic_status(),
         }
@@ -1116,6 +1129,14 @@ mod tests {
             _deployment_id: String,
         ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
             Box::pin(ready(Ok(ApplicationDeployment::default())))
+        }
+
+        fn reveal_secret(
+            &self,
+            _deployment_id: String,
+            _parameter_id: String,
+        ) -> BoxFuture<'_, Result<String, ApplicationLifecycleError>> {
+            Box::pin(ready(Err(ApplicationLifecycleError::SecretNotSet)))
         }
 
         fn create_deployment(

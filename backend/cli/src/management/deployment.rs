@@ -58,10 +58,6 @@ pub(crate) trait ManagedDeployment: Referable + Clone + Serialize {
     /// What tearing the deployment down removes and keeps, asked after its name in the
     /// confirmation.
     fn teardown_consequence(&self) -> String;
-
-    /// Replaces the secret values the deployment carries, which a printed document must not
-    /// reveal.
-    fn mask_secrets(&mut self);
 }
 
 /// The lifecycle change an operator asks for.
@@ -191,11 +187,10 @@ async fn request<T: ManagedDeployment>(
 async fn report<T: ManagedDeployment>(
     manager: &Manager,
     lifecycle: Lifecycle,
-    mut accepted: T,
+    accepted: T,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
-        accepted.mask_secrets();
         let nodes = manager.node_names().await;
         return write_yaml(&DeploymentDocument::new(accepted, &nodes));
     }

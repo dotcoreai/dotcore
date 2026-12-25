@@ -1470,6 +1470,7 @@ mod tests {
             .update_upstream_model(
                 ModelDeploymentId(deployment.model_deployment_id.clone()),
                 replacement,
+                false,
             )
             .await
             .expect("update upstream deployment");

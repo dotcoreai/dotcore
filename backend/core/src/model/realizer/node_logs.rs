@@ -119,7 +119,12 @@ impl NodeModelLogs {
             assigned
                 .iter()
                 .filter(|deployment| deployment.model_deployment_id == deployment_id)
-                .flat_map(crate::model::engine::resolved_launch::secret_engine_parameter_values),
+                .flat_map(|deployment| {
+                    crate::model::engine::resolved_launch::secret_engine_parameter_values(
+                        deployment,
+                    )
+                    .into_values()
+                }),
         ))
     }
 

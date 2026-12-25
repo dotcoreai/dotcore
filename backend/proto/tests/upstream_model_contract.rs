@@ -222,6 +222,8 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
             ),
             ("engine_start", 12, "TYPE_UINT64"),
             ("engine_ready_at", 13, ".google.protobuf.Timestamp"),
+            ("set_secrets", 14, ".dotcore.model.v1.ModelDeploymentSecret",),
+            ("friend_model", 15, "TYPE_BOOL"),
         ]
     );
     assert_service_methods(
@@ -299,6 +301,11 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
                 "UpdateModelDeploymentMetadata",
                 "UpdateModelDeploymentMetadataRequest",
                 "UpdateModelDeploymentMetadataResponse",
+            ),
+            (
+                "RevealModelDeploymentSecret",
+                "RevealModelDeploymentSecretRequest",
+                "RevealModelDeploymentSecretResponse",
             ),
         ],
     );

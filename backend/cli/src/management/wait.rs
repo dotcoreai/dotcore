@@ -566,14 +566,13 @@ impl StreamEnd {
 async fn report_ready<T: WaitedDeployment>(
     manager: &Manager,
     terminal: &mut dyn Terminal,
-    mut ready: T,
+    ready: T,
     nodes: &NodeNames,
     deadline: Option<Instant>,
     timing: WatchTiming,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
-        ready.mask_secrets();
         return write_yaml(&DeploymentDocument::new(ready, nodes));
     }
 

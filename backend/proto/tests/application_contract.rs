@@ -170,6 +170,7 @@ fn generated_bindings_preserve_application_graph_and_deployment_state() {
                     ..Default::default()
                 }),
             }],
+            set_secret_parameter_ids: vec!["admin-password".to_owned()],
         }],
     };
 
@@ -412,6 +413,11 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
                 "GetApplicationDeploymentDefaultsRequest",
                 "GetApplicationDeploymentDefaultsResponse",
             ),
+            (
+                "RevealApplicationDeploymentSecret",
+                "RevealApplicationDeploymentSecretRequest",
+                "RevealApplicationDeploymentSecretResponse",
+            ),
         ],
     );
     // The application contracts share types through owner-neutral packages, never the model
@@ -558,6 +564,7 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "selected_inference_route",
             "node_resolved_launch_identities",
             "service_accelerator_memory",
+            "set_secret_parameter_ids",
         ]
     );
     assert_eq!(

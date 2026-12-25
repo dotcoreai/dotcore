@@ -36,6 +36,7 @@ mod node_targets;
 mod operations;
 mod projection;
 mod remote_status;
+mod secrets;
 #[cfg(test)]
 mod test_support;
 mod upstream_reconciliation;

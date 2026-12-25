@@ -3080,9 +3080,17 @@ async fn the_login_default_matches_the_owner_read_and_only_open_development_defa
             assert_eq!(
                 ids,
                 if expected {
-                    &["login", "username", "password"][..]
+                    &["login", "username"][..]
                 } else {
                     &["login"][..]
+                }
+            );
+            assert_eq!(
+                deployment.set_secret_parameter_ids,
+                if expected {
+                    vec!["password".to_owned()]
+                } else {
+                    Vec::new()
                 }
             );
         }
@@ -3460,22 +3468,30 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
 
     let generated_password = sequential_secret(1, 32);
     assert_eq!(generated_password, "secret1xxxxxxxxxxxxxxxxxxxxxxxxx");
-    let snapshot = generated.snapshot.as_ref().expect("snapshot");
-    assert_eq!(
-        snapshot.parameter_values,
-        [
-            string_parameter("username", "admin"),
-            string_parameter("password", &generated_password),
-        ]
-    );
-    let typed_snapshot = typed.snapshot.as_ref().expect("snapshot");
-    assert_eq!(
-        typed_snapshot.parameter_values,
-        [
-            string_parameter("username", "operator"),
-            string_parameter("password", "typed-password-1"),
-        ]
-    );
+    for (deployment, username, password) in [
+        (&generated, "admin", generated_password.as_str()),
+        (&typed, "operator", "typed-password-1"),
+    ] {
+        assert_eq!(
+            deployment
+                .snapshot
+                .as_ref()
+                .expect("snapshot")
+                .parameter_values,
+            [string_parameter("username", username)]
+        );
+        assert_eq!(deployment.set_secret_parameter_ids, ["password"]);
+        assert_eq!(
+            controller
+                .reveal_secret(
+                    deployment.application_deployment_id.clone(),
+                    "password".to_owned(),
+                )
+                .await
+                .expect("revealed password"),
+            password
+        );
+    }
 
     let declarations = desired
         .snapshot()

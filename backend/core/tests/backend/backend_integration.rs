@@ -787,7 +787,15 @@ async fn application_pause_resume_preserves_composed_records_endpoint_and_runtim
         ApplicationDeploymentDesiredState::Present as i32
     );
     assert_eq!(declaration.placement, created.placement);
-    assert_eq!(declaration.snapshot, created.snapshot);
+    // The site keeps the secret parameter values the answer leaves out.
+    let mut answered = declaration.snapshot.clone().expect("saved snapshot");
+    answered.parameter_values.retain(|value| {
+        !created
+            .set_secret_parameter_ids
+            .contains(&value.parameter_id)
+    });
+    assert_eq!(created.set_secret_parameter_ids, ["admin-password"]);
+    assert_eq!(Some(answered), created.snapshot);
     assert_eq!(declaration.storage_attachments, created.storage_attachments);
     let current_state = current.state.expect("current application state");
     assert_eq!(
@@ -5373,7 +5381,7 @@ async fn concurrent_load_and_deployment_read_never_return_a_partial_deployment()
     drop(service);
 }
 
-fn application_lifecycle_configuration(root: &Path) -> dotcore_domain::SitePaths {
+pub(super) fn application_lifecycle_configuration(root: &Path) -> dotcore_domain::SitePaths {
     let catalog = root.join("application-lifecycle-catalog");
     copy_catalog(&support::simulated_master_catalog(), &catalog);
     dotcore_domain::SitePaths::from_values(

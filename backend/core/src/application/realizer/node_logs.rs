@@ -10,7 +10,6 @@ use std::{net::Ipv4Addr, sync::Arc};
 
 use anyhow::anyhow;
 use dotcore_artifact::PreparationStep;
-use dotcore_catalog::typed_parameters::{canonical_value_text, is_secret};
 use dotcore_proto::dotcore::application::v1::{
     ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
 };
@@ -25,7 +24,10 @@ use super::{
     realization::NodeRealizationRecords, reconciliation::with_launch_identities,
 };
 use crate::application::log_sources::{service_sources, step_sources};
-use crate::application::{errors::ApplicationLifecycleError, route_link::InferenceRouteResolver};
+use crate::application::{
+    errors::ApplicationLifecycleError, route_link::InferenceRouteResolver,
+    secret_parameters::secret_parameters,
+};
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
@@ -387,16 +389,11 @@ pub(super) fn deployment_protected_values(
 fn secret_parameter_values(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> impl Iterator<Item = String> {
-    deployment.snapshot.iter().flat_map(|snapshot| {
-        snapshot
-            .graph
-            .iter()
-            .flat_map(|graph| &graph.parameters)
-            .filter(|definition| is_secret(definition))
-            .filter_map(|definition| {
-                canonical_value_text(&snapshot.parameter_values, &definition.parameter_id)
-            })
-    })
+    deployment
+        .snapshot
+        .iter()
+        .flat_map(secret_parameters)
+        .map(|(_, value)| value)
 }
 
 fn map_lifecycle_error(error: ApplicationLifecycleError) -> DeploymentLogError {

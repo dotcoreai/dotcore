@@ -20,7 +20,6 @@ use dotcore_proto::dotcore::{
 use serde::Serialize;
 
 use super::{
-    document,
     payload::{AppPayload, STORAGE_PREFIX, create_request, placement_word, storage_choices},
     selection::{Choices, Selection, select, takes_route},
     site::AppSite,
@@ -29,7 +28,8 @@ use super::{
 use crate::{
     deploy::{Setting, parameter_accepts},
     management::{
-        DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, single_line, wait_for,
+        DeploymentDocument, DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed,
+        single_line, wait_for,
     },
     output::{LazyTerminal, OutputFormat, present, write_yaml},
     parameters::{SECRET_MASK, mask_secret_values},
@@ -219,7 +219,7 @@ pub(super) async fn report_deployed(
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
         let nodes = manager.node_names().await;
-        return write_yaml(&document(deployment, &nodes, false));
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }
     present(&[Message::Success(format!(
         "Deploying {} ({})",

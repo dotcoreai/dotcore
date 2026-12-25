@@ -4211,7 +4211,10 @@ fn protected_startup_values(
             }
             _ => None,
         })
-        .chain(crate::model::engine::resolved_launch::secret_engine_parameter_values(desired));
+        .chain(
+            crate::model::engine::resolved_launch::secret_engine_parameter_values(desired)
+                .into_values(),
+        );
     crate::management_logs::ProtectedLogValues::new(values)
 }
 

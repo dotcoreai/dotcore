@@ -515,14 +515,13 @@ fn yaml_add_prints_the_ready_deployment_with_the_credentials_masked() {
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
-    assert!(!stdout.contains("secret"), "{stdout}");
+    assert!(!stdout.contains("-secret"), "{stdout}");
     let documents = support::yaml_documents(&stdout);
     assert_eq!(
         documents[0]["upstreamDesiredConfiguration"],
         json!({
             "upstreamModelId": "gemma",
-            "apiKey": "********",
-            "endpoint": { "tailcatAddress": "********" },
+            "endpoint": {},
             "boundary": { "trustDomain": "home" },
         })
     );
@@ -541,7 +540,7 @@ fn yaml_add_of_a_share_already_added_prints_its_deployment_like_an_add() {
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
-    assert!(!stdout.contains("secret"), "{stdout}");
+    assert!(!stdout.contains("-secret"), "{stdout}");
     let documents = support::yaml_documents(&stdout);
     assert_eq!(documents.len(), 1);
     assert_eq!(documents[0]["modelDeploymentId"], json!("created-1"));
@@ -549,8 +548,7 @@ fn yaml_add_of_a_share_already_added_prints_its_deployment_like_an_add() {
         documents[0]["upstreamDesiredConfiguration"],
         json!({
             "upstreamModelId": "gemma",
-            "apiKey": "********",
-            "endpoint": { "tailcatAddress": "********" },
+            "endpoint": {},
             "boundary": { "trustDomain": "home" },
         })
     );

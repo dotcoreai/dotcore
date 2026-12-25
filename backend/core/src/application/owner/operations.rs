@@ -26,6 +26,7 @@ use crate::application::{
     lifecycle::ApplicationTargetInputs,
     published_port::{PUBLISHED_PORT_RANGE, allocate_published_port, deployment_start_offset},
     repository::has_inference_route_projection,
+    secret_parameters::secret_parameters,
 };
 
 /// Validates, persists, and projects a new application deployment.
@@ -239,6 +240,27 @@ pub(super) fn resume_deployment(
         );
     }
     result
+}
+
+/// Returns the value of one secret parameter the deployment holds.
+pub(super) fn reveal_secret(
+    owner: &Arc<ApplicationOwner>,
+    deployment_id: &str,
+    parameter_id: &str,
+) -> Result<String, ApplicationLifecycleError> {
+    validate_id(deployment_id)?;
+    let desired = find_desired(owner, deployment_id)?;
+    let value = desired
+        .snapshot
+        .iter()
+        .flat_map(secret_parameters)
+        .find_map(|(id, value)| (id == parameter_id).then_some(value))
+        .ok_or(ApplicationLifecycleError::SecretNotSet)?;
+    info!(
+        event_kind = "application_secret_revealed",
+        deployment_id, parameter_id, "Application deployment secret revealed"
+    );
+    Ok(value)
 }
 
 /// Gathers what the application targets read needs: the catalog application, the site's targets

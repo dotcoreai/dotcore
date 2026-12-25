@@ -39,10 +39,10 @@ use tonic::Status;
 
 use crate::{
     management::{
-        DeploymentDocument, DeploymentGroup, Lifecycle, LogEntry, LogEvent, LogEvents, LogPage,
-        LogPosition, LogSource, LogSourceState, LoggedDeployment, LogsArgs, ManagedDeployment,
-        Manager, ManagerArgs, NodeNames, WaitArgs, WaitView, WaitedDeployment, change_lifecycle,
-        deployment_logs, deployment_wait, single_line, teardown,
+        DeploymentGroup, Lifecycle, LogEntry, LogEvent, LogEvents, LogPage, LogPosition, LogSource,
+        LogSourceState, LoggedDeployment, LogsArgs, ManagedDeployment, Manager, ManagerArgs,
+        NodeNames, WaitArgs, WaitView, WaitedDeployment, change_lifecycle, deployment_logs,
+        deployment_wait, single_line, teardown,
     },
     output::OutputFormat,
 };
@@ -261,10 +261,6 @@ impl ManagedDeployment for ApplicationDeployment {
 
     /// What tearing a deployment down does to its data: storage placed with the deployment is
     /// deleted, storage shared by the app is kept, each listed by binding name.
-    fn mask_secrets(&mut self) {
-        parameters::mask_secrets(self);
-    }
-
     fn teardown_consequence(&self) -> String {
         let bindings = |placement: StoragePlacement| {
             self.storage_attachments
@@ -430,18 +426,6 @@ fn node_of<'a>(deployment: &'a ApplicationDeployment, nodes: &'a NodeNames) -> &
         .placement
         .as_ref()
         .map_or("", |placement| nodes.display(&placement.site_node_id))
-}
-
-/// The YAML document of a deployment, with its secret values masked unless revealed.
-fn document(
-    mut deployment: ApplicationDeployment,
-    nodes: &NodeNames,
-    reveal_secrets: bool,
-) -> DeploymentDocument<ApplicationDeployment> {
-    if !reveal_secrets {
-        parameters::mask_secrets(&mut deployment);
-    }
-    DeploymentDocument::new(deployment, nodes)
 }
 
 #[cfg(test)]

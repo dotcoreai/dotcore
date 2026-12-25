@@ -2223,7 +2223,6 @@ fn model_contracts_exclude_runtime_and_resource_authority_scope() {
             "host_path",
             "prepared_path",
             "runtime_id",
-            "secret",
             "capability_activation",
         ] {
             assert!(
@@ -2233,6 +2232,13 @@ fn model_contracts_exclude_runtime_and_resource_authority_scope() {
                 "Model contracts must exclude {excluded}"
             );
         }
+        assert!(
+            field_names
+                .iter()
+                .filter(|field_name| field_name.contains("secret"))
+                .all(|field_name| ["set_secrets", "secret"].contains(field_name)),
+            "Model contracts name secrets only to list which are set and to reveal one"
+        );
     }
 }
 
@@ -2346,6 +2352,11 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
                 "UpdateModelDeploymentMetadataRequest",
                 "UpdateModelDeploymentMetadataResponse",
             ),
+            (
+                "RevealModelDeploymentSecret",
+                "RevealModelDeploymentSecretRequest",
+                "RevealModelDeploymentSecretResponse",
+            ),
         ],
     );
     for site_owned_message in [
@@ -2401,6 +2412,7 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
         [
             ("model_deployment_id", 1),
             ("upstream_desired_configuration", 2),
+            ("remove_api_key", 3),
         ]
     );
     assert_eq!(
@@ -2514,6 +2526,8 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("started_context_advisory", 11),
             ("engine_start", 12),
             ("engine_ready_at", 13),
+            ("set_secrets", 14),
+            ("friend_model", 15),
         ]
     );
     assert_eq!(

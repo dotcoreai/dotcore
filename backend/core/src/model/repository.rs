@@ -79,10 +79,11 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
         patch: &dotcore_domain::deployment::metadata::DeploymentMetadataPatch,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
+    /// Saves `configuration` as an upstream deployment's complete private configuration.
     fn update_upstream_model(
         &self,
         deployment_id: &str,
-        replacement: &UpstreamModelDesiredConfiguration,
+        configuration: &UpstreamModelDesiredConfiguration,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn unload_model(
@@ -309,7 +310,7 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
     fn update_upstream_model(
         &self,
         deployment_id: &str,
-        replacement: &UpstreamModelDesiredConfiguration,
+        configuration: &UpstreamModelDesiredConfiguration,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.site
             .mutate_model_deployments(|transaction| {
@@ -331,15 +332,7 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
                         deployment_id.to_owned(),
                     ));
                 }
-                let current = deployment.upstream_desired_configuration.as_ref().ok_or(
-                    ModelDeclarationError::InvalidState(
-                        "Upstream deployment has no private configuration",
-                    ),
-                )?;
-                let mut replacement = replacement.clone();
-                replacement.api_key =
-                    retain_existing_api_key(&current.api_key, &replacement.api_key).to_owned();
-                deployment.upstream_desired_configuration = Some(replacement);
+                deployment.upstream_desired_configuration = Some(configuration.clone());
                 Ok(deployment.clone())
             })
             .map_err(scoped_error)
@@ -488,14 +481,6 @@ fn unload_acceptance_error(error: ModelUnloadAcceptanceError) -> ModelDeclaratio
     }
 }
 
-fn retain_existing_api_key<'a>(existing: &'a str, replacement: &'a str) -> &'a str {
-    if replacement.trim().is_empty() {
-        existing
-    } else {
-        replacement
-    }
-}
-
 fn transition_desired_state(
     deployments: &mut [ModelDeploymentDeclaration],
     deployment_id: &str,
@@ -572,7 +557,7 @@ mod tests {
 
     use super::{
         ModelDeclarationError, ModelDeclarationRepository, SiteModelDeclarationRepository,
-        retain_existing_api_key, transition_desired_state, unload_acceptance_error,
+        transition_desired_state, unload_acceptance_error,
     };
     use crate::model::{
         ModelTeardownApplicationRouteBlocker,
@@ -1106,18 +1091,6 @@ mod tests {
                 .reserve_deployment_id(&["fixture-model"])
                 .expect("next identity"),
             deployment_id
-        );
-    }
-
-    #[test]
-    fn whitespace_only_upstream_update_key_retains_the_existing_key() {
-        assert_eq!(
-            retain_existing_api_key("existing-key", " \t\n "),
-            "existing-key"
-        );
-        assert_eq!(
-            retain_existing_api_key("existing-key", "replacement-key"),
-            "replacement-key"
         );
     }
 

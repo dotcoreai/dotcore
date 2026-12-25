@@ -22,6 +22,14 @@ pub trait ApplicationLifecycleController: Send + Sync {
         deployment_id: String,
     ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>>;
 
+    /// Returns the value of one secret parameter the deployment holds, which its projection
+    /// withholds.
+    fn reveal_secret(
+        &self,
+        deployment_id: String,
+        parameter_id: String,
+    ) -> BoxFuture<'_, Result<String, ApplicationLifecycleError>>;
+
     fn create_deployment(
         &self,
         request: CreateApplicationDeploymentRequest,

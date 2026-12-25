@@ -20,6 +20,7 @@ mod recommendation;
 pub mod repository;
 mod route_link;
 mod secret_form;
+mod secret_parameters;
 pub mod service;
 mod status_text;
 #[cfg(test)]

@@ -63,8 +63,8 @@ use crate::application::route_link::{InferenceRouteResolutionError, ResolvedInfe
 pub use logs::ApplicationDeploymentLogController;
 pub(crate) use node_view::ApplicationNodeViewSection;
 use operations::{
-    create_deployment, pause_deployment, remove_deployment, resume_deployment, target_inputs,
-    update_metadata,
+    create_deployment, pause_deployment, remove_deployment, resume_deployment, reveal_secret,
+    target_inputs, update_metadata,
 };
 use projection::project;
 
@@ -196,6 +196,15 @@ impl ApplicationLifecycleController for ApplicationController {
                 .find(|deployment| deployment.application_deployment_id == deployment_id)
                 .ok_or(ApplicationLifecycleError::NotFound)
         })
+    }
+
+    fn reveal_secret(
+        &self,
+        deployment_id: String,
+        parameter_id: String,
+    ) -> BoxFuture<'_, Result<String, ApplicationLifecycleError>> {
+        let owner = Arc::clone(&self.owner);
+        Box::pin(async move { reveal_secret(&owner, &deployment_id, &parameter_id) })
     }
 
     fn create_deployment(

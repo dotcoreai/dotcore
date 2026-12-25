@@ -12,7 +12,7 @@
 //! encodes, and a revocation that stays.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::SocketAddr,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, mpsc},
@@ -283,6 +283,9 @@ pub struct FakeState {
     /// Application deployments in list order.
     pub application_deployments: Vec<ApplicationDeployment>,
 
+    /// Values the reveal calls return, by parameter ID or upstream secret name.
+    pub secrets: BTreeMap<String, String>,
+
     /// Execution targets that carry the node display names.
     pub execution_targets: Vec<ConfiguredExecutionTarget>,
 
@@ -405,6 +408,8 @@ pub enum Rpc {
 
     RemoveModelDeployment,
 
+    RevealModelDeploymentSecret,
+
     GetApplicationDeployment,
 
     ListApplicationDeployments,
@@ -414,6 +419,8 @@ pub enum Rpc {
     ResumeApplicationDeployment,
 
     RemoveApplicationDeployment,
+
+    RevealApplicationDeploymentSecret,
 
     ListConfiguredExecutionTargets,
 
@@ -1009,6 +1016,32 @@ impl ModelDeploymentService for FakeModels {
         Err(not_faked())
     }
 
+    async fn reveal_model_deployment_secret(
+        &self,
+        request: Request<model::RevealModelDeploymentSecretRequest>,
+    ) -> Result<Response<model::RevealModelDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(
+            &mut state,
+            Rpc::RevealModelDeploymentSecret,
+            Some(&request.model_deployment_id),
+        )?;
+        let name = match request.secret.and_then(|secret| secret.secret) {
+            Some(model::model_deployment_secret::Secret::EngineParameterId(id)) => id,
+            Some(model::model_deployment_secret::Secret::Upstream(secret)) => {
+                model::UpstreamModelSecret::try_from(secret)
+                    .expect("known upstream secret")
+                    .as_str_name()
+                    .to_owned()
+            }
+            None => return Err(Status::invalid_argument("no secret named")),
+        };
+        Ok(Response::new(model::RevealModelDeploymentSecretResponse {
+            value: revealed(&state, &name)?,
+        }))
+    }
+
     async fn update_model_deployment(
         &self,
         _request: Request<UpdateModelDeploymentRequest>,
@@ -1485,6 +1518,24 @@ impl ApplicationDeploymentService for FakeApplications {
         Ok(Response::new(ListApplicationDeploymentsResponse {
             deployments: state.application_deployments.clone(),
         }))
+    }
+
+    async fn reveal_application_deployment_secret(
+        &self,
+        request: Request<application::RevealApplicationDeploymentSecretRequest>,
+    ) -> Result<Response<application::RevealApplicationDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(
+            &mut state,
+            Rpc::RevealApplicationDeploymentSecret,
+            Some(&request.application_deployment_id),
+        )?;
+        Ok(Response::new(
+            application::RevealApplicationDeploymentSecretResponse {
+                value: revealed(&state, &request.parameter_id)?,
+            },
+        ))
     }
 
     async fn pause_deployment(
@@ -2082,7 +2133,7 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
         intent.placement = local.placement.clone();
     }
     if let Some(model::create_model_deployment_request::Source::Shared(shared)) = &request.source {
-        // A friend's model holds the share's credentials as the real manager returns them.
+        // A friend's model names the share's credentials without returning them.
         let share = dotcore::testing::ShareString::parse(&shared.share_string)
             .expect("a share string the test encoded");
         deployment.intent = None;
@@ -2091,14 +2142,17 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
                 Default::default(),
             )),
         });
+        deployment.friend_model = true;
+        deployment.set_secrets = [
+            model::UpstreamModelSecret::ApiKey,
+            model::UpstreamModelSecret::TailcatAddress,
+        ]
+        .map(upstream_secret)
+        .to_vec();
         deployment.upstream_desired_configuration =
             Some(model::UpstreamModelDesiredConfiguration {
                 upstream_model_id: share.shared_name,
-                api_key: share.token.expose().to_owned(),
-                endpoint: Some(model::OpenAiCompatibleEndpointConfiguration {
-                    tailcat_address: share.address.expose().to_owned(),
-                    ..Default::default()
-                }),
+                endpoint: Some(Default::default()),
                 boundary: Some(dotcore_proto::dotcore::catalog::v1::UpstreamModelBoundary {
                     trust_domain: share.shared_by,
                     ..Default::default()
@@ -2107,6 +2161,24 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
             });
     }
     deployment
+}
+
+/// Names a secret of an upstream model configuration, as a deployment lists it.
+pub fn upstream_secret(secret: model::UpstreamModelSecret) -> model::ModelDeploymentSecret {
+    model::ModelDeploymentSecret {
+        secret: Some(model::model_deployment_secret::Secret::Upstream(
+            secret.into(),
+        )),
+    }
+}
+
+/// The value of the secret named `name`, which no deployment read returns.
+fn revealed(state: &FakeState, name: &str) -> Result<String, Status> {
+    state
+        .secrets
+        .get(name)
+        .cloned()
+        .ok_or_else(|| Status::not_found("the deployment has no value for this secret"))
 }
 
 fn not_faked() -> Status {

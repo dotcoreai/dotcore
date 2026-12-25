@@ -22,6 +22,7 @@ use dotcore_proto::dotcore::{
         ReadDeploymentLogsResponse as ReadApplicationLogsResponse,
         RemoveApplicationDeploymentRequest, RemoveApplicationDeploymentResponse,
         ResumeDeploymentRequest, ResumeDeploymentResponse,
+        RevealApplicationDeploymentSecretRequest, RevealApplicationDeploymentSecretResponse,
         UpdateApplicationDeploymentMetadataRequest, UpdateApplicationDeploymentMetadataResponse,
         application_deployment_service_server::ApplicationDeploymentService as ApplicationDeploymentServiceContract,
     },
@@ -37,6 +38,7 @@ use dotcore_proto::dotcore::{
         PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
         ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
         RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
+        RevealModelDeploymentSecretRequest, RevealModelDeploymentSecretResponse,
         UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
         UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
         model_deployment_service_server::ModelDeploymentService as ModelDeploymentServiceContract,
@@ -196,6 +198,13 @@ impl ModelDeploymentServiceContract for IsolatedModelService {
         self.service.update_model_deployment(request).await
     }
 
+    async fn reveal_model_deployment_secret(
+        &self,
+        request: Request<RevealModelDeploymentSecretRequest>,
+    ) -> Result<Response<RevealModelDeploymentSecretResponse>, Status> {
+        self.service.reveal_model_deployment_secret(request).await
+    }
+
     async fn remove_model_deployment(
         &self,
         request: Request<RemoveModelDeploymentRequest>,
@@ -338,6 +347,15 @@ impl ApplicationDeploymentServiceContract for IsolatedApplicationService {
         request: Request<GetApplicationDeploymentRequest>,
     ) -> Result<Response<GetApplicationDeploymentResponse>, Status> {
         self.service.get_application_deployment(request).await
+    }
+
+    async fn reveal_application_deployment_secret(
+        &self,
+        request: Request<RevealApplicationDeploymentSecretRequest>,
+    ) -> Result<Response<RevealApplicationDeploymentSecretResponse>, Status> {
+        self.service
+            .reveal_application_deployment_secret(request)
+            .await
     }
 
     async fn create_application_deployment(

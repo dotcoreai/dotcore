@@ -1,4 +1,4 @@
-//! Whole-backend integration suites: catalog contracts, lifecycle, persistence, upstream deployments, initial site startup, configuration, route exposure, declared machines, public module paths, module order, proto enum comparisons and RPC envelopes.
+//! Whole-backend integration suites: catalog contracts, lifecycle, persistence, upstream deployments, initial site startup, configuration, route exposure, declared machines, public module paths, module order, proto enum comparisons, RPC envelopes and withheld secrets.
 //!
 //! Each suite is one module of this test binary, so the suites share one build and link of the
 //! common fixtures in `support`.
@@ -18,3 +18,4 @@ mod route_exposure_integrity;
 mod rpc_envelopes;
 mod source_scan;
 mod upstream_integration;
+mod withheld_secrets;
