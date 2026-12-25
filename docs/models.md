@@ -19,7 +19,7 @@ The catalog hides older, deprecated models by default and says how many it hides
 
 When you deploy, you pick an engine and a memory mode. [Engines](engines.md) helps you choose.
 
-For Muse Glimmer 1.5 30B on Blackwell, choose **Meta NVFP4** for the sized vLLM profile. **NVFP4 on Basalt** and **Meta Q4_K on Strata** are not sized. Both let you turn on **Vision** for images or turn off **DFlash 2** to run without the assistant. If your client requires a tool call with no accompanying text, use the vLLM profile. Basalt and Strata can return text alongside the call.
+For Muse Glimmer 1.5 30B on Blackwell, choose **Meta NVFP4** for vLLM, **NVFP4 on Basalt** or **Meta Q4_K on Strata**. The Basalt and Strata profiles let you turn on **Vision** for images or turn off **DFlash 2** to run without the assistant. If your client requires a tool call with no accompanying text, use the vLLM profile. Basalt and Strata can return text alongside the call.
 
 The models you deployed are under **Models**. Open one to see its state, change its settings, or pause it to free its memory. To have that happen on its own, see [Scheduling](scheduling.md).
 
