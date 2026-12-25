@@ -641,14 +641,14 @@ configurations:
         windowFp16ExtraBytes: 163577856
         # Bounded: the drafter with its buffers, credited below the 2.46 GB measured on a GB10.
         dflashBytes: 2245000000
-        # Bounded: the image encoder expanded to BF16 and its buffers for the largest picture. Never
-        # measured.
+        # Bounded: the image encoder expanded to BF16 and its buffers, which load with the first
+        # picture. The largest picture added 4.73 GB on an RTX 5090 and 4.23 GB on a GB10.
         visionBytes: 4900000000
         # Bounded: one request's windows in FP16, with every buffer rounded up to 2 MiB. A
         # second request on a GB10 added less. The base is reduced by the first one's share.
         requestBytes: 268435456
-        # Bounded: the image encoder's file, one picture's buffers and the picture cache. Never
-        # measured.
+        # Bounded: the image encoder's file, one picture's buffers and the picture cache. One
+        # picture of the largest size used far less.
         visionHostBytes: 2700000000
       estimates:
         acceleratorMemory:
@@ -769,17 +769,17 @@ configurations:
         windowFp16ExtraBytes: 81788928
         # Measured: the drafter with its buffers.
         dflashBytes: 2460155904
-        # Bounded: the image encoder expanded to BF16 and its buffers for the largest picture. Never
-        # measured.
+        # Bounded: the image encoder expanded to BF16 and its buffers, which load with the first
+        # picture. The largest picture added 4.73 GB on an RTX 5090 and 4.23 GB on a GB10.
         visionBytes: 4900000000
         # Bounded: one request's windows in FP16, with every buffer rounded up to 2 MiB. A
         # second request on a GB10 added less. The base is reduced by the first one's share.
         requestBytes: 268435456
-        # Bounded: the image encoder's file, one picture's buffers and the picture cache. Never
-        # measured.
+        # Bounded: the image encoder's file, one picture's buffers and the picture cache. One
+        # picture of the largest size used far less.
         visionHostBytes: 2700000000
         # Bounded: the kernel's own memory for the GPU's allocations, at the share of the cache other
-        # models show. No growth stood out up to 131,072 tokens.
+        # models show. Growth measured up to 1,048,576 tokens was well below it.
         hostBytesPerContextToken: 600
       estimates:
         acceleratorMemory:
@@ -803,8 +803,8 @@ configurations:
       - hardwareClassId: "nvidia-gb10"
         # The default estimate, accelerator and host together: one request of 32,768 tokens.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "22190000000"
-          minimumSystemMemoryBytes: "22190000000"
+          minimumMemoryBytesPerDevice: "22320000000"
+          minimumSystemMemoryBytes: "22320000000"
         bindingSizing:
           - bindingId: "strata-q4-k"
             evidence: { level: FITTED, engineReleaseId: "strata-0-2-41", date: "2026-12-24" }
@@ -812,8 +812,9 @@ configurations:
               # The measured default launch without its drafter, request and context terms. It holds
               # the largest prefill chunk, 4,096 tokens, so a smaller one never lowers the estimate.
               baseAccelBytes: 16411967488
-              # The largest rise in used memory beyond the GPU's own, rounded up.
-              hostBaseBytes: 2520000000
+              # The largest rise in used memory beyond the GPU's own and the context term, seen with
+              # a 100,000-token prompt, rounded up.
+              hostBaseBytes: 2650000000
               # Differences between starts, which moved used memory by up to 0.3 GB.
               marginBytes: 268435456
     engineConfiguration:
