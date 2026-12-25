@@ -1104,8 +1104,18 @@ fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
     assert_eq!(base, 192.0);
     assert_eq!(fit["payload"]["fit"]["fit"]["point_count"], 2);
     let growth = &fit["payload"]["fit"]["fit"]["warm_growth"];
-    assert_eq!(growth["maximum_growth_bytes"], 24);
-    assert_eq!(growth["realizations"].as_array().unwrap().len(), 1);
+    let launches = growth["realizations"].as_array().unwrap();
+    assert_eq!(
+        launches
+            .iter()
+            .map(|launch| (&launch["owner_id"], &launch["growth_bytes"]))
+            .collect::<Vec<_>>(),
+        [
+            (&json!("train-one"), &json!(24)),
+            (&json!("train-two"), &Value::Null)
+        ]
+    );
+    assert_eq!(growth["maximum_growth_bytes"], Value::Null);
     assert_eq!(fit["payload"]["fit"]["fit"]["proposal"]["block"], "");
     assert_eq!(
         fit["payload"]["fit"]["allowance_support"]["outcome"],

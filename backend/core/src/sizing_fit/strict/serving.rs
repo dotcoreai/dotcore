@@ -15,7 +15,7 @@ use super::{
     CandidateEvaluation, CellReport, Decision, EvidenceManifest, PoolComparison, RequiredClaims,
     StartupObservation, Verdict, startup,
 };
-use crate::sizing_fit::WarmGrowthReport;
+use crate::sizing_fit::{RealizationGrowth, WarmGrowthReport};
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -386,47 +386,46 @@ impl ServingReport {
     }
 }
 
-pub(super) fn warm_growth(cells: &[CellReport], growth: &mut WarmGrowthReport) {
-    growth.realizations.retain_mut(|row| {
-        let Some(cell) = cells
+/// Growth of each selected launch from its reading at ready to its largest comparable serving
+/// reading, unknown where the launch has none.
+pub(super) fn warm_growth(cells: &[CellReport]) -> WarmGrowthReport {
+    WarmGrowthReport::new(
+        cells
             .iter()
-            .find(|c| c.launch_key.as_ref() == Some(&row.launch_key))
-        else {
-            return false;
-        };
-        let (Some(serving), Some(ready)) = (&cell.serving, cell.selected_bytes) else {
-            return false;
-        };
-        if serving.timeline.outcome == Verdict::Contradicted {
-            return false;
-        }
-        let multi = cell
-            .startup
-            .as_ref()
-            .and_then(|s| s.ready.as_ref())
-            .is_some_and(|r| r.gpus.len() > 1);
-        let Some(maximum) = serving
-            .windows
-            .iter()
-            .flat_map(|w| &w.samples)
-            .filter(|s| {
-                s.growth_bytes.is_some()
-                    && match cell.selected_source {
-                        Some("accelerator-bytes") => {
-                            !multi && s.observation.quantity == MemoryQuantity::Gpu
-                        }
-                        _ => s.observation.quantity == MemoryQuantity::Total,
-                    }
+            .filter_map(|cell| {
+                Some(RealizationGrowth::new(
+                    cell.launch_key.clone()?,
+                    cell.selected_bytes,
+                    largest_serving_bytes(cell),
+                ))
             })
-            .map(|s| s.observation.bytes)
-            .max()
-        else {
-            return false;
-        };
-        row.fit_point_bytes = ready;
-        row.maximum_bytes = maximum.max(ready);
-        row.growth_bytes = row.maximum_bytes - ready;
-        true
-    });
-    growth.maximum_growth_bytes = growth.realizations.iter().map(|r| r.growth_bytes).max();
+            .collect(),
+    )
+}
+
+fn largest_serving_bytes(cell: &CellReport) -> Option<u64> {
+    let serving = cell.serving.as_ref()?;
+    if serving.timeline.outcome == Verdict::Contradicted {
+        return None;
+    }
+    let multi = cell
+        .startup
+        .as_ref()
+        .and_then(|s| s.ready.as_ref())
+        .is_some_and(|r| r.gpus.len() > 1);
+    serving
+        .windows
+        .iter()
+        .flat_map(|w| &w.samples)
+        .filter(|s| {
+            s.growth_bytes.is_some()
+                && match cell.selected_source {
+                    Some("accelerator-bytes") => {
+                        !multi && s.observation.quantity == MemoryQuantity::Gpu
+                    }
+                    _ => s.observation.quantity == MemoryQuantity::Total,
+                }
+        })
+        .map(|s| s.observation.bytes)
+        .max()
 }

@@ -1583,6 +1583,7 @@ fn fits_each_kv_cache_precision_group_with_its_own_intercept() {
 # kv-cache.precision=f16: 3 fit points at total context 8192-32768.
 # kv-cache.precision=q8_0: 3 fit points at total context 8192-32768, intercept +67000000 from the default.
 # Residuals against these constants: 0 to 67000000.
+# The margin includes no reading after ready for 5 of 6 launches.
 - bindingId: "sized"
   parameters:
     base: 1000000
@@ -2536,13 +2537,7 @@ fn each_line_kind_counts_with_its_launch_and_only_a_launch_reading_is_a_fit_poin
             },
         ]
     );
-    assert_eq!(
-        (
-            report.warm_growth.maximum_growth_bytes,
-            report.warm_growth.realizations.len()
-        ),
-        (Some(500), 2)
-    );
+    assert_eq!(warm_growth(&report), [("d0", Some(500)), ("m0", None)]);
     assert_eq!(memory_lines_without_launch(&records), 1);
 }
 
@@ -3237,12 +3232,51 @@ fn peaks_widen_the_margin_and_report_warm_growth_without_moving_the_fit() {
         report
             .joint
             .largest_under_prediction
+            .as_ref()
             .expect("under-prediction")
             .record_id,
         "restarted"
     );
-    assert_eq!(report.warm_growth.maximum_growth_bytes, Some(500));
-    assert_eq!(report.warm_growth.realizations.len(), 2);
+    assert_eq!(warm_growth(&report), [("d0", Some(500)), ("d1", None)]);
+    assert_eq!(report.warm_growth.maximum_growth_bytes, None);
+    let unknown = &report.warm_growth.realizations[1];
+    assert_eq!(
+        (unknown.fit_point_bytes, unknown.maximum_bytes),
+        (Some(BASE + PER_TOKEN * 16_384), None)
+    );
+    let uncovered = "# The margin includes no reading after ready for 1 of 2 launches.\n";
+    assert!(
+        report.proposal.block.contains(uncovered),
+        "{}",
+        report.proposal.block
+    );
+
+    // A stop line with no reading leaves growth unknown, unlike a later reading that didn't rise.
+    let mut later = record("d1-later", "d1", Kind::Peak, 16_384, 0);
+    let Some(Line::Memory(memory)) = &mut later.line else {
+        unreachable!()
+    };
+    let peak = memory.peak.take();
+    records.push(later);
+    let unread = fit(&catalog, &estimate_request(), &records).expect("fit");
+    assert_eq!(unread.warm_growth, report.warm_growth);
+
+    let Some(Line::Memory(memory)) = &mut records.last_mut().expect("later line").line else {
+        unreachable!()
+    };
+    memory.peak = peak;
+    memory
+        .peak
+        .as_mut()
+        .and_then(|peak| peak.highest.as_mut())
+        .expect("reading")
+        .gpus[0]
+        .bytes = BASE + PER_TOKEN * 16_384;
+    let measured = fit(&catalog, &estimate_request(), &records).expect("fit");
+    assert_eq!(warm_growth(&measured), [("d0", Some(500)), ("d1", Some(0))]);
+    assert_eq!(measured.warm_growth.maximum_growth_bytes, Some(500));
+    assert_eq!(measured.joint.parameters, report.joint.parameters);
+    assert!(!measured.proposal.block.contains("after ready"));
 }
 
 #[test]
@@ -3629,6 +3663,12 @@ fn controlled_vllm_fit_joins_facts_only_from_its_independent_launches() {
             .filter(|point| point.fitted)
             .all(|point| point.residual == 0)
     );
+    // A scenario's fit point is itself a peak under load.
+    assert_eq!(
+        warm_growth(&report),
+        [("a", Some(0)), ("b", Some(0)), ("c", Some(0))]
+    );
+    assert_eq!(report.warm_growth.maximum_growth_bytes, Some(0));
     for (record_id, reason) in [
         (
             "missing-scenario-1",
@@ -3703,7 +3743,7 @@ fn fact_equations_still_report_growth_from_peaks_without_facts() {
 
     let report = fit(&catalog, &request, &records).expect("fit");
 
-    assert_eq!(report.warm_growth.maximum_growth_bytes, Some(700));
+    assert_eq!(warm_growth(&report), [("d0", Some(700)), ("d1", None)]);
     assert_eq!(
         report
             .skipped
@@ -4238,6 +4278,16 @@ fn checked_record_ids(points: &[CheckPointReport]) -> Vec<&str> {
     points
         .iter()
         .map(|point| point.record_id.as_str())
+        .collect()
+}
+
+/// Each fitted launch's deployment and growth.
+fn warm_growth(report: &FitReport) -> Vec<(&str, Option<u64>)> {
+    report
+        .warm_growth
+        .realizations
+        .iter()
+        .map(|launch| (launch.owner_id.as_str(), launch.growth_bytes))
         .collect()
 }
 

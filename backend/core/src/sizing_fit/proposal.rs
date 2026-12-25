@@ -16,7 +16,9 @@ use serde::Serialize;
 use super::{
     Evaluated, ResidualSummary,
     groups::{GroupReport, choices_label},
-    predict, signed_difference,
+    predict,
+    readings::{ReadingKind, key_of},
+    signed_difference,
 };
 
 /// Constants proposed for a binding, the margin, and the evidence behind them.
@@ -328,6 +330,12 @@ fn block(
             residuals.minimum, residuals.maximum
         ));
     }
+    let (without_later, launches) = launches_without_later_reading(inputs.evaluated);
+    if without_later > 0 {
+        lines.push(format!(
+            "# The margin includes no reading after ready for {without_later} of {launches} launches."
+        ));
+    }
     for (name, reason) in undetermined {
         lines.push(format!("# {name} is undetermined: {reason}."));
     }
@@ -359,6 +367,17 @@ fn block(
         lines.push(format!("    {name}: {value}"));
     }
     lines.join("\n") + "\n"
+}
+
+/// Counts the launches whose only evaluated reading is the one at ready, and all the launches.
+fn launches_without_later_reading(evaluated: &[&Evaluated<'_>]) -> (usize, usize) {
+    let mut read_later = BTreeMap::new();
+    for (reading, _) in evaluated {
+        *read_later.entry(key_of(reading.key)).or_insert(false) |=
+            reading.kind != ReadingKind::Startup;
+    }
+    let without = read_later.values().filter(|later| !**later).count();
+    (without, read_later.len())
 }
 
 fn join(values: &BTreeSet<String>) -> String {

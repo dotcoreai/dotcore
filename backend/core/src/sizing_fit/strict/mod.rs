@@ -223,7 +223,7 @@ pub fn fit_strict(
             Ok(mut report) => {
                 report.proposal.block.clear();
                 if manifest.phase == EvidencePhase::Ready {
-                    serving::warm_growth(&evidence.cells, &mut report.warm_growth);
+                    report.warm_growth = serving::warm_growth(&evidence.cells);
                 }
                 fit = Some(report);
             }

@@ -461,23 +461,60 @@ impl ResidualSummary {
 }
 
 /// Attributed memory growth after the fit point, driven by request load the records do not describe.
+/// It lists every fitted launch, including those whose growth is unknown.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WarmGrowthReport {
     pub observational: bool,
+
+    /// Largest growth over all the fitted launches; none while any of them has unknown growth.
     pub maximum_growth_bytes: Option<u64>,
     pub realizations: Vec<RealizationGrowth>,
 }
 
-/// Growth of one realization from its fit point to its largest observation.
+impl WarmGrowthReport {
+    fn new(realizations: Vec<RealizationGrowth>) -> Self {
+        let growth = realizations
+            .iter()
+            .map(|launch| launch.growth_bytes)
+            .collect::<Option<Vec<_>>>();
+        Self {
+            observational: true,
+            maximum_growth_bytes: growth.and_then(|growth| growth.into_iter().max()),
+            realizations,
+        }
+    }
+}
+
+/// Growth of one launch from its fit point to its largest later observation. A fit point that is
+/// itself a peak under load counts as that observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RealizationGrowth {
     pub owner_id: String,
     pub generation: u64,
     pub launch_key: record::LaunchKey,
-    pub fit_point_bytes: u64,
-    pub maximum_bytes: u64,
-    pub growth_bytes: u64,
+
+    /// None when the fit point holds no attributed memory.
+    pub fit_point_bytes: Option<u64>,
+
+    /// None when no later reading can be compared with the fit point, so growth is unknown.
+    pub maximum_bytes: Option<u64>,
+    pub growth_bytes: Option<u64>,
 }
+
+impl RealizationGrowth {
+    fn new(launch_key: record::LaunchKey, fit_point: Option<u64>, later: Option<u64>) -> Self {
+        let maximum = fit_point.zip(later).map(|(fit, later)| fit.max(later));
+        Self {
+            owner_id: launch_key.deployment_id.clone(),
+            generation: launch_key.lifecycle_generation,
+            launch_key,
+            fit_point_bytes: fit_point,
+            maximum_bytes: maximum,
+            growth_bytes: maximum.zip(fit_point).map(|(maximum, fit)| maximum - fit),
+        }
+    }
+}
+
 /// Which measurement series a fit read, and what its selection left behind.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SeriesReport {
@@ -1533,7 +1570,10 @@ fn warm_growth<'a>(
     readings: impl Iterator<Item = &'a LaunchReading<'a>>,
     fit_records: &BTreeSet<KeyOf>,
 ) -> WarmGrowthReport {
-    let mut realizations = BTreeMap::<KeyOf, (Option<u64>, u64)>::new();
+    let mut launches = fit_records
+        .iter()
+        .map(|key| (key.clone(), (None, None)))
+        .collect::<BTreeMap<KeyOf, (Option<u64>, Option<u64>)>>();
     for reading in readings {
         if matches!(reading.kind, ReadingKind::StartPeak | ReadingKind::Ready) {
             continue;
@@ -1543,42 +1583,32 @@ fn warm_growth<'a>(
         } else {
             reading.attributed_bytes()
         };
-        let Some(bytes) = bytes else {
+        let Some((fit_point, later)) = launches.get_mut(&readings::key_of(reading.key)) else {
             continue;
         };
-        let entry = realizations
-            .entry(readings::key_of(reading.key))
-            .or_insert((None, 0));
         if is_fit_point(reading, fit_records) {
-            entry.0 = Some(bytes);
+            *fit_point = bytes;
         }
-        entry.1 = entry.1.max(bytes);
+        // The reading at ready says nothing of memory taken after it.
+        if reading.kind != ReadingKind::Startup {
+            *later = (*later).max(bytes);
+        }
     }
-    let realizations = realizations
-        .into_iter()
-        .filter_map(
-            |((owner_id, generation, engine_start), (fit_point, maximum))| {
-                let fit_point_bytes = fit_point?;
-                Some(RealizationGrowth {
-                    owner_id: owner_id.clone(),
-                    generation,
-                    launch_key: record::LaunchKey {
-                        deployment_id: owner_id.clone(),
-                        lifecycle_generation: generation,
+    WarmGrowthReport::new(
+        launches
+            .into_iter()
+            .map(
+                |((deployment_id, lifecycle_generation, engine_start), (fit_point, later))| {
+                    let key = record::LaunchKey {
+                        deployment_id,
+                        lifecycle_generation,
                         engine_start,
-                    },
-                    fit_point_bytes,
-                    maximum_bytes: maximum,
-                    growth_bytes: maximum.saturating_sub(fit_point_bytes),
-                })
-            },
-        )
-        .collect::<Vec<_>>();
-    WarmGrowthReport {
-        observational: true,
-        maximum_growth_bytes: realizations.iter().map(|growth| growth.growth_bytes).max(),
-        realizations,
-    }
+                    };
+                    RealizationGrowth::new(key, fit_point, later)
+                },
+            )
+            .collect(),
+    )
 }
 
 #[cfg(test)]
