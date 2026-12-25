@@ -10,6 +10,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
+    pin::pin,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
@@ -21,15 +22,18 @@ use dotcore_domain::{
     clock::Clock,
     deployment::secret::SecretValue,
     diagnostic::diagnostic_chain,
+    listener::accepted,
     real_time,
     timing::{RetrySchedule, SharingTiming},
 };
+use futures_util::StreamExt as _;
 use tailcat::{Client, ConnInfo, PrivateKey};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, oneshot, watch},
     time::Instant,
 };
+use tokio_stream::wrappers::TcpListenerStream;
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use super::{AbortOnDrop, Relays, SHARE_PORT, identity::IdentityFolder};
@@ -503,17 +507,11 @@ async fn forward(
     check: Arc<Notify>,
 ) {
     let mut forwarding = tokio::task::JoinSet::new();
+    let mut connections = pin!(accepted(TcpListenerStream::new(listener)));
     loop {
-        let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
+        let socket = tokio::select! {
+            Some(socket) = connections.next() => socket,
             Some(_) = forwarding.join_next(), if !forwarding.is_empty() => continue,
-        };
-        let socket = match accepted {
-            Ok((socket, _)) => socket,
-            Err(error) => {
-                debug!(error = %diagnostic_chain(&error), "tunnel loopback port failed to accept");
-                continue;
-            }
         };
         let connected = *state.borrow() == TunnelState::Connected;
         let Some(client) = client.borrow().clone().filter(|_| connected) else {

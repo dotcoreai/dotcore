@@ -141,8 +141,8 @@ pub(crate) async fn prepare(
     let address = tcp
         .local_addr()
         .map_err(super::ListenerError::PrivateAddress)?;
-    let connections =
-        PrivateConnections::new(&configuration, unpinned).map_err(super::ServerError::Private)?;
+    let connections = PrivateConnections::new(&configuration, unpinned, timing.handshakes)
+        .map_err(super::ServerError::Private)?;
     let ingress = PrivateIngress::new(&configuration, join_gate, membership);
     let future = tonic::transport::Server::builder()
         .http2_keepalive_interval(Some(timing.keepalive_interval))

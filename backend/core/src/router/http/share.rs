@@ -185,8 +185,8 @@ pub(crate) struct ShareConnectionPolicy {
 }
 
 impl RequestHeadPolicy for ShareConnectionPolicy {
-    fn header_deadline(&self) -> Option<Duration> {
-        Some(self.policy.timing.header_deadline)
+    fn header_deadline(&self) -> Duration {
+        self.policy.timing.header_deadline
     }
 
     fn check_body_framing(&self, head: &OpenAiRequestHead) -> Result<(), OpenAiBodyReadError> {
@@ -461,19 +461,14 @@ fn invalid_token() -> OpenAiResponse {
 
 /// The answer to a request over a share or site limit, saying when to try again.
 fn busy(retry_after: Duration) -> OpenAiResponse {
-    let mut response = error_response(
+    error_response(
         429,
         "rate_limit_error",
         "Too many requests at the sharing site. Try again shortly.",
         None,
         Some("share_busy"),
-    );
-    // Rounded up to whole seconds.
-    let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
-    response
-        .passthrough_headers
-        .push(("retry-after".to_owned(), seconds.to_string()));
-    response
+    )
+    .retry_after(retry_after)
 }
 
 /// A route's state as the share listing shows it.

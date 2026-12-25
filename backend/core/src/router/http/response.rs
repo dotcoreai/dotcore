@@ -136,6 +136,7 @@ pub(super) fn openai_response_bytes(
         404 => "404 Not Found".to_owned(),
         499 => "499 Client Closed Request".to_owned(),
         502 => "502 Bad Gateway".to_owned(),
+        503 => "503 Service Unavailable".to_owned(),
         504 => "504 Gateway Timeout".to_owned(),
         status => format!("{status} Upstream Response"),
     };

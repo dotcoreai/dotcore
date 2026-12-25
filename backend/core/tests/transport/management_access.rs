@@ -8,7 +8,7 @@ use dotcore::composition::{
     Backend, BackendConfiguration, BackendOptions, BackendRole, BackendTestOverrides,
     ManagerPrivateListener, ServerConfiguration,
 };
-use dotcore_domain::clock::ManualClock;
+use dotcore_domain::{clock::ManualClock, timing::Timing};
 use dotcore_proto::{
     FILE_DESCRIPTOR_SET,
     dotcore::{
@@ -22,10 +22,14 @@ use dotcore_proto::{
         },
     },
 };
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use http::uri::PathAndQuery;
 use prost::Message;
 use prost_types::FileDescriptorSet;
-use tokio::sync::oneshot;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::oneshot,
+};
 use tonic::{Code, Request, transport::Channel};
 use tonic_prost::ProstCodec;
 
@@ -526,6 +530,85 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
 }
 
 #[tokio::test]
+async fn stalled_sign_ins_never_keep_a_signed_in_call_or_a_new_sign_in_out() {
+    let backend = Running::start_timed(|timing| {
+        timing.management_entry.public_calls = 2;
+        // Only a newcomer may end a stalled sign-in here.
+        timing.management_entry.public_call_deadline = Duration::from_secs(60);
+        timing.management_entry.connection_idle = Duration::from_secs(120);
+        timing.management_entry.idle_connections = 8;
+    })
+    .await;
+    let token = backend.sign_in().await;
+    let mut stalled = FuturesUnordered::new();
+    for _ in 0..3 {
+        stalled.push(read_until_closed(stall_sign_in(backend.address).await));
+    }
+    // Three were one too many, so the limit is full now.
+    let replaced = stalled.next().await.expect("a replaced sign-in");
+    assert!(replaced.contains("grpc-status: 14\r\n"), "{replaced}");
+
+    let signed_in = backend
+        .call_management(
+            "/dotcore.access.v1.ModelShareService/ListModelShares",
+            Some(&token),
+        )
+        .await;
+    assert_eq!(signed_in.code(), Code::Ok, "{signed_in:?}");
+    assert!(!backend.sign_in().await.is_empty());
+    let replaced = stalled.next().await.expect("another replaced sign-in");
+    assert!(replaced.contains("grpc-status: 14\r\n"), "{replaced}");
+
+    // Connections that never send anything replace each other too.
+    let silent = FuturesUnordered::new();
+    for _ in 0..10 {
+        silent.push(read_until_closed(
+            tokio::net::TcpStream::connect(backend.address)
+                .await
+                .expect("silent connection"),
+        ));
+    }
+    assert_eq!(silent.take(2).collect::<Vec<_>>().await, ["", ""]);
+    assert!(!backend.sign_in().await.is_empty());
+    backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_stalled_or_oversized_sign_in_and_an_idle_connection_end_while_a_stream_stays_open() {
+    let backend = Running::start_timed(|timing| {
+        timing.management_entry.public_call_deadline = Duration::from_millis(200);
+        timing.management_entry.connection_idle = Duration::from_millis(400);
+        timing.watch.heartbeat_interval = Duration::from_millis(100);
+    })
+    .await;
+    let (_token, mut watch) = backend.sign_in_and_watch().await;
+
+    let stalled = read_until_closed(stall_sign_in(backend.address).await).await;
+    assert!(stalled.contains("grpc-status: 4\r\n"), "{stalled}");
+    let oversized = SessionServiceClient::new(backend.channel().await)
+        .sign_in(SignInRequest {
+            username: USERNAME.to_owned(),
+            password: "x".repeat(1024 * 1024),
+        })
+        .await
+        .expect_err("oversized sign-in");
+    assert_eq!(oversized.code(), Code::ResourceExhausted, "{oversized:?}");
+
+    let silent = tokio::net::TcpStream::connect(backend.address)
+        .await
+        .expect("silent connection");
+    assert_eq!(read_until_closed(silent).await, "");
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(10), watch.message())
+            .await
+            .expect("the watch keeps its heartbeat")
+            .expect("the watch stays open")
+            .expect("a watch event");
+    }
+    backend.stop().await;
+}
+
+#[tokio::test]
 async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests() {
     let root = support::temporary_fast_fixture();
     support::management::opt_out_site(&root);
@@ -648,9 +731,24 @@ impl Running {
         Self::start_with_origins(root, [CONSOLE_ORIGIN]).await
     }
 
+    /// Starts on the test timing as `adjust` changes it.
+    async fn start_timed(adjust: impl FnOnce(&mut Timing)) -> Self {
+        let mut options = BackendOptions::test();
+        adjust(&mut options.timing);
+        Self::start_with(support::temporary_fast_fixture(), [CONSOLE_ORIGIN], options).await
+    }
+
     async fn start_with_origins(
         root: support::TemporaryFixture,
         origins: impl IntoIterator<Item = &'static str>,
+    ) -> Self {
+        Self::start_with(root, origins, BackendOptions::test()).await
+    }
+
+    async fn start_with(
+        root: support::TemporaryFixture,
+        origins: impl IntoIterator<Item = &'static str>,
+        options: BackendOptions,
     ) -> Self {
         let site_root = root.to_path_buf();
         let site_paths = support::configuration(&site_root);
@@ -675,7 +773,7 @@ impl Running {
             async move {
                 let _ = signal.await;
             },
-            BackendOptions::test(),
+            options,
             BackendTestOverrides {
                 clock: Some(Arc::new(clock.clone())),
                 ..BackendTestOverrides::default()
@@ -784,6 +882,34 @@ impl Running {
             .expect("server result");
         self.root
     }
+}
+
+/// Opens a gRPC-Web sign-in that never sends the message it declares.
+async fn stall_sign_in(address: std::net::SocketAddr) -> tokio::net::TcpStream {
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("management connection");
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/grpc-web+proto\r\nContent-Length: 64\r\n\r\n",
+        PUBLIC_METHODS[1]
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("sign-in headers");
+    stream
+}
+
+async fn read_until_closed(mut stream: tokio::net::TcpStream) -> String {
+    let mut received = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stream.read_to_string(&mut received),
+    )
+    .await
+    .expect("the connection is closed")
+    .expect("a clean close");
+    received
 }
 
 async fn assert_watch_ended(mut watch: tonic::Streaming<WatchResourcesResponse>) {

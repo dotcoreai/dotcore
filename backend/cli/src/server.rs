@@ -35,6 +35,7 @@ pub async fn start(paths: &PathOverrides) -> Result<()> {
         event_kind = "cli_process_start_requested",
         "CLI backend process start requested"
     );
+    dotcore_domain::open_files::raise_server_limit();
     let result = start_with(
         &TokioSignalRegistrar,
         |shutdown, mut shutdown_outcome| async move {

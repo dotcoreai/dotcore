@@ -149,6 +149,7 @@ impl ShareListener {
             .timing
             .request_timeout
             .saturating_mul(2)
+            .saturating_add(self.timing.header_deadline)
             .saturating_add(TIMEOUT_ANSWER_GRACE);
         let (reader, mut writer) = tokio::io::split(stream);
         let result = real_time::bound(bound, async {

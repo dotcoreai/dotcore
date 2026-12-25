@@ -3424,8 +3424,8 @@ impl RouterClient {
 struct AllowTestRequests;
 
 impl RequestHeadPolicy for AllowTestRequests {
-    fn header_deadline(&self) -> Option<Duration> {
-        None
+    fn header_deadline(&self) -> Duration {
+        WAIT_DEADLINE
     }
 
     fn check(
@@ -3439,8 +3439,8 @@ impl RequestHeadPolicy for AllowTestRequests {
 struct DenyAll;
 
 impl RequestHeadPolicy for DenyAll {
-    fn header_deadline(&self) -> Option<Duration> {
-        None
+    fn header_deadline(&self) -> Duration {
+        WAIT_DEADLINE
     }
 
     fn check(
@@ -3461,6 +3461,7 @@ fn public_test_policy(
 ) -> super::public::PublicInferencePolicy {
     super::public::PublicInferencePolicy::new(
         open,
+        WAIT_DEADLINE,
         ["direct.test:50052".parse().expect("direct authority")],
         ["http://site.test".parse().expect("configured ingress")],
         verify,

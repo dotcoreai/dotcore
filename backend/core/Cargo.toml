@@ -30,6 +30,7 @@ futures-util.workspace = true
 getrandom = { workspace = true, features = ["std"] }
 http = "1.4.0"
 http-body = "1.0.1"
+http-body-util = "0.1.5"
 httpdate = "1.0.3"
 humantime = "2.4.0"
 image = { version = "0.25.6", default-features = false, features = ["jpeg", "png"] }

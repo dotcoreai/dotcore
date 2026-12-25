@@ -28,9 +28,8 @@ pub(super) type CredentialEnded = BoxFuture<'static, ()>;
 /// Decides from a request's head whether the request may go on to have its body read, and what
 /// it may reach.
 pub(crate) trait RequestHeadPolicy: Send + Sync {
-    /// How long a request's head may take to arrive; without one, only the request timeout bounds
-    /// it.
-    fn header_deadline(&self) -> Option<Duration>;
+    /// How long a request's head may take to arrive.
+    fn header_deadline(&self) -> Duration;
 
     /// Checks any framing constraints the listener applies before admission, without reading the body.
     fn check_body_framing(&self, _head: &OpenAiRequestHead) -> Result<(), OpenAiBodyReadError> {

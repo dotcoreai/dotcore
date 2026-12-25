@@ -7,11 +7,13 @@ mod cors;
 mod inference;
 mod lifecycle;
 mod management;
+mod management_connection;
 pub mod private;
 mod share;
 
 use std::{future::Future, io, pin::Pin};
 
+use dotcore_domain::timing::Timing;
 use http::HeaderValue;
 use tracing::{Instrument, error, field, info, info_span};
 
@@ -32,11 +34,12 @@ pub struct Server {
 impl Server {
     /// Prepares opaque transport routes and listeners without product capability work. The
     /// public listeners serve `public`, which the bound transports and the services must both
-    /// have or both lack.
+    /// have or both lack, within the deadlines and limits of `timing`.
     pub(crate) async fn prepare<F>(
         transports: BoundTransports,
         public: Option<PublicServices>,
         private: Option<private::PrivateListener>,
+        timing: &Timing,
         shutdown: F,
     ) -> ServerResult<Self>
     where
@@ -53,12 +56,14 @@ impl Server {
                     public.allowed_origins,
                     public.admission,
                     public.routes,
+                    timing.management_entry,
                     lifecycle::wait(receiver.clone()),
                 ),
                 inference::prepare(
                     listeners.inference,
                     public.router,
                     public.inference_policy,
+                    timing.inference_entry,
                     lifecycle::wait(receiver.clone()),
                 ),
             ),
@@ -216,6 +221,7 @@ pub(crate) async fn bind(
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
+    use dotcore_domain::timing::Timing;
 
     #[tokio::test]
     async fn public_listeners_without_their_services_are_rejected() {
@@ -224,8 +230,14 @@ mod tests {
             .await
             .expect("bound listeners");
 
-        let result =
-            super::Server::prepare(transports, None, None, std::future::pending::<()>()).await;
+        let result = super::Server::prepare(
+            transports,
+            None,
+            None,
+            &Timing::test(),
+            std::future::pending::<()>(),
+        )
+        .await;
 
         assert!(matches!(
             result,

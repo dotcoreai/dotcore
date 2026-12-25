@@ -1355,6 +1355,7 @@ dependencies = [
  "hex",
  "http",
  "http-body",
+ "http-body-util",
  "httpdate",
  "humantime",
  "image",

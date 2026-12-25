@@ -6,7 +6,7 @@ use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
     testing::{LocalRelay, ShareString, SimulatedInferenceTestSupport},
 };
-use dotcore_domain::clock::Clock;
+use dotcore_domain::{clock::Clock, timing::Timing};
 use dotcore_proto::{
     dotcore::access::v1::{
         CreateApiKeyRequest, CreateApiKeyResponse, CreateModelShareRequest,
@@ -433,6 +433,156 @@ async fn public_inference_and_the_model_share_listener_admit_only_their_own_keys
     backend.stop().await;
 }
 
+#[tokio::test]
+async fn stalled_clients_past_every_limit_never_keep_a_valid_key_out() {
+    let route = SleepingRoute::start_on_gpu(
+        &[1024],
+        |timing| {
+            // Only the limits may close a stalled client here.
+            timing.inference_entry.header_deadline = CONVERGENCE_DEADLINE * 2;
+            timing.inference_entry.unproven_connections = 4;
+            crowd(timing);
+        },
+        false,
+        None,
+    )
+    .await;
+    route
+        .declare_route(SLEEPING_ROUTE, &[route.deployment_id(0)])
+        .await;
+    let address = route.backend.inference_address();
+    let session = sign_in(&route.backend).await;
+
+    let mut stalled = Vec::new();
+    for _ in 0..8 {
+        stalled.push(stall(address).await);
+    }
+    let body = chat(false);
+    let answer = SleepingRoute::answer(
+        send(
+            address,
+            "POST",
+            "/v1/chat/completions",
+            &address.to_string(),
+            &bearer(&session),
+            body.len(),
+            body.as_bytes(),
+        )
+        .await,
+    )
+    .await;
+
+    assert_eq!(answer.status, 200, "{:?}", answer.body);
+    // The valid request replaced a stalled client too, so three are left.
+    for replaced in stalled.drain(..5) {
+        assert_closed_unanswered(replaced).await;
+    }
+    for open in &stalled {
+        SleepingRoute::assert_unanswered(open);
+    }
+    route.backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_waits_for_a_busy_serving_slot_through_a_flood_and_is_served_or_told_to_retry() {
+    let inference = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
+    let route = SleepingRoute::start_on_gpu(
+        &[1024],
+        |timing| {
+            timing.inference_entry.header_deadline = CONVERGENCE_DEADLINE * 2;
+            timing.inference_entry.unproven_connections = 4;
+            timing.inference_entry.waiting_for_slot = 1;
+            timing.inference_entry.slot_wait = CONVERGENCE_DEADLINE * 2;
+            crowd(timing);
+        },
+        false,
+        Some(inference),
+    )
+    .await;
+    route
+        .declare_route(SLEEPING_ROUTE, &[route.deployment_id(0)])
+        .await;
+    let address = route.backend.inference_address();
+    let host = address.to_string();
+    let session = sign_in(&route.backend).await;
+    let busy = [
+        start_stream(address, &session).await,
+        start_stream(address, &session).await,
+    ];
+    let mut stalled = Vec::new();
+    for _ in 0..8 {
+        stalled.push(stall(address).await);
+    }
+
+    // Only one of two requests fits among the waiting ones, and the other hears so at once.
+    let headers = bearer(&session);
+    let first = send(address, "GET", "/v1/models", &host, &headers, 0, b"").await;
+    let second = send(address, "GET", "/v1/models", &host, &headers, 0, b"").await;
+    let mut first = tokio::spawn(raw_answer(first));
+    let mut second = tokio::spawn(raw_answer(second));
+    let (refused, waiting) = tokio::select! {
+        refused = &mut first => (refused, second),
+        refused = &mut second => (refused, first),
+    };
+    let refused = refused.expect("refused request");
+    assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+    assert!(refused.contains("\r\nretry-after: 1\r\n"), "{refused}");
+    assert!(refused.contains("\"code\":\"server_busy\""), "{refused}");
+    assert!(!waiting.is_finished());
+
+    drop(busy);
+    let served = waiting.await.expect("waiting request");
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    assert!(served.contains(SLEEPING_ROUTE), "{served}");
+    route.backend.stop().await;
+}
+
+#[tokio::test]
+async fn a_held_request_and_an_open_stream_outlive_the_header_deadline() {
+    let inference = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
+    let route = SleepingRoute::start_on_gpu(
+        &[1024, 1024],
+        |timing| timing.inference_entry.header_deadline = Duration::from_millis(200),
+        false,
+        Some(inference.clone()),
+    )
+    .await;
+    let [ready, asleep] = [0, 1].map(|index| route.deployment_id(index).to_owned());
+    route.declare_route("ready-route", &[&ready]).await;
+    route.declare_route(SLEEPING_ROUTE, &[&asleep]).await;
+    let _rule = route.rule(&[&asleep], true).await;
+    route.sleep(&asleep).await;
+    let address = route.backend.inference_address();
+    let session = sign_in(&route.backend).await;
+
+    let stream = start_stream_on(address, &session, "ready-route").await;
+    let body = chat(true);
+    let held = send(
+        address,
+        "POST",
+        "/v1/chat/completions",
+        &address.to_string(),
+        &bearer(&session),
+        body.len(),
+        body.as_bytes(),
+    )
+    .await;
+    // A client that stalls after both is cut at the deadline, so both have passed it.
+    let cut = raw_answer(stall(address).await).await;
+    assert!(cut.starts_with("HTTP/1.1 504 "), "{cut}");
+    SleepingRoute::assert_unanswered(&held);
+
+    route.runtime.release_readiness_gate();
+    inference.release_blocked_inference();
+    for answer in [
+        raw_answer(stream.into_inner()).await,
+        raw_answer(held).await,
+    ] {
+        assert!(answer.ends_with("data: [DONE]\n\n"), "{answer}");
+    }
+    route.backend.stop().await;
+}
+
 async fn serve_fixture_model(backend: &RunningBackend) {
     let deployment = support::place_model(
         backend.management_address(),
@@ -458,8 +608,48 @@ async fn serve_fixture_model(backend: &RunningBackend) {
     .await;
 }
 
+/// Leaves the listener two serving slots, few enough for a test to fill.
+fn crowd(timing: &mut Timing) {
+    timing.inference_entry.serving_slots = 2;
+    timing.scheduling.waiting_requests_total = 1;
+    timing.scheduling.waiting_requests_per_deployment = 1;
+}
+
+/// Opens a connection that never finishes its request headers.
+async fn stall(address: SocketAddr) -> TcpStream {
+    let mut stream = TcpStream::connect(address)
+        .await
+        .expect("inference connection");
+    stream
+        .write_all(b"POST /v1/chat/completions HTTP/1.1\r\n")
+        .await
+        .expect("unfinished request head");
+    stream
+}
+
+async fn assert_closed_unanswered(mut stream: TcpStream) {
+    let mut byte = [0_u8; 1];
+    let read = tokio::time::timeout(CONVERGENCE_DEADLINE, stream.read(&mut byte))
+        .await
+        .expect("the stalled client is closed");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+}
+
+async fn raw_answer(mut stream: TcpStream) -> String {
+    let mut answer = String::new();
+    tokio::time::timeout(CONVERGENCE_DEADLINE, stream.read_to_string(&mut answer))
+        .await
+        .expect("answer deadline")
+        .expect("answer");
+    answer
+}
+
 async fn start_stream(address: SocketAddr, key: &str) -> BufReader<TcpStream> {
-    let body = chat(true);
+    start_stream_on(address, key, SLEEPING_ROUTE).await
+}
+
+async fn start_stream_on(address: SocketAddr, key: &str, route: &str) -> BufReader<TcpStream> {
+    let body = chat_on(route, true);
     let mut request = BufReader::new(
         send(
             address,
@@ -536,7 +726,11 @@ fn bearer(key: &str) -> String {
 }
 
 fn chat(stream: bool) -> String {
-    serde_json::json!({"model": SLEEPING_ROUTE, "messages": [{"role": "user", "content": "Hello"}], "stream": stream}).to_string()
+    chat_on(SLEEPING_ROUTE, stream)
+}
+
+fn chat_on(route: &str, stream: bool) -> String {
+    serde_json::json!({"model": route, "messages": [{"role": "user", "content": "Hello"}], "stream": stream}).to_string()
 }
 
 fn assert_unauthorized(answer: HttpAnswer) {

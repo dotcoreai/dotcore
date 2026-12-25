@@ -24,13 +24,16 @@ pub(crate) struct PublicInferencePolicy {
     hosts: Vec<(Authority, u16)>,
     origins: Vec<String>,
     verify: Box<Verify>,
+    header_deadline: Duration,
 }
 
 impl PublicInferencePolicy {
     /// Takes the configured direct authorities and ingress origins, not forwarded headers.
-    /// The verifier grants access only with the lifetime of an admitted credential.
+    /// The verifier grants access only with the lifetime of an admitted credential, and
+    /// `header_deadline` bounds how long a request's head may take.
     pub(crate) fn new(
         open: bool,
+        header_deadline: Duration,
         direct: impl IntoIterator<Item = Authority>,
         ingress: impl IntoIterator<Item = Uri>,
         verify: impl Fn(&str) -> Option<CredentialEnded> + Send + Sync + 'static,
@@ -62,6 +65,7 @@ impl PublicInferencePolicy {
             hosts,
             origins,
             verify: Box::new(verify),
+            header_deadline,
         }
     }
 
@@ -98,8 +102,8 @@ impl PublicInferencePolicy {
 }
 
 impl RequestHeadPolicy for PublicInferencePolicy {
-    fn header_deadline(&self) -> Option<Duration> {
-        None
+    fn header_deadline(&self) -> Duration {
+        self.header_deadline
     }
 
     fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {

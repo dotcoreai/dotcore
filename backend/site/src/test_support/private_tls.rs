@@ -187,9 +187,13 @@ pub async fn accept_private_connections(
         .expect("loopback listener");
     let address = listener.local_addr().expect("listener address");
     let mut incoming = Box::pin(
-        crate::private_transport::PrivateConnections::new(configuration, limits)
-            .expect("private connections")
-            .incoming(listener),
+        crate::private_transport::PrivateConnections::new(
+            configuration,
+            limits,
+            dotcore_domain::timing::Timing::test().private.handshakes,
+        )
+        .expect("private connections")
+        .incoming(listener),
     );
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     // The stream runs handshakes only while polled, as the server does continuously.

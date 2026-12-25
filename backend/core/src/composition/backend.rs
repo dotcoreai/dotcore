@@ -397,6 +397,7 @@ impl Backend {
             let coding_agents = coding_agents.clone();
             crate::router::http::PublicInferencePolicy::new(
                 sign_in.authentication_disabled(),
+                timing.inference_entry.header_deadline,
                 direct_authorities,
                 origins,
                 move |presented| -> Option<futures_util::future::BoxFuture<'static, ()>> {
@@ -490,6 +491,7 @@ impl Backend {
             transports,
             Some(public),
             Some(private_listener),
+            &timing,
             shutdown,
         )
         .await
@@ -705,6 +707,7 @@ where
             private_routes,
             &timing,
         )),
+        &timing,
         shutdown,
     )
     .await?;

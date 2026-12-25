@@ -81,19 +81,15 @@ enum Authorization {
 
 pub(super) async fn read_openai_request_head<R: AsyncRead + Unpin>(
     reader: &mut R,
-    cancellation: &mut watch::Receiver<
-        Option<crate::router::cancellation::RequestCancellationReason>,
-    >,
 ) -> Result<OpenAiRequestHead, OpenAiBodyReadError> {
     const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1024;
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 4096];
     let header_end = loop {
-        let read = tokio::select! {
-            biased;
-            reason = wait_for_request_cancellation(cancellation) => return Err(OpenAiBodyReadError::Cancelled(reason)),
-            result = reader.read(&mut buffer) => result.map_err(OpenAiBodyReadError::io)?,
-        };
+        let read = reader
+            .read(&mut buffer)
+            .await
+            .map_err(OpenAiBodyReadError::io)?;
         if read == 0 {
             return Err(OpenAiBodyReadError::io(io::Error::new(
                 io::ErrorKind::UnexpectedEof,

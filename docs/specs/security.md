@@ -153,7 +153,9 @@ flowchart TB
   environment.
 - **Bounded before authenticated.** Every entry point, the private node interfaces included, limits
   the connections, time and bytes a caller can hold before it is authenticated, so unauthenticated
-  callers can't exhaust it. Long answers and slow model starts still work.
+  callers can't exhaust it or keep valid ones out. Long answers, slow model starts and open console
+  streams still work. The web server in front of the console, management and inference limits the
+  time and size of a request's headers, but can't limit the number of connections.
 
 ## Future direction
 

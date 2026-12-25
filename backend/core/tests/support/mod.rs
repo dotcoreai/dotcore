@@ -2439,6 +2439,7 @@ where
                         max_open: 16,
                         idle_timeout: Timing::test().join.idle_timeout,
                     },
+                    Timing::test().private.handshakes,
                 )
                 .expect("join connections")
                 .incoming(listener);
@@ -2985,7 +2986,8 @@ impl RunningBackend {
     ) -> Self {
         let (shutdown, signal) = oneshot::channel();
         wait_for_site_store_release(&site_paths).await;
-        let backend = dotcore::composition::Backend::prepare_with_overrides(
+        // Boxed, so a test starting several backends keeps room on its thread's stack.
+        let backend = Box::pin(dotcore::composition::Backend::prepare_with_overrides(
             dotcore::composition::BackendConfiguration {
                 site_paths,
                 telemetry_directory,
@@ -3004,7 +3006,7 @@ impl RunningBackend {
             },
             options,
             overrides,
-        )
+        ))
         .await
         .expect("prepared backend");
         Self::serve(backend, shutdown).await
