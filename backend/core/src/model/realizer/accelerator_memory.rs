@@ -224,6 +224,33 @@ impl AcceleratorAttribution {
             .is_some_and(|launches| launches.starting(deployment_id))
     }
 
+    /// Awaits `stop`, the runtime call stopping the deployment's engine seen as `workload`, noting
+    /// on its launch when the runtime was asked if the call succeeds.
+    pub(super) async fn stopping<E>(
+        &self,
+        deployment_id: &str,
+        workload: &ObservedWorkload,
+        stop: impl Future<Output = Result<(), E>>,
+    ) -> Result<(), E> {
+        let request = self
+            .launches
+            .as_ref()
+            .and_then(|launches| launches.stop_requested(deployment_id, workload));
+        stop.await?;
+        if let Some(request) = request {
+            request.confirm();
+        }
+        Ok(())
+    }
+
+    /// Whether the deployment's recorded launch has a stop the runtime was asked for.
+    #[cfg(test)]
+    pub(super) fn has_stop_request(&self, deployment_id: &str) -> bool {
+        self.launches
+            .as_ref()
+            .is_some_and(|launches| launches.has_stop_request(deployment_id))
+    }
+
     /// Ends the deployment's launch: its engine exited or Dotcore stopped it.
     pub(super) fn engine_ended(
         &self,

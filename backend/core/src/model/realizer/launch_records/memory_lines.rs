@@ -20,7 +20,8 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
 use tokio::time::Instant;
 
 use super::{
-    Capture, LaunchEnd, LaunchFacts, ScheduledPeak, WorkloadInstance, acquisition::millis, ready_at,
+    AttributedGpus, Capture, LaunchEnd, LaunchFacts, ScheduledPeak, WorkloadInstance,
+    acquisition::millis, ready_at,
 };
 use crate::telemetry::{RecordedLine, new_record_id};
 
@@ -38,6 +39,9 @@ pub(super) struct MemoryHours {
 
     /// When the last pass that found the engine's process completed.
     last_attributed: Option<Instant>,
+
+    /// What the passes found on each of the engine's GPUs; `None` before the first one.
+    gpus: Option<AttributedGpus>,
 }
 
 impl MemoryHours {
@@ -53,12 +57,13 @@ impl MemoryHours {
             written_through,
             open: None,
             last_attributed: None,
+            gpus: None,
         }
     }
 
     /// A pass belongs to the hour it started in only if it completed there too.
     /// The first pass after a restart cannot recover the lost part of the open hour.
-    pub(super) fn add(&mut self, facts: &LaunchFacts, capture: Capture) -> Option<MemoryLine> {
+    pub(super) fn add(&mut self, facts: &LaunchFacts, mut capture: Capture) -> Option<MemoryLine> {
         let started = capture.started.checked_duration_since(self.ready)?;
         let completed = capture.completed.checked_duration_since(self.ready)?;
         let interrupted = capture.interrupted;
@@ -66,6 +71,13 @@ impl MemoryHours {
         let closed = self.close_before(hour);
         if Some(hour) <= self.written_through {
             return closed;
+        }
+        let found = capture.attributed && !interrupted;
+        if found {
+            capture.absent = self
+                .gpus
+                .get_or_insert_with(|| AttributedGpus::new(&facts.gpus))
+                .absent_from(&capture.read, capture.stopping);
         }
         let interval = self.timing.ready_reading_interval;
         let open = self.open.get_or_insert_with(|| {
@@ -76,15 +88,16 @@ impl MemoryHours {
             OpenHour {
                 hour,
                 peak,
-                unattributed: Vec::new(),
+                unsettled: Vec::new(),
             }
         });
-        if capture.attributed && !interrupted {
+        if found {
             self.last_attributed = Some(capture.completed);
-            open.settle(self.ready, self.timing, None);
-            open.record(&capture, self.ready, self.timing);
-        } else {
-            open.unattributed.push(capture);
+        }
+        let settled = found && !(capture.stopping && capture.absent.contains(&true));
+        open.unsettled.push(capture);
+        if settled {
+            open.settle(self.ready, self.timing, None, None);
         }
         // A terminal signal can precede the return of a blocked read. Only the signal
         // can close that last hour; the late return cannot move it into a later one.
@@ -105,18 +118,21 @@ impl MemoryHours {
 
     /// The stop line holds only its own hour's observations, never a previous hour's peak. No
     /// reading is due once the engine `exited`, so its hour ends there; without a usable exit time
-    /// it ends when the stop was `seen`, and a slot without a reading counts as missed.
+    /// it ends when the stop was `seen`, and a slot without a reading counts as missed. A slot
+    /// after `stop_requested`, when the runtime was asked for this stop, may instead find a GPU
+    /// already released.
     pub(super) fn stop(
         &mut self,
         end: &LaunchEnd,
         seen: Instant,
         exited: Option<Instant>,
+        stop_requested: Option<Instant>,
     ) -> (Option<MemoryLine>, MemoryLine) {
         let exited = exited.filter(|&exited| self.can_end_at(exited, seen));
         let mut stop = stop_of(end, self.since_ready(seen));
         stop.exit_since_ready_ms = exited.map(|exited| millis(self.since_ready(exited)));
         if let Some(open) = &mut self.open {
-            open.settle(self.ready, self.timing, exited);
+            open.settle(self.ready, self.timing, exited, stop_requested);
         }
         let elapsed = self.since_ready(exited.unwrap_or(seen));
         let hour = self.hour_of(elapsed);
@@ -154,7 +170,7 @@ impl MemoryHours {
             return None;
         }
         let mut open = self.open.take()?;
-        open.settle(self.ready, self.timing, None);
+        open.settle(self.ready, self.timing, None, None);
         self.written_through = Some(open.hour);
         Some(MemoryLine {
             scenario: None,
@@ -182,27 +198,62 @@ struct OpenHour {
     hour: u32,
     peak: ScheduledPeak,
 
-    /// Passes since the last one that found the engine's process. Only how the launch goes on tells
-    /// whether the engine still ran, and so whether their slots were due.
-    unattributed: Vec<Capture>,
+    /// Passes, in order, that only the rest of the launch can explain: those that didn't find the
+    /// engine's process, whose slots were due only if it still ran, and those since a requested
+    /// stop that found it gone from a GPU, which holds only if no later pass shows it there again.
+    unsettled: Vec<Capture>,
 }
 
 impl OpenHour {
-    /// Counts the passes that didn't find the engine, except those started once it had `exited`.
-    fn settle(&mut self, ready: Instant, timing: TelemetryTiming, exited: Option<Instant>) {
-        for capture in std::mem::take(&mut self.unattributed) {
-            if exited.is_none_or(|exited| capture.started < exited) {
-                self.record(&capture, ready, timing);
+    /// Counts the unsettled passes, except those started once the engine had `exited`. One started
+    /// after the engine's completed stop was requested counts the GPUs it proved the engine gone
+    /// from as released, unless a later pass shows the engine there.
+    fn settle(
+        &mut self,
+        ready: Instant,
+        timing: TelemetryTiming,
+        exited: Option<Instant>,
+        stop_requested: Option<Instant>,
+    ) {
+        let captures = std::mem::take(&mut self.unsettled);
+        for (index, capture) in captures.iter().enumerate() {
+            if exited.is_some_and(|exited| capture.started >= exited) {
+                continue;
             }
+            let released = stop_requested
+                .filter(|&requested| requested < capture.started && !capture.absent.is_empty())
+                .map(|_| {
+                    let later = &captures[index + 1..];
+                    capture
+                        .absent
+                        .iter()
+                        .enumerate()
+                        .map(|(gpu, &absent)| {
+                            absent && !later.iter().any(|pass| pass.read.shows_workload_on(gpu))
+                        })
+                        .collect::<Vec<_>>()
+                });
+            self.record(capture, ready, timing, released.as_deref());
         }
     }
 
-    fn record(&mut self, capture: &Capture, ready: Instant, timing: TelemetryTiming) {
+    fn record(
+        &mut self,
+        capture: &Capture,
+        ready: Instant,
+        timing: TelemetryTiming,
+        released: Option<&[bool]>,
+    ) {
         let start = ready + timing.memory_line_interval * self.hour;
         if capture.interrupted || capture.completed >= start + timing.memory_line_interval {
             self.peak.omit_attempt();
         } else {
-            capture.add(&mut self.peak, start, timing.ready_reading_interval);
+            capture.add_released(
+                &mut self.peak,
+                start,
+                timing.ready_reading_interval,
+                released,
+            );
         }
     }
 }

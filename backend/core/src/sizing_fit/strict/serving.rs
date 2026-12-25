@@ -120,7 +120,15 @@ pub(super) fn collect<'a>(
                 let samples = memory.peak.as_ref().map_or_else(Vec::new, |peak| {
                     // An unobserved stop leaves only lower bounds from the enclosing hour.
                     let duration = measured_end.unwrap_or(start + HOUR_MS) - start;
-                    let mut samples = startup::serving_samples(manifest, launch, peak, duration);
+                    let mut samples = startup::serving_samples(
+                        manifest,
+                        launch,
+                        peak,
+                        duration,
+                        memory
+                            .stop
+                            .is_some_and(|stop| stop.reason() == StopReason::Stopped),
+                    );
                     for sample in &mut samples {
                         sample.complete &= end.is_some();
                     }

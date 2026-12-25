@@ -196,8 +196,22 @@ pub(crate) struct Acquisition {
     pub(crate) method: MemoryMethod,
     devices: Vec<Option<GpuReading>>,
     device_used: Vec<Option<u64>>,
+    listings: Vec<Option<GpuListing>>,
     gap: Option<ReadGapReason>,
     skew: Option<Duration>,
+
+    /// Separation of the hardware and runtime observations, when it allows summing them.
+    synchronized: Option<Duration>,
+}
+
+/// The processes one complete listing showed on a GPU, told apart by whether they are the
+/// workload's.
+#[derive(Clone)]
+struct GpuListing {
+    /// Whether it showed any of the workload's processes, with or without their bytes.
+    workload: bool,
+
+    others: BTreeSet<ProcessLifetime>,
 }
 
 impl Acquisition {
@@ -213,6 +227,7 @@ impl Acquisition {
         if let Err(reason) = ownership {
             measured.omit_workload(reason);
         } else if pass.host_scope == HostScope::Separate {
+            measured.synchronized = skew.filter(|&s| s <= max_skew);
             if skew.is_some_and(|s| s <= max_skew) {
                 if measured.reading.total_bytes.is_some() {
                     measured.skew = skew;
@@ -240,7 +255,36 @@ impl Acquisition {
         self.reading = MemoryReading::default();
         self.devices.fill(None);
         self.skew = None;
+        self.synchronized = None;
         self.gap = Some(reason);
+    }
+
+    /// Whether a complete process listing showed the workload on the GPU at `index`.
+    pub(crate) fn shows_workload_on(&self, index: usize) -> bool {
+        self.listings[index]
+            .as_ref()
+            .is_some_and(|listing| listing.workload)
+    }
+
+    /// The workload's memory in this pass, had it none on the GPUs marked in `released`: every
+    /// other part must really have been read, and close enough together to sum.
+    fn released_total(&self, released: &[bool]) -> Result<u64, ReadGapReason> {
+        let total = self
+            .devices
+            .iter()
+            .zip(released)
+            .try_fold(
+                self.reading
+                    .host_bytes
+                    .ok_or(ReadGapReason::BytesUnavailable)?,
+                |sum, (gpu, &released)| match gpu {
+                    Some(gpu) => sum.checked_add(gpu.bytes),
+                    None => released.then_some(sum),
+                },
+            )
+            .ok_or(ReadGapReason::BytesUnavailable)?;
+        self.synchronized.ok_or(ReadGapReason::Skew)?;
+        Ok(total)
     }
 
     fn measure(pass: &ReadingPass<'_>) -> Self {
@@ -277,6 +321,7 @@ impl Acquisition {
         };
         let mut devices = Vec::with_capacity(pass.gpus.len());
         let mut device_used = Vec::with_capacity(pass.gpus.len());
+        let mut listings = Vec::with_capacity(pass.gpus.len());
         let mut total_bytes = host_part;
         let mut host_pool_use = host_part;
         for gpu in pass.gpus {
@@ -288,6 +333,11 @@ impl Acquisition {
             let sample = samples.next().filter(|_| samples.next().is_none());
             let used = sample.and_then(|s| s.memory_used_bytes);
             let bytes = attributed_gpu_bytes(pass, rows.as_deref(), &gpu.device_id);
+            listings.push(
+                sample
+                    .zip(rows.as_deref())
+                    .and_then(|(_, rows)| gpu_listing(pass, rows, &gpu.device_id)),
+            );
             devices.push(bytes.map(|bytes| {
                 GpuReading {
                     bytes,
@@ -345,8 +395,10 @@ impl Acquisition {
             method,
             devices,
             device_used,
+            listings,
             gap: None,
             skew: None,
+            synchronized: None,
         }
     }
 
@@ -355,6 +407,7 @@ impl Acquisition {
         Self {
             devices: vec![reading.gpus.first().copied()],
             device_used: vec![None],
+            listings: vec![None],
             method: MemoryMethod {
                 host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
                 gpu_scope: AttributedScope::Accelerator.into(),
@@ -362,6 +415,7 @@ impl Acquisition {
             },
             gap: None,
             skew: None,
+            synchronized: None,
             reading,
         }
     }
@@ -382,6 +436,49 @@ pub(crate) fn host_memory_method(
         (HostScope::Separate, HostMemory::Estimate { .. }) => Some(HostMemoryMethod::Estimate),
         (HostScope::Separate, HostMemory::NotMeasured) => Some(HostMemoryMethod::Unavailable),
         (HostScope::Separate, HostMemory::Unavailable(_)) => None,
+    }
+}
+
+/// The processes seen beside a workload on each of its GPUs, which tell whether a later listing
+/// without the workload shows only processes known not to be its own.
+pub(crate) struct AttributedGpus {
+    /// The other processes of the last pass that measured the workload on each GPU.
+    others: Vec<Option<BTreeSet<ProcessLifetime>>>,
+}
+
+impl AttributedGpus {
+    pub(crate) fn new(gpus: &[ReadingGpu]) -> Self {
+        Self {
+            others: vec![None; gpus.len()],
+        }
+    }
+
+    /// Learns the pass, and answers which GPUs the workload was measured on before and is provably
+    /// gone from in it. A process never seen beside the workload may be its own under a parent
+    /// that already exited, so it proves nothing. A workload gone before it was `stopping` left for
+    /// another reason, so nothing is proven on that GPU until it is measured there again.
+    pub(crate) fn absent_from(&mut self, read: &Acquisition, stopping: bool) -> Vec<bool> {
+        self.others
+            .iter_mut()
+            .zip(&read.devices)
+            .zip(&read.listings)
+            .map(|((known, measured), listing)| {
+                let Some(listing) = listing else {
+                    return false;
+                };
+                if measured.is_some() {
+                    *known = Some(listing.others.clone());
+                    return false;
+                }
+                if !stopping {
+                    *known = None;
+                }
+                !listing.workload
+                    && known
+                        .as_ref()
+                        .is_some_and(|known| listing.others.is_subset(known))
+            })
+            .collect()
     }
 }
 
@@ -525,6 +622,21 @@ impl ScheduledPeak {
         hardware_completed: Option<Duration>,
         read: &Acquisition,
     ) {
+        let released = vec![false; self.devices.len()];
+        self.add_released(scheduled, completed, hardware_completed, read, &released);
+    }
+
+    /// Adds an acquisition as [`Self::add`] does, where the caller established that the workload
+    /// had released the GPUs marked in `released`. Their slots, and those of a total that counts
+    /// them as zero, are kept apart from measured ones.
+    pub(crate) fn add_released(
+        &mut self,
+        scheduled: Duration,
+        completed: Duration,
+        hardware_completed: Option<Duration>,
+        read: &Acquisition,
+        released: &[bool],
+    ) {
         if scheduled < self.next
             || completed < scheduled
             || !(scheduled - self.next)
@@ -538,7 +650,13 @@ impl ScheduledPeak {
         let late = completed >= self.next;
         let offset = millis(completed);
         increment(&mut self.quality.attempted_reads, 1);
-        if let Some(skew) = read.skew {
+        let released_total =
+            (!late && released.contains(&true)).then(|| read.released_total(released));
+        let skew = match released_total {
+            Some(Ok(_)) => read.synchronized,
+            _ => read.skew,
+        };
+        if let Some(skew) = skew {
             let ceil = u64::try_from(skew.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
             self.quality.max_synchronized_skew_ms =
                 self.quality.max_synchronized_skew_ms.max(Some(ceil));
@@ -561,6 +679,22 @@ impl ScheduledPeak {
                 MemoryQuantity::HostUsedIncrease => read.reading.host_used_increase_bytes.is_some(),
                 MemoryQuantity::Unspecified => unreachable!(),
             };
+            let zeroed = !late
+                && match pool.quantity() {
+                    MemoryQuantity::Gpu => released[pool.gpu_index.unwrap() as usize],
+                    MemoryQuantity::Total => matches!(released_total, Some(Ok(_))),
+                    _ => false,
+                };
+            if zeroed {
+                increment(&mut pool.released_slots, 1);
+                if pool.first_released_offset_ms.is_none() {
+                    pool.first_released_offset_ms = Some(offset);
+                    if pool.last_usable_offset_ms.is_some() {
+                        update_gap(pool, offset);
+                    }
+                }
+                continue;
+            }
             if usable {
                 if pool.usable_reads == Some(0) {
                     pool.method = Some(method);
@@ -574,7 +708,11 @@ impl ScheduledPeak {
                 update_gap(pool, offset);
                 pool.last_usable_offset_ms = Some(offset);
             } else {
-                note_gap(pool, read.gap.unwrap_or(ReadGapReason::BytesUnavailable));
+                let reason = match (pool.quantity(), released_total) {
+                    (MemoryQuantity::Total, Some(Err(reason))) => reason,
+                    _ => read.gap.unwrap_or(ReadGapReason::BytesUnavailable),
+                };
+                note_gap(pool, reason);
             }
             if late || !usable {
                 missed(pool, scheduled, self.next, 1);
@@ -602,8 +740,11 @@ impl ScheduledPeak {
                 merge_gpu(highest.get_or_insert(*gpu), gpu);
             }
         }
-        self.peak
-            .record(&read.reading, Some(read.method.host()), offset);
+        let mut reading = read.reading.clone();
+        if let Some(Ok(total)) = released_total {
+            reading.total_bytes = Some(total);
+        }
+        self.peak.record(&reading, Some(read.method.host()), offset);
     }
 
     /// Counts an attempted pass whose acquisition or publication did not make the cutoff.
@@ -629,7 +770,7 @@ impl ScheduledPeak {
             if pool.quantity() == MemoryQuantity::Total {
                 count = pool.usable_reads.unwrap_or_default();
             }
-            if pool.last_usable_offset_ms.is_some() {
+            if pool.last_usable_offset_ms.is_some() && pool.first_released_offset_ms.is_none() {
                 update_gap(pool, end);
             }
             if let Some(last) = &mut pool.last_missed_end_offset_ms {
@@ -734,6 +875,39 @@ fn attributed_gpu_bytes(
         .filter(|row| row.device_id == device_id && owned(row, pass.identities));
     let first = matches.next()?.used_memory_bytes?;
     matches.try_fold(first, |sum, row| sum.checked_add(row.used_memory_bytes?))
+}
+
+/// The processes on one GPU, when the vendor tools listed them all: an Apple footprint and a
+/// runtime's own figure come from no listing.
+fn gpu_listing(
+    pass: &ReadingPass<'_>,
+    rows: &[&ObservedAcceleratorProcess],
+    device_id: &str,
+) -> Option<GpuListing> {
+    let listed = matches!(
+        &pass.sample.accelerator_processes,
+        AcceleratorProcessObservation::Observed(vendors) if !vendors.is_empty()
+    );
+    if !listed
+        || pass.source == AttributionSource::RuntimeReported
+        || pass.host_scope == HostScope::WithinGpu
+    {
+        return None;
+    }
+    let (own, others) = rows
+        .iter()
+        .filter(|row| row.device_id == device_id)
+        .partition::<Vec<_>, _>(|row| owned(row, pass.identities));
+    Some(GpuListing {
+        workload: !own.is_empty(),
+        others: others
+            .into_iter()
+            .map(|row: &&ObservedAcceleratorProcess| ProcessLifetime {
+                process_id: row.process_id,
+                start_token: row.process_start_token,
+            })
+            .collect(),
+    })
 }
 
 /// Other processes' bytes cannot establish isolation when any of their rows lacks bytes.

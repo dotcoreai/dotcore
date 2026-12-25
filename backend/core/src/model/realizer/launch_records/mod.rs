@@ -78,7 +78,7 @@ use crate::{
     dispatch::model::RuntimeTargetMap,
     hardware::{
         attribution::{AttributionSource, attributed_memory_scope},
-        memory_reading::{HostScope, ReadingGpu, ScheduledPeak, StartupCharge},
+        memory_reading::{AttributedGpus, HostScope, ReadingGpu, ScheduledPeak, StartupCharge},
     },
     inference::InferenceFuture,
     model::engine::{
@@ -348,6 +348,41 @@ impl LaunchRecords {
         });
         drop(signals);
         attempt.shared.changed.notify_one();
+    }
+
+    /// Notes that the runtime is being asked to stop the deployment's tracked engine, seen as
+    /// `workload`. The request counts only once the caller confirms that the runtime took it;
+    /// `None` when no such engine is tracked or its stop was already requested.
+    pub(super) fn stop_requested(
+        &self,
+        deployment_id: &str,
+        workload: &ObservedWorkload,
+    ) -> Option<StopRequest> {
+        let launches = self.lock();
+        let tracked = launches.get(deployment_id).filter(|tracked| {
+            tracked
+                .instance
+                .continues_as(&WorkloadInstance::of(workload))
+        })?;
+        let mut signals = tracked.shared.signals();
+        if signals.stop_requested.is_some() || signals.end.is_some() {
+            return None;
+        }
+        signals.stop_requested = Some(self.context.recording.clock.now());
+        Some(StopRequest {
+            shared: Arc::clone(&tracked.shared),
+            confirmed: false,
+        })
+    }
+
+    /// Whether the deployment's tracked engine has a stop the runtime was asked for.
+    #[cfg(test)]
+    pub(super) fn has_stop_request(&self, deployment_id: &str) -> bool {
+        self.lock()[deployment_id]
+            .shared
+            .signals()
+            .stop_requested
+            .is_some()
     }
 
     /// Ends the deployment's launch, which then writes how its startup ended, or its stop line
@@ -745,6 +780,28 @@ pub(super) struct StartupAttempt {
     pub(super) started_at: Option<SystemTime>,
 }
 
+/// A stop being asked of the runtime. Dropping it unconfirmed withdraws the request, since a
+/// failed or abandoned call doesn't show that the engine was asked to stop.
+pub(super) struct StopRequest {
+    shared: Arc<LaunchShared>,
+    confirmed: bool,
+}
+
+impl StopRequest {
+    /// The runtime took the request.
+    pub(super) fn confirm(mut self) {
+        self.confirmed = true;
+    }
+}
+
+impl Drop for StopRequest {
+    fn drop(&mut self) {
+        if !self.confirmed {
+            self.shared.signals().stop_requested = None;
+        }
+    }
+}
+
 /// Evidence the engine supplied when its started context was read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct StartupReport {
@@ -773,8 +830,12 @@ impl TrackedLaunch {
         let mut signals = self.shared.signals();
         if signals.end.is_none() {
             let (instant, at) = (clock.now(), clock.wall_now());
+            let stop_requested = signals
+                .stop_requested
+                .filter(|_| matches!(end, LaunchEnd::Stopped));
             signals.end = Some(EndSignal {
                 end,
+                stop_requested,
                 at,
                 instant,
                 exited: exited_at
@@ -800,6 +861,7 @@ impl LaunchShared {
                 process,
                 ready: None,
                 startup: None,
+                stop_requested: None,
                 end: None,
                 identity: None,
             }),
@@ -819,6 +881,9 @@ struct Signals {
     process: Option<HostProcessIdentity>,
     ready: Option<ReadySignal>,
     startup: Option<StartupReport>,
+
+    /// When the runtime was asked to stop the engine.
+    stop_requested: Option<Instant>,
     end: Option<EndSignal>,
     identity: Option<LaunchIdentity>,
 }
@@ -829,6 +894,9 @@ struct EndSignal {
 
     /// When the runtime saw the engine's last process end, on the clock readings are taken on.
     exited: Option<Instant>,
+
+    /// When the runtime was asked for the stop that ended the engine; `None` for any other end.
+    stop_requested: Option<Instant>,
     end: LaunchEnd,
     at: SystemTime,
     refusal: Option<StartupRefusalRead>,
@@ -1388,6 +1456,7 @@ async fn finish(
     let EndSignal {
         instant,
         exited,
+        stop_requested,
         mut end,
         at,
         refusal,
@@ -1422,7 +1491,7 @@ async fn finish(
         context.write(line, at).await;
     }
     if let Some(hours) = &mut launch.hours {
-        let (closed, stop) = hours.stop(&end, instant, exited);
+        let (closed, stop) = hours.stop(&end, instant, exited, stop_requested);
         if let Some(closed) = closed {
             context
                 .write_memory(launch.record.key.clone(), closed, at)
@@ -2051,4 +2120,4 @@ impl StartupOutput for WorkloadOutput {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::model::realizer) mod tests;

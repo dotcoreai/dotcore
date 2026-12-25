@@ -39,6 +39,7 @@ pub(super) fn judge(
             .as_ref()
             .and_then(|d| d.controlled.as_ref())
             .and_then(|c| c.end_since_launch_ms),
+        requested_stop: false,
     };
     let unified = matches!(evaluation.pools.as_slice(), [p] if p.kind == CapacityPoolKind::Host)
         && machine
@@ -109,6 +110,7 @@ pub(super) fn serving_samples(
     launch: &LaunchLine,
     peak: &MemoryPeak,
     duration: u64,
+    requested_stop: bool,
 ) -> Vec<super::serving::ServingSample> {
     let Some(machine) = launch.machine.as_ref() else {
         return Vec::new();
@@ -119,6 +121,7 @@ pub(super) fn serving_samples(
         controlled: false,
         components_only: false,
         controlled_end: None,
+        requested_stop,
     };
     let mut ready = Vec::new();
     if let Some(startup) = &launch.startup {
@@ -165,6 +168,10 @@ struct Study<'a> {
     controlled: bool,
     components_only: bool,
     controlled_end: Option<u64>,
+
+    /// Whether the window ends with a stop Dotcore asked for, the only one that may hold slots
+    /// where the engine had released a GPU.
+    requested_stop: bool,
 }
 
 impl Study<'_> {
@@ -324,16 +331,20 @@ impl Study<'_> {
         else {
             return Err("startup pool counts are incomplete");
         };
+        let released = self.released(peak, pool)?;
         let interval = u64::from(peak.interval_ms);
         let due = duration.div_ceil(interval);
-        let slots = u64::from(usable.saturating_sub(late)) + u64::from(missed);
+        let measured = u64::from(usable.saturating_sub(late)) + u64::from(missed);
+        let slots = measured + u64::from(released.map_or(0, |(count, _)| count));
+        // The measured stretch ends where the engine was first seen gone.
+        let measured_end = released.map_or(duration, |(_, first)| first);
         // The ordinary writer floors elapsed time, but closes the schedule at the exact instant.
         let rounded_final = !self.controlled
             && duration.is_multiple_of(interval)
             && due.checked_add(1) == Some(slots);
         if late > usable
             || late > missed
-            || usable > attempted
+            || u64::from(usable) + (slots - measured) > u64::from(attempted)
             || u64::from(attempted) > slots
             || (slots != due && !rounded_final)
             || sampled != (usable != 0)
@@ -358,7 +369,7 @@ impl Study<'_> {
                     .zip(pool.longest_gap_ms)
                     .is_some_and(|((first, last), longest)| {
                         let interior = last.saturating_sub(first);
-                        let edges = first.max(duration.saturating_sub(last));
+                        let edges = first.max(measured_end.saturating_sub(last));
                         longest >= edges
                             && longest <= edges.max(interior)
                             && (usable == 1 || longest >= interior.div_ceil(u64::from(usable - 1)))
@@ -375,14 +386,24 @@ impl Study<'_> {
                     .is_none_or(|first| first >= interval)
                 || pool
                     .last_usable_offset_ms
-                    .is_none_or(|last| last < (slots - 1) * interval)
+                    .is_none_or(|last| last < measured.saturating_sub(1) * interval)
                 || pool
                     .longest_gap_ms
                     .is_none_or(|gap| gap >= interval.saturating_mul(2))
+                || released.is_some_and(|(_, first)| {
+                    first / interval != measured
+                        || first > duration
+                        || pool
+                            .last_usable_offset_ms
+                            .is_none_or(|last| last / interval >= measured)
+                })
             {
                 return Err("fully sampled startup has inconsistent slot offsets");
             }
             return Ok(None);
+        }
+        if released.is_some() {
+            return Err("released slots beside missing ones do not establish coverage");
         }
         let (start, end) = pool
             .first_missed_offset_ms
@@ -421,6 +442,44 @@ impl Study<'_> {
         Ok(Some((start, end)))
     }
 
+    /// The pool's slots where the engine had released its GPU memory, with the first one's offset.
+    /// Only a requested stop explains them, and a total has them exactly where a GPU does.
+    fn released(
+        &self,
+        peak: &MemoryPeak,
+        pool: &PoolReadQuality,
+    ) -> Result<Option<(u32, u64)>, &'static str> {
+        let slots =
+            |pool: &PoolReadQuality| match (pool.released_slots, pool.first_released_offset_ms) {
+                (None, None) => Ok(None),
+                (Some(count), Some(first)) if count > 0 => Ok(Some((count, first))),
+                _ => Err("released slots are incomplete"),
+            };
+        let Some(released) = slots(pool)? else {
+            return Ok(None);
+        };
+        let explained = match pool.quantity() {
+            MemoryQuantity::Gpu => true,
+            MemoryQuantity::Total => {
+                let mut earliest = None;
+                for gpu in peak
+                    .read_quality
+                    .iter()
+                    .flat_map(|quality| &quality.pools)
+                    .filter(|pool| pool.quantity() == MemoryQuantity::Gpu)
+                {
+                    earliest = earliest.max(slots(gpu)?);
+                }
+                earliest == Some(released)
+            }
+            _ => false,
+        };
+        if !self.requested_stop || !self.accelerator() || !explained {
+            return Err("released slots without a requested stop or a GPU that explains them");
+        }
+        Ok(Some(released))
+    }
+
     fn sample(
         &self,
         peak: &MemoryPeak,
@@ -447,7 +506,12 @@ impl Study<'_> {
         if key == TOTAL || key == GROWTH {
             let total = pool_quality(peak, TOTAL)?;
             let offset = peak.highest_total_offset_ms;
-            let range = total.first_usable_offset_ms?..=total.last_usable_offset_ms?;
+            // A total that counts a released GPU as zero can still be the highest one.
+            let last = match self.released(peak, total).ok()? {
+                Some(_) => duration,
+                None => total.last_usable_offset_ms?,
+            };
+            let range = total.first_usable_offset_ms?..=last;
             if total.usable_reads != Some(peak.reading_count)
                 || total.usable_reads? < count
                 || total.method != self.method(TOTAL)

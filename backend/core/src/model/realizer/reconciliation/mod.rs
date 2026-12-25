@@ -2427,8 +2427,7 @@ impl ModelRealizerInner {
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive paused observation has an identity");
-                self.runtimes
-                    .stop_workload_admitted(&operation, &execution_target_id, &workload.workload_id)
+                self.stop_paused_workload(desired, &operation, &execution_target_id, workload)
                     .await?;
                 self.commit_operation(&operation, || {
                     self.record_paused_state(desired, ModelDeploymentStatus::Pausing)
@@ -2492,8 +2491,7 @@ impl ModelRealizerInner {
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive stale paused observation has an identity");
-                self.runtimes
-                    .stop_workload_admitted(&operation, &execution_target_id, &workload.workload_id)
+                self.stop_paused_workload(desired, &operation, &execution_target_id, workload)
                     .await?;
                 self.commit_operation(&operation, || {
                     self.record_paused_state(desired, ModelDeploymentStatus::Unavailable)
@@ -2507,6 +2505,30 @@ impl ModelRealizerInner {
                 Ok(ReconcileOutcome::Settled)
             }
         }
+    }
+
+    /// Stops the engine of a deployment being paused, noting the request on its recorded launch.
+    async fn stop_paused_workload(
+        &self,
+        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        operation: &LifecycleOperationToken,
+        execution_target_id: &str,
+        workload: &dotcore_runtime::ObservedWorkload,
+    ) -> Result<(), ModelLifecycleError> {
+        let stop = self.runtimes.stop_workload_admitted(
+            operation,
+            execution_target_id,
+            &workload.workload_id,
+        );
+        match &self.accelerator_attribution {
+            Some(attribution) => {
+                attribution
+                    .stopping(&desired.model_deployment_id, workload, stop)
+                    .await
+            }
+            None => stop.await,
+        }?;
+        Ok(())
     }
 
     fn record_paused_state(

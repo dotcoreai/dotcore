@@ -3655,6 +3655,33 @@ async fn a_pause_withdraws_the_serving_target_before_it_stops_the_workload() {
 }
 
 #[tokio::test]
+async fn a_pause_notes_the_stop_request_on_the_recorded_launch() {
+    let mut harness = EffectHarness::serving().await;
+    harness.inner.accelerator_attribution = Some(
+        crate::model::realizer::launch_records::tests::recording_attribution(
+            &harness.declaration(),
+            harness.workload.clone(),
+        ),
+    );
+    let requested = || {
+        harness
+            .inner
+            .accelerator_attribution
+            .as_ref()
+            .expect("attribution")
+            .has_stop_request("deployment")
+    };
+    assert!(!requested());
+
+    harness
+        .desired
+        .transition("deployment", ModelDeploymentDesiredState::Paused);
+    harness.reconcile().await;
+
+    assert!(requested());
+}
+
+#[tokio::test]
 async fn a_failed_deployment_only_withdraws_its_serving_target() {
     let harness = EffectHarness::serving().await;
     harness.retain(|record| {

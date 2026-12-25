@@ -37,7 +37,7 @@ use dotcore_site::node::hardware_inventory::{
 
 use super::*;
 use crate::model::realizer::accelerator_memory::{
-    RuntimeMemoryReading,
+    AcceleratorAttribution, RuntimeMemoryReading,
     tests::{identity, process, target, timestamp},
 };
 
@@ -1491,6 +1491,38 @@ async fn slots_are_due_only_until_the_engine_exited() {
 }
 
 #[tokio::test]
+async fn a_gpu_counts_as_released_only_when_a_requested_stop_took_the_engine_off_it() {
+    for case in release_cases() {
+        let name = case.name;
+        let line = case.record().await;
+        let peak = line.peak.unwrap();
+        assert_eq!(
+            peak.highest.unwrap().gpus.first().map(|gpu| gpu.bytes),
+            case.slots[0].0.gt(&0).then_some(1_000 * MIB),
+            "{name}: a released slot never reads as measured"
+        );
+        let pools = peak.read_quality.unwrap().pools;
+        let slots = pools
+            .iter()
+            .map(|pool| {
+                (
+                    pool.usable_reads.unwrap(),
+                    pool.released_slots.unwrap_or_default(),
+                    pool.missed_slots.unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(slots, case.slots, "{name}");
+        for pool in pools {
+            let first = pool
+                .released_slots
+                .map(|count| 1_000 * (case.passes.len() as u64 - u64::from(count)));
+            assert_eq!(pool.first_released_offset_ms, first, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_exit_in_an_hour_already_closed_leaves_the_next_hours_slot_missed() {
     let node = Node::new(None);
     let records = node.records();
@@ -2245,6 +2277,298 @@ fn a_rediscovered_engine_is_matched_only_by_its_own_instance() {
 }
 
 /// A node's clock, memory and runtime, and the records its launches write.
+/// What one pass finds of an engine whose runtime still runs it, unless said otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// Its memory on every GPU.
+    Measured,
+
+    /// A complete listing without it on any GPU.
+    Gone,
+
+    /// A complete listing without it on the first GPU only.
+    GoneFromFirst,
+
+    /// A complete listing without it on the second GPU only.
+    GoneFromSecond,
+
+    /// As [`Self::Gone`], with a process on the GPU no earlier pass saw.
+    GoneBesideStranger,
+
+    /// As [`Self::Gone`], with host memory that can't be read.
+    GoneWithoutHost,
+
+    /// As [`Self::Gone`], while the runtime no longer names the process.
+    GoneUnnamed,
+
+    /// Its row without a byte count.
+    WithoutBytes,
+
+    /// A process listing that failed.
+    ListingFailed,
+}
+
+/// How the runtime was asked to stop the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Requested {
+    Never,
+
+    /// Half a second before the pass at this index.
+    Before(usize),
+
+    /// As [`Self::Before`], but the runtime refused.
+    RefusedBefore(usize),
+
+    /// Refused half a second before the pass at this index, then taken before the next one.
+    RefusedThenBefore(usize),
+}
+
+/// One engine's memory passes from ready until it stopped, and what its stop line must say.
+pub(crate) struct ReleaseCase {
+    pub(crate) name: &'static str,
+    pub(crate) gpus: usize,
+    pub(crate) unified: bool,
+
+    /// One pass a second, the first at ready.
+    passes: Vec<Found>,
+    requested: Requested,
+    end: LaunchEnd,
+
+    /// Usable, released and missed slots of each GPU, host memory and the total.
+    pub(crate) slots: Vec<(u32, u32, u32)>,
+}
+
+impl ReleaseCase {
+    /// Records the engine's start, passes and stop, and returns its stop line.
+    pub(crate) async fn record(&self) -> MemoryLine {
+        let devices = &["GPU-a", "GPU-b"][..self.gpus];
+        let node = Node::with_inventory(None, collected_on(devices, self.unified));
+        let records = node.records();
+        let target = ExecutionTarget {
+            accelerator_device_ids: devices.iter().map(|&id| id.to_owned()).collect(),
+            ..docker_target()
+        };
+        node.set_found(devices, Found::Measured);
+        records.started(node.mark(), &desired(), &target, &engine(41, 700));
+        node.reading(1).await;
+
+        let half = Duration::from_millis(500);
+        let mut request = None;
+        for (index, &found) in self.passes.iter().enumerate() {
+            if index > 0 {
+                node.advance(half);
+            }
+            if self.requested == Requested::RefusedThenBefore(index.saturating_sub(1)) {
+                request = None;
+            }
+            if matches!(
+                self.requested,
+                Requested::Before(at) | Requested::RefusedBefore(at) if at == index
+            ) || matches!(
+                self.requested,
+                Requested::RefusedThenBefore(at) if index == at || index == at + 1
+            ) {
+                request = records.stop_requested("deployment", &engine(41, 700));
+                assert!(request.is_some(), "{}", self.name);
+            }
+            node.set_found(devices, found);
+            if index == 0 {
+                records.ready("deployment", None, no_figures);
+            } else {
+                node.advance(half);
+            }
+            node.reading(2 + index).await;
+            if index == 0 {
+                node.lines(1).await;
+            }
+        }
+        node.advance(half);
+        let exited = node.clock.wall_now();
+        node.advance(Duration::from_millis(100));
+        if let Some(request) = request
+            && !matches!(self.requested, Requested::RefusedBefore(_))
+        {
+            request.confirm();
+        }
+        records.ended("deployment", self.end.clone(), Some(exited));
+
+        let mut lines = memory_lines(&node.lines(2).await);
+        assert_eq!(lines.len(), 1, "{}", self.name);
+        lines.remove(0).1
+    }
+}
+
+/// Stops whose engine leaves the driver's listing before its process exits, and passes that look
+/// like one but prove nothing.
+pub(crate) fn release_cases() -> Vec<ReleaseCase> {
+    use Found::*;
+    use Requested::*;
+
+    let case = |name, passes: &[Found], requested, slots: [(u32, u32, u32); 3]| ReleaseCase {
+        name,
+        gpus: 1,
+        unified: false,
+        passes: passes.to_vec(),
+        requested,
+        end: LaunchEnd::Stopped,
+        slots: slots.to_vec(),
+    };
+    let crash = LaunchEnd::Exited {
+        exit_status: Some(137),
+        out_of_memory_killed: false,
+        refusal: None,
+    };
+    let refused = [(2, 0, 1), (3, 0, 0), (2, 0, 1)];
+    vec![
+        case(
+            "a requested stop",
+            &[Measured, Measured, Gone, Gone],
+            Before(2),
+            [(2, 2, 0), (4, 0, 0), (2, 2, 0)],
+        ),
+        ReleaseCase {
+            unified: true,
+            ..case(
+                "a requested stop on a unified GPU",
+                &[Measured, Measured, Gone],
+                Before(1),
+                [(2, 1, 0), (3, 0, 0), (2, 1, 0)],
+            )
+        },
+        ReleaseCase {
+            gpus: 2,
+            slots: vec![(1, 2, 0), (2, 1, 0), (3, 0, 0), (1, 2, 0)],
+            ..case(
+                "GPUs released one after the other",
+                &[Measured, GoneFromFirst, Gone],
+                Before(1),
+                [(0, 0, 0); 3],
+            )
+        },
+        ReleaseCase {
+            gpus: 2,
+            slots: vec![(1, 0, 2), (3, 0, 0), (3, 0, 0), (1, 0, 2)],
+            ..case(
+                "a GPU left without a stop request",
+                &[Measured, GoneFromFirst, GoneFromFirst],
+                Never,
+                [(0, 0, 0); 3],
+            )
+        },
+        case(
+            "host memory that can't be read",
+            &[Measured, Measured, GoneWithoutHost],
+            Before(2),
+            [(2, 1, 0), (2, 0, 1), (2, 0, 1)],
+        ),
+        case(
+            "a stop nobody requested",
+            &[Measured, Measured, Gone],
+            Never,
+            refused,
+        ),
+        case(
+            "a request the runtime refused",
+            &[Measured, Measured, Gone],
+            RefusedBefore(2),
+            refused,
+        ),
+        case(
+            "an engine gone between a refused request and the next one",
+            &[Measured, Gone, Gone],
+            RefusedThenBefore(1),
+            [(1, 1, 1), (3, 0, 0), (1, 1, 1)],
+        ),
+        ReleaseCase {
+            gpus: 2,
+            slots: vec![(2, 0, 1), (2, 1, 0), (3, 0, 0), (1, 1, 1)],
+            ..case(
+                "a GPU the engine returned to as it left the other",
+                &[Measured, GoneFromFirst, GoneFromSecond],
+                Before(1),
+                [(0, 0, 0); 3],
+            )
+        },
+        ReleaseCase {
+            end: crash.clone(),
+            ..case("a crash", &[Measured, Measured, Gone], Never, refused)
+        },
+        ReleaseCase {
+            end: crash,
+            ..case(
+                "a crash while a stop was requested",
+                &[Measured, Measured, Gone],
+                Before(2),
+                refused,
+            )
+        },
+        case(
+            "a failed listing",
+            &[Measured, Measured, ListingFailed],
+            Before(2),
+            refused,
+        ),
+        case(
+            "a row without bytes",
+            &[Measured, Measured, WithoutBytes],
+            Before(2),
+            refused,
+        ),
+        case(
+            "a process never seen beside the engine",
+            &[Measured, Measured, GoneBesideStranger],
+            Before(2),
+            refused,
+        ),
+        case(
+            "a process the runtime no longer names",
+            &[Measured, Measured, GoneUnnamed],
+            Before(2),
+            [(2, 0, 1), (2, 0, 1), (2, 0, 1)],
+        ),
+        case(
+            "an engine gone before the request",
+            &[Measured, Gone, Gone],
+            Before(2),
+            [(1, 0, 2), (3, 0, 0), (1, 0, 2)],
+        ),
+        case(
+            "an engine measured again",
+            &[Measured, Gone, Measured],
+            Before(1),
+            refused,
+        ),
+        case(
+            "an engine shown again without bytes",
+            &[Measured, Gone, WithoutBytes],
+            Before(1),
+            [(1, 0, 2), (3, 0, 0), (1, 0, 2)],
+        ),
+        case(
+            "an engine never measured once ready",
+            &[Gone, Gone],
+            Before(1),
+            [(0, 0, 2), (2, 0, 0), (0, 0, 2)],
+        ),
+    ]
+}
+
+/// An attribution recording the launch of `desired`, found running as `workload` on Docker.
+pub(in crate::model::realizer) fn recording_attribution(
+    desired: &ModelDeploymentDeclaration,
+    workload: ObservedWorkload,
+) -> AcceleratorAttribution {
+    let node = Node::new(None);
+    let attribution = AcceleratorAttribution::new(Arc::clone(&node.source))
+        .with_launch_recording(Some(node.recording()));
+    attribution.engine_observed(
+        desired,
+        &docker_target(),
+        &WorkloadObservation::Running(workload),
+    );
+    attribution
+}
+
 struct Node {
     clock: VirtualClock,
     sink: Arc<dyn TelemetrySink>,
@@ -2258,12 +2582,20 @@ struct Node {
 impl Node {
     /// A node recording to `sink`, or to memory without one.
     fn new(sink: Option<Arc<dyn TelemetrySink>>) -> Self {
+        Self::with_inventory(sink, collected())
+    }
+
+    /// As [`Self::new`], on the hardware `inventory` collected.
+    fn with_inventory(
+        sink: Option<Arc<dyn TelemetrySink>>,
+        collected: HardwareInventoryEntry,
+    ) -> Self {
         let lines = sink.is_none().then(|| Arc::new(MemorySink::default()));
         let sink = sink.unwrap_or_else(|| {
             Arc::clone(lines.as_ref().expect("memory sink")) as Arc<dyn TelemetrySink>
         });
         let (inventory, source) = HardwareInventoryPublisher::new();
-        inventory.publish(&SiteNodeId::for_test("node-a"), collected());
+        inventory.publish(&SiteNodeId::for_test("node-a"), collected);
         Self {
             clock: VirtualClock::starting_at(t0()),
             sink,
@@ -2278,23 +2610,27 @@ impl Node {
     /// Launch records of a backend process on this node.
     fn records(&self) -> LaunchRecords {
         LaunchRecords::new(
-            LaunchRecording {
-                sink: Arc::clone(&self.sink),
-                memory: Arc::clone(&self.memory) as Arc<dyn HardwareSnapshotSource + Send + Sync>,
-                node_revision: None,
-                timing: TelemetryTiming {
-                    startup_reading_interval: Duration::from_millis(250),
-                    ready_reading_interval: Duration::from_secs(1),
-                    memory_line_interval: HOUR,
-                    record_retention: Duration::from_secs(30 * 24 * 60 * 60),
-                    record_prune_interval: HOUR,
-                    request_batch_interval: Duration::from_secs(60),
-                    sample_budget_window: HOUR,
-                },
-                clock: Arc::new(self.clock.clone()),
-            },
+            self.recording(),
             Some(Arc::clone(&self.port) as Arc<dyn ProcessMemoryPort>),
         )
+    }
+
+    fn recording(&self) -> LaunchRecording {
+        LaunchRecording {
+            sink: Arc::clone(&self.sink),
+            memory: Arc::clone(&self.memory) as Arc<dyn HardwareSnapshotSource + Send + Sync>,
+            node_revision: None,
+            timing: TelemetryTiming {
+                startup_reading_interval: Duration::from_millis(250),
+                ready_reading_interval: Duration::from_secs(1),
+                memory_line_interval: HOUR,
+                record_retention: Duration::from_secs(30 * 24 * 60 * 60),
+                record_prune_interval: HOUR,
+                request_batch_interval: Duration::from_secs(60),
+                sample_budget_window: HOUR,
+            },
+            clock: Arc::new(self.clock.clone()),
+        }
     }
 
     fn collection(&self) -> HardwareCollection {
@@ -2352,6 +2688,57 @@ impl Node {
             });
         *self.memory.sample.lock().expect("sample") = unavailable;
         *self.port.host.lock().expect("host") = None;
+    }
+
+    /// What the next pass finds of the engine on `devices`.
+    fn set_found(&self, devices: &[&str], found: Found) {
+        let on_first = !matches!(
+            found,
+            Found::Gone
+                | Found::GoneFromFirst
+                | Found::GoneBesideStranger
+                | Found::GoneWithoutHost
+                | Found::GoneUnnamed
+        );
+        let bytes = (found != Found::WithoutBytes).then_some(1_000 * MIB);
+        let mut rows = Vec::new();
+        for (index, device) in devices.iter().enumerate() {
+            rows.push(process(device, 99, 1, Some(500 * MIB)));
+            let shown = if index == 0 {
+                on_first
+            } else {
+                found == Found::GoneFromFirst || on_first && found != Found::GoneFromSecond
+            };
+            if shown {
+                rows.push(process(device, 41, 700, bytes));
+            }
+        }
+        if found == Found::GoneBesideStranger {
+            rows.push(process(devices[0], 98, 1, Some(MIB)));
+        }
+        let mut sample = sample((41, 700), None);
+        sample.accelerators = devices
+            .iter()
+            .map(|&device| AcceleratorSample {
+                memory_total_bytes: Some(32_000 * MIB),
+                memory_used_bytes: Some(4_000 * MIB),
+                ..AcceleratorSample::new(device.to_owned())
+            })
+            .collect();
+        let AcceleratorProcessObservation::Observed(vendors) = &mut sample.accelerator_processes
+        else {
+            unreachable!()
+        };
+        vendors[0].result = if found == Found::ListingFailed {
+            AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable::default())
+        } else {
+            AcceleratorVendorProcessResult::Observed(rows)
+        };
+        *self.memory.sample.lock().expect("sample") = sample;
+        *self.port.process.lock().unwrap() =
+            (found != Found::GoneUnnamed).then(|| identity("node-a", 41, 700));
+        *self.port.host.lock().expect("host") =
+            (found != Found::GoneWithoutHost).then_some(100 * MIB);
     }
 
     /// The engine's process is gone, with its GPU rows and host memory.
@@ -2690,6 +3077,28 @@ fn collected() -> HardwareInventoryEntry {
         },
         timestamp(11),
     )
+}
+
+/// As [`collected`], with a GPU for each of `devices`.
+fn collected_on(devices: &[&str], unified: bool) -> HardwareInventoryEntry {
+    let mut entry = collected();
+    let Some(accelerator_observation::Result::Facts(set)) =
+        &mut entry.snapshot.as_mut().expect("snapshot").accelerators[0].result
+    else {
+        unreachable!()
+    };
+    let mut facts = set.facts.remove(0);
+    if unified {
+        facts.memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+    }
+    set.facts = devices
+        .iter()
+        .map(|&device| AcceleratorFacts {
+            device_id: device.to_owned(),
+            ..facts.clone()
+        })
+        .collect();
+    entry
 }
 
 fn inputs() -> LaunchInputs {

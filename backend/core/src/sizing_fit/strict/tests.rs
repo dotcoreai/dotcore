@@ -9,8 +9,10 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
     LaunchTimeSpan, LlamaCppFigures, MeasurementOutcome, MemoryArchitecture, MemoryLine,
     MemoryQuantity, MemoryReadQuality, MemoryReading, PoolReadQuality, ReadGapReason, RequestLoad,
     SamplingCoverage, StartupBound, StartupBoundMethod, StartupBoundScope, StartupEvidence,
-    StartupOutcome, record_line::Line, startup::EngineFigures,
+    StartupOutcome, StopReason, record_line::Line, startup::EngineFigures,
 };
+
+use crate::model::realizer::release_cases;
 
 use super::{
     scoring::{safety_observations, safety_verdict},
@@ -550,6 +552,164 @@ fn ready_to_stop_refuses_an_incomplete_window_but_keeps_its_comparison() {
     }
 }
 
+#[tokio::test]
+async fn a_recorded_window_is_complete_only_where_every_slot_was_measured_or_released() {
+    let catalog = fixture::catalog();
+    for case in release_cases() {
+        let name = case.name;
+        let quantity = if case.unified {
+            EvidenceQuantity::SynchronizedTotal
+        } else {
+            EvidenceQuantity::AttributedBytes
+        };
+        let (mut manifest, candidate, mut lines) = ready_to_stop_case(quantity);
+        manifest.maximum_skew_ms = 1;
+        let recorded = case.record().await;
+        lines[1].line = Some(Line::Memory(recorded.clone()));
+
+        if case.gpus == 1 {
+            let report = check_strict(&catalog, &candidate, &manifest, &lines);
+            let selected = report.evidence.cells[0].selected_bytes;
+            let (_, _, missed) = case.slots[0];
+            assert_eq!(selected.is_some(), missed == 0, "{name}: {report:?}");
+        }
+
+        let Some(Line::Launch(launch)) = &mut lines[0].line else {
+            unreachable!()
+        };
+        let gpus = &mut launch.machine.as_mut().unwrap().gpus;
+        *gpus = vec![gpus[0].clone(); case.gpus];
+        let complete = |memory: MemoryLine| {
+            let line = RecordLine {
+                line: Some(Line::Memory(memory)),
+                ..lines[1].clone()
+            };
+            let Some(Line::Launch(launch)) = &lines[0].line else {
+                unreachable!()
+            };
+            let report = serving::collect(
+                &manifest,
+                launch,
+                [("stop", [&line].as_slice())].into_iter(),
+            );
+            let mut complete = report.windows[0]
+                .samples
+                .iter()
+                .filter(|sample| sample.complete)
+                .map(|sample| (sample.observation.quantity, sample.observation.gpu_index))
+                .collect::<Vec<_>>();
+            complete.sort();
+            complete
+        };
+        let pools = recorded
+            .peak
+            .as_ref()
+            .unwrap()
+            .read_quality
+            .as_ref()
+            .unwrap()
+            .pools
+            .clone();
+        let mut expected = pools
+            .iter()
+            .zip(&case.slots)
+            .filter(|(_, (_, _, missed))| *missed == 0)
+            .map(|(pool, _)| (pool.quantity(), pool.gpu_index))
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(complete(recorded.clone()), expected, "{name}");
+
+        // Without the released fact, or under any other stop, the same slots are unexplained.
+        let measured = pools
+            .iter()
+            .zip(&case.slots)
+            .filter(|(_, (_, released, missed))| released + missed == 0)
+            .map(|(pool, _)| (pool.quantity(), pool.gpu_index))
+            .collect::<Vec<_>>();
+        let mut unreported = recorded.clone();
+        for pool in &mut unreported
+            .peak
+            .as_mut()
+            .unwrap()
+            .read_quality
+            .as_mut()
+            .unwrap()
+            .pools
+        {
+            pool.released_slots = None;
+            pool.first_released_offset_ms = None;
+        }
+        assert_eq!(complete(unreported), measured, "{name}: unreported");
+        let mut crashed = recorded;
+        crashed.stop.as_mut().unwrap().reason = StopReason::EngineExit.into();
+        assert_eq!(complete(crashed), measured, "{name}: crashed");
+    }
+}
+
+#[test]
+fn released_slots_must_agree_with_the_window_and_the_gpus() {
+    let (manifest, _, lines) = ready_to_stop_case(EvidenceQuantity::AttributedBytes);
+    let (Some(Line::Launch(launch)), Some(Line::Memory(memory))) = (&lines[0].line, &lines[1].line)
+    else {
+        unreachable!()
+    };
+    // One measured slot, then one released at 11 of 15 ms.
+    let mut peak = memory.peak.clone().unwrap();
+    let quality = peak.read_quality.as_mut().unwrap();
+    quality.attempted_reads = Some(2);
+    for pool in &mut quality.pools {
+        if pool.quantity() != MemoryQuantity::Host {
+            pool.longest_gap_ms = Some(9);
+            pool.released_slots = Some(1);
+            pool.first_released_offset_ms = Some(11);
+        }
+    }
+    let complete = |peak: &MemoryPeak| {
+        startup::serving_samples(&manifest, launch, peak, 15, true)
+            .iter()
+            .filter(|sample| sample.complete)
+            .map(|sample| sample.observation.quantity)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        complete(&peak),
+        [MemoryQuantity::Total, MemoryQuantity::Gpu]
+    );
+
+    let (gpu, host, total) = (0, 1, 2);
+    type Change = fn(&mut PoolReadQuality);
+    let changes: [(&str, usize, Change); 7] = [
+        ("no count", gpu, |pool| pool.released_slots = None),
+        ("no offset", gpu, |pool| {
+            pool.first_released_offset_ms = None
+        }),
+        ("a zero count", gpu, |pool| pool.released_slots = Some(0)),
+        ("another slot", gpu, |pool| {
+            pool.longest_gap_ms = Some(7);
+            pool.first_released_offset_ms = Some(9);
+        }),
+        ("past the window", gpu, |pool| {
+            pool.longest_gap_ms = Some(14);
+            pool.first_released_offset_ms = Some(16);
+        }),
+        ("a total no GPU explains", total, |pool| {
+            pool.first_released_offset_ms = Some(12)
+        }),
+        ("host memory", host, |pool| {
+            pool.longest_gap_ms = Some(9);
+            pool.released_slots = Some(1);
+            pool.first_released_offset_ms = Some(11);
+        }),
+    ];
+    for (name, index, change) in changes {
+        let mut peak = peak.clone();
+        let pools = &mut peak.read_quality.as_mut().unwrap().pools;
+        change(&mut pools[index]);
+        let quantity = pools[index].quantity();
+        assert!(!complete(&peak).contains(&quantity), "{name}");
+    }
+}
+
 #[test]
 fn ready_to_stop_overrun_fails_even_within_the_prediction_tolerance() {
     let (mut manifest, mut candidate, lines) = ready_to_stop_case(EvidenceQuantity::HostBytes);
@@ -844,7 +1004,7 @@ fn set_architecture(line: &mut RecordLine, architecture: MemoryArchitecture) {
 
 fn ordinary_case() -> (EvidenceManifest, SizingCandidate, Vec<RecordLine>) {
     use dotcore_proto::dotcore::telemetry::record::v1::{
-        RequestBatch, RequestContinuity, Stop, StopReason, TimingSource,
+        RequestBatch, RequestContinuity, Stop, TimingSource,
     };
 
     let (mut manifest, candidate, mut lines) = unified_case();

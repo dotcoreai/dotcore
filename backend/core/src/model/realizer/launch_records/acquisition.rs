@@ -31,24 +31,42 @@ pub(super) struct Capture {
 
     /// Whether the runtime named the engine's own process during the pass.
     pub(super) attributed: bool,
+
+    /// Whether the runtime had been asked to stop the engine before the pass started.
+    pub(super) stopping: bool,
+
+    /// The GPUs this pass proved the engine gone from, filled in once it is known what earlier
+    /// passes found there; empty until then.
+    pub(super) absent: Vec<bool>,
     hardware: Option<Instant>,
     cutoff: Option<Instant>,
-    read: Acquisition,
+    pub(super) read: Acquisition,
     charge: Option<StartupCharge>,
 }
 
 impl Capture {
     pub(super) fn add(&self, peak: &mut ScheduledPeak, origin: Instant, interval: Duration) {
+        self.add_released(peak, origin, interval, None);
+    }
+
+    /// Adds the pass, counting the GPUs marked in `released` as given back by the engine.
+    pub(super) fn add_released(
+        &self,
+        peak: &mut ScheduledPeak,
+        origin: Instant,
+        interval: Duration,
+        released: Option<&[bool]>,
+    ) {
         let elapsed = self.started - origin;
         let remainder = elapsed.as_nanos() % interval.as_nanos();
         let slot =
             elapsed - Duration::from_nanos(u64::try_from(remainder).expect("sampling interval"));
-        peak.add(
-            slot,
-            self.completed - origin,
-            self.hardware.map(|at| at - origin),
-            &self.read,
-        );
+        let completed = self.completed - origin;
+        let hardware = self.hardware.map(|at| at - origin);
+        match released {
+            Some(released) => peak.add_released(slot, completed, hardware, &self.read, released),
+            None => peak.add(slot, completed, hardware, &self.read),
+        }
     }
 }
 
@@ -183,12 +201,14 @@ pub(super) async fn read(
     charge: bool,
 ) -> Option<Capture> {
     let clock = &context.recording.clock;
-    let (started, expected) = {
+    let (started, expected, stopping) = {
         let signals = shared.signals();
         if signals.end.is_some() || (startup && signals.ready.is_some()) {
             return None;
         }
-        (clock.now(), signals.process.clone())
+        let started = clock.now();
+        let stopping = signals.stop_requested.is_some_and(|at| at < started);
+        (started, signals.process.clone(), stopping)
     };
     let deadline = Instant::now() + READ_TIMEOUT;
     let hardware = async {
@@ -283,6 +303,8 @@ pub(super) async fn read(
         completed: clock.now(),
         interrupted,
         attributed,
+        stopping,
+        absent: Vec::new(),
         cutoff,
         hardware,
         read,

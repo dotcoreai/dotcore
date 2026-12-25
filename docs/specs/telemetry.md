@@ -74,6 +74,16 @@ sequenceDiagram
 - The recorder tracks when each reading was taken, which workload and memory pools it covers,
   and gaps in the sampling schedule. A reading must belong to the same engine start throughout
   acquisition. A late result cannot move a reading across readiness, a memory hour or a restart.
+- While a stop Dotcore asked for finishes, an engine can give back a GPU's memory before its process
+  exits. A reading then counts that GPU as zero only when it started after the runtime was asked, the
+  runtime took the request, the engine's process still ran, and a complete list of the GPU's
+  processes held none of the engine's and none first seen since the engine was last measured there.
+  The engine must have been measured on that GPU before, and no later reading may show it there.
+  - Each GPU is judged alone. A total counts such a GPU as zero only when host memory and every other
+    GPU were really read in the same pass, on dedicated and unified memory alike.
+  - The record keeps these readings apart from measured ones.
+  - Anything else stays a missing reading: a crash, a failed or partial list, an engine gone before
+    the request or seen again. An engine absent from the list never proves zero by itself.
 - Startup coverage begins before the first attributable reading. A gap is closed only for pools
   and times covered by verified non-execution or a measured upper bound with known scope and
   lifetime. A complete sampling schedule does not rule out a spike between samples.
@@ -181,6 +191,9 @@ sequenceDiagram
   A controlled startup peak with valid readings but incomplete coverage is reported only as a
   lower bound. It can show that unified memory exceeded the estimate, but cannot show that startup
   stayed within it or contribute to a fit or its margin.
+- The hours of an engine Dotcore stopped are complete when every reading due was measured, or
+  recorded as finding a GPU already given back at the end of the requested stop. Such a reading is
+  never a measured value and explains no other gap.
 - The rise in the host's used memory counts as a launch's own only for a development measurement,
   which runs alone; a deployment's would count other workloads' memory, so it isn't recorded.
 - For a controlled session, only a successful scenario whose actual load achieved the intended
