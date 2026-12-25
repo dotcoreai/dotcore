@@ -176,8 +176,9 @@ What is in use in a pool.
 - A node's confirmation of a pause, removal or failure is lifecycle evidence; memory still comes
   only from current reports.
 - A deployment resolved as claimed while running counts the larger of its estimate and its measured
-  use while its process is loaded, reported or not. Full GPU deployments do, and so do engine paths
-  that keep growing after ready.
+  use while its process is loaded, reported or not. Full GPU deployments do. By context, so do engine
+  paths that keep growing after ready, and deployments with an option on that their engine path loads
+  only on first use, such as a vision encoder loaded with the first picture.
 - On unified memory a deployment's estimate is the accelerator and host estimates together, sized
   to cover the workload's total memory use ([catalog](catalog.md#sizing)). Where measured use
   covers only accelerator memory, as on a GB10, this counts host use twice; whole-pool claims carry

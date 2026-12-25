@@ -2383,6 +2383,60 @@ fn every_record_of_an_engine_path_that_grows_after_ready_is_left_out_and_named()
 }
 
 #[test]
+fn a_glimmer_launch_with_vision_on_is_a_fit_point() {
+    let catalog = crate::model::engine::test_support::strata::load_glimmer_catalog();
+    let records = [8_192, 16_384].map(|context| {
+        let mut record = by_context(record(
+            &format!("by-context-{context}"),
+            &format!("d{context}"),
+            Kind::Startup,
+            context,
+            BASE + PER_TOKEN * context,
+        ));
+        let inputs = inputs_mut(&mut record);
+        inputs.model_id = "fixture-glimmer".to_owned();
+        inputs.configuration_id = "strata-glimmer".to_owned();
+        inputs.model_artifact_id = "fixture-glimmer-gguf".to_owned();
+        inputs.auxiliary_artifact_ids = vec!["fixture-vision".to_owned()];
+        inputs.engine_release_id = "strata-0-2-41".to_owned();
+        inputs.engine_artifact_id = "linux-amd64-cuda".to_owned();
+        inputs.option_values = vec![option(
+            "vision",
+            "enabled",
+            record::parameter_value::Value::Boolean(true),
+        )];
+        record
+    });
+    let request = FitRequest {
+        model_id: "fixture-glimmer".to_owned(),
+        configuration_id: "strata-glimmer".to_owned(),
+        binding_id: "fixture-glimmer-gguf".to_owned(),
+        equation: FitEquation::Inline(LINEAR_EQUATION.to_owned()),
+        parameters: vec!["base".to_owned(), "perToken".to_owned()],
+        series: SeriesSelection::AllRealizable,
+        ..estimate_request()
+    };
+
+    let report = fit(&catalog, &request, &records).expect("fit");
+
+    assert_eq!(
+        (
+            report.joint.parameters,
+            fitted_record_ids(&report.joint.points),
+            report.skipped,
+        ),
+        (
+            BTreeMap::from([
+                ("base".to_owned(), BASE),
+                ("perToken".to_owned(), PER_TOKEN)
+            ]),
+            vec!["by-context-16384", "by-context-8192"],
+            Vec::new(),
+        )
+    );
+}
+
+#[test]
 fn a_full_gpu_basalt_launch_is_left_out_since_its_pool_grows_after_ready() {
     use crate::model::engine::test_support::basalt::{CATALOG_ENGINE, CATALOG_MODEL, load_catalog};
 

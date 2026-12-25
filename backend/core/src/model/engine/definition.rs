@@ -100,11 +100,23 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
-    /// Whether an engine path with these settings takes more memory after it is ready, so a
-    /// deployment's estimate counts for its whole life; glue for what the release's declaration
-    /// can't express per configuration.
+    /// Whether the context of an engine path with these settings takes more memory after it is
+    /// ready, so its ready reading cannot establish what the context needs; glue for what the
+    /// release's declaration can't express per configuration.
     fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
         false
+    }
+
+    /// Whether a by-context launch of the configuration with these option values may take part of
+    /// its estimate only after it is ready, so the estimate stays claimed for the deployment's
+    /// whole life. An engine path that grows always does; one that only loads an enabled option
+    /// on first use does too, while its ready reading can still be sized from.
+    fn claims_while_running(
+        &self,
+        configuration: &ModelEngineConfiguration,
+        _option_values: &[ModelOptionValues],
+    ) -> bool {
+        self.grows_after_ready(EngineSettings::Configuration(configuration))
     }
 
     /// Whether the engine grows its context into free memory after it is ready in full GPU.

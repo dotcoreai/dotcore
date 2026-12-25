@@ -696,6 +696,90 @@ mod tests {
     };
 
     #[test]
+    fn a_ready_glimmer_deployment_holds_the_vision_memory_it_has_not_loaded() {
+        use dotcore_proto::dotcore::{
+            catalog::v1::{
+                ModelOptionParameterValue, ModelOptionValues, model_option_parameter_value,
+            },
+            model::v1::{LocalModelDeploymentConfiguration, model_deployment_snapshot::Source},
+        };
+
+        use crate::{
+            capacity::{Segment, SegmentSource, WorkloadKey},
+            inference::memory_mode::MemoryMode,
+            model::{
+                memory_evidence::{Process, Reading},
+                resolution::{apply_profile_defaults, resolve_local_launch},
+            },
+        };
+
+        let catalog = crate::model::engine::test_support::strata::load_glimmer_catalog();
+        let model_id = CatalogModelId("fixture-glimmer".to_owned());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let segment = |source, bytes| Segment {
+            source,
+            workload: Some(WorkloadKey::inference("glimmer")),
+            bytes,
+        };
+
+        // 1 GiB and 10 bytes per token, and 5 GiB more with vision, of which 2 GiB are in use.
+        for (vision, claimed) in [(true, 4 * GIB + 10 * 32_768), (false, 0)] {
+            let configuration = apply_profile_defaults(
+                &catalog,
+                &model_id,
+                "glimmer",
+                &LocalModelDeploymentConfiguration {
+                    memory_mode: Some(MemoryMode::ByContext.to_proto()),
+                    option_overrides: vec![ModelOptionValues {
+                        option_id: "vision".to_owned(),
+                        values: vec![ModelOptionParameterValue {
+                            parameter_id: "enabled".to_owned(),
+                            value: Some(model_option_parameter_value::Value::Boolean(vision)),
+                        }],
+                    }],
+                    ..Default::default()
+                },
+            )
+            .expect("profile defaults");
+            let launch = resolve_local_launch(
+                &catalog,
+                &model_id,
+                "glimmer",
+                &configuration,
+                &target,
+                &inventory,
+                None,
+            )
+            .and_then(|resolution| resolution.into_snapshot())
+            .expect("Glimmer launch");
+            let mut projected = sized_deployment(
+                &target,
+                "glimmer",
+                Some(attributed_memory(&target.site_node_id, 2 * GIB)),
+                reported(Process::Loaded, Reading::Measured),
+            );
+            projected
+                .deployment
+                .snapshot
+                .as_mut()
+                .expect("snapshot")
+                .source = Some(Source::Local(launch));
+
+            let mut expected = vec![segment(SegmentSource::Measured, 2 * GIB)];
+            if claimed > 0 {
+                expected.push(segment(SegmentSource::Claimed, claimed));
+            }
+            assert_eq!(
+                crate::model::test_support::device_pool(&target, &inventory, projected, 2 * GIB),
+                (Some(claimed), expected),
+                "vision {vision}"
+            );
+        }
+    }
+
+    #[test]
     fn local_deployments_hold_their_node_memory_in_the_phase_their_evidence_decides() {
         use dotcore_proto::dotcore::model::v1::model_deployment_snapshot;
 

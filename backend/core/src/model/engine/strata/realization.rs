@@ -154,6 +154,24 @@ pub(crate) fn selectable_auxiliary_artifact_sets(
     sets
 }
 
+/// Whether the resolved option values turn on the configuration's vision option.
+pub(super) fn selects_vision(
+    configuration: &ModelEngineConfiguration,
+    option_values: &[ModelOptionValues],
+) -> bool {
+    strata_payload(configuration).is_some_and(|payload| {
+        payload.option_realizations.iter().any(|realization| {
+            let Some(Realization::Vision(vision)) = realization.realization.as_ref() else {
+                return false;
+            };
+            option_values.iter().any(|values| {
+                values.option_id == realization.option_id
+                    && boolean_value(values, &vision.enabled_parameter_id) == Some(true)
+            })
+        })
+    })
+}
+
 /// Reads the Strata payload of a configuration, or none for another engine kind.
 fn strata_payload(configuration: &ModelEngineConfiguration) -> Option<&StrataModelConfiguration> {
     configuration

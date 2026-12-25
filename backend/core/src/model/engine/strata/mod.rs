@@ -117,6 +117,18 @@ impl EngineDefinition for Strata {
         declaration::runs_inkling_engine(settings)
     }
 
+    /// Glimmer loads its vision encoder with the first picture, so memory measured before one arrives
+    /// leaves it out.
+    fn claims_while_running(
+        &self,
+        configuration: &ModelEngineConfiguration,
+        option_values: &[ModelOptionValues],
+    ) -> bool {
+        self.grows_after_ready(EngineSettings::Configuration(configuration))
+            || (declaration::runs_glimmer_engine(EngineSettings::Configuration(configuration))
+                && realization::selects_vision(configuration, option_values))
+    }
+
     /// Glimmer needs a context limit at startup; it does not choose one from free memory.
     fn sizes_context_per_request(&self, settings: EngineSettings<'_>) -> bool {
         !declaration::runs_glimmer_engine(settings)

@@ -400,11 +400,16 @@ pub(crate) fn catalog_engine_with_api_key() -> String {
 
 /// Loads the given engine and model declarations with the shared hardware classes.
 pub(crate) fn load_catalog(engine: &str, model: &str) -> anyhow::Result<dotcore_catalog::Catalog> {
-    let root = tempfile::tempdir().expect("Catalog root");
-    for (path, content) in [
+    load_catalog_files(&[
         ("engines/strata.yaml", engine),
         ("models/strata-model.yaml", model),
-    ] {
+    ])
+}
+
+/// Loads the declarations at their paths, each release not on a declared line on its own.
+fn load_catalog_files(files: &[(&str, &str)]) -> anyhow::Result<dotcore_catalog::Catalog> {
+    let root = tempfile::tempdir().expect("Catalog root");
+    for (path, content) in files {
         let path = root.path().join(path);
         std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
         std::fs::write(path, content).expect("declaration");
@@ -902,3 +907,109 @@ profiles:
     defaultModelArtifactBindingId: "fixture-strata-artifact"
     engineParameterDefaults: {}
     "#;
+
+/// Loads [`GLIMMER_CATALOG_MODEL`] with the Glimmer release, pinned on [`CATALOG_ENGINE`]'s line.
+pub(crate) fn load_glimmer_catalog() -> dotcore_catalog::Catalog {
+    let glimmer = CATALOG_ENGINE
+        .replace("fixture-strata", "strata-0-2-41")
+        .replace(
+            "storageBindings:",
+            r#"    - { parameterId: "prefill-chunk", displayName: "Prefill chunk", summary: "Summary.", visibility: "PARAMETER_VISIBILITY_ADVANCED", description: "prefill-chunk", unsignedInteger: { minimum: "64", maximum: "4096", unit: "tokens", defaultValue: "4096" } }
+storageBindings:"#,
+        );
+    load_catalog_files(&[
+        ("engines/strata.yaml", CATALOG_ENGINE),
+        ("engines/glimmer.yaml", &glimmer),
+        (
+            "engine-lines/strata.yaml",
+            "engineLineId: \"fixture-strata\"\ndefault: \"fixture-strata\"\npinned: [\"strata-0-2-41\"]\n",
+        ),
+        ("models/glimmer.yaml", GLIMMER_CATALOG_MODEL),
+    ])
+    .expect("Glimmer catalog")
+}
+
+/// A sized model on Strata's Glimmer engine: profile `glimmer`, whose estimate is 1 GiB plus 10
+/// bytes per token of the total context, and 5 GiB more with its vision option on.
+const GLIMMER_CATALOG_MODEL: &str = r#"
+modelId: "fixture-glimmer"
+displayName: "Fixture Glimmer"
+version: "1"
+maximumContextTokens: 262144
+options:
+  - optionId: "vision"
+    displayName: "Vision"
+    summary: "Summary."
+    description: "Fixture option."
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    vision: {}
+artifacts:
+  - artifactId: "fixture-glimmer-gguf"
+    weightQuantization: "Q4_K"
+    source:
+      repository: "dotcore/fixture-glimmer"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      file:
+        path: "glimmer.gguf"
+        provenanceDigest: "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82"
+auxiliaryArtifacts:
+  - auxiliaryArtifactId: "fixture-vision"
+    source:
+      repository: "dotcore/fixture-glimmer"
+      revision: "0123456789abcdef0123456789abcdef01234567"
+      file:
+        path: "vision.gguf"
+        provenanceDigest: "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"
+configurations:
+  - configurationId: "strata-glimmer"
+    engineLineId: "fixture-strata"
+    pinnedEngineReleaseId: "strata-0-2-41"
+    excludedEngineParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+    artifactBindings:
+      - { bindingId: "fixture-glimmer-gguf", modelArtifactId: "fixture-glimmer-gguf" }
+    sizing:
+      parameters: { baseBytes: 1073741824, bytesPerToken: 10, visionBytes: 5368709120 }
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + ${bytesPerToken} * ${total-context} + if(${options.vision.enabled}, ${visionBytes}, 0)"
+    hardwareSupport:
+      - hardwareClassId: "nvidia"
+        evidence: { level: FITTED, engineReleaseId: "strata-0-2-41", date: 2026-12-24 }
+        bindingSizing: [{ bindingId: "fixture-glimmer-gguf" }]
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_STRATA"
+      strata:
+        fixedSettings: { glimmerEngine: {} }
+        optionRealizations:
+          - optionId: "vision"
+            vision: { enabledParameterId: "enabled", auxiliaryArtifactId: "fixture-vision" }
+    executionCapabilities: { supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"] }
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
+      imageInputCapacity:
+        maximumImageCount: 1
+        supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
+        maximumEncodedBytes: "20971520"
+        maximumDecodedBytes: "67108864"
+        maximumWidth: 8192
+        maximumHeight: 8192
+        maximumPixels: "16000000"
+        fixedVisualTokens: 4096
+        fixedDetail: "MODEL_IMAGE_DETAIL_AUTO"
+    options:
+      - optionId: "vision"
+        parameters:
+          - { parameterId: "enabled", displayName: "Enabled", boolean: {} }
+        defaultValues:
+          optionId: "vision"
+          values: [{ parameterId: "enabled", boolean: false }]
+profiles:
+  - profileId: "glimmer"
+    displayName: "Glimmer"
+    description: "Runs the fixture on the Glimmer engine."
+    configurationIds: ["strata-glimmer"]
+    defaultModelArtifactBindingId: "fixture-glimmer-gguf"
+    engineParameterDefaults: {}
+"#;

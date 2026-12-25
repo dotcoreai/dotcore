@@ -1137,7 +1137,11 @@ pub(crate) fn evaluate_values(
     let memory = resolve_memory(
         memory_mode,
         has_sizing_record,
-        selection.context.grows_after_ready(),
+        EngineContext::claims_while_running(
+            selection.engine_release.engine_kind,
+            &selection.configuration,
+            &option_values,
+        ),
         selection.target_memory.as_ref(),
         &schema,
         &complete_values,
