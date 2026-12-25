@@ -75,6 +75,7 @@ impl Timing {
                 friend_retry_max: Duration::from_secs(30),
                 friend_refresh_timeout: Duration::from_secs(5),
                 friend_refresh_cooldown: Duration::from_secs(1),
+                friend_confirmation_delay: Duration::from_secs(10),
                 upstream_success_max_age: Duration::from_secs(5 * 60),
                 upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
@@ -271,6 +272,11 @@ impl Timing {
             || self.model.friend_refresh_cooldown >= self.model.friend_retry_max
         {
             return Err(TimingError::FriendRefresh);
+        }
+        if self.model.friend_confirmation_delay.is_zero()
+            || self.model.friend_confirmation_delay >= self.model.upstream_healthy_interval
+        {
+            return Err(TimingError::FriendConfirmation);
         }
         if sharing.tunnel_retry.initial.is_zero()
             || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
@@ -515,6 +521,11 @@ pub enum TimingError {
     FriendRefresh,
 
     #[error(
+        "the pause before a returning friend's model is confirmed must be nonzero and shorter than the healthy interval"
+    )]
+    FriendConfirmation,
+
+    #[error(
         "a sharing site must keep serving after its last share is revoked until every receiving \
          site's next health check, and its retry after one failed probe, has heard it"
     )]
@@ -626,6 +637,11 @@ pub struct ModelTiming {
 
     /// Minimum time after a requested check before another request may trigger one.
     pub friend_refresh_cooldown: Duration,
+
+    /// Pause before the confirming check of a friend's model that just succeeded again after an
+    /// outage but is not ready yet, so it returns soon after its sharing site recovers instead of
+    /// waiting a healthy interval.
+    pub friend_confirmation_delay: Duration,
 
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
@@ -1053,6 +1069,17 @@ mod tests {
         let mut timing = Timing::test();
         timing.model.friend_refresh_cooldown = timing.model.friend_retry_max;
         assert_eq!(timing.check(), Err(TimingError::FriendRefresh));
+    }
+
+    #[test]
+    fn friend_confirmation_requires_a_nonzero_delay_shorter_than_the_healthy_interval() {
+        let mut timing = Timing::test();
+        timing.model.friend_confirmation_delay = Duration::ZERO;
+        assert_eq!(timing.check(), Err(TimingError::FriendConfirmation));
+
+        let mut timing = Timing::test();
+        timing.model.friend_confirmation_delay = timing.model.upstream_healthy_interval;
+        assert_eq!(timing.check(), Err(TimingError::FriendConfirmation));
     }
 
     #[test]

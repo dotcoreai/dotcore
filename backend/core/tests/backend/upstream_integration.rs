@@ -1933,7 +1933,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         SHARE_ADDRESS,
         FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
     );
-    // Runs the pending retry, well short of the confirming check.
+    // Runs the pending retry, which leaves the confirming check still ahead.
     clock.advance(Timing::test().model.friend_retry_max);
     let confirming = wait_for_sharing_site(
         &mut model,
@@ -1948,7 +1948,7 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         confirming.state.map(|state| state.status),
         Some(ModelDeploymentStatus::Unavailable as i32)
     );
-    clock.advance(next_health_check);
+    clock.advance(Timing::test().model.friend_confirmation_delay);
     wait_for_lifecycle(&mut model, &added, ModelDeploymentStatus::Ready).await;
     let attempts = upstream.inference_attempt_count();
     let recovered_chat = request(

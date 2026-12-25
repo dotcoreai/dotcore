@@ -254,6 +254,7 @@ pub(crate) struct HealthDependencies {
 pub(crate) struct HealthSchedule {
     health: HealthState,
     timing: ModelTiming,
+    friend: bool,
     retry: RetrySchedule,
     last_success_at: Option<Instant>,
     next_probe_at: Instant,
@@ -263,7 +264,7 @@ pub(crate) struct HealthSchedule {
 impl HealthSchedule {
     /// Starts a target's schedule at `now`, pacing its verifications by `timing`. A `friend`'s
     /// model, reached through a share, never waits longer than the friend retry limit after a
-    /// failure.
+    /// failure, and confirms a recovery after a short delay instead of a healthy interval.
     pub(crate) fn new(now: Instant, timing: ModelTiming, friend: bool) -> Self {
         let mut backoff = timing.upstream_retry;
         if friend {
@@ -272,6 +273,7 @@ impl HealthSchedule {
         Self {
             health: HealthState::new(),
             timing,
+            friend,
             retry: RetrySchedule::new(backoff),
             last_success_at: None,
             next_probe_at: now,
@@ -298,7 +300,8 @@ impl HealthSchedule {
     }
 
     /// Applies an extra probe without spending a scheduled retry. Once confirmed, health goes
-    /// back to its healthy pace. A first success alone does not push the scheduled retry out.
+    /// back to its healthy pace. A first success alone does not push the scheduled retry out,
+    /// though a friend's model brings it in to its confirmation delay, as after a scheduled one.
     pub(crate) fn record_early(
         &mut self,
         now: Instant,
@@ -312,6 +315,10 @@ impl HealthSchedule {
                 self.retry.reset();
                 self.next_probe_at =
                     now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
+            } else if self.friend {
+                self.next_probe_at = self
+                    .next_probe_at
+                    .min(now + self.timing.friend_confirmation_delay);
             }
         }
     }
@@ -328,8 +335,12 @@ impl HealthSchedule {
             ProbeClassification::Success => {
                 self.last_success_at = Some(now);
                 self.retry.reset();
-                self.next_probe_at =
-                    now + healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction);
+                self.next_probe_at = now
+                    + if self.friend && !self.health.ready() {
+                        self.timing.friend_confirmation_delay
+                    } else {
+                        healthy_delay(self.timing.upstream_healthy_interval, jitter_fraction)
+                    };
             }
             ProbeClassification::TransientFailure | ProbeClassification::ImmediateWithdrawal => {
                 self.next_probe_at = now + self.retry.next(minimum_retry)
@@ -903,9 +914,10 @@ mod tests {
         );
     }
     #[test]
-    fn a_friends_model_recovers_without_a_request_within_two_minutes() {
+    fn a_friends_model_recovers_without_a_request_within_a_minute() {
         let mut now = Instant::now();
-        let mut friend = HealthSchedule::new(now, Timing::production().model, true);
+        let timing = Timing::production().model;
+        let mut friend = HealthSchedule::new(now, timing, true);
         friend.record(now, ProbeClassification::Success, None, 0.2);
         assert!(friend.ready());
 
@@ -924,21 +936,76 @@ mod tests {
 
         now = friend.next_probe_at();
         friend.record(now, ProbeClassification::Success, None, 0.2);
-        let confirming_delay = friend.next_probe_at() - now;
         assert!(!friend.ready());
-        assert_eq!(confirming_delay, Duration::from_secs(72));
+        assert_eq!(
+            friend.next_probe_at(),
+            now + timing.friend_confirmation_delay
+        );
 
         now = friend.next_probe_at();
         friend.record(now, ProbeClassification::Success, None, 0.2);
         assert!(friend.ready());
+        assert_eq!(
+            friend.next_probe_at(),
+            now + healthy_delay(timing.upstream_healthy_interval, 0.2)
+        );
 
         // The sharing site can return just as a check starts to time out, and the confirming
         // check can take as long to answer.
-        let worst_recovery = longest_retry + confirming_delay + PROBE_TIMEOUT * 2;
+        let worst_recovery = longest_retry + timing.friend_confirmation_delay + PROBE_TIMEOUT * 2;
         assert!(
-            worst_recovery <= Duration::from_secs(120),
+            worst_recovery <= Duration::from_secs(60),
             "recovery can take {worst_recovery:?}"
         );
+    }
+
+    #[test]
+    fn a_requested_success_brings_a_friends_confirming_check_in_to_its_delay() {
+        let timing = Timing::production().model;
+        let mut now = Instant::now();
+        let mut friend = HealthSchedule::new(now, timing, true);
+        friend.record(now, ProbeClassification::Success, None, 0.2);
+
+        // Fails until the retry pause reaches the friend cap, beyond the confirmation delay.
+        for _ in 0..10 {
+            now = friend.next_probe_at();
+            friend.record(now, ProbeClassification::TransientFailure, None, 0.2);
+        }
+        assert_eq!(friend.next_probe_at() - now, timing.friend_retry_max);
+        assert!(!friend.ready());
+
+        let requested_at = now + Duration::from_secs(1);
+        friend.record_early(requested_at, ProbeClassification::Success, 0.2);
+        assert!(!friend.ready());
+        assert_eq!(
+            friend.next_probe_at(),
+            requested_at + timing.friend_confirmation_delay
+        );
+    }
+
+    #[test]
+    fn another_upstream_model_confirms_a_recovery_after_a_healthy_interval() {
+        let timing = Timing::production().model;
+        let mut now = Instant::now();
+        let mut schedule = HealthSchedule::new(now, timing, false);
+        schedule.record(now, ProbeClassification::Success, None, 0.2);
+        assert!(schedule.ready());
+
+        // Withdrawn after three failures.
+        for _ in 0..3 {
+            now = schedule.next_probe_at();
+            schedule.record(now, ProbeClassification::TransientFailure, None, 0.2);
+        }
+        assert!(!schedule.ready());
+
+        now = schedule.next_probe_at();
+        schedule.record(now, ProbeClassification::Success, None, 0.2);
+        assert!(!schedule.ready());
+        assert_eq!(
+            schedule.next_probe_at(),
+            now + healthy_delay(timing.upstream_healthy_interval, 0.2)
+        );
+        assert_eq!(schedule.next_probe_at() - now, Duration::from_secs(72));
     }
 
     #[test]
