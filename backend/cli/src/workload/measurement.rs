@@ -318,7 +318,8 @@ fn read_controls(
         },
         libc::pollfd {
             fd: stdout,
-            events: 0,
+            // macOS needs an explicit hangup watch. Watching writability would spin on an idle pipe.
+            events: libc::POLLHUP,
             revents: 0,
         },
     ];
