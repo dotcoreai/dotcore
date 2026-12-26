@@ -1,6 +1,6 @@
 # Apps
 
-Apps run next to your models and use them. Deploy one from **Apps**, then **Catalog**, or with `dotc app deploy`.
+Deploy an app from **Apps**, then **Catalog**, or with `dotc app deploy`. Open it from the console.
 
 | App                       | What it's for                                  | Login                         |
 | ------------------------- | ---------------------------------------------- | ----------------------------- |
@@ -15,8 +15,8 @@ Upstream: [Open WebUI](https://github.com/open-webui/open-webui).
 
 **Using it**
 
-- Open it from the console. It opens straight into the chat, with your routes listed as models.
-- To require a login, turn on **Require login** when you deploy. Sign in with the email and password in the deployment's sidebar.
+- Chat opens with your routes listed as models.
+- If you enable **Require login** during deployment, sign in with the email and password in the deployment's sidebar.
 
 **Good to know**
 
@@ -30,7 +30,6 @@ Upstream: [ComfyUI](https://github.com/Comfy-Org/ComfyUI).
 
 **Using it**
 
-- Open it from the console.
 - When a workflow needs a model you don't have, the editor offers to download it. Public models from Hugging Face and Civitai work; for ones that need a login, download them yourself and put them in the models storage.
 
 **Good to know**
@@ -48,9 +47,8 @@ Upstream: [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
 **Using it**
 
-- Open the dashboard from the console and log in with the username and password in the deployment's sidebar.
+- Sign in to the dashboard with the username and password in the deployment's sidebar.
 - Link a route when you deploy to give it a default model; otherwise pick one in the dashboard before chatting.
-- Chat with the agent on the dashboard's **Chat** page.
 
 **Good to know**
 
@@ -64,7 +62,7 @@ Upstream: [n8n](https://github.com/n8n-io/n8n).
 
 **Using it**
 
-- Open it from the console and sign in with the email and password in the deployment's sidebar.
+- Sign in with the email and password in the deployment's sidebar.
 - Use the ready-made **Dotcore Inference** credential in n8n's OpenAI nodes.
 - In the OpenAI node's **Message a model**, turn off **Store**: Dotcore doesn't store responses, so the request fails with it on.
 

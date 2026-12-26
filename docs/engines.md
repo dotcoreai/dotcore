@@ -1,6 +1,6 @@
 # Engines
 
-An engine is the program that runs a model. Each model in the catalog lists the engines it can run on, and you pick one when you deploy it, in the console or with `dotc model deploy`.
+Choose an engine when you deploy a model in the console or with `dotc model deploy`.
 
 | Engine                 | Best for                                                                | Runs on                                                          |
 | ---------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -13,24 +13,17 @@ An engine is the program that runs a model. Each model in the catalog lists the 
 
 ## Memory modes
 
-The memory mode decides how much memory a model deployment takes. You pick it when you deploy.
+All engines support **By context** and **Full GPU**. The choices available depend on the model and machine.
 
-| Mode                   | You set                                            | What happens                                                                   | Pick it when                                                            |
-| ---------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| By context             | Context per request and parallel requests          | The engine gets exactly that, and Dotcore estimates the memory it needs        | You know the context you need, or the GPU is shared with other models   |
-| Full GPU               | Parallel requests, and optionally context per request | The engine sizes itself to the GPU memory that is free, and holds all of it while it runs | The model has the machine to itself, or by context isn't available for it |
-| Memory budget (coming) | How much GPU memory the model may use              | The engine fits itself in that amount                                          | You want to share a GPU without working out the context                 |
+| Mode | How it works | Pick it when |
+| --- | --- | --- |
+| By context | Context per request and parallel requests. Dotcore estimates the memory needed. | You know the context you need or share the GPU with other models. |
+| Full GPU | Parallel requests and, optionally, context per request. The engine takes all available GPU memory while it runs. | The model has the GPU to itself or **By context** isn't available. |
 
-Which modes each engine supports:
-
-| Engine    | By context        | Full GPU | Memory budget | Note                                                                           |
-| --------- | ----------------- | -------- | ------------- | ------------------------------------------------------------------------------ |
-| llama.cpp | Yes               | Yes      | No            | In full GPU, context per request isn't a limit; use by context to cap requests |
-| oMLX      | Yes               | Yes      | No            |                                                                                |
-| vLLM      | Yes               | Yes      | No            | Fits more than the estimate when requests start with the same prompt           |
-| ninfer    | Yes               | Yes      | No            | Fits more than the estimate when requests start with the same prompt           |
-| Strata    | Yes               | Yes      | No            | Each parallel request holds its full context, so each one adds memory          |
-| Basalt    | Yes               | Yes      | No            |                                                                                |
+- **llama.cpp:** To cap context per request, use **By context**. In **Full GPU**, the setting is a minimum.
+- **vLLM and ninfer:** Requests that start with the same prompt can fit in less memory than estimated.
+- **Strata:** Each parallel request needs memory for its full context.
+- **Strata and Basalt:** On a dedicated GPU, use **KV resident tokens** under **Advanced** to keep only part of the context on the GPU. This saves GPU memory at long contexts but requires host memory for each request's full context. Basalt supports this only in **By context** mode.
 
 ## llama.cpp
 
@@ -61,17 +54,15 @@ Upstream: [ninfer](https://github.com/Neroued/ninfer).
 Upstream: [Strata](https://github.com/Niko1221/Strata).
 
 - For models that use experts, Strata keeps the most used experts on the GPU and the rest in host memory or on disk. Where available, **Advanced** settings let you adjust the split. Using less host memory can slow down long prompts and replies.
-- On a GPU with its own memory, the **KV resident tokens** advanced setting keeps the context in host memory and only that many tokens of it on the GPU. It frees GPU memory at long context but uses host memory for every request's full context. To give the freed memory to experts, also raise their GPU share.
+- To give experts the memory freed by **KV resident tokens**, raise their GPU share.
 - It has no API key: anything that can reach its port can use the model.
 
 ## Basalt
 
 Upstream: [Basalt](https://github.com/jesdga95/basalt), a fork of Strata.
 
-- It runs only models packed for Basalt.
 - NVIDIA driver 615 before 615.71.09 makes replies loop; use another version.
 - It reads the model pack from disk as it runs, so keep model files on a fast local disk.
-- On a GPU with its own memory, the **KV resident tokens** advanced setting keeps the context in host memory and only that many tokens of it on the GPU. It frees GPU memory at long context but uses host memory for every request's full context. It works only when the memory mode is by context.
 
 ---
 

@@ -48,11 +48,11 @@ The table holds the requests in progress and the latest 100 that finished. It st
 
 ## Add apps
 
-Apps like Open WebUI and ComfyUI run next to your models and use them. Find them under **Apps**, then **Catalog**, or deploy one from a terminal with `dotc app deploy`. [Apps](apps.md) says how to use each one and what to watch for.
+See [Apps](apps.md) to choose and deploy a chat interface, workflow editor or agent.
 
 ## Add more machines
 
-Got more than one machine? A site can use them all, as long as they can reach each other directly. The first machine is in charge, and the others join it.
+The first machine manages the site. Other machines can join if they can reach each other directly.
 
 To add one, use **Add machine** on the **Machines** page, or `dotc node add`. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
 
