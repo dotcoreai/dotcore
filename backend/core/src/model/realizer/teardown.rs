@@ -317,19 +317,20 @@ pub(super) async fn teardown_workload(
         &inspected,
     )
     .map_err(|source| TeardownError::InvalidInspection { source })?;
-    let mut exited_at = None;
+    let exited_at = match &inspected {
+        WorkloadObservation::Stopped { exited_at, .. } => *exited_at,
+        _ => None,
+    };
     let absent = match inspected {
         WorkloadObservation::Absent(_) => true,
         WorkloadObservation::Stopped {
             workload: inspected,
-            exited_at: exited,
             ..
         }
         | WorkloadObservation::Unusable {
             workload: inspected,
             running: false,
         } => {
-            exited_at = exited;
             remove_and_confirm_absence(
                 runtimes,
                 site,

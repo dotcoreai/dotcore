@@ -465,12 +465,18 @@ impl LaunchRecords {
                 let (instance, state) = match observation {
                     WorkloadObservation::Starting(workload)
                     | WorkloadObservation::Running(workload)
-                    | WorkloadObservation::Stopping(workload) => {
-                        (WorkloadInstance::of(workload), DiscoveredState::Running)
-                    }
-                    WorkloadObservation::Unavailable(workload) => {
-                        (WorkloadInstance::of(workload), DiscoveredState::Unknown)
-                    }
+                    | WorkloadObservation::Stopping(workload)
+                    | WorkloadObservation::Unusable {
+                        workload,
+                        running: true,
+                    } => (WorkloadInstance::of(workload), DiscoveredState::Running),
+                    WorkloadObservation::Unusable {
+                        workload,
+                        running: false,
+                    } => (
+                        WorkloadInstance::of(workload),
+                        DiscoveredState::Stopped { exit_status: None },
+                    ),
                     WorkloadObservation::Stopped {
                         workload,
                         exit_status,

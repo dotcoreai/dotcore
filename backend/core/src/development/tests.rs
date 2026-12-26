@@ -974,7 +974,10 @@ mod controlled_measurement {
                 (result.outcome, result.cleanup_confirmed, result.scenarios),
                 (MeasurementOutcome::Finished, true, 1),
             );
-            assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+            assert_eq!(
+                runtime.mutations(),
+                ["create", "start", "stop", "remove", "remove-network"]
+            );
             expected.push((
                 result.launch_record_id.expect("written launch ID"),
                 Build {
@@ -1690,7 +1693,10 @@ mod controlled_measurement {
             ),
             (MeasurementOutcome::Finished, "finished", 3, true)
         );
-        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            runtime.mutations(),
+            ["create", "start", "stop", "remove", "remove-network"]
+        );
         assert_eq!(
             facade.inspect_handle(&handle).await.expect("inspect").state,
             DevelopmentInspectionState::Removed
@@ -2633,7 +2639,10 @@ mod controlled_measurement {
             ),
             (MeasurementOutcome::Interrupted, "input_closed", 1, true)
         );
-        assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+        assert_eq!(
+            runtime.mutations(),
+            ["create", "stop", "remove", "remove-network"]
+        );
         let lines = read_measurement(root.join("records"));
         assert_eq!(lines.len(), 2);
         for line in &lines {
@@ -3349,7 +3358,10 @@ mod controlled_measurement {
             (result.outcome, result.reason, result.cleanup_confirmed),
             (MeasurementOutcome::Interrupted, "cancelled", true)
         );
-        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            runtime.mutations(),
+            ["create", "start", "stop", "remove", "remove-network"]
+        );
         assert_eq!(
             facade.inspect_handle(&handle).await.expect("inspect").state,
             DevelopmentInspectionState::Removed
@@ -3398,7 +3410,10 @@ mod controlled_measurement {
             (result.outcome, result.reason, result.cleanup_confirmed),
             (MeasurementOutcome::Failed, "invalid_end", true)
         );
-        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            runtime.mutations(),
+            ["create", "start", "stop", "remove", "remove-network"]
+        );
         let read = RecordLines::read(&[root.join("records")]).expect("controlled records");
         let scenario = read
             .lines

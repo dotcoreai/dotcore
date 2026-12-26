@@ -1090,7 +1090,11 @@ impl<C: DockerClient> DockerAdapter<C> {
     /// that can't be removed, such as one whose start took effect after all, stays known and is
     /// recovered like any other.
     async fn discard_unstarted_workload(&self, workload_id: &WorkloadId) {
-        if let Err(error) = RuntimeBackend::remove_workload(self, workload_id).await {
+        let removal = async {
+            RuntimeBackend::remove_workload(self, workload_id).await?;
+            self.inspect_known_workload(workload_id).await
+        };
+        if let Err(error) = removal.await {
             warn!(
                 event_kind = "docker_unstarted_workload_kept",
                 workload_id = %workload_id.0,
@@ -3506,6 +3510,7 @@ mod tests {
             if let Some(error) = self.create_error.lock().expect("create error").take() {
                 return ready(Err(error));
             }
+            self.removed.store(false, Ordering::SeqCst);
             ready(Ok("created".to_owned()))
         }
         fn container_logs(&self, _request: DockerLogRequest) -> DockerLogStream {

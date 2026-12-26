@@ -1344,9 +1344,9 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
         .inference
         .expect("inference listener");
     support::wait_for_worker_connection(manager_address).await;
-    let mut models = ModelDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("restarted manager model API connection");
+    let mut models = ModelDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     assert_eq!(
         wait_for_engine_launch(&mut models, &deployment_id, 1).await,
         first
@@ -2526,7 +2526,7 @@ async fn listed_deployment(
 /// with the ready time in milliseconds since the Unix epoch; the ready time is always listed with
 /// its start number.
 async fn wait_for_engine_launch(
-    models: &mut ModelDeploymentServiceClient<tonic::transport::Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     start: u64,
 ) -> (u64, u64) {

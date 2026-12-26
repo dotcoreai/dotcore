@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn telemetry_without_site_identity_cannot_be_reset_even_when_runtime_cleanup_is_skipped() {
         let fixture = ResetFixture::new(&["model-one"]);
-        for file in ["site.yaml", "state.pb"] {
+        for file in ["site.yaml", "node.yaml", "state.pb"] {
             fs::remove_file(fixture.site_dir.join(file)).expect("uninitialized site");
         }
         let telemetry = fixture.site_dir.join("telemetry");
