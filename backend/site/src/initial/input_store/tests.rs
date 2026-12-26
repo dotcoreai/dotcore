@@ -739,6 +739,50 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
 }
 
 #[test]
+fn matching_initialization_preserves_api_keys_but_replacement_refuses_them() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let inputs = initial_site_inputs();
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer.create(&root, &inputs).expect("initial site");
+    let request = InitialSiteRequest::new(
+        [InitialInferenceRuntime::Simulated],
+        [InitialApplicationRuntime::Simulated],
+    );
+    let path = root.join(SITE_FILE);
+    let original = fs::read_to_string(&path).unwrap();
+    for revoked in ["", "    revokedAt: {seconds: 1767312000, nanos: 0}\n"] {
+        let declared = format!(
+            "{original}apiKeys:\n- key:\n    apiKeyId: key-test\n    name: Test\n    ownerUserId: user-test\n    createdAt: {{seconds: 1767225600, nanos: 0}}\n{revoked}  tokenSha256: '{}'\n",
+            "a".repeat(64)
+        );
+        fs::write(&path, &declared).unwrap();
+        assert!(matches!(
+            writer
+                .initialize(&root, &inputs, &request, false)
+                .expect("same site"),
+            InitialSiteWriteOutcome::AlreadyInitialized(_)
+        ));
+        let other = request.clone().with_node_id_override("different-node");
+        assert!(writer.initialize(&root, &inputs, &other, false).is_err());
+        assert!(matches!(
+            writer.initialize(&root, &inputs, &request, true),
+            Err(InitialSiteWriteError::RetainedStateResetRequired)
+        ));
+        assert!(matches!(
+            writer.replace(&root, &inputs),
+            Err(InitialSiteWriteError::DeploymentDeclarations)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), declared);
+    }
+    fs::write(&path, format!("{original}apiKeys:\n- {{}}\n")).unwrap();
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, false),
+        Err(InitialSiteWriteError::ExistingInputsInvalid(_))
+    ));
+}
+
+#[test]
 fn matching_initialization_and_input_replacement_preserve_trust() {
     let fixture = SiteRoot::new();
     let root = fixture.root.join("site");

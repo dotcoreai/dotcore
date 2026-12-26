@@ -792,6 +792,15 @@ pub struct ObservedWorkload {
     pub host_process: Option<dotcore_domain::host_process::HostProcessIdentity>,
 }
 
+/// Terminal facts from the last run of a workload. A missing time means the runtime
+/// could not say when the last process ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkloadExit {
+    pub exit_status: Option<i64>,
+    pub out_of_memory_killed: bool,
+    pub exited_at: Option<SystemTime>,
+}
+
 /// An infrastructure-neutral observation that cannot combine contradictory state and outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkloadObservation {
@@ -818,7 +827,8 @@ pub enum WorkloadObservation {
     /// reachable from a network it must be kept off. Its owner replaces it.
     Unusable {
         workload: ObservedWorkload,
-        running: bool,
+        /// None while running, otherwise the observed exit, even if its status is unknown.
+        exit: Option<WorkloadExit>,
     },
 
     /// The backend conclusively confirmed that the expected workload no longer exists.
@@ -847,7 +857,7 @@ impl WorkloadObservation {
     pub fn is_stopped(&self) -> bool {
         matches!(
             self,
-            Self::Stopped { .. } | Self::Unusable { running: false, .. }
+            Self::Stopped { .. } | Self::Unusable { exit: Some(_), .. }
         )
     }
 }

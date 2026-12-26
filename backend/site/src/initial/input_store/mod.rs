@@ -371,19 +371,14 @@ impl InitialSiteInputWriter {
             }),
             SiteTarget::Occupied => {
                 self.reject_input_symlinks(site_root)?;
-                let has_declarations = existing_runtime_declarations(site_root)?;
-                if has_declarations && !replace {
+                let declared = decode_site(&site_root.join(SITE_FILE))
+                    .map_err(InitialSiteWriteError::DeploymentInspection)?;
+                if !replace && super::inputs::contains_workload_declarations(&declared) {
                     return Err(InitialSiteWriteError::DeploymentDeclarations);
                 }
-                if has_declarations {
-                    self.validator
-                        .validate_without_runtime_declarations(site_root)
-                        .map_err(InitialSiteWriteError::ExistingInputsInvalid)?;
-                } else {
-                    self.validator
-                        .validate(site_root)
-                        .map_err(InitialSiteWriteError::ExistingInputsInvalid)?;
-                }
+                self.validator
+                    .validate_without_runtime_declarations(site_root)
+                    .map_err(InitialSiteWriteError::ExistingInputsInvalid)?;
                 let existing =
                     InitialSiteInputs::load(site_root, &self.validator.declaration_rules())
                         .map_err(InitialSiteWriteError::ExistingInputsUnreadable)?;
@@ -396,7 +391,7 @@ impl InitialSiteInputWriter {
                 if !replace {
                     return Err(InitialSiteWriteError::IntentConflict);
                 }
-                if has_declarations || has_retained_state(site_root) {
+                if existing.contains_runtime_declarations() || has_retained_state(site_root) {
                     return Err(InitialSiteWriteError::RetainedStateResetRequired);
                 }
                 reject_provisioned_worker_topology_change(
@@ -894,7 +889,7 @@ pub enum InitialSiteWriteError {
 
     /// Runtime-owned desired declarations make generic replacement unsafe.
     #[error(
-        "guarded site input replacement refuses runtime-owned deployment or inference route declarations"
+        "guarded site input replacement refuses runtime-owned declarations, including API keys"
     )]
     DeploymentDeclarations,
 
@@ -1137,12 +1132,7 @@ fn has_retained_state(site_root: &Path) -> bool {
 fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWriteError> {
     let site = decode_site(&site_root.join(SITE_FILE))
         .map_err(InitialSiteWriteError::DeploymentInspection)?;
-    Ok(!site.model_deployments.is_empty()
-        || !site.application_deployments.is_empty()
-        || !site.inference_routes.is_empty()
-        || !site.scheduling_rules.is_empty()
-        || !site.model_shares.is_empty()
-        || !site.api_keys.is_empty())
+    Ok(super::inputs::contains_workload_declarations(&site) || !site.api_keys.is_empty())
 }
 
 fn lockable_site_root(site_root: &Path) -> Result<PathBuf, SiteInputLockError> {

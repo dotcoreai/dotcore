@@ -56,9 +56,9 @@ fn has_process(observation: &WorkloadObservation) -> bool {
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unusable { running: true, .. } => true,
+        | WorkloadObservation::Unusable { exit: None, .. } => true,
         WorkloadObservation::Stopped { .. }
-        | WorkloadObservation::Unusable { running: false, .. }
+        | WorkloadObservation::Unusable { exit: Some(_), .. }
         | WorkloadObservation::Absent(_)
         | WorkloadObservation::Unknown { .. } => false,
     }
@@ -100,7 +100,7 @@ mod tests {
             (
                 WorkloadObservation::Unusable {
                     workload: workload.clone(),
-                    running: true,
+                    exit: None,
                 },
                 ModelWorkloadProcess::Present,
             ),

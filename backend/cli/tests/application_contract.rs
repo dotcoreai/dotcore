@@ -521,6 +521,12 @@ fn yaml_show_fills_in_the_secrets_only_when_asked() {
 
     let listed = run(&manager, &["list", "--yaml"]);
     let shown = run(&manager, &["show", "Chat", "--yaml"]);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealApplicationDeploymentSecret)
+    );
     let revealed = run(&manager, &["show", "Chat", "--yaml", "--reveal-secrets"]);
 
     let mut document = serde_json::to_value(&deployment).expect("deployment mapping");

@@ -1653,6 +1653,9 @@ impl ModelRealizerInner {
         // Runtime errors may quote the launch, so neither failure text nor logs show them
         // unredacted.
         let protected = protected_startup_values(desired, &launch.spec.environment);
+        if let (Some(attribution), Some(observed)) = (&self.accelerator_attribution, &observation) {
+            attribution.record_unusable_exit(&desired.model_deployment_id, &observed.observation);
+        }
         let transition = workload_transition(WorkloadTransitionInput {
             observation,
             activation: activation_state,
@@ -2438,7 +2441,7 @@ impl ModelRealizerInner {
             })
             | PausedObservation::Exact(TargetObservation {
                 execution_target_id,
-                observation: observation @ WorkloadObservation::Unusable { running: true, .. },
+                observation: observation @ WorkloadObservation::Unusable { exit: None, .. },
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive paused observation has an identity");
@@ -2462,7 +2465,7 @@ impl ModelRealizerInner {
             | PausedObservation::Exact(TargetObservation {
                 observation:
                     WorkloadObservation::Stopped { .. }
-                    | WorkloadObservation::Unusable { running: false, .. }
+                    | WorkloadObservation::Unusable { exit: Some(_), .. }
                     | WorkloadObservation::Absent(_),
                 ..
             })) => {
@@ -2471,6 +2474,13 @@ impl ModelRealizerInner {
                         observation: WorkloadObservation::Stopped { exited_at, .. },
                         ..
                     }) => exited_at,
+                    PausedObservation::Exact(TargetObservation {
+                        observation:
+                            WorkloadObservation::Unusable {
+                                exit: Some(exit), ..
+                            },
+                        ..
+                    }) => exit.exited_at,
                     _ => None,
                 };
                 let retired = self.commit_operation(&operation, || {
@@ -2505,7 +2515,7 @@ impl ModelRealizerInner {
             })
             | PausedObservation::Stale(TargetObservation {
                 execution_target_id,
-                observation: observation @ WorkloadObservation::Unusable { running: true, .. },
+                observation: observation @ WorkloadObservation::Unusable { exit: None, .. },
             }) => {
                 let workload = observation_identity(&observation)
                     .expect("conclusive stale paused observation has an identity");
@@ -3896,14 +3906,14 @@ pub(super) fn paused_initial_state(
                 WorkloadObservation::Starting(_)
                 | WorkloadObservation::Running(_)
                 | WorkloadObservation::Stopping(_)
-                | WorkloadObservation::Unusable { running: true, .. },
+                | WorkloadObservation::Unusable { exit: None, .. },
             ..
         }) => Ok(pausing_state(None)),
         PausedObservation::Absent
         | PausedObservation::Exact(TargetObservation {
             observation:
                 WorkloadObservation::Stopped { .. }
-                | WorkloadObservation::Unusable { running: false, .. }
+                | WorkloadObservation::Unusable { exit: Some(_), .. }
                 | WorkloadObservation::Absent(_),
             ..
         }) => Ok(paused_state(None)),

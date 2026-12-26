@@ -321,7 +321,7 @@ mod tests {
         assert!(
             matches!(
                 observations.as_slice(),
-                [WorkloadObservation::Unusable { running, .. }] if *running == expected_running
+                [WorkloadObservation::Unusable { exit, .. }] if exit.is_none() == expected_running
             ),
             "{observations:?}"
         );

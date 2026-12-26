@@ -59,7 +59,7 @@ async fn an_approved_worker_rescan_adds_a_gpu_target_the_restarted_worker_regist
         .clone();
 
     let worker_root = harness.worker().site_root().to_owned();
-    harness.worker_mut().shutdown();
+    harness.worker_mut().shutdown().await;
     declare_machine(&worker_root, RESCANNED_GPUS);
     let added = approve_rescan(manager_address, &worker_root).await;
 
@@ -113,7 +113,7 @@ async fn a_worker_whose_folder_lags_the_recorded_rescan_converges_without_approv
     support::wait_for_worker_connection(manager_address).await;
 
     let worker_root = harness.worker().site_root().to_owned();
-    harness.worker_mut().shutdown();
+    harness.worker_mut().shutdown().await;
     declare_machine(&worker_root, RESCANNED_GPUS);
     let manifest = worker_root.join(WORKER_MANIFEST_FILE);
     let lagging = std::fs::read(&manifest).expect("node manifest before the commit");

@@ -69,37 +69,48 @@ impl CodingAgent {
 
     /// Refuses arguments that can change the destination or start a separate service.
     pub(super) fn check_local_arguments(self, arguments: &[OsString]) -> anyhow::Result<()> {
-        for argument in arguments.iter().take_while(|argument| *argument != "--") {
+        // Only a leading run is unambiguously a command, not another option's value.
+        let run = arguments.first().is_some_and(|arg| arg == "run");
+        let mut args = arguments.iter().take_while(|argument| *argument != "--");
+        while let Some(argument) = args.next() {
             let argument = argument.to_string_lossy();
             let flag = argument.split('=').next().unwrap_or_default();
             let conflicts = match self {
                 Self::Codex => {
-                    matches!(
-                        flag,
-                        "--config"
-                            | "--profile"
-                            | "--oss"
-                            | "--local-provider"
-                            | "--remote"
-                            | "--remote-auth-token-env"
-                    ) || flag.strip_prefix('-').is_some_and(|short| {
-                        !short.starts_with('-')
-                            && (short.starts_with(['c', 'p'])
-                                || short.starts_with("qc")
-                                || short.starts_with("qp"))
-                    })
+                    if matches!(argument.as_ref(), "-c" | "--config") {
+                        !args
+                            .next()
+                            .and_then(|value| value.to_str())
+                            .is_some_and(safe_codex_setting)
+                    } else if let Some(value) = argument
+                        .strip_prefix("--config=")
+                        .or_else(|| argument.strip_prefix("-c"))
+                    {
+                        !safe_codex_setting(value)
+                    } else {
+                        matches!(
+                            flag,
+                            "--config"
+                                | "--profile"
+                                | "--oss"
+                                | "--local-provider"
+                                | "--remote"
+                                | "--remote-auth-token-env"
+                        ) || flag.strip_prefix('-').is_some_and(|short| {
+                            !short.starts_with('-')
+                                && (short.starts_with(['c', 'p'])
+                                    || short.starts_with("qc")
+                                    || short.starts_with("qp"))
+                        })
+                    }
                 }
-                Self::Opencode => matches!(
-                    flag,
-                    "attach"
-                        | "serve"
-                        | "web"
-                        | "acp"
-                        | "--attach"
-                        | "--hostname"
-                        | "--port"
-                        | "--mdns"
-                ),
+                Self::Opencode => {
+                    (!run && matches!(flag, "attach" | "serve" | "web" | "acp"))
+                        || matches!(
+                            flag,
+                            "--attach" | "--server" | "--hostname" | "--port" | "--mdns"
+                        )
+                }
                 // Pi binds the variable to the uniquely named provider. Selecting a different
                 // model cannot make that provider use the variable.
                 Self::Pi => false,
@@ -112,6 +123,24 @@ impl CodingAgent {
             }
         }
         Ok(())
+    }
+}
+
+fn safe_codex_setting(setting: &str) -> bool {
+    let Some((key, value)) = setting.split_once('=') else {
+        return false;
+    };
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    match key {
+        "model_reasoning_effort" => matches!(
+            value,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+        ),
+        "model_verbosity" => matches!(value, "low" | "medium" | "high"),
+        _ => false,
     }
 }
 
@@ -226,6 +255,50 @@ pub(super) fn content_named(folder: &Path, stem: &str, extension: &str, content:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_agent_options_distinguish_prompts_from_destination_changes() {
+        let check = |agent: CodingAgent, args: &[&str]| {
+            agent
+                .check_local_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
+                .is_ok()
+        };
+        for args in [
+            &["run", "web"][..],
+            &["run", "serve", "attach"],
+            &["run", "--", "--port"],
+        ] {
+            assert!(check(CodingAgent::Opencode, args), "{args:?}");
+        }
+        for args in [
+            &["serve"][..],
+            &["web"],
+            &["attach"],
+            &["acp"],
+            &["run", "--server=http://example.org"],
+            &["run", "--port", "80"],
+            &["--log-level", "run", "web"],
+        ] {
+            assert!(!check(CodingAgent::Opencode, args), "{args:?}");
+        }
+        for args in [
+            &["-c", "model_reasoning_effort=high"][..],
+            &["--config=model_verbosity=\"low\""],
+            &["-cmodel_reasoning_effort=medium"],
+        ] {
+            assert!(check(CodingAgent::Codex, args), "{args:?}");
+        }
+        for args in [
+            &["-c"][..],
+            &["--config", "model_provider=other"],
+            &["--profile=x"],
+            &["-qcmodel_provider=x"],
+            &["-c", "model_verbosity=low\nmodel_provider=x"],
+            &["--remote", "http://example.org"],
+        ] {
+            assert!(!check(CodingAgent::Codex, args), "{args:?}");
+        }
+    }
 
     #[test]
     fn an_owned_file_is_written_when_absent_and_kept_when_present() {

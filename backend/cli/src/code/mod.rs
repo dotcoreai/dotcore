@@ -52,7 +52,8 @@ pub struct CodeArgs {
     #[arg(long, env = INFERENCE_ADDR_ENV, value_name = "ADDRESS")]
     inference_addr: Option<InferenceAddress>,
 
-    /// Arguments passed to the agent unchanged, after `--`.
+    /// Arguments passed to the agent after `--`. With a local key, don't change providers or
+    /// start a service. Codex configuration overrides are limited to reasoning effort and verbosity.
     #[arg(last = true, value_name = "AGENT ARGS")]
     agent_args: Vec<OsString>,
 }
@@ -119,6 +120,14 @@ impl CodeArgs {
 
     /// Obtains a key only for a direct listener recorded with the local owner's credential.
     async fn local_launch(&self, paths: &RootPathArgs) -> anyhow::Result<Option<LocalLaunch>> {
+        // A local listener is always plain HTTP. HTTPS cannot use its credential.
+        if self
+            .inference_addr
+            .as_ref()
+            .is_some_and(InferenceAddress::is_https)
+        {
+            return Ok(None);
+        }
         let site_dir = match paths.site_dir() {
             Ok(path) => path,
             // A caller using an explicit inference address can still run without a home folder.
@@ -278,6 +287,33 @@ mod tests {
 
     use super::*;
     use crate::{Cli, Command};
+
+    #[tokio::test]
+    async fn only_https_skips_a_broken_local_credential() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("access"), "not a directory").unwrap();
+        for scheme in ["https", "http"] {
+            let cli = Cli::try_parse_from([
+                "dotc",
+                "code",
+                "opencode",
+                "--site-dir",
+                root.path().to_str().unwrap(),
+                "--inference-addr",
+                &format!("{scheme}://localhost:1234"),
+            ])
+            .unwrap();
+            let Some(Command::Code(code)) = cli.command else {
+                panic!("code command")
+            };
+            let result = code.local_launch(&cli.paths).await;
+            if scheme == "https" {
+                assert!(matches!(result, Ok(None)));
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 
     #[test]
     fn the_command_takes_the_agent_its_flags_and_the_agent_arguments_after_a_separator() {

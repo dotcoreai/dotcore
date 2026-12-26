@@ -2434,7 +2434,7 @@ async fn paused_matrix_maps_every_conclusive_workload_observation_without_start_
         (
             WorkloadObservation::Unusable {
                 workload: identity.clone(),
-                running: true,
+                exit: None,
             },
             ModelDeploymentStatus::Pausing,
             vec!["stop"],
@@ -2442,7 +2442,7 @@ async fn paused_matrix_maps_every_conclusive_workload_observation_without_start_
         (
             WorkloadObservation::Unusable {
                 workload: identity.clone(),
-                running: false,
+                exit: Some(Default::default()),
             },
             ModelDeploymentStatus::Paused,
             Vec::new(),
@@ -2536,7 +2536,7 @@ async fn paused_unusable_workload_remains_pausing_until_a_later_conclusive_obser
         vec![
             vec![WorkloadObservation::Unusable {
                 workload: identity.clone(),
-                running: true,
+                exit: None,
             }],
             vec![WorkloadObservation::stopped(identity)],
         ],
@@ -3873,7 +3873,7 @@ async fn a_replaced_workload_is_withdrawn_stopped_and_removed_before_its_replace
         harness.observe(if unusable {
             WorkloadObservation::Unusable {
                 workload: current,
-                running: true,
+                exit: None,
             }
         } else {
             let mut stale = current;

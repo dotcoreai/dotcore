@@ -36,9 +36,6 @@ const AUTO_COMPACT_PERCENT: u64 = 80;
 
 /// Builds the Codex launch: the configuration overrides, then the operator's arguments.
 pub(super) fn launch(setup: &LaunchSetup<'_>) -> anyhow::Result<AgentLaunch> {
-    if setup.auth.is_some() {
-        CodingAgent::Codex.check_local_arguments(setup.passthrough)?;
-    }
     build(setup, &bundled_catalog()?)
 }
 

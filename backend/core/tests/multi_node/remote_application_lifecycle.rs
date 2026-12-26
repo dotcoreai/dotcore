@@ -350,8 +350,8 @@ async fn manager_controls_a_worker_hosted_application_across_restarts_and_discon
         tonic::Code::NotFound
     );
 
-    harness.worker_mut().shutdown();
-    harness.manager_mut().shutdown();
+    harness.worker_mut().shutdown().await;
+    harness.manager_mut().shutdown().await;
     let worker_records = support::retained_json_records(harness.worker().site_root());
     assert_eq!(
         runtime_events(
@@ -473,8 +473,8 @@ async fn a_worker_hosted_application_relaunches_when_its_linked_route_is_renamed
     wait_for_absence(&mut applications, &deployment_id).await;
     wait_for_worker_cleanup_retirement(&harness, &deployment_id).await;
 
-    harness.worker_mut().shutdown();
-    harness.manager_mut().shutdown();
+    harness.worker_mut().shutdown().await;
+    harness.manager_mut().shutdown().await;
     let worker_records = support::retained_json_records(harness.worker().site_root());
     assert_eq!(
         launched_route_names(&worker_records, &deployment_id),

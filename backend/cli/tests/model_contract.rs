@@ -1104,6 +1104,12 @@ fn show_prints_the_upstream_api_key_masked_unless_revealed() {
     );
 
     let masked = text(&run(&manager, &["show", "Remote"]).stdout);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealModelDeploymentSecret)
+    );
     let revealed = text(&run(&manager, &["show", "Remote", "--reveal-secrets"]).stdout);
 
     assert_eq!(support::parameter_rows(&masked), ["API key ********"]);
@@ -1310,6 +1316,12 @@ fn yaml_show_prints_the_deployment_and_fills_in_its_secrets_when_asked() {
         .insert("api-key".to_owned(), "s3cretKey".to_owned());
 
     let shown = run(&manager, &["show", "Gemma", "--yaml"]);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealModelDeploymentSecret)
+    );
     let revealed = run(&manager, &["show", "Gemma", "--yaml", "--reveal-secrets"]);
 
     assert_eq!(text(&shown.stderr), "");

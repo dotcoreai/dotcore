@@ -140,7 +140,7 @@ async fn a_worker_streams_to_a_restarted_manager_without_buckets_before_its_star
 
     // The worker keeps sampling while the manager is down, so it holds buckets older than the
     // new store.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     let stopped_millis = unix_millis();
     harness.manager_mut().restart();
     let manager_address = harness

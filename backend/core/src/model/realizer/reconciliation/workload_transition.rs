@@ -472,7 +472,7 @@ mod tests {
                 "a running unusable workload of the current generation",
                 Some(WorkloadObservation::Unusable {
                     workload: current.clone(),
-                    running: true,
+                    exit: None,
                 }),
                 None,
                 false,
@@ -483,7 +483,7 @@ mod tests {
                 "a stopped unusable workload a resume waits to start",
                 Some(WorkloadObservation::Unusable {
                     workload: current.clone(),
-                    running: false,
+                    exit: Some(Default::default()),
                 }),
                 Some(&awaiting),
                 false,

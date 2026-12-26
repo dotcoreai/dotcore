@@ -178,8 +178,8 @@ async fn manager_created_model_is_realized_only_by_the_provisioned_worker_proces
     )
     .await
     {
-        harness.worker_mut().shutdown();
-        harness.manager_mut().shutdown();
+        harness.worker_mut().shutdown().await;
+        harness.manager_mut().shutdown().await;
         panic!(
             "worker initial Ready deadline; worker logs at {}:\n{}\nmanager logs at {}:\n{}",
             harness.worker().site_root().join("logs").display(),
@@ -793,7 +793,7 @@ async fn a_worker_held_at_a_model_transition_gate_still_shuts_down() {
 
     // The held preparation must not block graceful exit; shutdown fails past its deadline.
     assert!(harness.worker_mut().is_running());
-    harness.worker_mut().shutdown();
+    harness.worker_mut().shutdown().await;
 }
 
 #[tokio::test]
@@ -1320,7 +1320,7 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
     // A clean manager restart: the engine keeps running on the worker, which keeps its start
     // number and ready time and goes on writing its hours. The new manager holds its batches
     // for an hour, so only its clean shutdown writes them.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     let first_life = request_batches(&deployment_records(&manager_root, &deployment_id));
     harness.manager_mut().restart_with(ProcessTestControls {
         site_catalog: &[("models/fixture-model.yaml", support::SIZED_FIXTURE_MODEL)],
@@ -1456,7 +1456,7 @@ async fn a_worker_on_a_declared_machine_records_its_launches_memory_and_requests
     );
 
     // The manager's clean shutdown writes the batches it held open: one per launch.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     let batches = request_batches(&deployment_records(&manager_root, &deployment_id));
     let held = &batches[first_life.len()..];
     assert_eq!(batches[..first_life.len()], first_life);
@@ -1707,7 +1707,7 @@ async fn manager_falls_back_from_a_worker_only_before_dispatch() {
     assert!(received.contains("upstream_error"), "{received}");
     assert!(!received.contains("[DONE]"), "{received}");
 
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     let manager_records = support::retained_json_records(&manager_root);
     let attempts_on = |deployment_id: &str| {
         manager_records

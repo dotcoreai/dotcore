@@ -96,6 +96,14 @@ pub(super) const OPEN_WARNING: &str = "Authentication will be off for a new site
     Anyone who can reach it can manage it and use its models. \
     Use --auth during setup or run dotc site administrator with the site stopped.";
 
+pub(super) fn warn_retained_access() {
+    let warning = "Existing authentication settings were kept. Setup ignored the access options. To enable authentication or change the password, stop the site and run dotc site administrator.";
+    notify_stderr(
+        &[Message::Warning(warning.to_owned())],
+        &format!("Warning: {warning}"),
+    );
+}
+
 pub(super) fn warn_open() {
     notify_stderr(
         &[Message::Warning(OPEN_WARNING.to_owned())],

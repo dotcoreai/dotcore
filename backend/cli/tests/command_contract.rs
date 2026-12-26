@@ -3135,6 +3135,23 @@ fn rich_guided_cancel_exits_130_without_output_or_site() {
 }
 
 #[test]
+fn guided_reset_reports_cancellation_after_removal() {
+    let fixture = TemporarySite::new();
+    let mut command = dotc();
+    command
+        .args(["site", "reset", "--interactive", "--yes", "--site-dir"])
+        .arg(fixture.site_path())
+        .clear_test_environment()
+        .env("TERM", "xterm-256color");
+    let steps = [Step::Wait("? Node host"), Step::Send(KEY_ESC)];
+    let run = run_in_pty(command, Session::new(steps)).expect("pseudo-terminal available");
+    assert_eq!(run.code(), Some(130), "{}", run.session());
+    assert!(run.stderr().contains("already removed"), "{}", run.stderr());
+    assert!(!fixture.site_path().join("site.yaml").exists());
+    run.assert_terminal_restored();
+}
+
+#[test]
 fn rich_guided_another_address_is_entered_by_keystrokes_after_a_rejected_wildcard() {
     let fixture = TemporarySite::empty();
     let site_dir = fixture.root.join("another-address");
@@ -3553,7 +3570,12 @@ fn site_init_matching_rerun_preserves_generated_files_byte_for_byte() {
         .output()
         .expect("matching simulated init");
     assert_eq!(second.status.code(), Some(0));
-    assert_eq!(text(&second.stderr), LOOPBACK_FLAG_STDERR);
+    assert_eq!(
+        text(&second.stderr),
+        format!(
+            "{LOOPBACK_FLAG_STDERR}Warning: Existing authentication settings were kept. Setup ignored the access options. To enable authentication or change the password, stop the site and run dotc site administrator.\n"
+        )
+    );
     let first_stdout = text(&first.stdout);
     let second_stdout = text(&second.stdout);
     let site_id = fact(&first_stdout, "site id");
@@ -3729,7 +3751,7 @@ fn site_init_replace_rejects_retained_state_without_deleting_or_overwriting_it()
     assert_eq!(
         stderr,
         format!(
-            "{}Site at {} has deployments or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site\n",
+            "{}Site at {} has deployments, API keys or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site\n",
             non_local_host_warning("192.0.2.10"),
             site_dir.display()
         )
@@ -6121,6 +6143,25 @@ fn yaml_site_commands_print_one_document_each() {
     };
     assert!(authentication_disabled());
     assert!(text(&initialized.stderr).contains(OPEN_WARNING));
+    for flags in [
+        &["init", "--administrator-password-stdin"][..],
+        &["init", "--if-missing", "--auth"],
+        &["init", "--replace", "--administrator-password-stdin"],
+    ] {
+        let output = site_command(flags).output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(text(&output.stderr).contains("dotc site administrator"));
+        assert!(authentication_disabled());
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            doc["outcome"],
+            if flags.contains(&"--replace") {
+                "initialized"
+            } else {
+                "alreadyInitialized"
+            }
+        );
+    }
     let protected = site_administrator(&site_dir, "fixture password long\n");
     assert_eq!(
         protected.status.code(),
@@ -6134,6 +6175,15 @@ fn yaml_site_commands_print_one_document_each() {
         .expect("run site init again");
     assert!(!authentication_disabled());
     assert!(!text(&kept.stderr).contains(OPEN_WARNING));
+    for flags in [
+        &["init", "--no-auth"][..],
+        &["init", "--replace", "--no-auth"],
+    ] {
+        let output = site_command(flags).output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(text(&output.stderr).contains("authentication settings were kept"));
+        assert!(!authentication_disabled());
+    }
     let reset = site_command(&["reset"]).output().expect("run site reset");
     assert!(authentication_disabled());
     assert!(text(&reset.stderr).starts_with(OPEN_WARNING));

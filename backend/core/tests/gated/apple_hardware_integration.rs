@@ -256,7 +256,7 @@ async fn hw_apple_llama_cpp_on_metal_serves_chat_and_survives_a_backend_restart(
         Vec::<PathBuf>::new(),
         "teardown must remove every native workload directory"
     );
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Launches the Qwen3.5 4B llama.cpp profile at the largest fit the capacity component computes
@@ -349,7 +349,7 @@ async fn hw_apple_llama_cpp_loads_at_the_largest_fit() {
         .await
         .expect("remove the deployment");
     wait_for_absence(&mut models, &deployment_id).await;
-    backend.shutdown();
+    backend.shutdown().await;
 
     // The estimate fills the available memory less a headroom, so a load may pass it by less than
     // the headroom but must stay within the memory that was available.
@@ -432,7 +432,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         .expect("remove the deployment");
     wait_for_absence(&mut models, &deployment_id).await;
     workload.wait_for_exit().await;
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Deploys the Qwen3.5 9B oMLX profile through the native launcher at a small size, waits for it
@@ -488,7 +488,7 @@ async fn hw_apple_omlx_serves_a_streamed_chat_completion() {
         Vec::<PathBuf>::new(),
         "teardown must remove every native workload directory"
     );
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Temporary site with one persistent native Apple inference target, initialized the way site

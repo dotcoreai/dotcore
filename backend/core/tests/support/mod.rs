@@ -1635,7 +1635,7 @@ impl ExternalBackendProcess {
 
     /// Requests graceful process shutdown so retained logs are drained before exit. Kills the
     /// process and fails when it has not exited within the shutdown deadline.
-    pub fn shutdown(&mut self) {
+    pub async fn shutdown(&mut self) {
         const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(30);
 
         if self.child.is_none() {
@@ -1650,7 +1650,9 @@ impl ExternalBackendProcess {
                 self.stop();
                 panic!("external backend did not exit within {SHUTDOWN_DEADLINE:?} of SIGTERM");
             }
-            thread::sleep(Duration::from_millis(25));
+            // The manager drains HTTP/2 connections. Its clients on this runtime must
+            // keep answering while we wait for the process to exit.
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         self.stop();
     }

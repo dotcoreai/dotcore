@@ -185,8 +185,8 @@ async fn a_worker_pins_its_development_source_nix_engine_once_across_its_lifecyc
         "cleanup removes the retained pin with the deployment"
     );
 
-    harness.worker_mut().shutdown();
-    harness.manager_mut().shutdown();
+    harness.worker_mut().shutdown().await;
+    harness.manager_mut().shutdown().await;
     let worker_records = support::retained_json_records(harness.worker().site_root());
     assert_eq!(
         event_count(
@@ -341,8 +341,8 @@ async fn a_mac_worker_serves_a_native_engine_through_the_manager_and_keeps_it_ac
         "teardown removes every native workload directory"
     );
 
-    harness.worker_mut().shutdown();
-    harness.manager_mut().shutdown();
+    harness.worker_mut().shutdown().await;
+    harness.manager_mut().shutdown().await;
     let worker_records = support::retained_json_records(harness.worker().site_root());
     assert_eq!(
         event_count(

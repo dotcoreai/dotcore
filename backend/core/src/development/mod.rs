@@ -1539,7 +1539,7 @@ impl DirectWorkloadFacade {
             observations[0],
             WorkloadObservation::Starting(_)
                 | WorkloadObservation::Running(_)
-                | WorkloadObservation::Unusable { running: true, .. }
+                | WorkloadObservation::Unusable { exit: None, .. }
         );
         if process.runtime_process_id.is_empty()
             || process.launch_fingerprint != transaction.handle().launch_fingerprint

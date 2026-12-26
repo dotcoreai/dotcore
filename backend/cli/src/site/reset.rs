@@ -125,6 +125,18 @@ async fn reset_site(
         adapters,
     )
     .await
+    .inspect_err(|error| {
+        if matches!(
+            error.downcast_ref::<crate::terminal::PromptError>(),
+            Some(crate::terminal::PromptError::Cancelled)
+        ) {
+            // The top-level cancellation handler exits silently.
+            notify_stderr(
+                &[Message::Warning(REMOVED_BEFORE_COLLECTION.to_owned())],
+                REMOVED_BEFORE_COLLECTION,
+            );
+        }
+    })
     .context(REMOVED_BEFORE_COLLECTION)?;
     let (_, site) = transaction
         .publish_removed(removed, &collected.prepared.inputs)

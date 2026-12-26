@@ -1396,7 +1396,11 @@ impl<C: DockerClient> DockerAdapter<C> {
             } else {
                 WorkloadObservation::Unusable {
                     workload: known.identity,
-                    running: false,
+                    exit: Some(dotcore_runtime::WorkloadExit {
+                        exit_status: inspection.exit_status,
+                        out_of_memory_killed: inspection.out_of_memory_killed,
+                        exited_at: inspection.exited_at,
+                    }),
                 }
             });
         }
@@ -1411,7 +1415,7 @@ impl<C: DockerClient> DockerAdapter<C> {
                     host_process,
                     ..known.identity
                 },
-                running: true,
+                exit: None,
             });
         }
         let loopback_endpoints = loopback_endpoints(&known, &inspection)?;
@@ -2339,7 +2343,9 @@ mod tests {
                     TestDockerClient {
                         attached: attached.clone(),
                         discovered: vec![owned_container()],
-                        stopped_exit_status: (!running).then_some(0),
+                        stopped_exit_status: (!running).then_some(137),
+                        out_of_memory_killed: !running,
+                        exited_at: (!running).then_some(std::time::UNIX_EPOCH),
                         ..TestDockerClient::with_networks(mutations.clone(), networks.clone())
                     },
                     config(),
@@ -2347,16 +2353,19 @@ mod tests {
 
                 let observations = adapter.discover_workloads().await.expect("discovery");
 
-                let [
-                    WorkloadObservation::Unusable {
-                        workload,
-                        running: observed_running,
-                    },
-                ] = observations.as_slice()
+                let [WorkloadObservation::Unusable { workload, exit }] = observations.as_slice()
                 else {
                     panic!("{case}: {observations:?}");
                 };
-                assert_eq!(*observed_running, running, "{case}");
+                assert_eq!(
+                    *exit,
+                    (!running).then_some(dotcore_runtime::WorkloadExit {
+                        exit_status: Some(137),
+                        out_of_memory_killed: true,
+                        exited_at: Some(std::time::UNIX_EPOCH),
+                    }),
+                    "{case}"
+                );
                 assert_eq!(
                     workload.workload_id.0, "dotcore_site-one_deployment-one_1",
                     "{case}"

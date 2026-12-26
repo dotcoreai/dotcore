@@ -25,6 +25,9 @@ pub(crate) struct InferenceAddress {
 }
 
 impl InferenceAddress {
+    pub(super) fn is_https(&self) -> bool {
+        self.secure
+    }
     /// Pins this origin to one exact numeric destination recorded by the running site.
     pub(super) async fn recorded_socket(&self, recorded: &[SocketAddr]) -> Option<SocketAddr> {
         if self.secure {

@@ -47,6 +47,9 @@ pub(super) async fn initialize(
     }
     let location = SiteLocation::resolve(paths)?;
     let site_dir = location.site_dir.as_path();
+    let configuration = &arguments.configuration;
+    let explicit_access =
+        configuration.no_auth || AdministratorPlan::protection_requested(configuration);
     if arguments.if_missing {
         let writer = InitialSiteInputWriter::new(validator(location.catalog_dir.as_deref()));
         match writer
@@ -55,6 +58,9 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
+                if explicit_access {
+                    administrator::warn_retained_access();
+                }
                 let can_ask =
                     administrator::can_ask(&arguments.configuration, format == OutputFormat::Yaml);
                 administrator::offer(
@@ -108,6 +114,8 @@ pub(super) async fn initialize(
         if warn_after_write {
             administrator::warn_open();
         }
+    } else if explicit_access {
+        administrator::warn_retained_access();
     }
     report.print(format, start.as_ref())
 }
@@ -172,7 +180,7 @@ fn initialization_transaction_failure(
         ),
         InitialSiteWriteError::RetainedStateResetRequired => {
             return anyhow::anyhow!(
-                "Site at {} has deployments or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site",
+                "Site at {} has deployments, API keys or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site",
                 site_dir.display()
             );
         }
