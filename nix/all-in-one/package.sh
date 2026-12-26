@@ -157,7 +157,7 @@ expect_init_env '0.0.0.0:50053 unset unset' "${inherited[@]}" "$init_fixture" \
   --private-addr 0.0.0.0:50053 --management-port 6101 --inference-port 6102
 rm -rf -- "$markers"
 # A manager always serves its private listener, so the site needs the trust `site init` creates.
-# Protected setup requires an administrator; authentication can only be disabled explicitly.
+# Supplying a password selects protected setup without a separate flag.
 administrator_password='package smoke administrator password'
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive \
@@ -667,16 +667,16 @@ stop_share_manager
 ! kill -0 "$add_command_pid" 2>/dev/null || fail 'the add survived the launcher'
 [[ ! -e "$share_input" ]] || fail 'interrupted add left the original share file'
 
-# Explicitly disabled authentication survives restarts and is restored by creating an administrator.
+# Open access is the setup default. Explicit protection needs a password.
 port_site="$work/open-site"
 if env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
-  --inference simulated --applications simulated >"$work/default-init.out" 2>"$work/default-init.err"; then
-  fail 'non-interactive setup disabled authentication without an explicit choice'
+  --auth --inference simulated --applications simulated >"$work/protected-init.out" 2>"$work/protected-init.err"; then
+  fail 'protected non-interactive setup accepted a missing password'
 fi
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
-  --inference simulated --applications simulated --no-auth >"$work/open-init.out" 2>"$work/open-init.err" ||
+  --inference simulated --applications simulated >"$work/open-init.out" 2>"$work/open-init.err" ||
   fail "open site init failed: $(cat "$work/open-init.err")"
 # The console uses the listener's canonical name, or the node host for a wildcard listener.
 for inference_address in 'LocalHost.' 0.0.0.0; do

@@ -161,8 +161,12 @@ pub struct InitialSiteConfigurationArgs {
     #[command(flatten)]
     pub administrator: AdministratorArgs,
 
-    /// Disable site authentication. Anyone who can reach the site can manage it. Use with
-    /// explicit workload choices instead of guided setup.
+    /// Require sign-in for management and credentials for inference. Administrator options
+    /// also enable authentication. By default anyone who can reach the site can manage it and use models.
+    #[arg(long, conflicts_with = "no_auth")]
+    pub auth: bool,
+
+    /// Explicitly leave site authentication off (the default).
     #[arg(long, conflicts_with_all = ["administrator_name", "administrator_password_stdin"])]
     pub no_auth: bool,
 
@@ -541,16 +545,11 @@ fn initial_configuration_argument_error(
             "missing workload choices; pass --inference and --applications or use --interactive in a TTY",
         );
     }
-    if arguments.no_auth && (arguments.interactive || missing_choices) {
-        return Some(
-            "guided setup requires an administrator; to use --no-auth, pass --inference and --applications without --interactive",
-        );
-    }
     if needs_administrator
         && administrator::AdministratorPlan::from_arguments(arguments, yaml).is_none()
     {
         return Some(
-            "setup needs an administrator; pass --administrator-password-stdin to read its password from standard input, --no-auth to disable authentication, or use a terminal",
+            "authentication requires a password; pass --administrator-password-stdin or use a terminal",
         );
     }
     None

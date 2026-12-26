@@ -68,16 +68,22 @@ pub(super) enum AdministratorPlan {
 }
 
 impl AdministratorPlan {
-    /// The plan the setup arguments choose, or `None` when they name none and nothing can ask.
+    pub(super) fn protection_requested(arguments: &InitialSiteConfigurationArgs) -> bool {
+        arguments.auth
+            || arguments.administrator.name.is_some()
+            || arguments.administrator.password_stdin
+    }
+
+    /// Resolves setup intent. Protected setup needs a usable password source.
     pub(super) fn from_arguments(
         arguments: &InitialSiteConfigurationArgs,
         yaml: bool,
     ) -> Option<Self> {
         let name = arguments.administrator.name.clone();
-        if arguments.no_auth {
-            Some(Self::DisableAuthentication)
-        } else if arguments.administrator.password_stdin {
+        if arguments.administrator.password_stdin {
             Some(Self::Stdin { name })
+        } else if !Self::protection_requested(arguments) {
+            Some(Self::DisableAuthentication)
         } else if can_ask(arguments, yaml) {
             Some(Self::Ask { name })
         } else {
@@ -86,6 +92,16 @@ impl AdministratorPlan {
     }
 }
 
+pub(super) const OPEN_WARNING: &str = "Authentication will be off for a new site. \
+    Anyone who can reach it can manage it and use its models. \
+    Use --auth during setup or run dotc site administrator with the site stopped.";
+
+pub(super) fn warn_open() {
+    notify_stderr(
+        &[Message::Warning(OPEN_WARNING.to_owned())],
+        &format!("Warning: {OPEN_WARNING}"),
+    );
+}
 /// What setup did to the administrator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SetupOutcome {
@@ -142,7 +158,7 @@ pub(super) fn setup_after_write(
 }
 
 /// Offers to set up a stopped, protected site with no administrator. Without a terminal, names
-/// the command instead. An already opted-out site is left alone.
+/// the command instead. An open site is left alone.
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,

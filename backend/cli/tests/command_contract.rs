@@ -1759,7 +1759,10 @@ fn site_reset_replaces_broken_retained_state_offline_and_repeats_exactly() {
             .expect("run site reset");
 
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-        assert_eq!(text(&output.stderr), LOOPBACK_FLAG_STDERR);
+        assert_eq!(
+            text(&output.stderr),
+            format!("{OPEN_WARNING}{LOOPBACK_FLAG_STDERR}")
+        );
         assert_eq!(text(&output.stdout), expected);
         assert_generated_simulated_bundle(&site_dir, "reset-site", "reset-node");
         assert!(!site_dir.join("state.pb").exists());
@@ -1852,7 +1855,10 @@ fn site_reset_succeeds_for_a_deployment_free_site_without_management_configurati
         .expect("run deployment-free site reset");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stderr), LOOPBACK_FLAG_STDERR);
+    assert_eq!(
+        text(&output.stderr),
+        format!("{OPEN_WARNING}{LOOPBACK_FLAG_STDERR}")
+    );
     assert_generated_simulated_bundle(&site_dir, "reset-site", "reset-node");
     docker.assert_empty_site_reset_requests(&["retained-site"]);
 }
@@ -1903,7 +1909,7 @@ fn site_reset_accepts_explicit_workloads_without_forcing_noninteractive_mode() {
 
     let mut command = dotc();
     command
-        .args(["site", "reset", "--no-auth", "--site-dir"])
+        .args(["site", "reset", "--site-dir"])
         .arg(&site)
         .args([
             "--inference",
@@ -1917,6 +1923,12 @@ fn site_reset_accepts_explicit_workloads_without_forcing_noninteractive_mode() {
     let run = run_in_pty(command, Session::new([])).expect("pseudo-terminal available");
 
     assert_eq!(run.code(), Some(0), "{}", run.stderr());
+    assert!(run.stderr().starts_with(OPEN_WARNING));
+    assert!(
+        dotcore::StoppedSiteAccess::open(&site)
+            .expect("reset site")
+            .authentication_disabled()
+    );
     let node = std::fs::read_to_string(site.join("node.yaml")).expect("reset node");
     assert!(node.lines().any(|line| line.trim() == "- rtx-4090"));
 }
@@ -1948,12 +1960,13 @@ fn site_reset_of_a_simulated_site_skips_unreachable_docker_with_a_notice() {
     );
     let stderr = text(&output.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!(lines.len(), 2, "{stderr}");
+    assert_eq!(lines.len(), 3, "{stderr}");
+    assert_eq!(lines[0], OPEN_WARNING.trim_end());
     assert!(
-        lines[0].starts_with("Notice: skipped Docker runtime cleanup because it is unreachable; the site does not bind it"),
+        lines[1].starts_with("Notice: skipped Docker runtime cleanup because it is unreachable; the site does not bind it"),
         "{stderr}"
     );
-    assert_eq!(format!("{}\n", lines[1]), LOOPBACK_FLAG_STDERR, "{stderr}");
+    assert_eq!(format!("{}\n", lines[2]), LOOPBACK_FLAG_STDERR, "{stderr}");
     assert_generated_simulated_bundle(&site_dir, "reset-site", "reset-node");
     assert!(!site_dir.join("state.pb").exists());
 }
@@ -1976,7 +1989,10 @@ fn site_reset_of_a_simulated_site_still_cleans_its_docker_resources_when_reachab
         .expect("run simulated site reset");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stderr), LOOPBACK_FLAG_STDERR);
+    assert_eq!(
+        text(&output.stderr),
+        format!("{OPEN_WARNING}{LOOPBACK_FLAG_STDERR}")
+    );
     assert_generated_simulated_bundle(&site_dir, "reset-site", "reset-node");
     docker.assert_empty_site_reset_requests(&["retained-site"]);
 }
@@ -2174,14 +2190,7 @@ fn site_init_replace_force_is_the_same_operation_as_site_reset() {
     std::fs::write(site_dir.join("state.pb"), b"retained state").expect("retained state");
 
     let output = dotc()
-        .args([
-            "site",
-            "init",
-            "--no-auth",
-            "--replace",
-            "--force",
-            "--site-dir",
-        ])
+        .args(["site", "init", "--replace", "--force", "--site-dir"])
         .arg(&site_dir)
         .args([
             "--inference",
@@ -2211,12 +2220,13 @@ fn site_init_replace_force_is_the_same_operation_as_site_reset() {
     );
     let stderr = text(&output.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!(lines.len(), 2, "{stderr}");
+    assert_eq!(lines.len(), 3, "{stderr}");
+    assert_eq!(lines[0], OPEN_WARNING.trim_end());
     assert!(
-        lines[0].starts_with("Notice: skipped Docker runtime cleanup because it is unreachable"),
+        lines[1].starts_with("Notice: skipped Docker runtime cleanup because it is unreachable"),
         "{stderr}"
     );
-    assert_eq!(format!("{}\n", lines[1]), LOOPBACK_FLAG_STDERR, "{stderr}");
+    assert_eq!(format!("{}\n", lines[2]), LOOPBACK_FLAG_STDERR, "{stderr}");
     assert_generated_simulated_bundle(&site_dir, "reset-site", "reset-node");
     assert!(!site_dir.join("state.pb").exists());
 }
@@ -2829,23 +2839,81 @@ fn site_init_interactive_and_noninteractive_conflict_at_parse_time() {
 }
 
 #[test]
-fn guided_site_init_rejects_disabling_authentication_before_writing() {
+fn guided_first_launch_defaults_to_open_access_and_warns_before_confirmation() {
     let fixture = TemporarySite::empty();
     let site = fixture.root.join("guided-site");
     let mut command = dotc();
     command
-        .args(["site", "init", "--interactive", "--no-auth", "--site-dir"])
+        .args([
+            "site",
+            "init",
+            "--interactive",
+            "--if-missing",
+            "--from-launcher",
+            "--site-dir",
+        ])
         .arg(&site)
-        .clear_test_environment();
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--name",
+            "Test node",
+            "--inference",
+            "simulated",
+            "--applications",
+            "simulated",
+        ])
+        .clear_test_environment()
+        .env("TERM", "dumb");
 
-    let run = run_in_pty(command, Session::new([])).expect("pseudo-terminal available");
-
-    assert_eq!(run.code(), Some(2), "{}", run.stderr());
+    let steps = [
+        Step::Wait("Anyone who can reach"),
+        Step::Wait("Write this site configuration?"),
+        Step::Send(b"yes\n"),
+    ];
+    let run = run_in_pty(command, Session::new(steps)).expect("pseudo-terminal available");
+    assert_eq!(run.code(), Some(0), "{}", run.session());
+    assert!(run.session().contains("--auth"));
     assert!(
-        run.stderr()
-            .contains("guided setup requires an administrator")
+        dotcore::StoppedSiteAccess::open(&site)
+            .expect("open site")
+            .authentication_disabled()
     );
-    assert!(!site.exists());
+}
+
+#[test]
+fn site_init_and_reset_never_ignore_protection_options() {
+    let fixture = TemporarySite::empty();
+    let site = fixture.root.join("missing");
+    for action in ["init", "reset"] {
+        for options in [
+            &["--auth"][..],
+            &["--administrator-name", "owner"],
+            &["--auth", "--no-auth"],
+        ] {
+            let output = dotc()
+                .args(["site", action, "--yaml", "--site-dir"])
+                .arg(&site)
+                .args(["--inference", "simulated", "--applications", "simulated"])
+                .args(options)
+                .clear_test_environment()
+                .output()
+                .expect("reject conflicting or incomplete setup");
+            assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+            assert!(output.stdout.is_empty());
+            let expected = if options.contains(&"--no-auth") {
+                "cannot be used with"
+            } else {
+                "--administrator-password-stdin"
+            };
+            assert!(
+                text(&output.stderr).contains(expected),
+                "{}",
+                text(&output.stderr)
+            );
+            assert!(!site.exists());
+        }
+    }
 }
 
 #[test]
@@ -2857,13 +2925,7 @@ fn guided_presentation_uses_the_controlling_terminal_and_keeps_process_streams_e
         assert!(!missing_parent.exists());
         let mut command = dotc();
         command
-            .args([
-                "site",
-                "init",
-                "--administrator-name",
-                "admin",
-                "--site-dir",
-            ])
+            .args(["site", "init", "--auth", "--site-dir"])
             .arg(&site_dir)
             .args([
                 "--host",
@@ -2881,12 +2943,11 @@ fn guided_presentation_uses_the_controlling_terminal_and_keeps_process_streams_e
             .clear_test_environment();
 
         // The answer is typed ahead of the prompt, on a terminal that answers no cursor query.
-        let steps = [Step::Send(answer.as_bytes())].into_iter().chain(
-            writes
-                .then_some(ADMINISTRATOR_PROMPTS)
-                .into_iter()
-                .flatten(),
-        );
+        let mut steps = vec![Step::Send(answer.as_bytes())];
+        if writes {
+            steps.extend([Step::Wait("Administrator username"), Step::Send(b"admin\n")]);
+            steps.extend(ADMINISTRATOR_PROMPTS);
+        }
         let session = Session::new(steps).without_cursor_position_answers();
         let Some(run) = run_in_pty(command, session) else {
             return;
@@ -6023,7 +6084,6 @@ fn yaml_site_commands_print_one_document_each() {
             .arg("--yaml")
             .arg("site")
             .args(verb)
-            .arg("--no-auth")
             .arg("--site-dir")
             .arg(&site_dir)
             .args([
@@ -6060,6 +6120,7 @@ fn yaml_site_commands_print_one_document_each() {
             .authentication_disabled()
     };
     assert!(authentication_disabled());
+    assert!(text(&initialized.stderr).contains(OPEN_WARNING));
     let protected = site_administrator(&site_dir, "fixture password long\n");
     assert_eq!(
         protected.status.code(),
@@ -6072,8 +6133,10 @@ fn yaml_site_commands_print_one_document_each() {
         .output()
         .expect("run site init again");
     assert!(!authentication_disabled());
+    assert!(!text(&kept.stderr).contains(OPEN_WARNING));
     let reset = site_command(&["reset"]).output().expect("run site reset");
     assert!(authentication_disabled());
+    assert!(text(&reset.stderr).starts_with(OPEN_WARNING));
     let mut validate = dotc();
     validate
         .args(["--yaml", "site", "validate", "--site-dir"])
@@ -7581,7 +7644,10 @@ fn site_reset_rejects_a_live_server_without_mutation_then_succeeds_after_shutdow
         .expect("retry reset after server shutdown");
 
     assert_eq!(reset.status.code(), Some(0), "{}", text(&reset.stderr));
-    assert_eq!(text(&reset.stderr), LOOPBACK_FLAG_STDERR);
+    assert_eq!(
+        text(&reset.stderr),
+        format!("{OPEN_WARNING}{LOOPBACK_FLAG_STDERR}")
+    );
     assert_generated_simulated_bundle(site_dir, "reset-site", "reset-node");
     docker.assert_empty_site_reset_requests(&["cli-test-site"]);
 }
@@ -8165,8 +8231,10 @@ fn unhosted_simulated_init(site_dir: &Path) -> Command {
     command
 }
 
-/// What non-interactive init and reset print on stderr for the loopback host flag: only the
-/// loopback warning, since the operator named the host.
+const OPEN_WARNING: &str = "Warning: Authentication will be off for a new site. \
+    Anyone who can reach it can manage it and use its models. \
+    Use --auth during setup or run dotc site administrator with the site stopped.\n";
+
 const LOOPBACK_FLAG_STDERR: &str = "Warning: only this machine can reach node host 127.0.0.1; \
     workers and remote apps need another host\n";
 

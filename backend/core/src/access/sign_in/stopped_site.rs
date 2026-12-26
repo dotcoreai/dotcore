@@ -60,7 +60,7 @@ impl StoppedSiteAccess {
         !self.account.users.is_empty()
     }
 
-    /// Whether setup explicitly disabled authentication for this site.
+    /// Whether the site has a saved policy allowing anonymous access.
     pub fn authentication_disabled(&self) -> bool {
         self.account.authentication_disabled
     }

@@ -24,7 +24,7 @@ use crate::{
     hosts::{ListenerHost, SystemHostEnvironment},
     launcher::StartCommand,
     output::{LazyTerminal, OutputFormat, write_yaml},
-    terminal::open_terminal,
+    terminal::{Message, open_terminal},
 };
 
 /// Initializes the site the root path options name, from the arguments or guided answers.
@@ -73,15 +73,23 @@ pub(super) async fn initialize(
     }
     let plan =
         AdministratorPlan::from_arguments(&arguments.configuration, format == OutputFormat::Yaml)
-            .context("no way to set up the administrator")?;
+            .context("authentication requires --administrator-password-stdin or a terminal")?;
     let start = (!arguments.from_launcher).then(|| StartCommand::for_paths(paths));
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
     let mut identities = HostAwareIdentityGenerator::new();
     let mut terminal = None;
-    let mode = CollectionMode::select(&arguments.configuration, || {
+    let mut mode = CollectionMode::select(&arguments.configuration, || {
         terminal.insert(open_terminal()).as_mut()
     })?;
+    if let CollectionMode::Guided { terminal } = &mut mode
+        && plan == AdministratorPlan::DisableAuthentication
+    {
+        terminal.prompt_context(&Message::Warning(administrator::OPEN_WARNING.to_owned()))?;
+    }
+    let warn_after_write = matches!(mode, CollectionMode::Arguments)
+        && !arguments.configuration.no_auth
+        && plan == AdministratorPlan::DisableAuthentication;
     let (report, setup) = initialize_site(
         arguments,
         &location,
@@ -97,6 +105,9 @@ pub(super) async fn initialize(
     drop(terminal);
     if let Some(site) = setup {
         administrator::setup_after_write(site, &plan)?;
+        if warn_after_write {
+            administrator::warn_open();
+        }
     }
     report.print(format, start.as_ref())
 }

@@ -11,7 +11,7 @@ Code: `backend/core/src/access/` (decisions), `backend/core/src/server/` and
 
 ## Capabilities
 
-- Protect site management and model calls with credentials, or explicitly run without authentication
+- Choose whether to protect site management and model calls with credentials
   ([running without authentication](#running-without-authentication)). Each app that uses models and
   each coding agent gets its own key, limited to inference.
 - Share one model with a friend's site without exposing anything else.
@@ -56,8 +56,8 @@ What Dotcore protects, and from whom:
   interfaces its role allows. It is trusted with the workloads placed on it and their secrets, and
   removing the node revokes it ([access](access.md#joining-a-node)).
 - **Another user on the site's machines** who doesn't own the site folder can't read the site's
-  credentials or use `dotc` on the site. Connecting from the machine itself grants no access;
-  explicitly disabling authentication opens management and inference to the network.
+  credentials. A local connection grants no special access. On an open site, anyone who can
+  reach it can manage it and call models.
 - **Another site holding a share** reaches only the one route the share grants
   ([access](access.md#sharing-a-model)).
 
@@ -73,7 +73,7 @@ Each layer, what it enforces, and the page that owns its rules:
 | Workloads | No platform credentials or control-plane access; an app's key reaches inference only | [Runtime: workloads](runtime.md#workloads) |
 | Secrets | Who holds each secret, and where it may appear | [Access: secrets](access.md#secrets) |
 | Connections | Encrypted private node connections and share tunnels, and a notice when the console's connection isn't encrypted | [Encrypting connections](#encrypting-connections) |
-| Authentication policy | An explicit choice at creation or reset, kept across starts | [Running without authentication](#running-without-authentication) |
+| Authentication policy | Saved at creation or reset, kept across starts | [Running without authentication](#running-without-authentication) |
 
 What Dotcore trusts, by design:
 
@@ -113,7 +113,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  SETUP["Site creation or reset"] -->|"explicit no-auth choice"| OPEN["Authentication disabled"]
+  SETUP["Site creation or reset"] -->|"default"| OPEN["Authentication disabled"]
   SETUP -->|"administrator"| PROTECTED["Authentication enabled"]
   OPEN --> CALL{"Ordinary management or inference call"}
   CALL -->|"no credential"| ALLOW["Allowed"]
@@ -124,9 +124,8 @@ flowchart TB
   OPEN -->|"stopped local administrator setup"| PROTECTED
 ```
 
-- Authentication is disabled only by an explicit choice at site creation or reset. The choice is
-  durable and applies in release and development builds. A missing or broken account never makes
-  that choice ([access](access.md#setting-up-the-administrator)).
+- Only a saved open policy permits anonymous access. A missing or broken account never grants it
+  ([access](access.md#setting-up-the-administrator)).
 - Ordinary management and inference calls may omit credentials when authentication is disabled.
   A supplied invalid credential is still refused. Issuing a local coding agent's credential still
   requires the [local management credential](access.md#managing-from-the-site-managers-machine).
@@ -139,7 +138,7 @@ flowchart TB
 ## Invariants
 
 - **Fail closed.** An entry point admits a call only on the identity and access manager's answer.
-  Unless authentication is explicitly disabled for management and inference, anything no rule names
+  Unless authentication is disabled for management and inference, anything no rule names
   is refused unless the caller holds the strongest credential that entry point accepts.
 - **An address never grants access**, loopback included. A loopback connection can come from a
   tunnel, another site or another user's process. Addresses only slow down repeated failed sign-ins.

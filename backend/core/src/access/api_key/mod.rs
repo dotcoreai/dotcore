@@ -32,8 +32,8 @@ pub(super) fn revoke_user_keys(site: &SiteRepository) -> Result<(), SiteReposito
     })
 }
 
-/// A management caller's key ownership. The administrator can also manage keys made before
-/// anyone had a user identity on a site that explicitly opted out of authentication.
+/// A management caller's key ownership. The administrator can also manage keys created
+/// while the site was open.
 #[derive(Debug)]
 struct OwnerScope {
     user_id: Option<String>,

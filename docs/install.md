@@ -29,9 +29,9 @@ You get two commands:
 
 ## First run
 
-Run `dotcore` to start. The first time, it sets up your site, the group of machines Dotcore manages. Guided setup asks you to create an administrator and choose an address on a network you trust (more in [Security](#security)).
+Run `dotcore` to set up and start your site, the group of machines Dotcore manages. **By default, anyone who can reach the site can manage it and use its models.** Choose an address on a trusted network. To require sign-in from the start, run `dotc site init --auth` before `dotcore`.
 
-Once it's up, open the console at the address it prints and sign in with your administrator account. **Get started** is the quickest way to your first model.
+Open the console at the address it prints. **Get started** is the quickest way to your first model.
 
 ## Add this machine to a site
 
@@ -39,13 +39,13 @@ Already have a site running on another machine? Don't install this one on its ow
 
 ## Security
 
-Sign in to manage your site. The console also uses your session to call models; other tools can use an [API key](usage.md#use-it-from-your-tools). Plain HTTP does not encrypt your password, key or other traffic. Use a trusted network or provide HTTPS through a trusted proxy. See [Security](../SECURITY.md).
+With authentication enabled, sign in to manage your site. The console uses your session to call models. Other tools need an [API key](usage.md#use-it-from-your-tools). Plain HTTP does not encrypt your password, key or other traffic. Use a trusted network or provide HTTPS through a trusted proxy. See [Security](../SECURITY.md).
 
 To reset the administrator password, stop the site and run `dotc site administrator` on the machine that hosts it. This ends every session but keeps your API keys. You can also use this command to enable sign-in on a site created without it.
 
 If the administrator account is missing or damaged, the same command recreates it without removing your deployments. **Recreating the account revokes its API keys.** After restarting the site, create replacement keys for your tools. Apps keep their keys. API keys created while sign-in was disabled also keep working.
 
-For scripted site creation or reset, `dotc site init` and `dotc site reset` offer `--no-auth` with explicit workload choices. This saves the choice across restarts and lets anyone who can reach the site manage it and use its models. It is not part of guided setup. See the commands' `--help` for options.
+**Reset creates a new site and leaves it open by default**, even if the old site required sign-in. Use `dotc site reset --auth` to protect the replacement. For scripted creation or reset, `--administrator-password-stdin` enables authentication. The saved choice survives restarts and upgrades.
 
 ## Update
 

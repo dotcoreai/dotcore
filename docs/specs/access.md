@@ -122,9 +122,13 @@ sequenceDiagram
   actor OP as You, on the machine
   participant CLI as dotc
   participant ST as Access store
-  OP->>CLI: Guided setup
-  CLI->>OP: Ask for a username and a hidden password
-  CLI->>ST: Administrator and password hash
+  alt Authentication requested
+    OP->>CLI: Protected setup
+    CLI->>OP: Ask for administrator credentials or read the supplied password
+    CLI->>ST: Administrator and password hash
+  else Default setup
+    CLI->>ST: Save open access
+  end
   Note over OP,ST: Later, with the site stopped
   OP->>CLI: Set a new password
   opt Missing or broken administrator account
@@ -134,9 +138,9 @@ sequenceDiagram
   CLI->>ST: New password hash, every session ended
 ```
 
-- Guided setup creates the site's first user, its administrator, and enables authentication. Scripted
-  setup reads the password from standard input unless you explicitly disable authentication at
-  site creation or reset. That choice persists across restarts in release and development builds.
+- Creation and reset save an open site unless you request authentication. Protected setup creates
+  the first administrator. Guided setup asks for a password and scripted setup reads it from standard
+  input. Restarts and upgrades keep the saved policy in release and development builds.
 - A protected site refuses to start if the administrator is missing or its account is broken. An
   absent or broken account never grants access or disables authentication. No account is created or
   claimed through the network.

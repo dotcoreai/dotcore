@@ -93,6 +93,9 @@ async fn reset_site(
         SiteResetSession::begin(site_dir, cleanups)
     }
     .map_err(|error| reset_transaction_failure(error, site_dir))?;
+    if !AdministratorPlan::protection_requested(&arguments.configuration) {
+        administrator::warn_open();
+    }
     let approval = RuntimeRemovalApproval {
         subject: format!("Site at {}", site_dir.display()),
         verb: "reset",
