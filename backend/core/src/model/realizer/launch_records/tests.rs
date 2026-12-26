@@ -407,15 +407,15 @@ async fn a_reused_process_loses_attribution_and_mixed_methods_do_not_get_one_lab
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     *node.port.process.lock().unwrap() = Some(identity("node-a", 41, 701));
     *node.port.host.lock().unwrap() = Some(9_000 * MIB);
     node.advance(Duration::from_millis(250));
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.set_engine((41, 700), 1_500, 150);
     node.port.estimate.store(true, Ordering::SeqCst);
     node.advance(Duration::from_millis(250));
-    node.reading(3).await;
+    node.completed_reading(3).await;
     node.advance(Duration::from_millis(10));
     records.ready("deployment", None, no_figures);
     let lines = node.lines(1).await;
@@ -444,10 +444,10 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
     node.set_engine((41, 700), 1_000, 100);
 
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     node.set_engine((41, 700), 3_000, 200);
     node.advance(Duration::from_millis(250));
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.set_engine((41, 700), 2_000, 150);
     node.advance(Duration::from_millis(100));
     records.ready("deployment", Some(context(32_768, 8_192)), no_figures);
@@ -650,18 +650,18 @@ async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
     let (figures, read_figures) = tokio::sync::oneshot::channel();
 
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     node.set_engine((41, 700), 2_000, 150);
     records.ready("deployment", None, move || {
         Box::pin(async move { read_figures.await.ok() })
     });
     // The ready reading is taken at ready, before the figures arrive.
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.set_engine((41, 700), 5_000, 150);
     node.advance(Duration::from_secs(1));
-    node.reading(3).await;
+    node.completed_reading(3).await;
     node.advance(Duration::from_secs(1));
-    node.reading(4).await;
+    node.completed_reading(4).await;
     records.ended(
         "deployment",
         LaunchEnd::Exited {
@@ -959,9 +959,9 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
     node.set_engine((41, 700), 1_000, 100);
 
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     node.advance(Duration::from_millis(400));
-    node.reading(2).await;
+    node.completed_reading(2).await;
     records.ended(
         "deployment",
         LaunchEnd::Exited {
@@ -1277,28 +1277,28 @@ async fn an_hour_closes_with_its_highest_readings_and_the_stop_line_covers_the_p
     node.set_engine((41, 700), 1_000, 100);
 
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     records.ready("deployment", None, no_figures);
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.lines(1).await;
     // The GPU and the host peak at different readings, and another workload grows meanwhile.
     node.set_shared((41, 700), 3_000, 100, 800, 24_000);
     node.advance(Duration::from_secs(1));
-    node.reading(3).await;
+    node.completed_reading(3).await;
     node.set_shared((41, 700), 1_000, 2_500, 500, 26_000);
     node.advance(Duration::from_secs(1));
-    node.reading(4).await;
+    node.completed_reading(4).await;
     node.set_host_unavailable((41, 700), 1_200);
     node.advance(Duration::from_secs(1));
-    node.reading(5).await;
+    node.completed_reading(5).await;
     node.set_engine((41, 700), 1_500, 300);
     node.advance(HOUR - Duration::from_secs(3));
-    node.reading(6).await;
+    node.completed_reading(6).await;
     let hour = node.lines(2).await;
     node.advance(Duration::from_secs(30 * 60));
-    node.reading(7).await;
+    node.completed_reading(7).await;
     node.advance(Duration::from_secs(10 * 60));
-    node.reading(8).await;
+    node.completed_reading(8).await;
     records.ended("deployment", LaunchEnd::Stopped, None);
     let lines = node.lines(3).await;
 
@@ -1431,9 +1431,9 @@ async fn slots_are_due_only_until_the_engine_exited() {
         let records = node.records();
         node.set_engine((41, 700), 1_000, 100);
         records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-        node.reading(1).await;
+        node.completed_reading(1).await;
         records.ready("deployment", None, no_figures);
-        node.reading(2).await;
+        node.completed_reading(2).await;
         node.lines(1).await;
         let ready = node.clock.wall_now();
         let highest = passes.iter().flatten().max().copied().unwrap_or(1_000);
@@ -1448,7 +1448,7 @@ async fn slots_are_due_only_until_the_engine_exited() {
                 None => node.set_exited(),
             }
             node.advance(Duration::from_secs(1));
-            node.reading(3 + count).await;
+            node.completed_reading(3 + count).await;
         }
         node.advance(Duration::from_millis(seen - last_pass));
         records.ended(
@@ -1530,14 +1530,14 @@ async fn an_exit_in_an_hour_already_closed_leaves_the_next_hours_slot_missed() {
     node.advance(Duration::from_secs(120));
     node.set_engine((41, 700), 1_000, 100);
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     records.ready("deployment", None, no_figures);
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.lines(1).await;
     let exited_at = node.clock.wall_now() + HOUR - Duration::from_millis(500);
     node.set_exited();
     node.advance(HOUR);
-    node.reading(3).await;
+    node.completed_reading(3).await;
     node.lines(2).await;
     node.advance(Duration::from_millis(200));
     records.ended("deployment", LaunchEnd::Stopped, Some(exited_at));
@@ -1571,16 +1571,16 @@ async fn late_wakes_never_add_up_to_a_slot_without_a_reading() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
     records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-    node.reading(1).await;
+    node.completed_reading(1).await;
     records.ready("deployment", None, no_figures);
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.lines(1).await;
     // Each wake comes 400 ms into its slot.
     node.advance(Duration::from_millis(1_400));
-    node.reading(3).await;
+    node.completed_reading(3).await;
     for count in 4..=8 {
         node.advance(Duration::from_secs(1));
-        node.reading(count).await;
+        node.completed_reading(count).await;
     }
     node.advance(Duration::from_millis(100));
     records.ended("deployment", LaunchEnd::Stopped, None);
@@ -1606,12 +1606,12 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
         node.set_engine((41, 700), 1_000, 100);
 
         records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-        node.reading(1).await;
+        node.completed_reading(1).await;
         records.ready("deployment", None, no_figures);
-        node.reading(2).await;
+        node.completed_reading(2).await;
         node.lines(1).await;
         node.advance(Duration::from_secs(5));
-        node.reading(3).await;
+        node.completed_reading(3).await;
         records.ended(
             "deployment",
             LaunchEnd::Exited {
@@ -2351,7 +2351,7 @@ impl ReleaseCase {
         };
         node.set_found(devices, Found::Measured);
         records.started(node.mark(), &desired(), &target, &engine(41, 700));
-        node.reading(1).await;
+        node.completed_reading(1).await;
 
         let half = Duration::from_millis(500);
         let mut request = None;
@@ -2378,7 +2378,7 @@ impl ReleaseCase {
             } else {
                 node.advance(half);
             }
-            node.reading(2 + index).await;
+            node.completed_reading(2 + index).await;
             if index == 0 {
                 node.lines(1).await;
             }
