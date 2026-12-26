@@ -427,13 +427,9 @@ recent requests and a deployment's recent attempts as they run
   [invariants](storage.md#invariants)).
 - Publish each public request's lifecycle to observability's recent request history
   ([publishing request lifecycles](#publishing-request-lifecycles)).
-- Count the chat attempts running on each node-hosted deployment, and report each one to the
-  request batches of the engine start that served it: its sizes, its timing on the router's clock,
-  the most attempts running at once beside it and how it ended
-  ([telemetry records](storage.md#telemetry-records)). The engine start is the one the hosting node
-  reports when the attempt is dispatched and still reports when it ends; otherwise the attempt is
-  left out, never attributed to another start. Each fallback attempt counts on the deployment it
-  reached.
+- Report each chat attempt, including each fallback, on the node-hosted deployment it reached.
+  Attribute it only if the hosting node reports the same engine start at dispatch and completion
+  ([telemetry](telemetry.md#recording-an-engine-start)).
 - Record each deployment's request activity, from admission until its answer ends and across
   fallback attempts, for the model scheduler. Admit no request to a deployment the scheduler closed
   to new requests, and tell the scheduler once its admitted requests have finished

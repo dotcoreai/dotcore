@@ -136,9 +136,9 @@ keeps the result as the deployment's snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
   parameter the engine sizes itself. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
-- ninfer, oMLX, Basalt and Strata's Glimmer engine can't pick each request's context themselves.
-  In full GPU, if you leave context per request blank on one of these engines, Dotcore keeps the
-  release's default as a derived value, capped at the maximum context. A value you set is kept.
+- Where the engine can't choose context per request in full GPU mode, Dotcore keeps the value
+  you set. If you leave it blank, Dotcore derives it from the release default, capped at the
+  maximum context.
 - In full GPU, Basalt's expert packs grow a shared context pool into the memory left after the
   expert cache and report its capacity. A dense pack with one parallel request also grows its pool;
   its started total is that request's context. With more parallel requests, a dense pack holds
@@ -224,10 +224,8 @@ sequenceDiagram
 - Any other readiness error is retried while the deployment keeps starting.
 - A failed deployment stays failed, with its diagnostics, until you act, also when the model
   scheduler resumed it. Nothing pauses or resumes it again on its own.
-- The hosting node records a launch line for each engine start of a local deployment: its memory
-  readings from the start, more often while it starts, and how the start ended, ready, failed or
-  stopped ([storage](storage.md#telemetry-records)). A crash restart is a new start; a backend
-  restart that finds the engine still running keeps its start.
+- The hosting node reports each local engine start and its memory use to observability
+  ([telemetry](telemetry.md#recording-an-engine-start)).
 
 ### Running an upstream deployment
 
