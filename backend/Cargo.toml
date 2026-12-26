@@ -63,6 +63,11 @@ x509-parser = "0.18.0"
 [profile.dev]
 debug = "line-tables-only"
 
+# Tunnels between sites open with elliptic-curve handshakes, which take hundreds of milliseconds
+# unoptimized and dominate the tests that open them.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
 [profile.debugging]
 inherits = "dev"
 debug = true

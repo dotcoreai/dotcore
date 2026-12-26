@@ -2671,7 +2671,7 @@ async fn paused_reconciliation_reconstructs_missing_current_state_from_safe_runt
     assert!(runtime_calls(&calls).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn loading_stopped_workload_records_startup_failure_without_restart() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let desired = TestDesired::new(calls.clone());

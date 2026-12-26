@@ -965,6 +965,9 @@ mod tests {
                     application: None,
                 },
                 crate::management_logs::ManagementLogAdmission::new(),
+                dotcore_domain::timing::Timing::test()
+                    .deployment
+                    .log_removal_grace,
             ),
             &PrivateServiceContext::new(PrivateNodeRole::Worker, "node-one"),
         );

@@ -4274,6 +4274,7 @@ mod tests {
                 application: Some(node.log_owner()),
             },
             ManagementLogAdmission::new(),
+            Timing::test().deployment.log_removal_grace,
         );
         reader
             .follow(FollowDeploymentLogsRequest {

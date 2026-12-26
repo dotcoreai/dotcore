@@ -3,6 +3,13 @@ nextest-version = { required = "0.9.103" }
 [profile.default]
 retries = 0
 fail-fast = false
+# Fail runaway tests after two minutes.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Warn only for hardware and network tests.
+[[profile.default.overrides]]
+filter = "test(/(^|::)(hw|net)_/)"
+slow-timeout = "10m"
 
 # Hardware profiles select one class by name prefix and run it serially; run them with
 # `--run-ignored only` through the `test-<class>` recipes.

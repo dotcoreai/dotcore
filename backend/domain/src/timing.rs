@@ -75,6 +75,7 @@ impl Timing {
                 friend_retry_max: Duration::from_secs(30),
                 friend_refresh_timeout: Duration::from_secs(5),
                 friend_refresh_cooldown: Duration::from_secs(1),
+                friend_confirmation_delay: Duration::from_secs(10),
                 upstream_success_max_age: Duration::from_secs(5 * 60),
                 upstream_connect_wait: Duration::from_secs(30),
                 engine_stop_confirmation: Duration::from_secs(60),
@@ -92,6 +93,7 @@ impl Timing {
             },
             deployment: DeploymentTiming {
                 crash_window: Duration::from_secs(10 * 60),
+                log_removal_grace: Duration::from_secs(5),
             },
             metrics: MetricsTiming {
                 store_sweep_interval: Duration::from_secs(10),
@@ -127,6 +129,9 @@ impl Timing {
                 ended_retention: Duration::from_secs(60),
             },
             private: PrivateTiming {
+                connect: Duration::from_secs(30),
+                tls_handshake: Duration::from_secs(10),
+                request: Duration::from_secs(30),
                 keepalive_interval: Duration::from_secs(10),
                 keepalive_timeout: Duration::from_secs(5),
             },
@@ -272,6 +277,11 @@ impl Timing {
         {
             return Err(TimingError::FriendRefresh);
         }
+        if self.model.friend_confirmation_delay.is_zero()
+            || self.model.friend_confirmation_delay >= self.model.upstream_healthy_interval
+        {
+            return Err(TimingError::FriendConfirmation);
+        }
         if sharing.tunnel_retry.initial.is_zero()
             || sharing.tunnel_retry.max < sharing.tunnel_retry.initial
             || sharing.tunnel_retry.max > self.model.friend_retry_max
@@ -359,6 +369,7 @@ impl Timing {
             // that a crash loop on a loaded host still spends its budget within it.
             deployment: DeploymentTiming {
                 crash_window: Duration::from_secs(5),
+                log_removal_grace: Duration::from_secs(1),
             },
             metrics: production.metrics,
             artifact: ArtifactTiming {
@@ -389,8 +400,10 @@ impl Timing {
             // A lost private connection is noticed within moments; a loopback ping answers far
             // sooner even on a loaded host.
             private: PrivateTiming {
+                tls_handshake: Duration::from_secs(1),
                 keepalive_interval: Duration::from_secs(1),
                 keepalive_timeout: Duration::from_secs(1),
+                ..production.private
             },
             // Long enough for a test terminal that answers, short enough that one that never
             // answers costs little.
@@ -515,6 +528,11 @@ pub enum TimingError {
     FriendRefresh,
 
     #[error(
+        "the pause before a returning friend's model is confirmed must be nonzero and shorter than the healthy interval"
+    )]
+    FriendConfirmation,
+
+    #[error(
         "a sharing site must keep serving after its last share is revoked until every receiving \
          site's next health check, and its retry after one failed probe, has heard it"
     )]
@@ -627,6 +645,11 @@ pub struct ModelTiming {
     /// Minimum time after a requested check before another request may trigger one.
     pub friend_refresh_cooldown: Duration,
 
+    /// Pause before the confirming check of a friend's model that just succeeded again after an
+    /// outage but is not ready yet, so it returns soon after its sharing site recovers instead of
+    /// waiting a healthy interval.
+    pub friend_confirmation_delay: Duration,
+
     /// Age after which an upstream endpoint's last successful verification no longer keeps it
     /// ready.
     pub upstream_success_max_age: Duration,
@@ -660,6 +683,9 @@ pub struct DeploymentTiming {
     /// Span within which the crashes of a deployment that was ready count against its crash
     /// budget; crashes further apart restart it without end.
     pub crash_window: Duration,
+
+    /// Time for open log sources to deliver their last lines after a deployment is removed.
+    pub log_removal_grace: Duration,
 }
 
 /// Timing of the metric store and the metric streams from nodes.
@@ -762,9 +788,18 @@ pub struct RescanTiming {
     pub ended_retention: Duration,
 }
 
-/// Real-time keepalive of the private connections between the site manager and its workers.
+/// Real-time bounds for private connections between the site manager and its workers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateTiming {
+    /// Time a worker may take to establish a TCP connection to its manager.
+    pub connect: Duration,
+
+    /// Time a manager may take to complete TLS after accepting the connection.
+    pub tls_handshake: Duration,
+
+    /// Deadline for a worker request that does not wait for operator input.
+    pub request: Duration,
+
     /// Pause between keepalive pings on a private connection.
     pub keepalive_interval: Duration,
 
@@ -1053,6 +1088,17 @@ mod tests {
         let mut timing = Timing::test();
         timing.model.friend_refresh_cooldown = timing.model.friend_retry_max;
         assert_eq!(timing.check(), Err(TimingError::FriendRefresh));
+    }
+
+    #[test]
+    fn friend_confirmation_requires_a_nonzero_delay_shorter_than_the_healthy_interval() {
+        let mut timing = Timing::test();
+        timing.model.friend_confirmation_delay = Duration::ZERO;
+        assert_eq!(timing.check(), Err(TimingError::FriendConfirmation));
+
+        let mut timing = Timing::test();
+        timing.model.friend_confirmation_delay = timing.model.upstream_healthy_interval;
+        assert_eq!(timing.check(), Err(TimingError::FriendConfirmation));
     }
 
     #[test]

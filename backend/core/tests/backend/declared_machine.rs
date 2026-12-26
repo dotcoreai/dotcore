@@ -108,6 +108,7 @@ async fn a_node_on_a_declared_machine_never_reads_real_hardware_and_its_models_t
 {
     let root = support::temporary_fast_fixture();
     let machine = support::declare_fixture_machine(&root, &["gb10"]);
+    support::configure_observation_interval(&root, 1);
     fs::write(
         root.join("catalog/models/fixture-model.yaml"),
         support::SIZED_FIXTURE_MODEL,
@@ -383,6 +384,7 @@ async fn a_starting_deployment_counts_once_on_a_mac() {
 async fn a_node_memory_watch_streams_a_deployments_claim_then_its_measured_use_then_its_removal() {
     let root = support::temporary_fast_fixture();
     let description = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    support::configure_observation_interval(&root, 1);
     fs::write(
         root.join("catalog/models/probe-model.yaml"),
         probe_model(false),
@@ -578,6 +580,7 @@ async fn two_deployments_that_fit_a_dedicated_gpu_never_read_past_its_total() {
 async fn a_deployment_estimated_above_its_gpu_fills_it_and_the_node_keeps_reporting() {
     let root = support::temporary_fast_fixture();
     support::declare_fixture_machine(&root, &["rtx-5090"]);
+    support::configure_observation_interval(&root, 1);
     fs::write(
         root.join("catalog/models/probe-model.yaml"),
         sized_probe_model("probe-model", 40 * GIB),
@@ -1137,6 +1140,7 @@ fn gauge_values(series: &MetricSeries) -> Vec<f64> {
 async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
     let root = support::temporary_fast_fixture();
     support::declare_fixture_machine(&root, &[machine]);
+    support::configure_observation_interval(&root, 1);
     for (index, bytes) in accelerator_bytes.iter().enumerate() {
         fs::write(
             root.join(format!("catalog/models/probe-model-{index}.yaml")),
@@ -1252,6 +1256,7 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
 async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
     let root = support::temporary_fast_fixture();
     let machine = support::declare_fixture_machine(&root, &["rtx-5090"]);
+    support::configure_observation_interval(&root, 1);
     fs::write(
         root.join("catalog/models/unsized-model.yaml"),
         unsized_probe_model(minimum),
@@ -1421,6 +1426,8 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
 async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u64]) {
     let root = support::temporary_fast_fixture();
     support::declare_fixture_machine(&root, &[machine]);
+    // Leave a watch tick between readings to see the ready model before it is measured.
+    support::configure_observation_interval(&root, 2);
     for (index, bytes) in accelerator_bytes.iter().enumerate() {
         fs::write(
             root.join(format!("catalog/models/probe-model-{index}.yaml")),
@@ -1447,7 +1454,7 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
     let mut watch = watch_node_memory(&backend).await;
     let mut states = Vec::new();
     let unbounded = |_: &MemoryPool, _: &[MemoryPool]| 0..=u64::MAX;
-    let (mut reading, idle) =
+    let (reading, idle) =
         follow_node_memory(&mut watch, &mut states, "idle", &unbounded, &|_, pools| {
             idle_pools(pools)
         })
@@ -1483,22 +1490,23 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
         drawn..=drawn
     };
 
+    // Start just after a fresh reading. Each model's first measurement is also the
+    // reading immediately before the next deployment.
+    follow_node_memory(
+        &mut watch,
+        &mut states,
+        "reading before the first deployment",
+        &bounds,
+        &|observed_at, _| observed_at != reading.as_ref(),
+    )
+    .await;
+
     for (index, bytes) in accelerator_bytes.iter().enumerate() {
-        // Deploying right after a reading leaves a whole interval before the next one.
-        let previous = reading;
-        follow_node_memory(
-            &mut watch,
-            &mut states,
-            &format!("reading before deploying model {index}"),
-            &bounds,
-            &|observed_at, _| observed_at != previous.as_ref(),
-        )
-        .await;
         let deployment_id = deploy_probe(&backend, &format!("probe-model-{index}")).await;
         estimates.borrow_mut().insert(deployment_id.clone(), *bytes);
         support::wait_for_ready(backend.management_address(), &deployment_id).await;
 
-        (reading, _) = follow_node_memory(
+        follow_node_memory(
             &mut watch,
             &mut states,
             &format!("model {index} measured"),
@@ -1821,6 +1829,7 @@ async fn claims_count_a_starting_deployment_once(
 ) {
     let root = support::temporary_fast_fixture();
     let description = support::declare_fixture_machine(&root, &[machine]);
+    support::configure_observation_interval(&root, 1);
     let darwin = description.platform().operating_system() == "darwin";
     if darwin {
         let [line, engine, _] = support::DARWIN_NIX_ENGINE_CATALOG else {

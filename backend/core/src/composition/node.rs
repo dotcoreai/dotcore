@@ -118,6 +118,7 @@ pub(super) struct NodeServices {
     view: AcceptedNodeViewAuthority,
     serving_targets: crate::serving_state::LocalServingTargetsSource,
     log_owners: crate::deployment_logs::DeploymentLogOwners,
+    log_removal_grace: Duration,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
     observation: NodeObservation,
     workload_metrics: WorkloadMetricsWriter,
@@ -134,7 +135,7 @@ impl NodeServices {
         super::routes::worker_private_services(
             self.view.clone(),
             self.serving_targets.clone(),
-            self.log_owners.clone(),
+            self.log_reader(),
             self.diagnostics.clone(),
         )
     }
@@ -157,6 +158,7 @@ impl NodeServices {
             self.view.clone(),
             self.log_owners.clone(),
             crate::management_logs::ManagementLogAdmission::new(),
+            self.log_removal_grace,
         )
     }
 
@@ -329,6 +331,7 @@ pub(super) async fn compose_node(
                 .as_ref()
                 .map(|application| application.log_owner()),
         },
+        log_removal_grace: timing.deployment.log_removal_grace,
         diagnostics: crate::diagnostic::NodeDiagnosticReader::new(
             &inputs.paths.root,
             runtime.accepted_view,

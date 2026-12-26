@@ -170,30 +170,19 @@ pub(super) fn assemble(
 pub(super) fn worker_private_services(
     view: AcceptedNodeViewAuthority,
     serving_targets: crate::serving_state::LocalServingTargetsSource,
-    log_owners: crate::deployment_logs::DeploymentLogOwners,
+    log_reader: crate::deployment_logs::DeploymentLogReader,
     diagnostics: crate::diagnostic::NodeDiagnosticReader,
 ) -> crate::server::private::PrivateServiceAssembly {
     crate::server::private::PrivateServiceAssembly::new(move |context, routes| {
         routes.add_service(
             crate::router::peer_service::PeerInferenceService::new(
-                crate::router::peer_service::ExactTargetAdmission::new(
-                    view.clone(),
-                    serving_targets,
-                ),
+                crate::router::peer_service::ExactTargetAdmission::new(view, serving_targets),
                 &context,
             )
             .into_server(),
         );
         routes.add_service(
-            crate::deployment_logs::DeploymentLogService::new(
-                crate::deployment_logs::DeploymentLogReader::new(
-                    view,
-                    log_owners,
-                    crate::management_logs::ManagementLogAdmission::new(),
-                ),
-                &context,
-            )
-            .into_server(),
+            crate::deployment_logs::DeploymentLogService::new(log_reader, &context).into_server(),
         );
         routes.add_service(
             crate::diagnostic::NodeDiagnosticService::new(diagnostics, &context).into_server(),

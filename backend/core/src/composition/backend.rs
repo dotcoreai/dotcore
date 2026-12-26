@@ -477,7 +477,6 @@ where
         &SystemHostResolver,
     )
     .await?;
-    let private_client = WorkerPrivateClientConfiguration::from_node_folder(&folder);
     let incarnation = NodeIncarnation::generate().map_err(|error| {
         super::CompositionError::composition_with_source(
             "generate worker process incarnation",
@@ -537,6 +536,8 @@ where
         timing,
         settings,
     };
+    let private_client =
+        WorkerPrivateClientConfiguration::from_node_folder(&folder, timing.private);
     let manager_endpoint = private_client.endpoint().map_err(|error| {
         super::CompositionError::composition_with_source("prepare worker manager client", error)
     })?;

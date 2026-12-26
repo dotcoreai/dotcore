@@ -1913,6 +1913,62 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
     );
     assert!(!cut_stream_body.contains("[DONE]"), "{cut_stream_body}");
 
+    // After an outage the model returns by itself, on its second successful check. No request is
+    // sent meanwhile, since one would trigger an early check.
+    transport.set(SHARE_ADDRESS, FakeTunnel::Offline);
+    clock.advance(next_health_check);
+    let offline = wait_for_lifecycle_while(
+        &mut model,
+        &added,
+        ModelDeploymentStatus::Unavailable,
+        READY_TIMEOUT,
+        || clock.advance(Timing::test().model.friend_retry_max),
+    )
+    .await;
+    assert_eq!(
+        offline.state.and_then(|state| state.sharing_site),
+        Some(offline_friend())
+    );
+    transport.set(
+        SHARE_ADDRESS,
+        FakeTunnel::Connected(upstream.base_url().parse().expect("tunnel URL")),
+    );
+    // Runs the pending retry, which leaves the confirming check still ahead.
+    clock.advance(Timing::test().model.friend_retry_max);
+    let confirming = wait_for_sharing_site(
+        &mut model,
+        &added,
+        SharingSiteObservation {
+            context_per_request: Some(16_384),
+            ..friends_model_observation(SharedModelState::Ready)
+        },
+    )
+    .await;
+    assert_eq!(
+        confirming.state.map(|state| state.status),
+        Some(ModelDeploymentStatus::Unavailable as i32)
+    );
+    clock.advance(Timing::test().model.friend_confirmation_delay);
+    wait_for_lifecycle(&mut model, &added, ModelDeploymentStatus::Ready).await;
+    let attempts = upstream.inference_attempt_count();
+    let recovered_chat = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"gemma","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    assert_eq!(recovered_chat.status, 200);
+    assert_one_inference_attempt(&upstream, attempts);
+    assert_eq!(
+        upstream.requests().last().map(share_headers),
+        Some((
+            "POST".to_owned(),
+            Some(format!("Bearer {SHARE_TOKEN}")),
+            Some("1".to_owned())
+        ))
+    );
+
     let probes_before_restart = upstream
         .requests()
         .iter()
@@ -2730,112 +2786,6 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
         stopped_at.elapsed()
     );
     assert_eq!(simulation.received_chat_requests().len(), 2);
-    owner.backend.stop().await;
-}
-
-#[tokio::test]
-async fn a_friend_recovers_automatically_after_three_owner_restarts_and_a_recipient_restart() {
-    install_credential_guard();
-    let relay = LocalRelay::start().await;
-    let mut owner = RelaySite::start_sharing(&relay).await;
-    let receiving = RelaySite::start_receiving(&relay).await;
-    let local = create_ready_local_model(
-        &mut owner.backend.model_client(),
-        local_creation_request("fixture-model".to_owned()),
-    )
-    .await;
-    let created = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
-    let mut receiving_models = receiving.backend.model_client();
-    let (added, _) =
-        add_friends_model_when_ready(&mut receiving_models, &created.share_string, TUNNEL_TIMEOUT)
-            .await;
-    let request = streamed_friend_request("use the original share");
-    // After an outage, the confirming check can fall a full healthy interval after the first success.
-    let recovery_limit = Duration::from_secs(120);
-
-    for restart in 1..=3 {
-        let RelaySite {
-            backend,
-            fixture,
-            clock,
-            simulated,
-        } = owner;
-        backend.stop().await;
-        wait_for_state_release(&fixture).await;
-        receiving
-            .clock
-            .advance(Timing::test().model.upstream_healthy_interval * 2);
-        let offline = wait_for_lifecycle_with_timeout(
-            &mut receiving_models,
-            &added,
-            ModelDeploymentStatus::Unavailable,
-            RECOVERY_TIMEOUT,
-        )
-        .await;
-        assert_eq!(
-            offline.state.and_then(|state| state.sharing_site),
-            Some(offline_friend())
-        );
-
-        owner = RelaySite::start(&relay, fixture, clock, simulated, |_| {}).await;
-        wait_for_lifecycle(
-            &mut owner.backend.model_client(),
-            &local,
-            ModelDeploymentStatus::Ready,
-        )
-        .await;
-        let ready_at = std::time::Instant::now();
-        let recovered = wait_for_lifecycle_with_timeout(
-            &mut receiving_models,
-            &added,
-            ModelDeploymentStatus::Ready,
-            recovery_limit,
-        )
-        .await;
-        assert_eq!(
-            recovered.state.and_then(|state| state.sharing_site),
-            Some(friends_model_observation(SharedModelState::Ready))
-        );
-        let answer = request_at_with_timeout(
-            receiving.backend.inference_address(),
-            "POST",
-            "/v1/chat/completions",
-            &request,
-            TUNNEL_TIMEOUT,
-        )
-        .await;
-        assert_eq!(answer.status, 200);
-        assert_simulated_friend_stream(&answer.body);
-        assert!(
-            ready_at.elapsed() < recovery_limit,
-            "the original share served in {:?}",
-            ready_at.elapsed()
-        );
-        eprintln!(
-            "owner restart {restart}: original share served in {:?} from owner readiness",
-            ready_at.elapsed()
-        );
-    }
-
-    let receiving = receiving.restart(&relay).await;
-    wait_for_lifecycle_with_timeout(
-        &mut receiving.backend.model_client(),
-        &added,
-        ModelDeploymentStatus::Ready,
-        recovery_limit,
-    )
-    .await;
-    let answer = request_at_with_timeout(
-        receiving.backend.inference_address(),
-        "POST",
-        "/v1/chat/completions",
-        &request,
-        TUNNEL_TIMEOUT,
-    )
-    .await;
-    assert_eq!(answer.status, 200);
-    assert_simulated_friend_stream(&answer.body);
-    receiving.backend.stop().await;
     owner.backend.stop().await;
 }
 
@@ -3805,6 +3755,16 @@ async fn wait_for_lifecycle_with_timeout(
     lifecycle: ModelDeploymentStatus,
     timeout: Duration,
 ) -> ModelDeployment {
+    wait_for_lifecycle_while(client, deployment, lifecycle, timeout, || {}).await
+}
+
+async fn wait_for_lifecycle_while(
+    client: &mut ModelClient,
+    deployment: &ModelDeployment,
+    lifecycle: ModelDeploymentStatus,
+    timeout: Duration,
+    mut while_waiting: impl FnMut(),
+) -> ModelDeployment {
     let started = std::time::Instant::now();
     let mut last_observed = None;
     let result = tokio::time::timeout(timeout, async {
@@ -3827,6 +3787,7 @@ async fn wait_for_lifecycle_with_timeout(
                 }
                 last_observed = current;
             }
+            while_waiting();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

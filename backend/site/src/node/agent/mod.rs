@@ -24,6 +24,7 @@ use std::{
 
 use anyhow::Context as _;
 use dotcore_domain::hardware_observation::{AcceleratorProcessObservation, HardwareSnapshotSource};
+use dotcore_domain::timing::PrivateTiming;
 use dotcore_domain::{
     ExecutionPlatform, SiteNodeId,
     clock::{Clock, next_boundary, slot_start},
@@ -82,12 +83,15 @@ pub struct WorkerPrivateClientConfiguration {
     manager_certificate_der: Vec<u8>,
     worker_certificate_der: Vec<u8>,
     worker_private_key_pkcs8: Vec<u8>,
-    bounds: ManagerTransportBounds,
+    bounds: PrivateTiming,
 }
 
 impl WorkerPrivateClientConfiguration {
     /// Projects exact manager pin, site identity, and node identity from startup custody.
-    pub fn from_node_folder(folder: &crate::node::folder::ValidatedNodeFolder) -> Self {
+    pub fn from_node_folder(
+        folder: &crate::node::folder::ValidatedNodeFolder,
+        bounds: PrivateTiming,
+    ) -> Self {
         Self {
             manager_endpoint: folder.manager_endpoint().clone(),
             site_id: folder.site_id().to_owned(),
@@ -97,7 +101,7 @@ impl WorkerPrivateClientConfiguration {
             manager_certificate_der: folder.manager_certificate_der().to_vec(),
             worker_certificate_der: folder.worker_certificate_der().to_vec(),
             worker_private_key_pkcs8: folder.worker_private_key_pkcs8_der().to_vec(),
-            bounds: ManagerTransportBounds::default(),
+            bounds,
         }
     }
 
@@ -167,42 +171,6 @@ impl fmt::Debug for WorkerPrivateClientConfiguration {
             .field("worker_private_key_pkcs8", &"<redacted>")
             .field("bounds", &self.bounds)
             .finish()
-    }
-}
-
-/// Bounds of the authenticated worker-to-manager transport.
-///
-/// A manager host can vanish mid-exchange without closing its connections, for example when it
-/// powers off after accepting a connection. Every connection step and request is bounded and
-/// established connections are pinged, so no node channel waits on a silent manager indefinitely.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ManagerTransportBounds {
-    /// TCP connection establishment.
-    connect: Duration,
-
-    /// TLS handshake once the TCP connection is established; the connect bound does not cover it.
-    tls_handshake: Duration,
-
-    /// One request on an established connection. Manager exchanges answer immediately, without
-    /// holding a request open.
-    request: Duration,
-
-    /// Interval of HTTP/2 keepalive pings on an established connection, including while idle.
-    keepalive_interval: Duration,
-
-    /// Time an HTTP/2 keepalive probe may go unanswered before the connection is closed.
-    keepalive_timeout: Duration,
-}
-
-impl Default for ManagerTransportBounds {
-    fn default() -> Self {
-        Self {
-            connect: Duration::from_secs(30),
-            tls_handshake: Duration::from_secs(10),
-            request: Duration::from_secs(30),
-            keepalive_interval: Duration::from_secs(10),
-            keepalive_timeout: Duration::from_secs(5),
-        }
     }
 }
 

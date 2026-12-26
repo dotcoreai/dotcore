@@ -48,7 +48,7 @@ async fn a_silent_manager_path_leaves_no_gap_and_no_double_count_after_it_recove
             },
             ..support::ProcessTestControls::default()
         },
-        support::ProcessTestControls::default(),
+        metric_worker(),
         &[],
     ) else {
         return;
@@ -124,7 +124,9 @@ async fn a_silent_manager_path_leaves_no_gap_and_no_double_count_after_it_recove
 
 #[tokio::test]
 async fn a_worker_streams_to_a_restarted_manager_without_buckets_before_its_start() {
-    let Some(mut harness) = support::TwoProcessObservationHarness::start() else {
+    let Some(mut harness) =
+        support::TwoProcessObservationHarness::start_with_worker_controls(metric_worker())
+    else {
         return;
     };
     let manager_address = harness
@@ -192,6 +194,14 @@ async fn a_worker_streams_to_a_restarted_manager_without_buckets_before_its_star
         harness.worker_mut().is_running(),
         "the worker streamed to the new manager without a restart"
     );
+}
+
+/// Reconnect promptly when the manager returns. The worker still samples and
+/// flushes whole buckets on the normal schedule throughout the outage.
+fn metric_worker() -> support::ProcessTestControls {
+    let mut worker = support::ProcessTestControls::default();
+    worker.timing.metrics.stream_retry_interval = Duration::from_millis(100);
+    worker
 }
 
 async fn metrics_client(
