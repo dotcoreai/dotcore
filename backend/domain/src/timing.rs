@@ -93,6 +93,7 @@ impl Timing {
             },
             deployment: DeploymentTiming {
                 crash_window: Duration::from_secs(10 * 60),
+                log_removal_grace: Duration::from_secs(5),
             },
             metrics: MetricsTiming {
                 store_sweep_interval: Duration::from_secs(10),
@@ -368,6 +369,7 @@ impl Timing {
             // that a crash loop on a loaded host still spends its budget within it.
             deployment: DeploymentTiming {
                 crash_window: Duration::from_secs(5),
+                log_removal_grace: Duration::from_secs(1),
             },
             metrics: production.metrics,
             artifact: ArtifactTiming {
@@ -681,6 +683,9 @@ pub struct DeploymentTiming {
     /// Span within which the crashes of a deployment that was ready count against its crash
     /// budget; crashes further apart restart it without end.
     pub crash_window: Duration,
+
+    /// Time for open log sources to deliver their last lines after a deployment is removed.
+    pub log_removal_grace: Duration,
 }
 
 /// Timing of the metric store and the metric streams from nodes.

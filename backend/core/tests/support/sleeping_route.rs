@@ -12,6 +12,7 @@ use dotcore::{
     composition::{BackendOptions, BackendTestOverrides},
     testing::{ManualClock, SimulatedInferenceTestSupport, Timing},
 };
+use dotcore_domain::clock::Clock;
 use dotcore_node_hardware::{MachineDescription, MachineWorkload};
 use dotcore_proto::{
     dotcore::{
@@ -38,7 +39,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::{
     CONVERGENCE_DEADLINE, RunningBackend, SIZED_FIXTURE_MODEL, TemporaryFixture, configuration,
     declare_fixture_machine, exact_placement, hidden_model_exposure, instant_startup_timing,
-    local_model_configuration, temporary_fast_fixture, wait_for_listed_hardware,
+    local_model_configuration, temporary_fast_fixture, wait_for_listed_hardware_after,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -98,6 +99,7 @@ impl SleepingRoute {
     ) -> Self {
         let fixture = temporary_fast_fixture();
         let machine = declare_fixture_machine(&fixture, &["rtx-5090"]);
+        super::configure_observation_interval(&fixture, 1);
         // The estimate takes one MiB of GPU memory per token of total context.
         let model = SIZED_FIXTURE_MODEL.replace(
             "equation: \"${modelBytes}\"",
@@ -291,7 +293,14 @@ impl SleepingRoute {
         let expected = machine
             .render(&workloads, std::time::UNIX_EPOCH)
             .expect("declared machine snapshot");
-        wait_for_listed_hardware(self.backend.management_address(), "fixture-node", expected).await;
+        // Equal-sized members leave identical totals. A pre-swap sample cannot prove the swap.
+        wait_for_listed_hardware_after(
+            self.backend.management_address(),
+            "fixture-node",
+            expected,
+            Some(self.clock.wall_now()),
+        )
+        .await;
     }
 
     /// Deletes `rule` at the generation it was read.

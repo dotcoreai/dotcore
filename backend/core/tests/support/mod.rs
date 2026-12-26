@@ -1165,6 +1165,18 @@ pub async fn wait_for_listed_hardware(
     node_id: &str,
     expected: dotcore_proto::dotcore::observation::v1::HardwareSnapshot,
 ) {
+    wait_for_listed_hardware_after(manager_address, node_id, expected, None).await;
+}
+
+/// A swap can change the workloads without changing total memory use. When a cutoff
+/// is supplied, the listed hardware must come from a reading after that transition.
+async fn wait_for_listed_hardware_after(
+    manager_address: SocketAddr,
+    node_id: &str,
+    expected: dotcore_proto::dotcore::observation::v1::HardwareSnapshot,
+    after: Option<std::time::SystemTime>,
+) {
+    let after = after.map(dotcore_proto::timestamp::timestamp_from);
     let expected = dotcore_proto::dotcore::observation::v1::HardwareSnapshot {
         observed_at: None,
         ..expected
@@ -1175,7 +1187,7 @@ pub async fn wait_for_listed_hardware(
     let mut last = None;
     let listed = tokio::time::timeout(CONVERGENCE_DEADLINE, async {
         loop {
-            let snapshot = site
+            let mut snapshot = site
                 .list_hardware_snapshots(ListHardwareSnapshotsRequest {})
                 .await
                 .expect("manager hardware list")
@@ -1183,24 +1195,26 @@ pub async fn wait_for_listed_hardware(
                 .machines
                 .into_iter()
                 .find(|machine| machine.machine_id == node_id)
-                .and_then(|machine| machine.snapshot)
-                .map(
-                    |snapshot| dotcore_proto::dotcore::observation::v1::HardwareSnapshot {
-                        observed_at: None,
-                        ..snapshot
-                    },
-                );
-            if snapshot.as_ref() == Some(&expected) {
+                .and_then(|machine| machine.snapshot);
+            let observed = snapshot
+                .as_mut()
+                .and_then(|sample| sample.observed_at.take());
+            let fresh = after.as_ref().is_none_or(|cutoff| {
+                observed
+                    .as_ref()
+                    .is_some_and(|time| (time.seconds, time.nanos) > (cutoff.seconds, cutoff.nanos))
+            });
+            if fresh && snapshot.as_ref() == Some(&expected) {
                 return;
             }
-            last = snapshot;
+            last = Some((observed, snapshot));
             tokio::time::sleep(RETAINED_STATE_POLL_INTERVAL).await;
         }
     })
     .await;
     assert!(
         listed.is_ok(),
-        "node {node_id} hardware never matched; expected {expected:?}, last listed {last:?}"
+        "node {node_id} hardware never matched after {after:?}; expected {expected:?}, last listed {last:?}"
     );
 }
 

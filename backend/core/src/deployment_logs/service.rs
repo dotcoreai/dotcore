@@ -66,10 +66,6 @@ type FollowFrames =
 /// Frames buffered toward the manager before the source readers wait for it.
 const FRAME_BUFFER: usize = 64;
 
-/// Longest a follow of a removed deployment waits for its open sources to end, so their last
-/// lines still arrive while a source that never ends cannot hold the follow.
-const REMOVAL_GRACE: Duration = Duration::from_secs(5);
-
 /// Node-hosted private receiver for manager deployment-log reads.
 pub(crate) struct DeploymentLogService {
     reader: DeploymentLogReader,
@@ -151,12 +147,13 @@ impl DeploymentLogReader {
         view: AcceptedNodeViewAuthority,
         owners: DeploymentLogOwners,
         admission: ManagementLogAdmission,
+        removal_grace: Duration,
     ) -> Self {
         Self {
             view,
             owners,
             admission,
-            removal_grace: REMOVAL_GRACE,
+            removal_grace,
         }
     }
 
@@ -351,13 +348,6 @@ impl DeploymentLogReader {
             stream,
             cancellation,
         )))
-    }
-
-    /// Waits at most `grace` for the open sources of a removed deployment's follows to end.
-    #[cfg(test)]
-    pub(crate) fn with_removal_grace(mut self, grace: Duration) -> Self {
-        self.removal_grace = grace;
-        self
     }
 }
 

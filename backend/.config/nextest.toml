@@ -3,11 +3,10 @@ nextest-version = { required = "0.9.103" }
 [profile.default]
 retries = 0
 fail-fast = false
-# Ends and fails a test after two minutes, several times what the slowest one needs on a loaded host.
+# Fail runaway tests after two minutes.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# Real hardware and network qualification wait on real devices and long silences, so they only
-# report as slow. Every profile inherits this.
+# Warn only for hardware and network tests.
 [[profile.default.overrides]]
 filter = "test(/(^|::)(hw|net)_/)"
 slow-timeout = "10m"

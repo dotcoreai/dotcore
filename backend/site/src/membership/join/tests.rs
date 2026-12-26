@@ -1350,8 +1350,16 @@ async fn connections_beyond_the_limit_reach_no_join_until_one_closes() {
 
 #[tokio::test]
 async fn a_commit_reply_that_does_not_arrive_in_time_keeps_the_folder() {
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
     let harness = Harness::start(Options {
-        after_publish: Some(Box::new(|| std::thread::sleep(Duration::from_secs(2)))),
+        after_publish: Some(Box::new(move || {
+            released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the client timed out waiting for the commit");
+        })),
         ..Options::default()
     })
     .await;
@@ -1370,6 +1378,7 @@ async fn a_commit_reply_that_does_not_arrive_in_time_keeps_the_folder() {
         )
         .await
         .expect_err("the commit reply is late");
+    release.send(()).expect("release the commit reply");
     assert!(
         matches!(
             &error,

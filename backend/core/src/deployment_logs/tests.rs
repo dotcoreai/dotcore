@@ -1442,9 +1442,7 @@ struct Worker {
     /// Admission of the worker's listener.
     admission: ManagementLogAdmission,
 
-    /// Longest a follow of a removed deployment waits for its open sources, when not the
-    /// default.
-    removal_grace: Option<Duration>,
+    removal_grace: Duration,
     service: DeploymentLogService,
 }
 
@@ -1455,23 +1453,22 @@ impl Worker {
 
     /// A worker whose follows of a removed deployment wait at most `grace` for open sources.
     fn with_removal_grace(owner: ScriptedOwner, grace: Duration) -> Self {
-        let worker = Self::new(owner);
-        Self {
-            service: DeploymentLogService::new(
-                DeploymentLogReader::new(
-                    worker.view.clone(),
-                    owners(&worker.owner, None),
-                    ManagementLogAdmission::new(),
-                )
-                .with_removal_grace(grace),
-                &PrivateServiceContext::new(PrivateNodeRole::Worker, WORKER_NODE_ID),
-            ),
-            removal_grace: Some(grace),
-            ..worker
-        }
+        Self::build(owner, None, grace)
     }
 
     fn with_application(owner: ScriptedOwner, application: Option<ScriptedOwner>) -> Self {
+        Self::build(
+            owner,
+            application,
+            Timing::test().deployment.log_removal_grace,
+        )
+    }
+
+    fn build(
+        owner: ScriptedOwner,
+        application: Option<ScriptedOwner>,
+        removal_grace: Duration,
+    ) -> Self {
         let view = installed_view();
         let owner = Arc::new(owner);
         let application = application.map(Arc::new);
@@ -1481,6 +1478,7 @@ impl Worker {
                     view.clone(),
                     owners(&owner, application.as_ref()),
                     ManagementLogAdmission::new(),
+                    removal_grace,
                 ),
                 &PrivateServiceContext::new(PrivateNodeRole::Worker, WORKER_NODE_ID),
             ),
@@ -1488,7 +1486,7 @@ impl Worker {
             owner,
             application,
             admission: ManagementLogAdmission::new(),
-            removal_grace: None,
+            removal_grace,
         }
     }
 
@@ -1541,13 +1539,7 @@ impl Worker {
                 PrivateServiceAssembly::new(move |context, routes| {
                     routes.add_service(
                         DeploymentLogService::new(
-                            {
-                                let reader = DeploymentLogReader::new(view, owners, admission);
-                                match removal_grace {
-                                    Some(grace) => reader.with_removal_grace(grace),
-                                    None => reader,
-                                }
-                            },
+                            DeploymentLogReader::new(view, owners, admission, removal_grace),
                             &context,
                         )
                         .into_server(),

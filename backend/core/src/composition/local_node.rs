@@ -56,7 +56,7 @@ use crate::{
 #[tokio::test]
 async fn manager_node_runtime_actions_run_under_leased_authority() {
     let site = LocalNodeSite::new();
-    let harness = LocalNodeHarness::start(&site, BackendTestOverrides::test()).await;
+    let harness = LocalNodeHarness::start_model(&site).await;
     let deployment_id = harness.create(None).await;
     harness
         .wait_for_status(&deployment_id, ModelDeploymentStatus::Ready)
@@ -96,7 +96,7 @@ async fn manager_node_runtime_actions_run_under_leased_authority() {
 #[tokio::test]
 async fn manager_node_inference_and_logs_go_in_process_without_a_private_listener() {
     let site = LocalNodeSite::new();
-    let harness = LocalNodeHarness::start(&site, BackendTestOverrides::test()).await;
+    let harness = LocalNodeHarness::start_model(&site).await;
     let deployment_id = harness.create(Some("manager-route")).await;
     harness
         .wait_for_status(&deployment_id, ModelDeploymentStatus::Ready)
@@ -161,10 +161,11 @@ async fn manager_node_inference_and_logs_go_in_process_without_a_private_listene
 async fn manager_node_teardown_completes_through_cleanup_evidence_and_a_receipt_across_a_restart() {
     let site = LocalNodeSite::new();
     let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
-        .with_lifecycle_delays(Duration::ZERO, Duration::from_millis(1_500))
+        .with_lifecycle_delays(Duration::ZERO, Duration::ZERO)
+        .with_stop_gate()
         .with_retained_workloads();
     let overrides = BackendTestOverrides {
-        simulated_runtime: Some(runtime),
+        simulated_runtime: Some(runtime.clone()),
         ..BackendTestOverrides::test()
     };
     let harness = LocalNodeHarness::start(&site, overrides.clone()).await;
@@ -184,6 +185,9 @@ async fn manager_node_teardown_completes_through_cleanup_evidence_and_a_receipt_
     harness
         .wait_for_status(&deployment_id, ModelDeploymentStatus::Unloading)
         .await;
+    tokio::time::timeout(Duration::from_secs(10), runtime.wait_for_stop_gate())
+        .await
+        .expect("the worker reaches the stop gate before restart");
     drop(harness);
     assert!(
         site.declaration(&deployment_id).is_some(),
@@ -192,6 +196,7 @@ async fn manager_node_teardown_completes_through_cleanup_evidence_and_a_receipt_
 
     site.wait_for_release().await;
     let restarted = LocalNodeHarness::start(&site, overrides).await;
+    runtime.release_stop_gate();
     restarted.wait_for_removal(&deployment_id).await;
 
     assert_eq!(site.declaration(&deployment_id), None);
@@ -255,7 +260,7 @@ async fn a_manager_restart_finds_running_manager_node_workloads_without_relaunch
 async fn the_manager_node_pins_a_synthetic_local_development_image_and_the_site_records_it() {
     // A simulated target pins without the node's image store, which holds no image here.
     let site = LocalNodeSite::new().with_tag_only_engine();
-    let harness = LocalNodeHarness::start(&site, BackendTestOverrides::test()).await;
+    let harness = LocalNodeHarness::start_model(&site).await;
 
     let deployment_id = harness.create(None).await;
     harness
@@ -276,7 +281,7 @@ async fn the_manager_node_pins_a_synthetic_local_development_image_and_the_site_
 #[tokio::test]
 async fn the_manager_node_pins_a_development_source_engine_once_and_keeps_it_across_a_restart() {
     let site = LocalNodeSite::new().with_development_source_engine();
-    let harness = LocalNodeHarness::start(&site, BackendTestOverrides::test()).await;
+    let harness = LocalNodeHarness::start_model(&site).await;
     let deployment_id = harness.create(None).await;
     harness
         .wait_for_status(&deployment_id, ModelDeploymentStatus::Ready)
@@ -316,7 +321,7 @@ async fn the_manager_node_pins_a_development_source_engine_once_and_keeps_it_acr
 
     // A restarted manager keeps the store path its node pinned first.
     site.wait_for_release().await;
-    let restarted = LocalNodeHarness::start(&site, BackendTestOverrides::test()).await;
+    let restarted = LocalNodeHarness::start_model(&site).await;
     restarted
         .wait_for_status(&deployment_id, ModelDeploymentStatus::Ready)
         .await;
@@ -626,6 +631,19 @@ struct LocalNodeHarness {
 }
 
 impl LocalNodeHarness {
+    async fn start_model(site: &LocalNodeSite) -> Self {
+        let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0)
+            .with_lifecycle_delays(Duration::ZERO, Duration::ZERO);
+        Self::start(
+            site,
+            BackendTestOverrides {
+                simulated_runtime: Some(runtime),
+                ..BackendTestOverrides::test()
+            },
+        )
+        .await
+    }
+
     async fn start(site: &LocalNodeSite, overrides: BackendTestOverrides) -> Self {
         let BackendServices {
             model_pointers: _,
