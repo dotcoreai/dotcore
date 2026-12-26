@@ -748,9 +748,9 @@ fn nvidia_adapter_reports_canonical_device_and_lifetime_safe_process_memory() {
         panic!("fixture GPU must be detected");
     };
     // Unresolved lifetimes invalidate a workload sample, not the independent device counter.
-    let sample = poller.memory_reader().unwrap().read();
-    assert_eq!(sample.devices[0].memory_used_bytes, Some(400));
-    assert_eq!(sample.processes, Err(UnavailableReason::CollectionFailed));
+    let reader = poller.memory_reader().unwrap();
+    assert_eq!(reader.devices()[0].memory_used_bytes, Some(400));
+    assert_eq!(reader.processes(), Err(UnavailableReason::CollectionFailed));
 
     let observation = poller.poll().expect("NVIDIA observation");
 
@@ -1335,6 +1335,7 @@ fn only_a_signal_the_device_does_not_support_is_left_out_of_its_supported_signal
 
 #[test]
 fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendors() {
+    let calls = Arc::new(AtomicUsize::new(0));
     let processes = FakeProcessTable::new([(1, 0, 1), (41, 1, 700), (1275, 41, 800)]);
     let collector = HardwareSnapshotCollector::new(
         FakeHost(Ok(host_facts())),
@@ -1355,7 +1356,7 @@ fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendo
                     }]],
                     device_count_calls: Arc::new(AtomicUsize::new(0)),
                     indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
-                    uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+                    uuid_poll_calls: calls.clone(),
                     cuda_driver_version: None,
                 },
                 Arc::new(processes),
@@ -1397,6 +1398,14 @@ fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendo
         }
     );
     collector.collect_observation();
+    calls.store(0, Ordering::SeqCst);
+    let mut staged = collector.sample_device_memory();
+    assert_eq!(staged.accelerators[0].memory_used_bytes, Some(400));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    collector.complete_device_memory(&mut staged);
+    // Two process listings verify the lifetime, without reading device memory again.
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(staged, collector.sample_memory());
     assert_eq!(
         collector.sample_memory(),
         MemorySample {

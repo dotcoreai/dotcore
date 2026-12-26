@@ -224,6 +224,16 @@ pub trait HardwareSnapshotSource {
         }
     }
 
+    /// Starts a dedicated memory pass with the device counters, before process enumeration.
+    /// Sources that already have every part together return their complete sample.
+    fn sample_device_memory(&self) -> MemorySample {
+        self.sample_memory()
+    }
+
+    /// Finishes the same pass with host memory and process rows, without rereading devices.
+    /// A caller interested only in independent device use may omit this step.
+    fn complete_device_memory(&self, _sample: &mut MemorySample) {}
+
     /// Returns one complete public and private node observation.
     fn collect_observation(&self) -> NodeHardwareObservation {
         NodeHardwareObservation {
@@ -254,6 +264,14 @@ impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for std::sync::A
     fn sample_memory(&self) -> MemorySample {
         (**self).sample_memory()
     }
+
+    fn sample_device_memory(&self) -> MemorySample {
+        (**self).sample_device_memory()
+    }
+
+    fn complete_device_memory(&self, sample: &mut MemorySample) {
+        (**self).complete_device_memory(sample);
+    }
 }
 
 impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for Box<S> {
@@ -271,5 +289,13 @@ impl<S: HardwareSnapshotSource + ?Sized> HardwareSnapshotSource for Box<S> {
 
     fn sample_memory(&self) -> MemorySample {
         (**self).sample_memory()
+    }
+
+    fn sample_device_memory(&self) -> MemorySample {
+        (**self).sample_device_memory()
+    }
+
+    fn complete_device_memory(&self, sample: &mut MemorySample) {
+        (**self).complete_device_memory(sample);
     }
 }

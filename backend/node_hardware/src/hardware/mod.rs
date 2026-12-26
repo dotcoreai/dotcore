@@ -107,17 +107,11 @@ pub trait AcceleratorVendorPoller: Send {
 /// Reads the current memory of one fixed discovered device set and the processes using each
 /// device, without facts or signals, independently of any full poll.
 pub trait AcceleratorMemoryReader: Send + Sync {
-    /// Returns every device's memory and the process rows on every device, or why the rows can't
-    /// be read; a device whose memory fails to read is left out of the memory only.
-    fn read(&self) -> AcceleratorMemoryRead;
-}
+    /// Reads device counters without listing processes. Failed devices are absent.
+    fn devices(&self) -> Vec<AcceleratorSample>;
 
-/// One vendor's device memory and process rows from one light read.
-pub struct AcceleratorMemoryRead {
-    /// Each device's memory; other signals absent.
-    pub devices: Vec<AcceleratorSample>,
-
-    pub processes: Result<Vec<ObservedAcceleratorProcess>, UnavailableReason>,
+    /// Reads lifetime-verified rows from every device, or why a complete list is unavailable.
+    fn processes(&self) -> Result<Vec<ObservedAcceleratorProcess>, UnavailableReason>;
 }
 
 /// Reads the current dedicated memory, utilization, temperature and power of one fixed discovered
@@ -347,21 +341,34 @@ where
     /// Reads host memory and each discovered vendor's devices and processes; a vendor not
     /// discovered yet, or without a memory reader, reports its process rows unavailable.
     fn sample_memory(&self) -> MemorySample {
-        let mut accelerators = Vec::new();
-        let mut processes = Vec::with_capacity(self.accelerators.len());
-        for registration in &self.accelerators {
-            let (devices, result) = registration.read_memory();
-            accelerators.extend(devices);
-            processes.push(AcceleratorVendorProcessObservation {
-                vendor: registration.vendor,
-                result,
-            });
-        }
+        let mut sample = self.sample_device_memory();
+        self.complete_device_memory(&mut sample);
+        sample
+    }
+
+    fn sample_device_memory(&self) -> MemorySample {
         MemorySample {
-            host: self.host.memory(),
-            accelerators,
-            accelerator_processes: AcceleratorProcessObservation::Observed(processes),
+            host: None,
+            accelerators: self
+                .accelerators
+                .iter()
+                .flat_map(AcceleratorRegistration::device_memory)
+                .collect(),
+            accelerator_processes: AcceleratorProcessObservation::Unavailable(Default::default()),
         }
+    }
+
+    fn complete_device_memory(&self, sample: &mut MemorySample) {
+        let processes = self
+            .accelerators
+            .iter()
+            .map(|registration| AcceleratorVendorProcessObservation {
+                vendor: registration.vendor,
+                result: registration.processes(),
+            })
+            .collect();
+        sample.accelerator_processes = AcceleratorProcessObservation::Observed(processes);
+        sample.host = self.host.memory();
     }
 }
 
@@ -461,43 +468,34 @@ impl AcceleratorRegistration {
         }
     }
 
-    /// Reads the discovered devices' memory and process rows without waiting for a poll. Before
-    /// discovery, or when the reader fails or panics, the rows read as unavailable.
-    fn read_memory(&self) -> (Vec<AcceleratorSample>, AcceleratorVendorProcessResult) {
+    fn device_memory(&self) -> Vec<AcceleratorSample> {
+        let Some(VendorMemory::Reader(reader)) = self.memory.get() else {
+            return Vec::new();
+        };
+        catch_unwind(AssertUnwindSafe(|| reader.devices())).unwrap_or_default()
+    }
+
+    /// Before discovery, or when the reader fails or panics, the rows read as unavailable.
+    fn processes(&self) -> AcceleratorVendorProcessResult {
         let source = vendor_source(self.vendor);
-        let unavailable_rows =
-            |reason| AcceleratorVendorProcessResult::Unavailable(unavailable(reason, source));
-        match self.memory.get() {
-            None => (
-                Vec::new(),
-                AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable {
+        let result = match self.memory.get() {
+            None => {
+                return AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable {
                     code: "PROCESS_OBSERVATION_PENDING".to_owned(),
                     message: format!("{source} devices have not been discovered."),
-                }),
-            ),
-            Some(VendorMemory::Absent) => (
-                Vec::new(),
-                AcceleratorVendorProcessResult::Observed(Vec::new()),
-            ),
-            Some(VendorMemory::Unsupported) => {
-                (Vec::new(), unavailable_rows(UnavailableReason::Unsupported))
+                });
             }
+            Some(VendorMemory::Absent) => Ok(Vec::new()),
+            Some(VendorMemory::Unsupported) => Err(UnavailableReason::Unsupported),
             Some(VendorMemory::Reader(reader)) => {
-                match catch_unwind(AssertUnwindSafe(|| reader.read())) {
-                    Ok(read) => (
-                        read.devices,
-                        read.processes.map_or_else(
-                            unavailable_rows,
-                            AcceleratorVendorProcessResult::Observed,
-                        ),
-                    ),
-                    Err(_) => (
-                        Vec::new(),
-                        unavailable_rows(UnavailableReason::CollectionFailed),
-                    ),
-                }
+                catch_unwind(AssertUnwindSafe(|| reader.processes()))
+                    .unwrap_or(Err(UnavailableReason::CollectionFailed))
             }
-        }
+        };
+        result.map_or_else(
+            |reason| AcceleratorVendorProcessResult::Unavailable(unavailable(reason, source)),
+            AcceleratorVendorProcessResult::Observed,
+        )
     }
 
     /// Samples the discovered device set without waiting for a poll; empty before discovery and
@@ -859,9 +857,8 @@ struct NvidiaMemoryReader {
 }
 
 impl AcceleratorMemoryReader for NvidiaMemoryReader {
-    fn read(&self) -> AcceleratorMemoryRead {
+    fn devices(&self) -> Vec<AcceleratorSample> {
         let mut devices = Vec::with_capacity(self.device_ids.len());
-        let mut processes = Ok(Vec::new());
         for device_id in &self.device_ids {
             match self.inventory.device_memory_by_uuid(device_id) {
                 Ok(memory) => {
@@ -874,19 +871,21 @@ impl AcceleratorMemoryReader for NvidiaMemoryReader {
                 }
                 Err(error) => debug!(device_id, error = %error, "accelerator memory unavailable"),
             }
-            if let Ok(rows) = &mut processes {
-                match nvidia_device_processes(
-                    self.inventory.as_ref(),
-                    self.processes.as_ref(),
-                    device_id,
-                    true,
-                ) {
-                    Ok(device_rows) => rows.extend(device_rows),
-                    Err(reason) => processes = Err(reason),
-                }
-            }
         }
-        AcceleratorMemoryRead { devices, processes }
+        devices
+    }
+
+    fn processes(&self) -> Result<Vec<ObservedAcceleratorProcess>, UnavailableReason> {
+        let mut rows = Vec::new();
+        for device_id in &self.device_ids {
+            rows.extend(nvidia_device_processes(
+                self.inventory.as_ref(),
+                self.processes.as_ref(),
+                device_id,
+                true,
+            )?);
+        }
+        Ok(rows)
     }
 }
 

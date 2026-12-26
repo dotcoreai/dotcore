@@ -408,6 +408,10 @@ impl Sampling {
         self.clock.now() - self.epoch
     }
 
+    fn dedicated(&self) -> bool {
+        !self.gpus.is_empty() && self.gpus.iter().all(|gpu| !gpu.unified)
+    }
+
     fn windows(&self) -> MutexGuard<'_, Windows> {
         self.windows.lock().expect("measurement windows")
     }
@@ -558,6 +562,12 @@ struct Capture {
     bound: Option<StartupBound>,
 }
 
+struct TimedMemory {
+    sample: MemorySample,
+    acquired: Duration,
+    completed: Duration,
+}
+
 #[derive(Default)]
 struct Windows {
     workload: Option<(WorkloadId, String)>,
@@ -698,6 +708,7 @@ impl Worker {
         process: &Arc<tokio::sync::Mutex<ProcessState>>,
     ) -> u64 {
         let state = &self.state;
+        let deadline = Duration::from_millis(pass.slot + state.interval);
         let job = process.clone().try_lock_owned().ok().map(|mut process| {
             let (send, receive) = tokio::sync::oneshot::channel();
             let worker = self.clone();
@@ -706,9 +717,12 @@ impl Worker {
                     tokio::select! {
                         biased;
                         () = worker.state.stop.cancelled() => None,
-                        read = worker.read(None, workload.as_ref(), &mut process, async {
-                            receive.await.ok().flatten()
-                        }) => Some(read),
+                        read = worker.read(
+                            None,
+                            workload.as_ref(),
+                            &mut process,
+                            worker.complete_startup(receive, deadline),
+                        ) => Some(read),
                     }
                 })
             });
@@ -717,12 +731,9 @@ impl Worker {
 
         let sample = self.sample(true).await;
         // A late hardware read consumes the slot it landed in. Attribution alone never does.
-        let next = sample
-            .as_ref()
-            .map_or(pass.slot + state.interval, |(_, at)| {
-                (millis(*at - state.epoch) / state.interval + 1) * state.interval
-            });
-        let deadline = Duration::from_millis(pass.slot + state.interval);
+        let next = sample.as_ref().map_or(pass.slot + state.interval, |read| {
+            (millis(read.acquired) / state.interval + 1) * state.interval
+        });
         let reading = if let Some((send, job)) = job {
             let _ = send.send(sample);
             tokio::select! {
@@ -741,7 +752,25 @@ impl Worker {
         next
     }
 
-    async fn sample(&self, startup: bool) -> Option<(MemorySample, Instant)> {
+    // A process listing can block inside the driver. Keep it in this pass's bounded
+    // attribution job, off the device sampling path.
+    async fn complete_startup(
+        &self,
+        receive: tokio::sync::oneshot::Receiver<Option<TimedMemory>>,
+        deadline: Duration,
+    ) -> Option<TimedMemory> {
+        let mut read = receive.await.ok().flatten()?;
+        if self.state.dedicated() {
+            if self.state.elapsed() >= deadline || self.state.windows().startup.is_none() {
+                return None;
+            }
+            self.hardware.complete_device_memory(&mut read.sample);
+            read.completed = self.state.elapsed();
+        }
+        Some(read)
+    }
+
+    async fn sample(&self, startup: bool) -> Option<TimedMemory> {
         if self.state.host_scope == HostScope::WithinGpu {
             return None;
         }
@@ -754,12 +783,20 @@ impl Worker {
             if state.stop.is_cancelled() || (startup && state.windows().startup.is_none()) {
                 return None;
             }
-            let sample = hardware.sample_memory();
-            let at = state.clock.now();
+            let sample = if startup && state.dedicated() {
+                hardware.sample_device_memory()
+            } else {
+                hardware.sample_memory()
+            };
+            let acquired = state.elapsed();
             if startup {
-                state.stage_hardware(at - state.epoch, &sample, baseline);
+                state.stage_hardware(acquired, &sample, baseline);
             }
-            Some((sample, at))
+            Some(TimedMemory {
+                sample,
+                acquired,
+                completed: acquired,
+            })
         })
         .await
         .ok()
@@ -771,7 +808,7 @@ impl Worker {
         ready: Option<Duration>,
         workload: Option<&(WorkloadId, String)>,
         process: &mut ProcessState,
-        sample: impl Future<Output = Option<(MemorySample, Instant)>>,
+        sample: impl Future<Output = Option<TimedMemory>>,
     ) -> Capture {
         let state = &self.state;
         let native = self.runtime.starts_on_create();
@@ -789,8 +826,13 @@ impl Worker {
         };
         let ProcessState { lifetime, opening } = process;
         let ((observation, process_at), sample) = tokio::join!(biased; observe, sample);
-        let hardware = sample.as_ref().map(|(_, at)| *at - state.epoch);
-        let mut sample = sample.map_or_else(unavailable_memory_sample, |(sample, _)| sample);
+        let hardware = sample.as_ref().map(|read| read.acquired);
+        // The independent counter has its own time. A sum must cover the full separation
+        // of that counter, the process listing and the runtime observation.
+        let skew = sample
+            .as_ref()
+            .map(|read| read.completed.max(process_at) - read.acquired.min(process_at));
+        let mut sample = sample.map_or_else(unavailable_memory_sample, |read| read.sample);
         let root = observation.as_ref().and_then(|o| o.process.as_ref());
         let host = observation
             .as_ref()
@@ -886,7 +928,7 @@ impl Worker {
                 host_used_before_start: (!native).then_some(self.host_used_before_start).flatten(),
             },
             ownership,
-            hardware.map(|at| at.abs_diff(process_at)),
+            skew,
             Duration::from_millis(state.interval),
         );
         Capture {

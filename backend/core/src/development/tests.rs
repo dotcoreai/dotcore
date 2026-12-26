@@ -1655,6 +1655,125 @@ mod controlled_measurement {
     }
 
     #[tokio::test]
+    async fn startup_devices_keep_their_own_clock_when_process_listing_stalls() {
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((Some(GIB), 12 * GIB)),
+            ..Default::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "startup-device-clock", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+        let launch = runtime.launches().pop().expect("launch");
+        handle.machine = Some(facade.machine_before_start(&launch).await.1);
+
+        for stall in [
+            Stall::Listing,
+            Stall::Device,
+            Stall::DeviceUntilReady,
+            Stall::ListingUntilReady,
+            Stall::ShortListing,
+        ] {
+            let (release, held) = std::sync::mpsc::channel();
+            let hardware = Arc::new(GatedDevice {
+                stall,
+                held: Mutex::new(held),
+                entered: Notify::new(),
+                devices: AtomicUsize::new(0),
+                listings: AtomicUsize::new(0),
+            });
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            let published = Arc::new(Notify::new());
+            let sampler = sampler::Sampler::arm(
+                runtime.clone(),
+                hardware.clone(),
+                &launch,
+                &handle,
+                25,
+                Arc::new(clock.clone()),
+                published.clone(),
+            )
+            .expect("arm");
+            real_time::bound(Duration::from_secs(4), async {
+                hardware.entered.notified().await;
+                match stall {
+                    Stall::Listing => {
+                        // The next read cannot queue a listing or reuse the held one.
+                        clock.advance(Duration::from_millis(25));
+                        assert_eq!(
+                            clock.next_wake().await,
+                            sampler.epoch() + Duration::from_millis(50)
+                        );
+                        assert_eq!(hardware.devices.load(Ordering::SeqCst), 2);
+                        assert_eq!(hardware.listings.load(Ordering::SeqCst), 1);
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                        release.send(()).unwrap();
+                    }
+                    Stall::Device | Stall::ShortListing => {
+                        let delay = if matches!(stall, Stall::Device) {
+                            55
+                        } else {
+                            7
+                        };
+                        clock.advance(Duration::from_millis(delay));
+                        release.send(()).unwrap();
+                        published.notified().await;
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                    }
+                    Stall::DeviceUntilReady | Stall::ListingUntilReady => {
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                        release.send(()).unwrap();
+                        published.notified().await;
+                    }
+                }
+            })
+            .await
+            .expect("startup device progress");
+            let mut startup = Default::default();
+            sampler.finish(&mut startup);
+            let peak = startup.start_peak.unwrap();
+            let evidence = startup.evidence.unwrap();
+            let (at, reads, late, missed) = match stall {
+                Stall::Listing => (0, 2, 0, 0),
+                Stall::Device => (55, 1, 1, 3),
+                Stall::DeviceUntilReady => {
+                    assert!(evidence.bounds.is_empty());
+                    assert_eq!(peak.coverage.unwrap().missing_samples, 1);
+                    continue;
+                }
+                Stall::ShortListing | Stall::ListingUntilReady => (0, 1, 0, 0),
+            };
+            let bound = &evidence.bounds[0];
+            let samples = bound.samples.unwrap();
+            assert_eq!(bound.upper_bytes, Some(19 * GIB));
+            assert_eq!(samples.peak_offset_ms, Some(at));
+            assert_eq!(samples.usable_reads, Some(reads));
+            assert_eq!(samples.late_reads, Some(late));
+            assert_eq!(bound.missed_sample_slots, Some(missed));
+            let synchronized = matches!(stall, Stall::ShortListing);
+            assert_eq!(peak.reading_count, u32::from(synchronized));
+            assert_eq!(samples.overlap_reads, Some(u32::from(synchronized)));
+            if synchronized {
+                assert_eq!(peak.highest_total_offset_ms, 7);
+                assert_eq!(peak.read_quality.unwrap().max_synchronized_skew_ms, Some(7));
+            }
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
     async fn blocked_process_read_does_not_consume_startup_hardware_slots() {
         let (release, held) = std::sync::mpsc::channel();
         let runtime = Arc::new(RecordingDevelopmentRuntime {
@@ -2495,6 +2614,69 @@ mod controlled_measurement {
                 control,
                 commands,
                 events,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Stall {
+        Listing,
+
+        ShortListing,
+
+        Device,
+
+        DeviceUntilReady,
+
+        ListingUntilReady,
+    }
+
+    struct GatedDevice {
+        stall: Stall,
+        held: Mutex<std::sync::mpsc::Receiver<()>>,
+        entered: Notify,
+        devices: AtomicUsize,
+        listings: AtomicUsize,
+    }
+
+    impl GatedDevice {
+        fn block(&self) {
+            self.entered.notify_one();
+            self.held
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(8))
+                .unwrap();
+        }
+    }
+
+    impl HardwareSnapshotSource for GatedDevice {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            machine_snapshot()
+        }
+
+        fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+            Default::default()
+        }
+
+        fn sample_device_memory(&self) -> MemorySample {
+            let index = self.devices.fetch_add(1, Ordering::SeqCst);
+            if index == 0 && matches!(self.stall, Stall::Device | Stall::DeviceUntilReady) {
+                self.block();
+            }
+            let used = if index == 0 { 19 } else { 15 };
+            memory_sample(32 * GIB, Some(used * GIB), &[])
+        }
+
+        fn complete_device_memory(&self, _: &mut MemorySample) {
+            let index = self.listings.fetch_add(1, Ordering::SeqCst);
+            if index == 0
+                && matches!(
+                    self.stall,
+                    Stall::Listing | Stall::ShortListing | Stall::ListingUntilReady
+                )
+            {
+                self.block();
             }
         }
     }
