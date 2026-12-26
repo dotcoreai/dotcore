@@ -1658,20 +1658,16 @@ fn wait_on_a_terminal_redraws_the_step_list_and_leaves_it_above_the_ready_line()
 fn ctrl_c_ends_the_wait_with_130_and_leaves_the_deployment_alone() {
     let manager = FakeManager::start(wait_site());
     let watch = manager.script_watch();
-    let driver = thread::spawn(move || {
-        watch.wait_subscribed();
-        watch.push_models(vec![qwen(ModelDeploymentStatus::Queued)]);
-        // The stream stays open until the test ends.
-        watch
-    });
+    // The initial read already shows Queued. Only the watch can show Checking artifacts.
+    watch.push_models(vec![starting(ModelDeploymentStatus::Preparing, 0, None)]);
 
     let Some(run) = run_in_pty(
         rich_terminal_command(&manager, &["wait", "qwen-1"]),
-        Session::new([Step::Wait("Queued"), Step::Send(b"\x03")]).with_stderr_on_terminal(),
+        Session::new([Step::Wait("Checking artifacts"), Step::Send(b"\x03")])
+            .with_stderr_on_terminal(),
     ) else {
         return;
     };
-    let watch = driver.join().expect("watch driver");
 
     assert_eq!(run.code(), Some(130), "screen:\n{}", run.session());
     assert_eq!(run.stdout(), "");
