@@ -102,6 +102,12 @@ to calculate what fits now.
    memory pool separately. A missing measurement is not spare memory. A passing comparison
    does not change the catalog or qualify untested settings.
 
+For startup, read each pool's hardware comparison separately from workload coverage. It checks
+whole-device use on a dedicated GPU or growth in host use on a unified machine. Run the measurement
+alone and verify isolation separately. A pass requires every scheduled sample through readiness,
+agreement with overlapping workload readings and no excess. It cannot fill attribution gaps,
+rule out spikes between samples or justify a smaller allowance.
+
 ## Workspaces
 
 Each checkout, jj workspace or Git worktree is its own workspace. Each one gets its own ports, site and stack, so several can run side by side.

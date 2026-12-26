@@ -23,7 +23,7 @@ use dotcore_node_hardware::cgroup_memory::ContainerChargePeak;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     AttributedScope, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchTimeSpan, MemoryMethod,
     MemoryPeak, MemoryQuantity, MemoryReadQuality, MemoryReading, PoolReadQuality, ReadGapReason,
-    StartupBound, StartupBoundMethod, StartupBoundScope,
+    StartupBound, StartupBoundMethod, StartupBoundScope, StartupSamples,
 };
 use dotcore_runtime::{HostMemory, ProcessMemory, ProcessMemoryObservation};
 use tokio::time::Instant;
@@ -185,6 +185,7 @@ fn charge_bound(
         }),
         upper_bytes: Some(bytes),
         missed_sample_slots: None,
+        samples: None,
     })
 }
 
@@ -195,13 +196,22 @@ pub(crate) struct Acquisition {
     pub(crate) reading: MemoryReading,
     pub(crate) method: MemoryMethod,
     devices: Vec<Option<GpuReading>>,
-    device_used: Vec<Option<u64>>,
+    device_used: Vec<Option<DeviceUse>>,
+    host_growth: Option<u64>,
     listings: Vec<Option<GpuListing>>,
     gap: Option<ReadGapReason>,
     skew: Option<Duration>,
 
     /// Separation of the hardware and runtime observations, when it allows summing them.
     synchronized: Option<Duration>,
+}
+
+/// Ordinary bounds must still reject a counter smaller than a process reading even
+/// when the pass later loses ownership. Controlled diagnostics retain both facts.
+#[derive(Clone, Copy)]
+struct DeviceUse {
+    bytes: u64,
+    consistent: bool,
 }
 
 /// The processes one complete listing showed on a GPU, told apart by whether they are the
@@ -347,13 +357,18 @@ impl Acquisition {
                     device_used_bytes: used,
                 }
             }));
-            device_used.push(used.filter(|&used| {
-                !gpu.unified
-                    && sample
-                        .and_then(|s| s.memory_total_bytes)
-                        .is_some_and(|total| used <= total)
-                    && bytes.is_none_or(|own| own <= used)
-            }));
+            device_used.push(
+                used.filter(|&used| {
+                    !gpu.unified
+                        && sample
+                            .and_then(|s| s.memory_total_bytes)
+                            .is_some_and(|total| used <= total)
+                })
+                .map(|used| DeviceUse {
+                    bytes: used,
+                    consistent: bytes.is_none_or(|own| own <= used),
+                }),
+            );
             total_bytes = total_bytes
                 .zip(bytes)
                 .and_then(|(sum, value)| sum.checked_add(value));
@@ -391,6 +406,7 @@ impl Acquisition {
                 .map(|(used, own)| used.saturating_sub(own)),
         };
         Self {
+            host_growth: reading.host_used_increase_bytes,
             reading,
             method,
             devices,
@@ -407,6 +423,7 @@ impl Acquisition {
         Self {
             devices: vec![reading.gpus.first().copied()],
             device_used: vec![None],
+            host_growth: reading.host_used_increase_bytes,
             listings: vec![None],
             method: MemoryMethod {
                 host: HostMemoryMethod::CgroupChargedLessPageCache.into(),
@@ -599,6 +616,29 @@ impl ScheduledPeak {
         if controlled && scope == HostScope::Separate && gpus.iter().any(|g| g.unified) {
             pools.push(pool(MemoryQuantity::HostUsedIncrease, None));
         }
+        if controlled && first_slot.is_zero() {
+            if scope == HostScope::Separate
+                && !gpus.is_empty()
+                && gpus.iter().all(|gpu| gpu.unified)
+            {
+                bounds.push(StartupBound {
+                    quantity: MemoryQuantity::HostUsedIncrease.into(),
+                    scope: StartupBoundScope::UnifiedPool.into(),
+                    method: StartupBoundMethod::SampledHostUsedIncrease.into(),
+                    missed_sample_slots: Some(0),
+                    ..Default::default()
+                });
+            }
+            for bound in &mut bounds {
+                bound.samples = Some(StartupSamples {
+                    usable_reads: Some(0),
+                    late_reads: Some(0),
+                    overlap_reads: Some(0),
+                    below_attributed_reads: Some(0),
+                    peak_offset_ms: None,
+                });
+            }
+        }
         Self {
             peak: PeakReadings::default(),
             quality: MemoryReadQuality {
@@ -722,10 +762,32 @@ impl ScheduledPeak {
             }
         }
         for bound in &mut self.bounds {
+            let (bytes, attributed) = match bound.gpu_index {
+                Some(index) => {
+                    let index = index as usize;
+                    let own = read.devices[index].map(|gpu| gpu.bytes);
+                    let used = read.device_used[index]
+                        .filter(|device| bound.samples.is_some() || device.consistent)
+                        .map(|device| device.bytes);
+                    (used, own)
+                }
+                None => (read.host_growth, read.reading.total_bytes),
+            };
             let observation = hardware_completed
                 .filter(|time| (scheduled..=completed).contains(time))
-                .zip(read.device_used[bound.gpu_index.unwrap() as usize]);
+                .zip(bytes);
             if let Some((time, bytes)) = observation {
+                if let Some(samples) = &mut bound.samples {
+                    increment(&mut samples.usable_reads, 1);
+                    increment(&mut samples.late_reads, u32::from(time >= self.next));
+                    if bound.upper_bytes.is_none_or(|peak| bytes > peak) {
+                        samples.peak_offset_ms = Some(millis(time));
+                    }
+                    if let Some(own) = attributed {
+                        increment(&mut samples.overlap_reads, 1);
+                        increment(&mut samples.below_attributed_reads, u32::from(bytes < own));
+                    }
+                }
                 bound.upper_bytes = bound.upper_bytes.max(Some(bytes));
                 let span = bound.span.get_or_insert_default();
                 span.start_since_launch_ms.get_or_insert(millis(time));
@@ -1222,6 +1284,58 @@ mod tests {
         }
         assert_eq!(bounds[0].upper_bytes, Some(90));
         assert_eq!(bounds[0].missed_sample_slots, Some(0));
+    }
+
+    #[test]
+    fn interrupted_ordinary_pass_does_not_admit_a_conflicting_device_counter() {
+        let gpus = [gpu(false)];
+        let hardware = sample(vec![row(41, 700, &[], Some(20))], Some(19), false);
+        let pass = pass(
+            AttributionSource::ProcessObservations,
+            &gpus,
+            &hardware,
+            &HostMemory::NotMeasured,
+        );
+        let ms = Duration::from_millis;
+        let read = Acquisition::capture(&pass, Err(ReadGapReason::OwnershipLost), None, ms(25));
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, false, ms(0), ms(25));
+        peak.add(ms(0), ms(2), Some(ms(1)), &read);
+        let (peak, bounds) = peak.finish(ms(25));
+        assert_eq!(peak.highest, None);
+        assert!(bounds.is_empty());
+    }
+
+    #[test]
+    fn hardware_overlap_compares_each_pass_not_only_the_largest_pair() {
+        let ms = Duration::from_millis;
+        for unified in [true, false] {
+            let gpus = [gpu(unified)];
+            let host = HostMemory::ControlGroup { bytes: 5 };
+            let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, true, ms(0), ms(25));
+            for (slot, used) in [(0, 100), (25, 19)] {
+                let hardware = sample(vec![row(41, 700, &[], Some(20))], Some(used), unified);
+                let pass = ReadingPass {
+                    host_used_before_start: Some(40 * GIB - used),
+                    ..pass(
+                        AttributionSource::ProcessObservations,
+                        &gpus,
+                        &hardware,
+                        &host,
+                    )
+                };
+                let read = Acquisition::capture(&pass, Ok(()), Some(ms(1)), ms(2));
+                peak.add(ms(slot), ms(slot + 3), Some(ms(slot + 1)), &read);
+            }
+            let (peak, bounds) = peak.finish(ms(51));
+            assert_eq!(peak.highest.unwrap().total_bytes, Some(25));
+            assert_eq!(bounds[0].upper_bytes, Some(100));
+            assert_eq!(bounds[0].missed_sample_slots, Some(1));
+            let samples = bounds[0].samples.unwrap();
+            assert_eq!(samples.usable_reads, Some(2));
+            assert_eq!(samples.overlap_reads, Some(2));
+            assert_eq!(samples.below_attributed_reads, Some(1));
+            assert_eq!(samples.peak_offset_ms, Some(1));
+        }
     }
 
     #[test]

@@ -164,6 +164,10 @@ sequenceDiagram
   Each scenario has its own coverage. Missing readings or attribution are never treated as zero use.
   A partial reading can establish a peak for the pool it measured. It cannot fill a gap in
   coverage of the whole workload. Separate host and GPU peaks never add up to a measured total.
+- During controlled startup the recorder also samples whole-device use on dedicated GPUs and
+  growth in host use on isolated unified hosts. These samples have their own acquisition times
+  and coverage, including before process discovery. A sample completed before readiness can
+  count even if attribution finishes later. Neither series measures a process tree.
 - The session attempts to clean up its own workload within a bound, including after failure or
   cancellation, and reports cleanup that isn't confirmed. After abrupt termination, the ownership
   handle supports recovery and cleanup of that exact workload without adopting or changing another.
@@ -191,6 +195,10 @@ sequenceDiagram
   A controlled startup peak with valid readings but incomplete coverage is reported only as a
   lower bound. It can show that unified memory exceeded the estimate, but cannot show that startup
   stayed within it or contribute to a fit or its margin.
+- The independent hardware comparison needs every startup slot sampled on time, at least one
+  overlapping workload reading, no smaller hardware reading in any such pair and no sample
+  above demand. A larger hardware reading alone does not prove a workload overrun. A pass
+  neither fills missing workload readings nor encloses the time between samples.
 - The hours of an engine Dotcore stopped are complete when every reading due was measured, or
   recorded as finding a GPU already given back at the end of the requested stop. Such a reading is
   never a measured value and explains no other gap.

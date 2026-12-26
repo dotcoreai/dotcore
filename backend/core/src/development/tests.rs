@@ -1583,7 +1583,14 @@ mod controlled_measurement {
             panic!("expected a controlled launch");
         };
         let startup = record.startup.as_ref().expect("startup");
-        assert!(startup.evidence.as_ref().unwrap().bounds.is_empty());
+        let [growth] = startup.evidence.as_ref().unwrap().bounds.as_slice() else {
+            panic!("independent host growth without an enclosing counter")
+        };
+        assert_eq!(growth.method(), StartupBoundMethod::SampledHostUsedIncrease);
+        assert_eq!(
+            growth.samples.unwrap().overlap_reads,
+            Some(startup.start_peak.as_ref().unwrap().reading_count)
+        );
         if !has_synchronized_sample {
             let ready = startup.ready.as_ref().expect("host-only Ready reading");
             assert_eq!((ready.host_bytes, ready.total_bytes), (Some(3 * GIB), None));

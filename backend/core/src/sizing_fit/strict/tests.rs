@@ -1441,6 +1441,142 @@ fn apple_footprint_is_one_pool_without_a_synchronized_skew_measurement() {
 }
 
 #[test]
+fn independent_startup_diagnostic_never_repairs_attribution_or_encloses_gaps() {
+    use dotcore_proto::dotcore::telemetry::record::v1::StartupSamples;
+
+    let (manifest, _, _) = unified_case();
+    for unified in [false, true] {
+        let (mut launch, mut evaluation) = dedicated_startup();
+        launch.eligibility.as_mut().unwrap().source = LaunchSource::Development.into();
+        launch.memory_method = Some(method());
+        let mut peak = recorder_peak(&[100], 70, unified.then_some(180), false);
+        if unified {
+            launch.machine.as_mut().unwrap().gpus[0].memory_architecture =
+                MemoryArchitecture::Unified.into();
+            evaluation.pools.remove(0);
+            evaluation.pools[0].demand_bytes = 190;
+        }
+        let demand = evaluation.pools[0].demand_bytes;
+        let startup = launch.startup.as_mut().unwrap();
+        startup.duration_ms = 20;
+        peak.read_quality.as_mut().unwrap().attempted_reads = Some(2);
+        peak.highest_total_offset_ms = 12;
+        for pool in &mut peak.read_quality.as_mut().unwrap().pools {
+            pool.first_usable_offset_ms = Some(12);
+            pool.last_usable_offset_ms = Some(12);
+            pool.longest_gap_ms = Some(12);
+            pool.missed_slots = Some(1);
+            pool.first_missed_offset_ms = Some(0);
+            pool.last_missed_end_offset_ms = Some(10);
+            pool.gaps.push(ReadGapReason::IdentityPending.into());
+        }
+        peak.coverage = Some(SamplingCoverage {
+            end_since_launch_ms: 20,
+            first_sample_since_launch_ms: Some(12),
+            last_sample_since_launch_ms: Some(12),
+            longest_gap_ms: Some(12),
+            missing_samples: 1,
+            ..Default::default()
+        });
+        startup.start_peak = Some(peak);
+        let bound = StartupBound {
+            quantity: if unified {
+                MemoryQuantity::HostUsedIncrease
+            } else {
+                MemoryQuantity::Gpu
+            }
+            .into(),
+            gpu_index: (!unified).then_some(0),
+            method: if unified {
+                StartupBoundMethod::SampledHostUsedIncrease
+            } else {
+                StartupBoundMethod::SampledDeviceUsed
+            }
+            .into(),
+            scope: if unified {
+                StartupBoundScope::UnifiedPool
+            } else {
+                StartupBoundScope::DedicatedDevice
+            }
+            .into(),
+            upper_bytes: Some(demand),
+            span: Some(span(1, 11)),
+            missed_sample_slots: Some(0),
+            samples: Some(StartupSamples {
+                usable_reads: Some(2),
+                late_reads: Some(0),
+                peak_offset_ms: Some(1),
+                overlap_reads: Some(1),
+                below_attributed_reads: Some(0),
+            }),
+        };
+        for defect in [
+            "none",
+            "legacy",
+            "ambiguous",
+            "impossible peak",
+            "late",
+            "no overlap",
+            "disagree",
+            "excess",
+            "cutoff",
+            "wrong scope",
+            "failed",
+            "ordinary",
+        ] {
+            let mut launch = launch.clone();
+            let startup = launch.startup.as_mut().unwrap();
+            let mut sample = bound;
+            let counts = sample.samples.as_mut().unwrap();
+            match defect {
+                "none" | "ambiguous" => (),
+                "legacy" => sample.samples = None,
+                "impossible peak" => counts.peak_offset_ms = Some(4),
+                "late" => {
+                    counts.late_reads = Some(1);
+                    sample.missed_sample_slots = Some(1);
+                }
+                "no overlap" => counts.overlap_reads = Some(0),
+                "disagree" => counts.below_attributed_reads = Some(1),
+                "excess" => sample.upper_bytes = Some(demand + 1),
+                "cutoff" => sample.span = Some(span(1, 20)),
+                "wrong scope" => sample.scope = StartupBoundScope::WorkloadHost.into(),
+                "failed" => startup.outcome = StartupOutcome::Failed.into(),
+                "ordinary" => {
+                    launch.eligibility.as_mut().unwrap().source = LaunchSource::Deployment.into()
+                }
+                _ => unreachable!(),
+            }
+            startup.evidence = Some(StartupEvidence {
+                bounds: vec![sample],
+                ..Default::default()
+            });
+            if defect == "ambiguous" {
+                let mut duplicate = sample;
+                if unified {
+                    duplicate.quantity = MemoryQuantity::Total.into();
+                }
+                startup.evidence.as_mut().unwrap().bounds.push(duplicate);
+            }
+            let rows = startup::judge(&manifest, &launch, &evaluation);
+            let row = &rows[0];
+            assert_eq!(row.coverage, StartupCoverage::Insufficient);
+            assert_eq!(row.decision.outcome, Verdict::Insufficient);
+            assert_eq!(
+                row.hardware_decision.outcome,
+                if defect == "none" {
+                    Verdict::Passed
+                } else {
+                    Verdict::Insufficient
+                },
+                "{unified} {defect}: {:?}",
+                row.hardware_decision
+            );
+        }
+    }
+}
+
+#[test]
 fn controlled_startup_passes_on_scoped_samples_and_keeps_ready_separate() {
     let (mut manifest, candidate, mut lines) = unified_case();
     manifest.cells[0].claims = RequiredClaims {
@@ -1658,6 +1794,7 @@ fn scoped_host_charge_can_close_a_final_gap_but_not_a_missing_prefix() {
                 span: Some(span(1, 11)),
                 missed_sample_slots: Some(0),
                 upper_bytes: Some(100),
+                samples: None,
             },
             StartupBound {
                 quantity: MemoryQuantity::Host.into(),
@@ -1803,6 +1940,7 @@ fn startup_rejects_bad_scope_without_discarding_independent_overruns() {
                     missed_sample_slots: Some(0),
                     upper_bytes: Some(105),
                     span: Some(span(1, 1)),
+                    samples: None,
                 };
                 startup.evidence = Some(StartupEvidence {
                     bounds: vec![bound, bound],

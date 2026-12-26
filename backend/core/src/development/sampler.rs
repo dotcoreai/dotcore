@@ -438,7 +438,12 @@ impl Sampling {
 
     // The process reader can still be in flight at Ready. Keep only the independent
     // hardware evidence until the full pass either publishes or misses the cutoff.
-    fn stage_devices(&self, at: Duration, sample: &MemorySample) {
+    fn stage_hardware(
+        &self,
+        at: Duration,
+        sample: &MemorySample,
+        host_used_before_start: Option<u64>,
+    ) {
         let read = Acquisition::capture(
             &ReadingPass {
                 source: AttributionSource::ProcessObservations,
@@ -448,7 +453,7 @@ impl Sampling {
                 process: &ProcessMemory::NotReported,
                 host: &HostMemory::NotMeasured,
                 host_scope: self.host_scope,
-                host_used_before_start: None,
+                host_used_before_start,
             },
             Err(ReadGapReason::MissedOrLate),
             None,
@@ -456,14 +461,13 @@ impl Sampling {
         );
         let mut windows = self.windows();
         if windows.startup.is_some() {
-            windows.pending_devices = Some((at, read));
+            windows.pending_hardware = Some((at, read));
         }
     }
 
     fn publish(&self, pass: Pass, captured: Duration, reading: Option<Capture>) {
         let mut windows = self.windows();
         let outstanding = windows.outstanding.take();
-        windows.pending_devices = None;
         debug_assert_eq!(outstanding, Some(pass));
         if self.stop.is_cancelled() || pass.generation != windows.generation {
             return;
@@ -495,6 +499,7 @@ impl Sampling {
             windows.omit(pass, Duration::MAX);
             return;
         };
+        windows.pending_hardware = None;
         if reading.reading.total_bytes.is_some() || reading.reading.host_bytes.is_some() {
             windows.mixed |= windows
                 .method
@@ -554,7 +559,7 @@ struct Windows {
     workload: Option<(WorkloadId, String)>,
     startup: Option<Window>,
     startup_peak: Option<WindowSummary>,
-    pending_devices: Option<(Duration, Acquisition)>,
+    pending_hardware: Option<(Duration, Acquisition)>,
     evidence: StartupEvidence,
     ready_at: Option<Duration>,
     ready_since: Option<Duration>,
@@ -575,7 +580,7 @@ impl Windows {
 
     fn omit(&mut self, pass: Pass, cutoff: Duration) {
         if let Some(window) = self.startup.as_mut() {
-            if let Some((at, reading)) = self.pending_devices.take().filter(|(at, _)| *at < cutoff)
+            if let Some((at, reading)) = self.pending_hardware.take().filter(|(at, _)| *at < cutoff)
             {
                 window.add(pass.slot, at, reading, Some(at));
             } else {
@@ -677,11 +682,12 @@ impl Worker {
             let hardware = self.hardware.clone();
             let clock = state.clock.clone();
             let state = self.state.clone();
+            let baseline = (!native).then_some(self.host_used_before_start).flatten();
             tokio::task::spawn_blocking(move || {
                 let sample = hardware.sample_memory();
                 let at = clock.now();
-                if ready.is_none() && state.gpus.iter().any(|gpu| !gpu.unified) {
-                    state.stage_devices(at - state.epoch, &sample);
+                if ready.is_none() && (!native || state.gpus.iter().any(|gpu| !gpu.unified)) {
+                    state.stage_hardware(at - state.epoch, &sample, baseline);
                 }
                 (sample, at)
             })
@@ -881,6 +887,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_preserves_pre_identity_growth_only_before_ready() {
+        for (at, expected, missed) in [(26, 900, 0), (27, 400, 1)] {
+            let (mut sampler, clock) = starting_sampler();
+            let state = Arc::get_mut(&mut sampler.state).unwrap();
+            state.gpus[0].unified = true;
+            state.windows().startup = Some(state.window(0));
+            for (slot, time, used) in [(0, 1, 500), (25, at, 1000)] {
+                let (pass, _) = state.start_pass(slot).unwrap();
+                state.stage_hardware(
+                    ms(time),
+                    &super::super::tests::memory_sample(used, None, &[]),
+                    Some(100),
+                );
+                if slot == 0 {
+                    state.publish(pass, ms(4), None);
+                    clock.advance(ms(25));
+                }
+            }
+            clock.advance(ms(2));
+            sampler.note_ready();
+            let mut startup = Startup::default();
+            sampler.finish(&mut startup);
+            let peak = startup.start_peak.unwrap();
+            assert_eq!(peak.highest, None);
+            assert_eq!(peak.coverage.unwrap().missing_samples, 2);
+            let evidence = startup.evidence.unwrap();
+            let [growth] = evidence.bounds.as_slice() else {
+                panic!("only unified growth")
+            };
+            assert_eq!(growth.upper_bytes, Some(expected));
+            assert_eq!(growth.missed_sample_slots, Some(missed));
+            assert_eq!(growth.samples.unwrap().overlap_reads, Some(0));
+        }
+    }
+
+    #[test]
     fn ready_does_not_extend_startup_for_an_outstanding_acquisition() {
         let (sampler, clock) = starting_sampler();
         let state = &sampler.state;
@@ -888,9 +930,10 @@ mod tests {
         state.publish(first, ms(2), Some(reading(8)));
         clock.advance(ms(25));
         let (pending, _) = state.start_pass(25).unwrap();
-        state.stage_devices(
+        state.stage_hardware(
             ms(25),
             &super::super::tests::memory_sample(100, Some(93), &[]),
+            None,
         );
         clock.advance(Duration::from_micros(300));
         assert_eq!(sampler.note_ready(), 26);

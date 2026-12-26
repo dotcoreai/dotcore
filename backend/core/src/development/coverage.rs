@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    LaunchTimeSpan, MemoryPeak, MemoryQuantity, SamplingCoverage, StartupBound,
+    LaunchTimeSpan, MemoryPeak, MemoryQuantity, ReadGapReason, SamplingCoverage, StartupBound,
 };
 
 use crate::hardware::memory_reading::{Acquisition, HostScope, ReadingGpu, ScheduledPeak};
@@ -72,8 +72,15 @@ impl Window {
 
     pub(super) fn seal(mut self, cutoff: Duration, normal: bool) -> WindowSummary {
         // Only the latest publication can land on an immediate close's exact boundary.
-        if let Some(pending) = self.pending.take() {
+        if let Some(mut pending) = self.pending.take() {
             if Duration::from_millis(pending.scheduled) < cutoff && pending.completed < cutoff {
+                self.record(pending);
+            } else if self.start == 0
+                && let Some(at) = pending.hardware.filter(|&at| at < cutoff)
+            {
+                // Hardware finished before Ready even though attribution did not.
+                pending.reading.omit_workload(ReadGapReason::MissedOrLate);
+                pending.completed = at;
                 self.record(pending);
             } else {
                 self.omit(pending.scheduled, cutoff);
@@ -280,6 +287,31 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn hardware_before_ready_survives_attribution_completed_exactly_at_ready() {
+        let mut window = Window::new(
+            0,
+            25,
+            &[ReadingGpu {
+                device_id: "gpu".into(),
+                unified: true,
+            }],
+            HostScope::Separate,
+        );
+        let ms = Duration::from_millis;
+        let reading = Acquisition::fixture(MemoryReading {
+            total_bytes: Some(80),
+            host_used_increase_bytes: Some(91),
+            ..Default::default()
+        });
+        window.add(0, ms(10), reading, Some(ms(9)));
+        let summary = window.seal(ms(10), true);
+        assert_eq!(summary.peak.highest, None);
+        assert_eq!(summary.peak.coverage.unwrap().missing_samples, 1);
+        assert_eq!(summary.bounds[0].upper_bytes, Some(91));
+        assert_eq!(summary.bounds[0].samples.unwrap().overlap_reads, Some(0));
     }
 
     #[test]

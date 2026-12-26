@@ -239,6 +239,7 @@ fn start_evidence(last: u64) -> StartupEvidence {
             }),
             upper_bytes: Some(4_000 * MIB),
             missed_sample_slots: Some(0),
+            samples: None,
         }],
         ..Default::default()
     }

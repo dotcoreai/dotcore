@@ -531,6 +531,8 @@ pub struct StartupPoolReport {
     pub coverage: StartupCoverage,
     pub decision: Decision,
     pub observed: Vec<StartupObservation>,
+    /// Checks the independent hardware samples only, never workload coverage or a continuous bound.
+    pub hardware_decision: Decision,
     pub missing_span: Option<LaunchTimeSpan>,
     pub non_execution: Option<LaunchTimeSpan>,
     pub bound: Option<StartupBound>,

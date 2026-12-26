@@ -6,9 +6,10 @@
 use std::collections::BTreeSet;
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    AttributedScope, CapacityPoolKind, HostMemoryMethod, LaunchLine, LaunchSource, LaunchTimeSpan,
-    Machine, MemoryArchitecture, MemoryMethod, MemoryPeak, MemoryQuantity, MemoryReading,
-    PoolReadQuality, ReadGapReason, Startup, StartupBoundMethod, StartupBoundScope, StartupOutcome,
+    AttributedScope, CapacityPoolKind, GpuMemorySource, HostMemoryMethod, LaunchLine, LaunchSource,
+    LaunchTimeSpan, Machine, MemoryArchitecture, MemoryMethod, MemoryPeak, MemoryQuantity,
+    MemoryReading, PoolReadQuality, ReadGapReason, Startup, StartupBoundMethod, StartupBoundScope,
+    StartupOutcome,
 };
 
 use crate::sizing_fit::candidate::CandidateEvaluation;
@@ -71,6 +72,9 @@ pub(super) fn judge(
                 non_execution: None,
                 bound: None,
                 bound_status: None,
+                hardware_decision: Decision::insufficient(
+                    "independent startup samples are absent or ineligible",
+                ),
                 ready: Vec::new(),
                 ready_decision: Decision::insufficient("no compatible Ready measurement"),
             };
@@ -301,6 +305,7 @@ impl Study<'_> {
             }
         }
         row.missing_span = gap.map(|(start, end)| span(start, end));
+        row.hardware_decision = self.hardware_decision(peak, target, row, duration, attempted);
         let stopped = stopped.unwrap_or(0);
         if enclosing.is_some_and(|(start, end)| start <= stopped && end >= duration) {
             return Ok(StartupCoverage::ContinuouslyEnclosed);
@@ -596,10 +601,10 @@ impl Study<'_> {
         let Some(evidence) = startup.evidence.as_ref() else {
             return Ok(None);
         };
-        let relevant = evidence
-            .bounds
-            .iter()
-            .find(|b| (b.quantity(), b.gpu_index) == key);
+        let relevant = evidence.bounds.iter().find(|b| {
+            (b.quantity(), b.gpu_index) == key
+                || (key == TOTAL && self.eligible_growth() && (b.quantity(), b.gpu_index) == GROWTH)
+        });
         let mut keys = BTreeSet::new();
         let valid_keys = evidence.bounds.iter().all(|b| {
             let target = (b.quantity(), b.gpu_index);
@@ -614,7 +619,7 @@ impl Study<'_> {
         };
         row.bound = Some(*bound);
         row.bound_status = Some("invalid");
-        if !valid_keys {
+        if !valid_keys || (key == TOTAL && keys.contains(&TOTAL) && keys.contains(&GROWTH)) {
             return Err("invalid or duplicate startup bound target");
         }
         let duration = startup.duration_ms;
@@ -644,8 +649,25 @@ impl Study<'_> {
                 row.bound_status = Some("sampled_only");
                 Ok(None)
             }
+            (
+                StartupBoundMethod::SampledHostUsedIncrease,
+                StartupBoundScope::UnifiedPool,
+                TOTAL,
+            ) if self.eligible_growth()
+                && bound.quantity() == MemoryQuantity::HostUsedIncrease
+                && bound.gpu_index.is_none()
+                && self
+                    .machine
+                    .host_memory_bytes
+                    .is_some_and(|total| bytes <= total)
+                && end < duration =>
+            {
+                row.bound_status = Some("sampled_only");
+                Ok(None)
+            }
             (StartupBoundMethod::CgroupChargeHighWater, StartupBoundScope::WorkloadHost, HOST)
                 if self.method(HOST).is_some()
+                    && bound.samples.is_none()
                     && self
                         .non_execution(startup)
                         .is_none_or(|stopped| start >= stopped)
@@ -694,6 +716,76 @@ impl Study<'_> {
                 Err("startup bound method, scope or interval is unsupported for this pool")
             }
         }
+    }
+
+    fn hardware_decision(
+        &self,
+        peak: &MemoryPeak,
+        target: Quantity,
+        row: &StartupPoolReport,
+        duration: u64,
+        attempted: u32,
+    ) -> Decision {
+        let unavailable = Decision::insufficient("no comparable independent startup series");
+        let Some(bound) = row.bound.as_ref() else {
+            return unavailable;
+        };
+        let Some(samples) = bound.samples else {
+            return unavailable;
+        };
+        if !self.controlled
+            || self.components_only
+            || !self.accelerator()
+            || self.manifest.memory_method.gpu_source() != GpuMemorySource::ProcessObservations
+            || row.bound_status != Some("sampled_only")
+        {
+            return unavailable;
+        }
+        let Some((first, last)) = endpoints(bound.span.as_ref()) else {
+            return unavailable;
+        };
+        let interval = u64::from(peak.interval_ms);
+        let due = duration.div_ceil(interval);
+        if u64::from(attempted) != due
+            || samples.usable_reads != Some(attempted)
+            || bound.missed_sample_slots != Some(0)
+            || samples.late_reads != Some(0)
+            || first >= interval
+            || last >= duration
+            || last / interval != due - 1
+            || (due == 1 && first != last)
+            || samples.peak_offset_ms.is_none_or(|offset| {
+                !(first..=last).contains(&offset)
+                    || (offset / interval == 0 && offset != first)
+                    || (offset / interval == due - 1 && offset != last)
+            })
+        {
+            return Decision::insufficient("incomplete independent startup sample schedule");
+        }
+        let Some((bytes, demand)) = bound.upper_bytes.zip(row.demand_bytes) else {
+            return unavailable;
+        };
+        let Some(count) = pool_quality(peak, target).and_then(|pool| pool.usable_reads) else {
+            return unavailable;
+        };
+        if count == 0
+            || samples.overlap_reads != Some(count)
+            || samples.below_attributed_reads != Some(0)
+            || row.observed.iter().any(|o| o.bytes > bytes)
+            || (target == TOTAL
+                && pool_quality(peak, GROWTH).and_then(|p| p.usable_reads) != Some(count))
+        {
+            return Decision::insufficient(
+                "hardware samples lack consistent overlap with attributed startup readings",
+            );
+        }
+        if bytes > demand {
+            return Decision::insufficient(format!(
+                "independent startup sample exceeds demand by {} bytes; not an attributed overrun",
+                bytes - demand
+            ));
+        }
+        Decision::passed()
     }
 
     fn non_execution(&self, startup: &Startup) -> Option<u64> {
