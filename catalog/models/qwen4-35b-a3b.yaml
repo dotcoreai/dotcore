@@ -14,7 +14,7 @@
 # - Basalt: the engine's official pack (34.4 GB): calibrated NVFP4 experts with int8 dense
 #   projections and output head, holding the vision tower and both drafters. It needs Basalt 0.7.0
 #   or later.
-# - MLX: left out until the oMLX launcher can run the tokenizer's remote code.
+# - MLX: the standard tokenizer and bundled chat template need no model repository code.
 # The vision projector is Unsloth's F16 file.
 modelId: "qwen4-35b-a3b"
 displayName: "Qwen4 35B A3B"
@@ -241,6 +241,48 @@ artifacts:
         files:
           - path: "Qwen4-35B-A3B-NVFP4.basalt"
             provenanceDigest: "09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0"
+  # MLX community’s 4-bit conversion includes the n-gram table but no MTP head.
+  - artifactId: "mlx-4bit"
+    weightQuantization: "MLX_4BIT"
+    source:
+      repository: "mlx-community/Qwen4-35B-A3B-4bit"
+      revision: "8f55c0174eea7d6ee46ccaefdc1b59b219800209"
+      snapshot:
+        files:
+          - path: "chat_template.jinja"
+            provenanceDigest: "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+          - path: "config.json"
+            provenanceDigest: "437067504388d4462cf21df0ca2f9efea7109512146956791e0e3feeab4f50db"
+          - path: "generation_config.json"
+            provenanceDigest: "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+          - path: "merges.txt"
+            provenanceDigest: "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd"
+          - path: "model-00001-of-00007.safetensors"
+            provenanceDigest: "5e92b2bce2d6d16b1109e88368a5a9719742e28a30ff00ebe3d8fa8715ffaa46"
+          - path: "model-00002-of-00007.safetensors"
+            provenanceDigest: "6394247eb54b945dd0d29cd29fc77a26573575d419c73c8b8075d63b89e89cbd"
+          - path: "model-00003-of-00007.safetensors"
+            provenanceDigest: "677267e5808516df50aacf7ea9b388156901aac6b70c77a781708c6fe4c421bd"
+          - path: "model-00004-of-00007.safetensors"
+            provenanceDigest: "cab1e494c925968c31be7502034576f4046c26e71fc23ee6f59a40063317c229"
+          - path: "model-00005-of-00007.safetensors"
+            provenanceDigest: "cce33105d02b5ce64e8d4d45ddda0e90c760be25c1c683255510d903691ba8c2"
+          - path: "model-00006-of-00007.safetensors"
+            provenanceDigest: "27fecdee1a97dc43e943c2541e0989b3e23c1c977df691f3a7332986e0ce62bc"
+          - path: "model-00007-of-00007.safetensors"
+            provenanceDigest: "dc74cdf43a2e5f072801154001fe05b290117a73d8d6def012bfe8b3ade488a3"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "4bad7e8963ea62c61c6ac3d0d09c8368fbdb61a73e12d995fb76a29ae6b5712d"
+          - path: "preprocessor_config.json"
+            provenanceDigest: "d97bcdfe0b0a01e46f7c4e6d550d4595983fac843aefbcab943c6aab927a590c"
+          - path: "tokenizer.json"
+            provenanceDigest: "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9"
+          - path: "video_preprocessor_config.json"
+            provenanceDigest: "3c916525051d7301c1fb55589edabb7350826f5fda53501d006b97d069bc7bc0"
+          - path: "vocab.json"
+            provenanceDigest: "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "vision-projector"
     source:
@@ -1053,6 +1095,33 @@ configurations:
           values:
             - parameterId: "precision"
               string: "int8"
+  - configurationId: "omlx-apple"
+    engineLineId: "omlx"
+    artifactBindings:
+      - bindingId: "mlx-4bit"
+        modelArtifactId: "mlx-4bit"
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        # Weight floor only, not a runtime memory estimate.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "33000000000"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:
   - profileId: "q4-xl"
     displayName: "Unsloth Q4_K_XL"
@@ -1116,6 +1185,18 @@ profiles:
     engineParameterDefaults: {}
     # Basalt's total context is the context per request times the parallel requests by context,
     # and its own to grow in full GPU, so it is not offered.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+  - profileId: "omlx-4bit"
+    displayName: "MLX 4-bit on oMLX"
+    description: "Runs the MLX 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
+    configurationIds: ["omlx-apple"]
+    defaultModelArtifactBindingId: "mlx-4bit"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+    # oMLX's total context is always the parallel requests times the context per request.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 intelligence:
