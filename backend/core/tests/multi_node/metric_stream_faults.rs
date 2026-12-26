@@ -48,7 +48,15 @@ async fn a_silent_manager_path_leaves_no_gap_and_no_double_count_after_it_recove
             },
             ..support::ProcessTestControls::default()
         },
-        support::ProcessTestControls::default(),
+        support::ProcessTestControls {
+            timing: {
+                let mut timing = Timing::test();
+                // Reconnect promptly once the path reopens, without shortening the outage.
+                timing.metrics.stream_retry_interval = Duration::from_millis(100);
+                timing
+            },
+            ..support::ProcessTestControls::default()
+        },
         &[],
     ) else {
         return;

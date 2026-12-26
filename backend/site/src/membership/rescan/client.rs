@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use dotcore_domain::timing::Timing;
 use dotcore_proto::dotcore::{
     node::v1::{
         ProposeRescanRequest, node_rescan_service_client::NodeRescanServiceClient,
@@ -160,7 +161,10 @@ impl NodeRescan {
         targets: Vec<ExecutionTarget>,
     ) -> Result<Option<InstalledProjection>, NodeRescanError> {
         let manager_endpoint = self.folder.manager_endpoint().clone();
-        let configuration = WorkerPrivateClientConfiguration::from_node_folder(&self.folder);
+        let configuration = WorkerPrivateClientConfiguration::from_node_folder(
+            &self.folder,
+            Timing::production().private,
+        );
         let channel = configuration
             .handshake_endpoint()
             .map_err(|source| NodeRescanError::Unreachable {

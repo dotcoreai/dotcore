@@ -21,7 +21,7 @@
 
 use std::{fs, time::Duration};
 
-use dotcore::testing::{MISSED_PUBLICATIONS_BEFORE_REOPEN, Timing};
+use dotcore::testing::Timing;
 use dotcore_proto::dotcore::{
     deployment::v1::{
         ExactPlacement, NodeResolvedLaunchIdentity,
@@ -61,7 +61,7 @@ use crate::support;
 const MILESTONE_DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Injected worker capability maximum age; the site's reporter interval is one second.
-const WORKER_CAPABILITY_MAX_AGE: Duration = Duration::from_secs(3);
+const WORKER_CAPABILITY_MAX_AGE: Duration = Duration::from_secs(2);
 /// Direct route through which the manager exposes the worker-hosted deployment.
 const ROUTE_NAME: &str = "worker-model";
 /// Lines the simulated runtime writes for each model workload.
@@ -74,9 +74,7 @@ const HELD_STREAM_EVENTS: usize = 2;
 /// readiness.
 const TELEMETRY_DEADLINE: Duration = Duration::from_secs(30);
 /// Worker action lease standing in for the production one, a few republications long.
-const SHORT_ACTION_LEASE: Duration = Duration::from_secs(8);
-/// Manager republish interval standing in for the production one, well inside the lease.
-const SHORT_REPUBLISH_INTERVAL: Duration = Duration::from_secs(1);
+const SHORT_ACTION_LEASE: Duration = Duration::from_secs(4);
 /// Error a worker logs when a runtime action is refused because its action lease expired.
 const FENCED_RUNTIME_ACTION: &str = "Runtime mutation was rejected by lifecycle fencing";
 
@@ -637,14 +635,19 @@ async fn one_follow_opened_before_preparation_receives_the_workload_and_its_end(
     if !support::nvidia_driver_observed() {
         return;
     }
+    // The log stream stays idle while removal drains it. Neither peer should mistake
+    // a busy process for a lost connection during that window.
+    let mut timing = Timing::test();
+    timing.private = Timing::production().private;
+    let mut worker_timing = timing;
+    worker_timing.node_control.capability_max_age = WORKER_CAPABILITY_MAX_AGE;
     let Some(mut harness) = support::TwoProcessObservationHarness::start_with_controls(
-        ProcessTestControls::manual_clock(),
         ProcessTestControls {
-            timing: {
-                let mut timing = Timing::test();
-                timing.node_control.capability_max_age = WORKER_CAPABILITY_MAX_AGE;
-                timing
-            },
+            timing,
+            ..ProcessTestControls::manual_clock()
+        },
+        ProcessTestControls {
+            timing: worker_timing,
             model_transition_gates: true,
             ..ProcessTestControls::default()
         },
@@ -794,13 +797,9 @@ async fn a_worker_deployment_stays_controllable_past_its_action_lease_with_an_un
     if !support::nvidia_driver_observed() {
         return;
     }
-    // A short action lease and republish interval stand in for the production ones, keeping the
-    // ratio that lets republications renew the lease.
+    // Allow several renewals per lease, including time to reopen a silent stream.
     let timing = {
         let mut timing = Timing::test();
-        timing.node_control.view_republish_interval = SHORT_REPUBLISH_INTERVAL;
-        timing.node_control.manager_silence =
-            SHORT_REPUBLISH_INTERVAL * MISSED_PUBLICATIONS_BEFORE_REOPEN;
         timing.node_control.action_lease = SHORT_ACTION_LEASE;
         timing.check().expect("a valid short-lease policy");
         timing
@@ -2214,7 +2213,8 @@ async fn send_request(
 }
 
 async fn outlive_worker_capability_max_age() {
-    tokio::time::sleep(WORKER_CAPABILITY_MAX_AGE + Duration::from_secs(1)).await;
+    // The worker accepts observations exactly at the age limit.
+    tokio::time::sleep(WORKER_CAPABILITY_MAX_AGE + Duration::from_millis(1)).await;
 }
 
 /// Returns the manager's listed deployment.

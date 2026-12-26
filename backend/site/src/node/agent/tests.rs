@@ -11,6 +11,7 @@ use std::{
 
 use dotcore_domain::hardware_observation::{HardwareSample, HardwareSnapshotSource};
 use dotcore_domain::test_support::tracing::{Record, capture_records_async};
+use dotcore_domain::timing::Timing;
 use dotcore_domain::{
     ExecutionPlatform,
     clock::{Clock as _, VirtualClock},
@@ -46,8 +47,8 @@ use tokio::sync::Notify;
 use tonic::{Request, Response, Status};
 
 use super::{
-    CollectionReading, InProcessObservationSink, ManagerTransportBounds, NodeObservationCollector,
-    NodeObservationFeed, NodeReportIdentity, NodeReporter, NodeReporterTask, ObservationReportSink,
+    CollectionReading, InProcessObservationSink, NodeObservationCollector, NodeObservationFeed,
+    NodeReportIdentity, NodeReporter, NodeReporterTask, ObservationReportSink,
     WorkerPrivateClientConfiguration,
 };
 use crate::{
@@ -1384,7 +1385,7 @@ impl TransportFixture {
             manager_certificate_der: manager_certificate,
             worker_certificate_der: self.worker_certificate.clone(),
             worker_private_key_pkcs8: self.worker_key.clone(),
-            bounds: ManagerTransportBounds::default(),
+            bounds: Timing::test().private,
         }
     }
 }

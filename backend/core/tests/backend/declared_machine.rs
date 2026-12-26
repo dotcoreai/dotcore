@@ -1421,6 +1421,8 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
 async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u64]) {
     let root = support::temporary_fast_fixture();
     support::declare_fixture_machine(&root, &[machine]);
+    // Leave a watch tick between readings to see the ready model before it is measured.
+    support::configure_observation_interval(&root, 2);
     for (index, bytes) in accelerator_bytes.iter().enumerate() {
         fs::write(
             root.join(format!("catalog/models/probe-model-{index}.yaml")),
@@ -1447,7 +1449,7 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
     let mut watch = watch_node_memory(&backend).await;
     let mut states = Vec::new();
     let unbounded = |_: &MemoryPool, _: &[MemoryPool]| 0..=u64::MAX;
-    let (mut reading, idle) =
+    let (reading, idle) =
         follow_node_memory(&mut watch, &mut states, "idle", &unbounded, &|_, pools| {
             idle_pools(pools)
         })
@@ -1483,22 +1485,23 @@ async fn ready_models_keep_their_estimates(machine: &str, accelerator_bytes: &[u
         drawn..=drawn
     };
 
+    // Start just after a fresh reading. Each model's first measurement is also the
+    // reading immediately before the next deployment.
+    follow_node_memory(
+        &mut watch,
+        &mut states,
+        "reading before the first deployment",
+        &bounds,
+        &|observed_at, _| observed_at != reading.as_ref(),
+    )
+    .await;
+
     for (index, bytes) in accelerator_bytes.iter().enumerate() {
-        // Deploying right after a reading leaves a whole interval before the next one.
-        let previous = reading;
-        follow_node_memory(
-            &mut watch,
-            &mut states,
-            &format!("reading before deploying model {index}"),
-            &bounds,
-            &|observed_at, _| observed_at != previous.as_ref(),
-        )
-        .await;
         let deployment_id = deploy_probe(&backend, &format!("probe-model-{index}")).await;
         estimates.borrow_mut().insert(deployment_id.clone(), *bytes);
         support::wait_for_ready(backend.management_address(), &deployment_id).await;
 
-        (reading, _) = follow_node_memory(
+        follow_node_memory(
             &mut watch,
             &mut states,
             &format!("model {index} measured"),

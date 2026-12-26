@@ -128,6 +128,9 @@ impl Timing {
                 ended_retention: Duration::from_secs(60),
             },
             private: PrivateTiming {
+                connect: Duration::from_secs(30),
+                tls_handshake: Duration::from_secs(10),
+                request: Duration::from_secs(30),
                 keepalive_interval: Duration::from_secs(10),
                 keepalive_timeout: Duration::from_secs(5),
             },
@@ -395,8 +398,10 @@ impl Timing {
             // A lost private connection is noticed within moments; a loopback ping answers far
             // sooner even on a loaded host.
             private: PrivateTiming {
+                tls_handshake: Duration::from_secs(1),
                 keepalive_interval: Duration::from_secs(1),
                 keepalive_timeout: Duration::from_secs(1),
+                ..production.private
             },
             // Long enough for a test terminal that answers, short enough that one that never
             // answers costs little.
@@ -778,9 +783,18 @@ pub struct RescanTiming {
     pub ended_retention: Duration,
 }
 
-/// Real-time keepalive of the private connections between the site manager and its workers.
+/// Real-time bounds for private connections between the site manager and its workers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateTiming {
+    /// Time a worker may take to establish a TCP connection to its manager.
+    pub connect: Duration,
+
+    /// Time a manager may take to complete TLS after accepting the connection.
+    pub tls_handshake: Duration,
+
+    /// Deadline for a worker request that does not wait for operator input.
+    pub request: Duration,
+
     /// Pause between keepalive pings on a private connection.
     pub keepalive_interval: Duration,
 
