@@ -84,6 +84,11 @@ impl CompiledExpression {
         self.root.linear_terms(unknowns)
     }
 
+    /// Checks affine growth without expanding products of sums.
+    pub(super) fn is_affine(&self, varying: &BTreeSet<String>) -> bool {
+        self.root.is_affine(varying)
+    }
+
     /// Reports whether any of the symbols appears in the expression.
     pub(super) fn references_any(&self, symbols: &BTreeSet<String>) -> bool {
         self.root.references_any(symbols)
@@ -234,6 +239,30 @@ impl Expression {
                 self.offset,
                 "a fitted parameter appears under a condition or comparison",
             )),
+        }
+    }
+
+    fn is_affine(&self, varying: &BTreeSet<String>) -> bool {
+        if !self.references_any(varying) {
+            return true;
+        }
+        match &self.kind {
+            ExpressionKind::Symbol(_) => true,
+            ExpressionKind::Add(left, right) => left.is_affine(varying) && right.is_affine(varying),
+            ExpressionKind::Multiply(left, right) => {
+                (!left.references_any(varying) && right.is_affine(varying))
+                    || (!right.references_any(varying) && left.is_affine(varying))
+            }
+            ExpressionKind::If {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                !condition.references_any(varying)
+                    && when_true.is_affine(varying)
+                    && when_false.is_affine(varying)
+            }
+            _ => false,
         }
     }
 

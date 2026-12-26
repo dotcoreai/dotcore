@@ -54,6 +54,14 @@ pub(super) fn process_tree_memory(
         if !visited.insert(current) {
             continue;
         }
+        if is_engine
+            && facts
+                .entry(current)
+                .map_err(unreadable)?
+                .is_none_or(|entry| entry.start_token != token)
+        {
+            return Err(ProcessMemoryUnavailable::NotRunning);
+        }
         let memory = facts.memory_bytes(current).map_err(unreadable)?;
         let children = facts.children(current).map_err(unreadable)?;
         // Checked after the reads: facts of a process that exited or whose PID was reused in
@@ -66,7 +74,9 @@ pub(super) fn process_tree_memory(
             if is_engine {
                 return Err(ProcessMemoryUnavailable::NotRunning);
             }
-            continue;
+            return Err(unreadable(anyhow::anyhow!(
+                "child lifetime changed during measurement"
+            )));
         };
         total = total
             .checked_add(bytes)
@@ -74,15 +84,22 @@ pub(super) fn process_tree_memory(
             .map_err(ProcessMemoryUnavailable::Read)?;
         for child in children {
             // A listed child counts only while it still names this process as its parent, so a
-            // child PID reused by an unrelated process is skipped.
-            if let Some(entry) = facts
+            // child PID reused by an unrelated process invalidates the walk.
+            let entry = facts
                 .entry(child)
                 .map_err(unreadable)?
                 .filter(|entry| entry.parent_process_id == current)
-            {
-                pending.push((child, entry.start_token));
-            }
+                .context("child ownership changed during measurement")
+                .map_err(unreadable)?;
+            pending.push((child, entry.start_token));
         }
+    }
+    if facts
+        .entry(process_id)
+        .map_err(unreadable)?
+        .is_none_or(|entry| entry.start_token != start_token)
+    {
+        return Err(ProcessMemoryUnavailable::NotRunning);
     }
     Ok(total)
 }
@@ -110,19 +127,31 @@ mod tests {
     }
 
     #[test]
-    fn exited_children_and_reused_child_pids_are_not_counted() {
+    fn a_child_lost_during_the_walk_leaves_the_tree_unmeasured() {
         let facts = FakeFacts::new([
-            (2, Process::new(1, 20, 100).children([3, 4, 5])),
-            // Listed, then gone before its facts were read.
-            (4, Process::new(2, 40, 50).gone()),
-            // Its PID now belongs to a process with another parent.
-            (5, Process::new(9, 50, 70)),
+            (2, Process::new(1, 20, 100).children([3])),
             (3, Process::new(2, 30, 10)),
         ]);
         // Reused between the memory read and the start-token re-check.
-        facts.reuse_after_memory_read(3, 31);
+        facts.reuse_after_memory_read(3, 3, 31);
 
-        assert_eq!(process_tree_memory(&facts, 2, 20).unwrap(), 100);
+        assert!(matches!(
+            process_tree_memory(&facts, 2, 20),
+            Err(ProcessMemoryUnavailable::Read(_))
+        ));
+    }
+
+    #[test]
+    fn the_engine_must_still_own_the_tree_after_the_last_child_read() {
+        let facts = FakeFacts::new([
+            (2, Process::new(1, 20, 100).children([3])),
+            (3, Process::new(2, 30, 10)),
+        ]);
+        facts.reuse_after_memory_read(3, 2, 21);
+        assert!(matches!(
+            process_tree_memory(&facts, 2, 20),
+            Err(ProcessMemoryUnavailable::NotRunning)
+        ));
     }
 
     #[test]
@@ -193,7 +222,7 @@ mod tests {
     /// Process facts keyed by PID, with an optional PID reuse right after a memory read.
     struct FakeFacts {
         processes: Mutex<BTreeMap<u32, Process>>,
-        reuse: Mutex<Option<(u32, u64)>>,
+        reuse: Mutex<Option<(u32, u32, u64)>>,
     }
 
     impl FakeFacts {
@@ -204,8 +233,8 @@ mod tests {
             }
         }
 
-        fn reuse_after_memory_read(&self, process_id: u32, token: u64) {
-            *self.reuse.lock().unwrap() = Some((process_id, token));
+        fn reuse_after_memory_read(&self, trigger: u32, process_id: u32, token: u64) {
+            *self.reuse.lock().unwrap() = Some((trigger, process_id, token));
         }
 
         fn process(&self, process_id: u32) -> Result<Option<Process>> {
@@ -228,9 +257,9 @@ mod tests {
 
         fn memory_bytes(&self, process_id: u32) -> Result<Option<u64>> {
             let bytes = self.process(process_id)?.map(|process| process.bytes);
-            if let Some((reused, token)) = *self.reuse.lock().unwrap()
-                && reused == process_id
-                && let Some(process) = self.processes.lock().unwrap().get_mut(&process_id)
+            if let Some((trigger, reused, token)) = *self.reuse.lock().unwrap()
+                && process_id == trigger
+                && let Some(process) = self.processes.lock().unwrap().get_mut(&reused)
             {
                 process.token = token;
             }

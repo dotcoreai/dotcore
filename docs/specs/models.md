@@ -4,7 +4,7 @@ A model deployment is one deployed model: a local workload on one target, or an 
 The inference controller owns model deployments, from intent to serving eligibility.
 
 Code: `backend/core/src/model/` (inference controller, resolution, engine adapters),
-`backend/core/src/telemetry/` (workload resource records). Model recommendations are on the
+`backend/core/src/telemetry/` (telemetry records). Model recommendations are on the
 [recommendations](recommendations.md) page.
 
 ## Capabilities
@@ -41,7 +41,7 @@ flowchart TB
   IC -->|"records"| SS["Site store"]
   IC -->|"snapshot in node view"| NODE["Hosting node: node-local reconciliation"]
   NODE -->|"status, readiness, attributed memory"| IC
-  NODE -->|"resource telemetry from the hosting node"| OBS["Observability"]
+  NODE -->|"launch lines from the hosting node"| OBS["Observability"]
   IC -->|"serving targets"| RTR["Route manager and inference router"]
   IC -->|"upstream verification"| UP["Upstream endpoint"]
 ```
@@ -136,9 +136,9 @@ keeps the result as the deployment's snapshot.
 - Full GPU never keeps a total context, runs no sizing derivation, and rejects a value for a
   parameter the engine sizes itself. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
-- ninfer, oMLX, Basalt and Strata's Glimmer engine can't pick each request's context themselves.
-  In full GPU, if you leave context per request blank on one of these engines, Dotcore keeps the
-  release's default as a derived value, capped at the maximum context. A value you set is kept.
+- Where the engine can't choose context per request in full GPU mode, Dotcore keeps the value
+  you set. If you leave it blank, Dotcore derives it from the release default, capped at the
+  maximum context.
 - In full GPU, Basalt's expert packs grow a shared context pool into the memory left after the
   expert cache and report its capacity. A dense pack with one parallel request also grows its pool;
   its started total is that request's context. With more parallel requests, a dense pack holds
@@ -197,8 +197,8 @@ sequenceDiagram
   IC->>N: Snapshot in node view
   N->>N: Pin launch identity once
   N->>RT: Realize the launch plan
+  N->>OBS: Launch line per engine start
   N->>IC: Status, pinned identity
-  IC->>OBS: Resource telemetry
 ```
 
 - The hosting node realizes the deployment through node-local reconciliation on its runtime
@@ -224,8 +224,8 @@ sequenceDiagram
 - Any other readiness error is retried while the deployment keeps starting.
 - A failed deployment stays failed, with its diagnostics, until you act, also when the model
   scheduler resumed it. Nothing pauses or resumes it again on its own.
-- The inference controller records workload resource telemetry on the hosting node for its ready
-  local deployments ([storage](storage.md#workload-resource-records)).
+- The hosting node reports each local engine start and its memory use to observability
+  ([telemetry](telemetry.md#recording-an-engine-start)).
 
 ### Running an upstream deployment
 
@@ -368,7 +368,9 @@ What a deployment keeps from resolution. Later catalog edits, removals or new ar
 never redefine it.
 
 - Normalized option values.
-- The selected immutable artifacts and their concrete platforms.
+- The exact artifact binding selected within the configuration, and the selected immutable artifacts
+  and their concrete platforms. A restart keeps both the binding and artifacts, even when another
+  binding uses the same artifacts.
 - The selected hardware class and its resolved selector.
 - Concrete engine state and capabilities.
 - The configuration's thinking declaration, which the hosting node's binding reads
@@ -377,6 +379,9 @@ never redefine it.
 - The resolved memory mode.
 - The engine release and its version, recorded at creation and never worked out again from the
   catalog.
+- Which catalog declared the model (master, a site's additions or a development catalog) and the
+  revision of the master catalog build that resolved it, when known. The manager records both at
+  resolution; every node reads them from the snapshot.
 - The engine-neutral sizing result: the estimates when sizing is declared, and whether the
   accelerator claim is the whole pool and stays claimed while running. Which engine parameter values
   were derived rather than supplied. The sizing status at creation.

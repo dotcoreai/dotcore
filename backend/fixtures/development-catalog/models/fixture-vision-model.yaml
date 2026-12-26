@@ -45,10 +45,24 @@ configurations:
   - configurationId: "fixture-configuration"
     engineLineId: "fixture-engine"
     artifactBindings: [{ bindingId: "fixture-artifact", modelArtifactId: "fixture-artifact" }]
+    sizing:
+      bindingParameters: ["base", "marginBytes"]
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "${base}"
+          allowance: "${marginBytes}"
+        hostMemory:
+          unit: bytes
+          equation: "${prompt-cache-memory-mib} * MiB"
     hardwareSupport:
       - hardwareClassId: "fixture-nvidia"
         hardwareRequirements:
           minimumSystemMemoryBytes: "1"
+        evidence: { level: FITTED, engineReleaseId: "fixture-engine", date: 2026-11-01 }
+        bindingSizing:
+          - bindingId: "fixture-artifact"
+            parameters: { base: 12884901888, marginBytes: 2147483648 }
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
       llamaCpp:

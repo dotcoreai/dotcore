@@ -2706,6 +2706,8 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
                 observations: Arc::new(Mutex::new(vec![vec![WorkloadObservation::Stopped {
                     workload: identity.clone(),
                     exit_status: Some(17),
+                    out_of_memory_killed: false,
+                    exited_at: None,
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
                 start_results: Arc::default(),
@@ -3548,6 +3550,8 @@ impl CrashHarness {
         WorkloadObservation::Stopped {
             workload: self.workload.clone(),
             exit_status: Some(exit_status),
+            out_of_memory_killed: false,
+            exited_at: None,
         }
     }
 
@@ -3651,6 +3655,33 @@ async fn a_pause_withdraws_the_serving_target_before_it_stops_the_workload() {
 }
 
 #[tokio::test]
+async fn a_pause_notes_the_stop_request_on_the_recorded_launch() {
+    let mut harness = EffectHarness::serving().await;
+    harness.inner.accelerator_attribution = Some(
+        crate::model::realizer::launch_records::tests::recording_attribution(
+            &harness.declaration(),
+            harness.workload.clone(),
+        ),
+    );
+    let requested = || {
+        harness
+            .inner
+            .accelerator_attribution
+            .as_ref()
+            .expect("attribution")
+            .has_stop_request("deployment")
+    };
+    assert!(!requested());
+
+    harness
+        .desired
+        .transition("deployment", ModelDeploymentDesiredState::Paused);
+    harness.reconcile().await;
+
+    assert!(requested());
+}
+
+#[tokio::test]
 async fn a_failed_deployment_only_withdraws_its_serving_target() {
     let harness = EffectHarness::serving().await;
     harness.retain(|record| {
@@ -3697,9 +3728,12 @@ async fn a_capability_mismatch_writes_then_withdraws_then_logs() {
 #[tokio::test]
 async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
     let harness = EffectHarness::serving().await;
+    let crashed = harness.served_target();
     harness.observe(WorkloadObservation::Stopped {
         workload: harness.workload.clone(),
         exit_status: Some(9),
+        out_of_memory_killed: false,
+        exited_at: None,
     });
 
     assert_eq!(
@@ -3719,6 +3753,102 @@ async fn a_crash_restart_withdraws_logs_and_announces_one_start() {
         0,
         "a started workload seen starting is not announced again"
     );
+
+    // The restarted engine keeps its workload, port and generation, so its binding identity
+    // stays; the binding token still changes, so a request sent for the crashed start is refused.
+    harness.observe(WorkloadObservation::Running(harness.workload.clone()));
+    assert_eq!(harness.reconcile().await, ["write Ready", "publish"]);
+    let restarted = harness.served_target();
+    assert_eq!(restarted.binding_identity, crashed.binding_identity);
+    assert_ne!(restarted.binding_token(), crashed.binding_token());
+}
+
+#[tokio::test]
+async fn a_workload_is_created_without_waiting_for_the_telemetry_memory_probe() {
+    use super::workload_transition::WorkloadTransition;
+    use futures_util::FutureExt as _;
+
+    let mut harness = EffectHarness::serving().await;
+    let site = test_site();
+    let desired = harness
+        .desired
+        .state
+        .lock()
+        .expect("desired state")
+        .model_deployments[0]
+        .clone();
+    let target = selected_target(&site, &desired).expect("execution target");
+    let resolved = resolved_launch(&desired).expect("resolved launch");
+    let prepared = harness
+        .inner
+        .artifacts
+        .expected_model_paths(&resolved.artifacts)
+        .expect("artifact paths");
+    let launch = workload_launch(&desired, target, &prepared).expect("workload launch");
+    let records = tempfile::tempdir().expect("records folder");
+    let (_publisher, inventory) =
+        dotcore_site::node::hardware_inventory::HardwareInventoryPublisher::new();
+    let (release, blocked) = std::sync::mpsc::channel();
+    harness.inner.accelerator_attribution = Some(
+        crate::model::realizer::AcceleratorAttribution::new(Arc::new(inventory))
+            .with_launch_recording(Some(crate::model::realizer::LaunchRecording {
+                sink: Arc::new(crate::telemetry::FileTelemetrySink::new(
+                    records.path().to_owned(),
+                )),
+                memory: Arc::new(BlockedLaunchMemory(Mutex::new(blocked))),
+                node_revision: None,
+                timing: Timing::test().telemetry,
+                clock: Arc::new(SystemClock),
+            })),
+    );
+    harness.create(Some(WorkloadObservation::Starting(
+        harness.workload.clone(),
+    )));
+
+    let result = harness
+        .inner
+        .transition_workload(
+            &desired,
+            target,
+            &launch,
+            WorkloadTransition::Create {
+                engine_vanished: false,
+            },
+            None,
+        )
+        .now_or_never();
+    drop(release);
+
+    let observation = result
+        .expect("the create must proceed while the memory probe is blocked")
+        .expect("create the workload")
+        .expect("created observation")
+        .observation;
+    assert_eq!(observation, WorkloadObservation::Starting(harness.workload));
+}
+
+struct BlockedLaunchMemory(Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl dotcore_domain::hardware_observation::HardwareSnapshotSource for BlockedLaunchMemory {
+    fn collect_snapshot(&self) -> dotcore_proto::dotcore::observation::v1::HardwareSnapshot {
+        unreachable!("the launch uses a light memory probe")
+    }
+
+    fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+        unreachable!("the launch uses a light memory probe")
+    }
+
+    fn sample_memory(&self) -> dotcore_domain::hardware_observation::MemorySample {
+        let _ = self.0.lock().expect("probe gate").recv();
+        dotcore_domain::hardware_observation::MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes:
+                dotcore_domain::hardware_observation::AcceleratorProcessObservation::Observed(
+                    Vec::new(),
+                ),
+        }
+    }
 }
 
 #[tokio::test]
@@ -3957,6 +4087,18 @@ impl EffectHarness {
             .expect("retained record");
     }
 
+    /// The deployment's serving target as published now.
+    fn served_target(&self) -> crate::serving_state::LocalServingTarget {
+        self.inner
+            .serving_targets_source
+            .snapshot()
+            .targets
+            .iter()
+            .find(|target| target.deployment_id.0 == "deployment")
+            .cloned()
+            .expect("published serving target")
+    }
+
     /// Returns how many times the deployment's engine was announced started since the last call.
     fn announcements(&self) -> usize {
         published_changes(&mut self.changes.lock().expect("changes"))
@@ -4180,6 +4322,8 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
                 observations: Arc::new(Mutex::new(vec![vec![WorkloadObservation::Stopped {
                     workload: identity.clone(),
                     exit_status: Some(17),
+                    out_of_memory_killed: false,
+                    exited_at: None,
                 }]])),
                 start_observation: Some(WorkloadObservation::Running(identity.clone())),
                 start_results: Arc::default(),
@@ -4234,7 +4378,7 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
     // Telemetry record inputs and the launch command, plan and materialized workload alike.
     let resolved = resolved_launch(&deployment).expect("resolved launch");
     assert!(!contains_sentinel(
-        &resolved.telemetry_inputs().encode_to_vec()
+        &resolved.launch_inputs().encode_to_vec()
     ));
     assert!(!contains_sentinel(&resolved.plan.encode_to_vec()));
     let launch = workload_launch(
@@ -6174,6 +6318,8 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
     *observations.lock().expect("observations") = vec![vec![WorkloadObservation::Stopped {
         workload: identity.clone(),
         exit_status: Some(0),
+        out_of_memory_killed: false,
+        exited_at: None,
     }]];
     current.fail_next(TestFailure::Current);
     assert!(reconstructed.inner.reconcile().await.is_err());
@@ -7208,14 +7354,30 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
 
 #[tokio::test]
 async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_stops_retrying() {
+    use crate::telemetry::TelemetrySink as _;
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        ContextValueSource, StartupOutcome, VllmFigures, record_line::Line, startup::EngineFigures,
+    };
+
     let mut site = test_site();
+    site.execution_targets[0].runtime_binding = Some(
+        execution_target::RuntimeBinding::ModelRuntime(ModelRuntimeBinding {
+            adapter: Some(model_runtime_binding::Adapter::DockerRuntime(
+                dotcore_proto::dotcore::site::v1::DockerRuntimeAdapter::default(),
+            )),
+        }),
+    );
     let desired_deployment =
         test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
     site.model_deployments.push(desired_deployment.clone());
     let reads = Arc::new(Mutex::new(Vec::new()));
     // Filled across a shared pool, the started total gives each request 16,384 tokens, below the
     // deployment's 32,768.
-    let (controller, current) = started_context_controller(
+    let figures = EngineFigures::Vllm(VllmFigures {
+        kv_cache_token_capacity: Some(16_384),
+        ..VllmFigures::default()
+    });
+    let (mut controller, current) = started_context_controller(
         site,
         reads.clone(),
         [(
@@ -7223,10 +7385,31 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
             Some(crate::inference::ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: None,
+                engine_figures: Some(figures),
             }),
         )],
     );
 
+    let directory = tempfile::tempdir().expect("records directory");
+    let sink = Arc::new(crate::telemetry::FileTelemetrySink::new(
+        directory.path().to_owned(),
+    ));
+    let (_publisher, inventory) =
+        dotcore_site::node::hardware_inventory::HardwareInventoryPublisher::new();
+    let (release, probe) = std::sync::mpsc::channel();
+    drop(release);
+    Arc::get_mut(&mut controller.inner)
+        .expect("sole controller")
+        .accelerator_attribution = Some(
+        crate::model::realizer::AcceleratorAttribution::new(Arc::new(inventory))
+            .with_launch_recording(Some(crate::model::realizer::LaunchRecording {
+                sink: sink.clone(),
+                memory: Arc::new(BlockedLaunchMemory(Mutex::new(probe))),
+                node_revision: None,
+                timing: Timing::test().telemetry,
+                clock: Arc::new(SystemClock),
+            })),
+    );
     controller
         .inner
         .reconcile()
@@ -7261,6 +7444,33 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
         "a failed deployment's started context is not read again"
     );
     assert!(controller.serving_targets().snapshot().targets.is_empty());
+
+    let launch = dotcore_domain::real_time::bound(Duration::from_secs(5), async {
+        loop {
+            if let Some(launch) = sink
+                .recorded_launches_and_memory()
+                .lines
+                .into_iter()
+                .find_map(|record| match record.line.line {
+                    Some(Line::Launch(launch)) => Some(launch),
+                    _ => None,
+                })
+            {
+                break launch;
+            }
+            dotcore_domain::real_time::pause(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("launch rejection was recorded without stopping the engine");
+    let startup = launch.startup.expect("startup");
+    assert_eq!(startup.outcome(), StartupOutcome::Failed);
+    assert_eq!(startup.engine_figures, Some(figures));
+    let context = startup.started_context.expect("reported context");
+    assert_eq!(context.total_context_tokens, Some(16_384));
+    assert_eq!(context.context_tokens_per_request, Some(16_384));
+    assert_eq!(context.total_source(), ContextValueSource::EngineReported);
+    assert_eq!(context.per_request_source(), ContextValueSource::Derived);
 }
 
 #[tokio::test]
@@ -7278,6 +7488,7 @@ async fn a_ready_engine_serves_with_its_started_context_read_once_per_realizatio
             Some(crate::inference::ReportedContext {
                 total_context_tokens: Some(65_536),
                 context_tokens_per_request: None,
+                engine_figures: None,
             }),
         )],
     );
@@ -7355,6 +7566,7 @@ async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_eng
             Some(crate::inference::ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: None,
+                engine_figures: None,
             }),
         )],
     );
@@ -7407,6 +7619,7 @@ async fn a_required_started_context_that_cannot_be_read_keeps_its_deployment_loa
                 Some(crate::inference::ReportedContext {
                     total_context_tokens: Some(65_536),
                     context_tokens_per_request: None,
+                    engine_figures: None,
                 }),
             ),
         ],

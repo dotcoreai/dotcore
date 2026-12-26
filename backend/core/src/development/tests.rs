@@ -13,7 +13,10 @@ use dotcore_artifact::{
     PreparedModelArtifacts,
 };
 use dotcore_catalog::{Catalog, CatalogModelId, OciArtifactPolicy};
-use dotcore_domain::SiteNodeId;
+use dotcore_domain::{
+    SiteNodeId,
+    hardware_observation::{AcceleratorProcessObservation, MemorySample},
+};
 use dotcore_node_hardware::MachineDescription;
 use dotcore_proto::dotcore::{
     catalog::v1::{
@@ -22,9 +25,14 @@ use dotcore_proto::dotcore::{
         parameter_value::Value as EngineParameterValueKind,
     },
     model::v1::{
-        LocalModelDeploymentConfiguration, ModelDeploymentSnapshot, model_deployment_snapshot,
+        LocalModelDeploymentConfiguration, ModelCatalogSource, ModelDeploymentSnapshot,
+        model_deployment_snapshot,
     },
-    observation::v1::AcceleratorMemoryArchitecture,
+    observation::v1::{
+        AcceleratorFacts, AcceleratorFactsSet, AcceleratorMemoryArchitecture,
+        AcceleratorObservation, AcceleratorVendor, HardwareSnapshot, HostFacts, HostObservation,
+        accelerator_observation, host_observation,
+    },
 };
 use dotcore_runtime::{
     ExecutionTarget, ObservedWorkload, RuntimeBackend, RuntimeBackendError, RuntimeBackendId,
@@ -199,6 +207,28 @@ async fn facade_launches_exact_materialized_workload_and_reports_private_facts()
     assert_eq!(
         handle.handle().launch_inputs.custom_argument_tokens,
         ["--seed", "7"]
+    );
+    // The engine cache this launch attaches doesn't exist yet in the runtime; a development build
+    // of a catalog without a revision records no revision.
+    assert_eq!(
+        handle.handle().launch_inputs.engine_cache(),
+        dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState::Cold
+    );
+    assert_eq!(
+        handle.handle().build,
+        Some(dotcore_proto::dotcore::telemetry::record::v1::Build {
+            node_revision: String::new(),
+            development_build: true,
+            catalog_revision: String::new(),
+        })
+    );
+    assert_eq!(
+        handle
+            .handle()
+            .machine
+            .as_ref()
+            .map(|machine| (machine.os.as_str(), machine.architecture.as_str())),
+        Some(("linux", "amd64"))
     );
     assert_eq!(
             oci.requests(),
@@ -404,6 +434,2312 @@ async fn a_full_gpu_launch_on_the_line_candidate_reaches_the_engine_with_no_cont
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
+mod controlled_measurement {
+    use std::time::Instant;
+
+    use dotcore_catalog::ACCELERATOR_MEMORY_RESOURCE;
+    use dotcore_domain::clock::{Clock, VirtualClock};
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, DraftCounts, EngineFactSource,
+        GpuMemorySource, LaunchTimeSpan, MeasurementOutcome, MemoryQuantity, ReadGapReason,
+        RecordLine, RequestLoad, SamplingCoverage, ScenarioWork, StartupBoundMethod,
+        StartupOutcome, TimingSource, parameter_value, record_line::Line,
+    };
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+    use crate::{
+        sizing_fit::{self, FitEquation, FitError, FitRequest, ObservedQuantity, SeriesSelection},
+        telemetry::RecordLines,
+    };
+
+    #[tokio::test]
+    async fn dense_basalt_ready_figures_keep_slots_and_require_same_start() {
+        use dotcore_domain::host_process::HostProcessIdentity;
+        use dotcore_proto::dotcore::{
+            engine::v1::resolved_engine_model_state::State,
+            model::v1::model_deployment_snapshot::Source,
+            telemetry::record::v1::{
+                AppliedUnsigned, BasaltFigures, Startup, startup::EngineFigures,
+            },
+        };
+        use tokio::{
+            io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+            net::TcpListener,
+        };
+
+        use crate::model::engine::test_support::basalt;
+
+        let Some(Source::Local(mut snapshot)) = basalt::local_model_snapshot("fixture").source
+        else {
+            panic!("local snapshot");
+        };
+        let Some(State::Basalt(state)) = snapshot
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|resolved| resolved.state.as_mut())
+        else {
+            panic!("Basalt state");
+        };
+        let settings = state.fixed_settings.as_mut().unwrap();
+        settings.dense_pack = true;
+        settings.expert_slot_bytes = 0;
+        settings.expert_slot_count = 0;
+        settings.expert_vram_mib_parameter_id.clear();
+        settings.expert_host_memory_mib_parameter_id.clear();
+
+        for (state, conversation, disruption, expected) in [
+            ("idle", r#"{"bytes":0}"#, "", Some(0)),
+            ("idle", r#"{"bytes":480}"#, "", Some(480)),
+            ("idle", r#"{"cache_mib":0}"#, "", None),
+            ("generating", r#"{"bytes":480}"#, "", None),
+            ("idle", r#"{"bytes":480}"#, "restart", None),
+            ("idle", r#"{"bytes":480}"#, "timeout", None),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("listener");
+            let port = listener.local_addr().unwrap().port();
+            let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+            let (facade, request, root, path) =
+                direct_fixture(runtime.clone(), "dense-ready", true);
+            facade
+                .launch(
+                    request,
+                    CancellationToken::new(),
+                    DevelopmentLaunchProgress::default(),
+                )
+                .await
+                .expect("fake launch");
+
+            let process = HostProcessIdentity {
+                managed_node_id: SiteNodeId::for_test("development-node"),
+                process_id: 4242,
+                process_start_token: 1,
+            };
+            *runtime.host_process.lock().unwrap() = Some(process.clone());
+            let ready = runtime.observed(&runtime.launches()[0]);
+            let mut handle = OwnershipHandleFile::open(&path).unwrap().handle().clone();
+            handle.launch_snapshot = Some(snapshot.clone());
+            let slots = AppliedUnsigned {
+                value: Some(4),
+                source: EngineFactSource::EngineStatus.into(),
+            };
+            let mut startup = Startup {
+                engine_figures: Some(EngineFigures::Basalt(BasaltFigures {
+                    serving_slots: Some(slots),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            let server = async {
+                let (stream, _) = listener.accept().await.expect("metrics request");
+                let mut stream = BufReader::new(stream);
+                let mut header = String::new();
+                stream.read_line(&mut header).await.unwrap();
+                assert!(header.starts_with("GET /metrics "), "{header}");
+                loop {
+                    header.clear();
+                    if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                if disruption == "restart" {
+                    *runtime.host_process.lock().unwrap() = Some(HostProcessIdentity {
+                        process_start_token: 2,
+                        ..process.clone()
+                    });
+                }
+                let body = format!(
+                    r#"{{"engine":{{"model":"fixture"}},"live":{{"state":"{state}"}},"conversation":{conversation}}}"#,
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if disruption == "timeout" {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(3)).await;
+                    tokio::task::yield_now().await;
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    tokio::time::resume();
+                } else {
+                    stream
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("metrics response");
+                }
+            };
+            real_time::bound(Duration::from_secs(5), async {
+                tokio::join!(
+                    facade.fill_ready_figures(
+                        &handle,
+                        &ready,
+                        SystemTime::UNIX_EPOCH..real_time::wall_now(),
+                        &mut startup,
+                    ),
+                    server,
+                );
+            })
+            .await
+            .expect("bounded readiness read");
+            assert_eq!(
+                startup.engine_figures,
+                Some(EngineFigures::Basalt(BasaltFigures {
+                    serving_slots: Some(slots),
+                    conversation_cache_bytes: expected.map(|value| AppliedUnsigned {
+                        value: Some(value),
+                        source: EngineFactSource::EngineMetric.into(),
+                    }),
+                    ..Default::default()
+                }))
+            );
+
+            *runtime.host_process.lock().unwrap() = Some(process);
+            facade.teardown(&path).await.expect("fake launch cleanup");
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn controlled_capacity_comparison_freezes_inputs_before_image_identity() {
+        use crate::{
+            capacity::{TargetCapacity, decision_inputs::CapacityReplayError},
+            model::{
+                engine::test_support::TAG_ONLY_ENGINE_REFERENCE, resolution::EngineLaunchIdentity,
+            },
+        };
+
+        const IMAGE_ID: &str =
+            "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+        let root = crate::test_support::canonical_tempdir().expect("workload root");
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let oci = Arc::new(RecordingOciPreparer {
+            local_images: Mutex::new(
+                [(TAG_ONLY_ENGINE_REFERENCE.to_owned(), IMAGE_ID.to_owned())].into(),
+            ),
+            identity_clock: Some(clock.clone()),
+            ..RecordingOciPreparer::default()
+        });
+        let artifacts =
+            ArtifactManager::new(root.path().to_path_buf(), Some(oci)).expect("artifact manager");
+        let catalog = crate::test_support::tag_only_engine_catalog()
+            .with_test_model_artifact_digests_omitted("fixture-model");
+        let model_id = CatalogModelId("fixture-model".to_owned());
+        let profile_id = "fixture-profile";
+        let mut configuration = crate::test_support::local_model_configuration();
+        configuration
+            .engine_parameter_values
+            .as_mut()
+            .expect("launch values")
+            .values
+            .retain(|value| value.parameter_id != "prompt-cache-memory-mib");
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let snapshot = resolve_local_launch(
+            &catalog,
+            &model_id,
+            profile_id,
+            &configuration,
+            &target,
+            &inventory,
+            Some(&EngineLaunchIdentity {
+                reference: TAG_ONLY_ENGINE_REFERENCE.to_owned(),
+                image_id: IMAGE_ID.to_owned(),
+            }),
+        )
+        .and_then(|resolution| resolution.into_snapshot())
+        .expect("portable launch plan");
+        let resolved = ResolvedModelLaunch::from_local_snapshot(&snapshot).expect("resolved model");
+        for path in artifacts
+            .expected_model_paths(&resolved.artifacts)
+            .expect("paths")
+            .artifacts
+            .values()
+        {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("artifact parent");
+            std::fs::write(path, b"development artifact").expect("cached artifact");
+        }
+        let (port, server) = engine_server_for("fixture-model", true, 90_112, None).await;
+        let mut facade = DirectWorkloadFacade::new(
+            catalog,
+            artifacts,
+            Arc::new(RecordingDevelopmentRuntime::listening_on(port)),
+            DevelopmentRuntimeNamespace::derive("controlled-capacity").expect("namespace"),
+        );
+        facade.sample_clock = Arc::new(clock);
+        facade.hardware = controlled_hardware();
+
+        for (case, policy) in [
+            None,
+            Some(CapacityPolicy::Total),
+            Some(CapacityPolicy::FreeNow),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let directory = root.path().join(format!("case-{case}"));
+            let request = DirectWorkloadLaunchRequest {
+                handle_path: directory.with_extension("json"),
+                owner_id: "development-run-one".to_owned(),
+                model_id: model_id.clone(),
+                profile_id: profile_id.to_owned(),
+                configuration: configuration.clone(),
+                execution_target: ExecutionTarget {
+                    managed_node_id: SiteNodeId::for_test("development-node"),
+                    accelerator_device_ids: vec!["0".to_owned()],
+                },
+            };
+            let ControlFixture {
+                mut control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            control.capacity_comparison = policy;
+            let driver = async {
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            };
+            let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+            assert_eq!(
+                (result.outcome, result.reason, result.cleanup_confirmed),
+                (MeasurementOutcome::Finished, "finished", true)
+            );
+            let lines = read_measurement(directory);
+            let [
+                RecordLine {
+                    line: Some(Line::Launch(launch)),
+                    ..
+                },
+            ] = lines.as_slice()
+            else {
+                panic!("expected one controlled launch line");
+            };
+            let decision = launch
+                .development
+                .as_ref()
+                .and_then(|run| run.controlled.as_ref())
+                .expect("controlled metadata")
+                .capacity_decision
+                .as_ref();
+            let Some(policy) = policy else {
+                assert!(decision.is_none());
+                continue;
+            };
+            let decision = decision.expect("requested capacity comparison");
+            assert_eq!(
+                (decision.policy(), decision.since_launch_ms),
+                (policy, Some(-6))
+            );
+            assert_eq!(
+                decision
+                    .pools
+                    .iter()
+                    .map(|pool| (
+                        pool.kind(),
+                        pool.total_bytes,
+                        pool.measured_used_bytes,
+                        pool.known_claimed_bytes,
+                        pool.has_unknown_claims,
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        CapacityPoolKind::Device,
+                        Some(34_190_917_632),
+                        None,
+                        None,
+                        None
+                    ),
+                    (CapacityPoolKind::Host, Some(64 * GIB), Some(0), None, None),
+                ]
+            );
+            let inputs = launch.inputs.as_ref().expect("launch inputs");
+            assert_eq!(
+                inputs
+                    .free_before_start
+                    .as_ref()
+                    .and_then(|free| free.host_bytes),
+                Some(41_000 * MIB)
+            );
+            assert!(
+                inputs
+                    .engine_parameter_values
+                    .iter()
+                    .any(|value| value.parameter_id == "context-per-request")
+            );
+            let before = &decision
+                .scenario
+                .as_ref()
+                .expect("comparison settings")
+                .engine_parameter_values;
+            assert!(
+                before
+                    .windows(2)
+                    .all(|values| values[0].parameter_id < values[1].parameter_id)
+            );
+            assert!(
+                !before
+                    .iter()
+                    .any(|value| value.parameter_id == "context-per-request")
+            );
+            assert!(
+                before
+                    .iter()
+                    .any(|value| value.parameter_id == "prompt-cache-memory-mib"
+                        && value.value == Some(parameter_value::Value::UnsignedInteger(0)))
+            );
+            let replay = TargetCapacity::replay_pool_inputs(&decision.pools, policy);
+            if policy == CapacityPolicy::Total {
+                assert_eq!(
+                    replay
+                        .expect("standalone total comparison")
+                        .0
+                        .accelerator_total_bytes(),
+                    Some(34_190_917_632)
+                );
+            } else {
+                assert!(matches!(
+                    replay,
+                    Err(CapacityReplayError::InsufficientPool { index: 0, .. })
+                ));
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn controlled_launches_record_only_verified_catalog_revisions() {
+        let root = tempfile::tempdir_in(dotcore_domain::test_support::canonical_temp_dir())
+            .expect("test root");
+        let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/development-catalog")
+            .canonicalize()
+            .expect("fixture catalog");
+        let overlay = root.path().join("overlay");
+        dotcore_catalog::test_support::create_empty_catalog_source(&overlay);
+        let launcher = std::env::current_exe().expect("executable for native runtime construction");
+        let directory = root.path().join("telemetry");
+        let source = dotcore_domain::nix::LocalDotcoreSource::parse(
+            "path:/nix/store/0123456789abcdfghijklmnpqrsvwxyz-source?rev=0123456789abcdef0123456789abcdef01234567",
+        )
+        .expect("packaged source fixture");
+        let revision = source.revision().to_owned();
+        let build = Some(revision.clone());
+        let other_revision = "76543210fedcba9876543210fedcba9876543210";
+        let bundle = Some(catalog.clone());
+        let mut expected = Vec::new();
+        let (port, server) = engine_server(true, 90_112).await;
+        for (bundled_catalog_root, development_catalog_root, build_revision, catalog_revision) in [
+            (bundle.clone(), None, build.clone(), revision.as_str()),
+            (bundle.clone(), None, build.clone(), revision.as_str()),
+            (
+                Some(root.path().join("other-catalog")),
+                None,
+                build.clone(),
+                "",
+            ),
+            (bundle.clone(), Some(overlay), build.clone(), ""),
+            (None, None, build, ""),
+            (bundle.clone(), None, None, ""),
+            (
+                bundle,
+                None,
+                Some(other_revision.to_owned()),
+                other_revision,
+            ),
+        ] {
+            let runtime = Arc::new(RecordingDevelopmentRuntime {
+                measurement_bytes: Some((Some(3 * GIB), 0)),
+                startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
+                ..RecordingDevelopmentRuntime::listening_on(port)
+            });
+            let (fixture, mut request, fixture_root, _) =
+                direct_fixture(runtime.clone(), "controlled-provenance", true);
+            let mut facade = DirectWorkloadFacade::connect(DirectWorkloadFacadeConfig {
+                master_catalog_root: catalog.clone(),
+                development_catalog_root,
+                development_source: None,
+                bundled_catalog_root,
+                build_revision: build_revision.clone(),
+                cache_root: root.path().join("cache"),
+                runtime_scope: "controlled-provenance".to_owned(),
+                runtime: DevelopmentRuntimeChoice::Native {
+                    launcher: Some(launcher.clone()),
+                },
+            })
+            .await
+            .expect("connect using the production revision inputs");
+            facade.catalog = facade
+                .catalog
+                .with_test_model_artifact_digests_omitted(FIXTURE_MODEL_ID);
+            facade.artifacts = fixture.artifacts;
+            facade.runtime = runtime.clone();
+            facade.hardware = controlled_hardware();
+            facade.test_target_capabilities = fixture.test_target_capabilities;
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            facade.sample_clock = Arc::new(clock.clone());
+            request.handle_path = root.path().join(format!("{}.json", expected.len()));
+            request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+            request.configuration.custom_argument_tokens.clear();
+            request.configuration.option_overrides.clear();
+
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            let driver = async {
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Begin {
+                        number: 1,
+                        requested: DevelopmentLoad {
+                            context_tokens: 100,
+                            parallel_requests: 1,
+                        },
+                    }))
+                    .await
+                    .expect("begin");
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Began(1, _)
+                ));
+                real_time::bound(Duration::from_secs(4), async {
+                    for _ in 0..3 {
+                        clock.advance_to_next_wake().await;
+                    }
+                    clock.next_wake().await;
+                })
+                .await
+                .expect("three scenario readings");
+                clock.advance(Duration::from_micros(100));
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number: 1,
+                        observed: RequestLoad {
+                            started: 1,
+                            succeeded: 1,
+                            most_at_once: 1,
+                            largest_context_tokens: 100,
+                            prompt_tokens: 90,
+                            completion_tokens: 10,
+                            ..RequestLoad::default()
+                        },
+                        outcome: MeasurementOutcome::Finished,
+                        work: None,
+                        active_proof: None,
+                    }))
+                    .await
+                    .expect("end");
+                advance_through_end(&commands, &clock).await;
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ended(1)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            };
+            let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+            assert_eq!(
+                (result.outcome, result.cleanup_confirmed, result.scenarios),
+                (MeasurementOutcome::Finished, true, 1),
+            );
+            assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+            expected.push((
+                result.launch_record_id.expect("written launch ID"),
+                Build {
+                    development_build: build_revision.is_none(),
+                    node_revision: build_revision.unwrap_or_default(),
+                    catalog_revision: catalog_revision.to_owned(),
+                },
+            ));
+            std::fs::remove_dir_all(fixture_root).expect("fixture cleanup");
+        }
+        server.abort();
+
+        let lines = read_measurement(directory);
+        assert_eq!(lines.len(), 2 * expected.len());
+        let mut generations = BTreeSet::new();
+        let mut fit_ids = BTreeSet::new();
+        let mut scenario_ids = BTreeSet::new();
+        let mut expected_skips = BTreeSet::new();
+        let (pairs, _) = lines.as_chunks::<2>();
+        for ([scenario, launch_line], (record_id, build)) in pairs.iter().zip(expected) {
+            assert_eq!(launch_line.record_id, record_id);
+            assert_eq!(scenario.key, launch_line.key);
+            assert!(
+                matches!(&scenario.line, Some(Line::Memory(memory)) if memory.scenario.is_some())
+            );
+            scenario_ids.insert(scenario.record_id.as_str());
+            let key = launch_line.key.as_ref().expect("launch key");
+            assert_eq!(key.engine_start, 1);
+            assert!(generations.insert(key.lifecycle_generation));
+            let Some(Line::Launch(launch)) = &launch_line.line else {
+                panic!("expected a controlled launch");
+            };
+            assert_eq!(launch.build.as_ref(), Some(&build));
+            let inputs = launch.inputs.as_ref().expect("launch inputs");
+            assert_eq!(
+                inputs.model_artifact_binding_id.as_deref(),
+                Some("fixture-artifact"),
+            );
+            if build.node_revision.is_empty() {
+                expected_skips
+                    .insert((scenario.record_id.as_str(), "record has no build revision"));
+            } else if build.catalog_revision.is_empty() {
+                expected_skips.insert((
+                    scenario.record_id.as_str(),
+                    "record has no catalog revision",
+                ));
+            } else if build.node_revision == revision {
+                fit_ids.insert(scenario.record_id.as_str());
+            }
+        }
+
+        let catalog = development_catalog();
+        let selection = fit_request();
+        let (comparable, conflicting) = lines.split_last_chunk::<2>().expect("conflicting launch");
+        let fit = sizing_fit::fit(&catalog, &selection, comparable)
+            .expect("fit independent launches with known provenance");
+        assert_eq!(fit.point_count, 2);
+        assert_eq!(fit.joint.parameters["base"], 12 * GIB);
+        assert_eq!(
+            fit.joint
+                .points
+                .iter()
+                .filter(|point| point.fitted)
+                .map(|point| {
+                    assert_eq!(point.residual, 0);
+                    point.record_id.as_str()
+                })
+                .collect::<BTreeSet<_>>(),
+            fit_ids,
+        );
+        assert_eq!(
+            fit.skipped
+                .iter()
+                .filter(|record| scenario_ids.contains(record.record_id.as_str()))
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            expected_skips,
+        );
+
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&catalog, &selection, &lines)
+        else {
+            panic!("a conflicting build must prevent fitting the candidate launches");
+        };
+        expected_skips.extend(
+            fit_ids
+                .into_iter()
+                .chain([conflicting[0].record_id.as_str()])
+                .map(|record_id| (record_id, "recorded build revisions differ")),
+        );
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|record| scenario_ids.contains(record.record_id.as_str()))
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            expected_skips,
+        );
+    }
+
+    #[tokio::test]
+    async fn controlled_scenarios_round_trip_into_fit_and_check() {
+        let readiness = Arc::new(Notify::new());
+        let (port, mut server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((Some(3 * GIB), 0)),
+            first_measurement_host_bytes: Some(20 * GIB),
+            startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::with_create_gate()
+        });
+        let create = runtime.create_gate();
+        let (mut facade, mut request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-scenarios", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-scenarios").expect("scope");
+        let hardware = controlled_hardware();
+        let attributed = {
+            let mut samples = hardware.samples.lock().expect("hardware samples");
+            let attributed = samples[0].clone();
+            samples[0].accelerators[0].memory_used_bytes = Some(23 * GIB);
+            samples[0].accelerator_processes =
+                AcceleratorProcessObservation::Unavailable(Default::default());
+            attributed
+        };
+        facade.hardware = hardware.clone();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        facade.sample_clock = Arc::new(clock.clone());
+        let origin = clock.now();
+        request.configuration.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        request.configuration.custom_argument_tokens.clear();
+        request.configuration.option_overrides = vec![ModelOptionValues {
+            option_id: "vision".to_owned(),
+            values: vec![ModelOptionParameterValue {
+                parameter_id: "enabled".to_owned(),
+                value: Some(ModelOptionValue::Boolean(false)),
+            }],
+        }];
+        let directory = root.join("telemetry");
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(directory.clone());
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), async {
+                create.entered.notified().await;
+                // The clock passes its first two slots before a container can be attributed.
+                facade.startup_published.notified().await;
+                assert_eq!(
+                    clock.advance_to_next_wake().await - origin,
+                    Duration::from_millis(25)
+                );
+                facade.startup_published.notified().await;
+                hardware.samples.lock().unwrap()[0].accelerators[0].memory_used_bytes =
+                    Some(19 * GIB);
+                create.release.notify_one();
+                clock.advance_to_next_wake().await;
+                wait_for_process_sample(&facade, &runtime, &clock).await;
+                hardware.samples.lock().expect("hardware samples")[0] = attributed;
+                clock.advance_to_next_wake().await;
+                facade.startup_published.notified().await;
+                clock.advance(Duration::from_millis(1));
+                readiness.notify_one();
+            })
+            .await
+            .expect("startup sample after initial attribution gap");
+            let ready = real_time::bound(Duration::from_secs(4), async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        event = event(&mut events) => break event,
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+            })
+            .await
+            .expect("measured workload readiness");
+            match ready {
+                MeasurementEvent::Ready(endpoints) => assert_eq!(endpoints[0].host_port, port),
+                _ => panic!("ready before scenarios"),
+            }
+            let mut expected = Vec::new();
+            for (number, gpu_gib) in [(1, 12), (2, 13), (3, 14)] {
+                hardware.samples.lock().expect("hardware samples")[0] = memory_sample(
+                    32 * GIB,
+                    Some(19 * GIB),
+                    &[(42, 1, gpu_gib * GIB), (77, 3, 4 * GIB)],
+                );
+                clock.advance(Duration::from_millis(1));
+                let start = (clock.now() - origin).as_micros().div_ceil(1000) as u64;
+                let requested = DevelopmentLoad {
+                    context_tokens: u64::from(number) * 100,
+                    parallel_requests: 1,
+                };
+                commands
+                    .send(Some(MeasurementControl::Begin { number, requested }))
+                    .await
+                    .expect("begin");
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::Began(value, offset) if value == number && offset == start)
+                );
+                let (first, last) = real_time::bound(Duration::from_secs(4), async {
+                    let first = clock.advance_to_next_wake().await;
+                    clock.advance_to_next_wake().await;
+                    let last = clock.advance_to_next_wake().await;
+                    clock.next_wake().await;
+                    (
+                        (first - origin).as_millis() as u64,
+                        (last - origin).as_millis() as u64,
+                    )
+                })
+                .await
+                .expect("three completed memory readings");
+                // End after the last sample, but within the same recorded millisecond.
+                clock.advance(Duration::from_micros(100));
+                let observed = if number == 3 {
+                    RequestLoad::default()
+                } else {
+                    RequestLoad {
+                        started: number,
+                        succeeded: number,
+                        most_at_once: 1,
+                        largest_context_tokens: u64::from(number) * 120,
+                        prompt_tokens: u64::from(number).pow(2) * 112,
+                        completion_tokens: u64::from(number).pow(2) * 8,
+                        drafts: (number == 1).then(DraftCounts::default),
+                        ..RequestLoad::default()
+                    }
+                };
+                let work = (number == 1).then_some(ScenarioWork {
+                    uncached_prompt_tokens: Some(0),
+                    processed_images: Some(0),
+                    visual_tokens: None,
+                    work_source: EngineFactSource::EngineResponseUsage.into(),
+                    timing_source: TimingSource::DirectCaller.into(),
+                    prefill_ms: None,
+                    decode_ms: Some(45),
+                });
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number,
+                        observed,
+                        outcome: MeasurementOutcome::Finished,
+                        work,
+                        active_proof: None,
+                    }))
+                    .await
+                    .expect("end");
+                advance_through_end(&commands, &clock).await;
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::Ended(value) if value == number)
+                );
+                expected.push((
+                    requested,
+                    observed,
+                    gpu_gib,
+                    SamplingCoverage {
+                        start_since_launch_ms: start,
+                        end_since_launch_ms: last + 25,
+                        first_sample_since_launch_ms: Some(first),
+                        last_sample_since_launch_ms: Some(last),
+                        longest_gap_ms: Some(25),
+                        complete: true,
+                        ..SamplingCoverage::default()
+                    },
+                ));
+            }
+            // Startup context must be captured before the endpoint disappears after load.
+            server.abort();
+            assert!(
+                (&mut server)
+                    .await
+                    .expect_err("server aborted")
+                    .is_cancelled()
+            );
+            commands
+                .send(Some(MeasurementControl::Finish))
+                .await
+                .expect("finish");
+            expected
+        };
+        let (result, expected) = tokio::join!(facade.measure(request, control), driver);
+        assert_eq!(
+            (
+                result.outcome,
+                result.reason,
+                result.scenarios,
+                result.cleanup_confirmed
+            ),
+            (MeasurementOutcome::Finished, "finished", 3, true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            facade.inspect_handle(&handle).await.expect("inspect").state,
+            DevelopmentInspectionState::Removed
+        );
+
+        let lines = read_measurement(directory);
+        let [first, second, idle, launch] = lines.as_slice() else {
+            panic!("expected three scenarios and their launch");
+        };
+        assert_eq!(
+            result.launch_record_id.as_deref(),
+            Some(launch.record_id.as_str())
+        );
+        let Some(Line::Launch(facts)) = &launch.line else {
+            panic!("launch completion must follow both scenario records");
+        };
+        let startup = facts.startup.as_ref().expect("startup");
+        assert_eq!(startup.outcome(), StartupOutcome::Ready);
+        assert_eq!(
+            startup
+                .ready
+                .as_ref()
+                .and_then(|reading| reading.total_bytes),
+            Some(15 * GIB)
+        );
+        assert_eq!(
+            startup
+                .started_context
+                .as_ref()
+                .and_then(|context| context.total_context_tokens),
+            Some(90_112)
+        );
+        let startup_coverage = startup
+            .start_peak
+            .as_ref()
+            .unwrap()
+            .coverage
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                startup_coverage.start_since_launch_ms,
+                startup_coverage.end_since_launch_ms
+            ),
+            (0, startup.duration_ms)
+        );
+        let evidence = startup.evidence.as_ref().expect("startup evidence");
+        let created = evidence.created_since_launch_ms.unwrap();
+        assert!(created >= 25);
+        let stopped = evidence.non_execution.unwrap();
+        assert_eq!(stopped.start_since_launch_ms, Some(0));
+        assert!(stopped.end_since_launch_ms.unwrap() >= created);
+        assert!(stopped.end_since_launch_ms.unwrap() <= startup.duration_ms);
+        let [device] = evidence.bounds.as_slice() else {
+            panic!("dedicated device only")
+        };
+        assert_eq!(device.method(), StartupBoundMethod::SampledDeviceUsed);
+        assert_eq!(device.upper_bytes, Some(23 * GIB));
+        assert_eq!(device.span.unwrap().start_since_launch_ms, Some(0));
+        let ready = startup.ready_acquisition.expect("Ready acquisition");
+        assert!(ready.start_since_launch_ms.unwrap() >= startup.duration_ms);
+        assert!(ready.start_since_launch_ms <= ready.end_since_launch_ms);
+        assert_eq!(
+            startup.ready_memory_method.unwrap().gpu_source(),
+            GpuMemorySource::ProcessObservations
+        );
+        let startup_peak = startup.start_peak.as_ref().unwrap();
+        let quality = startup_peak.read_quality.as_ref().unwrap();
+        let [gpu, host, total] = quality.pools.as_slice() else {
+            panic!("dedicated pools")
+        };
+        assert_eq!(gpu.quantity(), MemoryQuantity::Gpu);
+        assert_eq!(host.quantity(), MemoryQuantity::Host);
+        assert!(host.usable_reads > gpu.usable_reads);
+        assert_eq!(total.usable_reads, Some(startup_peak.reading_count));
+        assert!(total.gaps().any(|gap| gap == ReadGapReason::PreCreate));
+        assert_eq!(quality.max_synchronized_skew_ms, Some(0));
+        let highest = startup_peak.highest.as_ref().unwrap();
+        assert_eq!(highest.host_bytes, Some(20 * GIB));
+        assert_eq!(highest.gpus[0].bytes, 12 * GIB);
+        assert_eq!(highest.total_bytes, Some(15 * GIB));
+        assert!(!startup_coverage.complete);
+        assert!(startup_coverage.missing_samples >= 3);
+        assert!(startup_coverage.first_sample_since_launch_ms.unwrap() >= 50);
+        assert!(startup_coverage.longest_gap_ms >= startup_coverage.first_sample_since_launch_ms);
+        let run = facts
+            .development
+            .as_ref()
+            .unwrap()
+            .controlled
+            .as_ref()
+            .unwrap();
+        assert_eq!(run.outcome(), MeasurementOutcome::Finished);
+        assert_eq!(
+            run.end_since_launch_ms,
+            Some(expected[2].3.end_since_launch_ms)
+        );
+        for (index, (line, (requested, observed, gpu_gib, coverage))) in
+            [first, second, idle].into_iter().zip(expected).enumerate()
+        {
+            assert_eq!(line.key, launch.key);
+            let Some(Line::Memory(memory)) = &line.line else {
+                panic!("expected numbered scenario evidence");
+            };
+            let scenario = memory.scenario.as_ref().expect("scenario");
+            assert_eq!(scenario.number as usize, index + 1);
+            assert_eq!(scenario.outcome(), MeasurementOutcome::Finished);
+            assert_eq!(scenario.requested.as_ref(), Some(&requested));
+            assert_eq!(scenario.observed.as_ref(), Some(&observed));
+            assert_eq!(scenario.active, None);
+            assert_eq!(scenario.strata_kv_placement, None);
+            assert_eq!(scenario.basalt_conversation_cache_high_water_bytes, None);
+            if index == 0 {
+                let work = scenario.work.as_ref().expect("observed work");
+                assert_eq!(work.uncached_prompt_tokens, Some(0));
+                assert_eq!(work.processed_images, Some(0));
+                assert_eq!(work.visual_tokens, None);
+                assert_eq!(work.work_source(), EngineFactSource::EngineResponseUsage);
+                assert_eq!(work.timing_source(), TimingSource::DirectCaller);
+                assert_eq!(work.prefill_ms, None);
+                assert_eq!(work.decode_ms, Some(45));
+            } else {
+                assert_eq!(scenario.work, None);
+            }
+            assert_eq!(
+                scenario.end_received_since_launch_ms,
+                coverage.last_sample_since_launch_ms.map(|last| last + 1)
+            );
+            let peak = memory.peak.as_ref().expect("peak");
+            assert_eq!((peak.interval_ms, peak.reading_count), (25, 3));
+            assert_eq!(peak.coverage.as_ref(), Some(&coverage));
+            assert_eq!(
+                peak.highest
+                    .as_ref()
+                    .and_then(|reading| reading.total_bytes),
+                Some((gpu_gib + 3) * GIB)
+            );
+        }
+
+        let selection = fit_request();
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&facade.catalog, &selection, &lines)
+        else {
+            panic!("multiple loaded windows must not choose a fit point");
+        };
+        let ambiguous =
+            "multiple scenario windows for this launch; no single fit reading is identified";
+        let no_load = "scenario: not all started requests succeeded";
+        assert_eq!(
+            skipped
+                .iter()
+                .map(|record| (record.record_id.as_str(), record.reason.as_str()))
+                .collect::<BTreeSet<_>>(),
+            [
+                (first.record_id.as_str(), ambiguous),
+                (second.record_id.as_str(), ambiguous),
+                (idle.record_id.as_str(), no_load),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("check recorded scenarios");
+        assert_eq!(checked.skipped.len(), 1);
+        assert_eq!(checked.skipped[0].record_id, idle.record_id);
+        assert_eq!(checked.skipped[0].reason, no_load);
+        assert!(checked.start_peaks.is_empty());
+        let [diagnostic] = checked.incomplete_start_peaks.as_slice() else {
+            panic!(
+                "expected one incomplete start: {:?}",
+                checked.incomplete_start_peaks
+            );
+        };
+        assert_eq!(diagnostic.record_id, launch.record_id);
+        assert_eq!(Some(&diagnostic.sampled_peak), startup.start_peak.as_ref());
+        assert_eq!(
+            diagnostic
+                .sampled_peak
+                .highest
+                .as_ref()
+                .unwrap()
+                .total_bytes,
+            Some(15 * GIB),
+        );
+        assert_eq!(
+            checked
+                .points
+                .iter()
+                .filter_map(|point| Some((
+                    point.scenario.as_ref()?.number,
+                    point.observed,
+                    point.headroom
+                )))
+                .collect::<Vec<_>>(),
+            [(1, 12 * GIB, (2 * GIB) as i64), (2, 13 * GIB, GIB as i64)]
+        );
+        assert_eq!(checked.failure(), None);
+
+        let partial = root.join("partial");
+        let partial_records = partial.join("records");
+        std::fs::create_dir_all(&partial_records).expect("partial records directory");
+        let path = result.record_path.expect("published record file");
+        let bytes = std::fs::read(&path).expect("published records");
+        let prefix = bytes.split_inclusive(|&byte| byte == b'\n').next().unwrap();
+        std::fs::write(partial_records.join(path.file_name().unwrap()), prefix)
+            .expect("partial append");
+        let partial_lines = read_measurement(partial);
+        assert_eq!(partial_lines, std::slice::from_ref(first));
+        for error in [
+            sizing_fit::fit(&facade.catalog, &selection, &partial_lines).unwrap_err(),
+            sizing_fit::check(&facade.catalog, &selection, &partial_lines).unwrap_err(),
+        ] {
+            let FitError::NoUsableRecords { skipped } = error else {
+                panic!("{error}")
+            };
+            assert_eq!(skipped.len(), 1);
+            assert_eq!(skipped[0].record_id, first.record_id);
+            assert_eq!(
+                skipped[0].reason,
+                "scenario has no matching controlled launch"
+            );
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn controlled_unified_startup_keeps_independent_host_and_total_bounds() {
+        assert_controlled_unified_startup_bounds(true).await;
+    }
+
+    #[tokio::test]
+    async fn controlled_unified_host_only_startup_keeps_its_observed_bound() {
+        assert_controlled_unified_startup_bounds(false).await;
+    }
+
+    async fn assert_controlled_unified_startup_bounds(has_synchronized_sample: bool) {
+        let case = if has_synchronized_sample {
+            "unified-startup-partial"
+        } else {
+            "unified-startup-host-only"
+        };
+        let readiness = Arc::new(Notify::new());
+        let (port, server) = gated_engine_server(true, 90_112, Some(readiness.clone())).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((Some(3 * GIB), 0)),
+            first_measurement_host_bytes: Some(20 * GIB),
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::default()
+        });
+        let (mut facade, mut request, root, _) = direct_fixture(runtime.clone(), case, true);
+        facade.namespace = DevelopmentRuntimeNamespace::derive(case).expect("scope");
+        request.configuration.custom_argument_tokens.clear();
+        let mut snapshot = machine_snapshot();
+        let Some(accelerator_observation::Result::Facts(gpus)) =
+            &mut snapshot.accelerators[0].result
+        else {
+            panic!("expected GPU facts");
+        };
+        gpus.facts[0].memory_architecture = AcceleratorMemoryArchitecture::Unified.into();
+        gpus.facts[0].total_memory_bytes = None;
+        let mut host_only = memory_sample(32 * GIB, None, &[]);
+        host_only.accelerator_processes =
+            AcceleratorProcessObservation::Unavailable(Default::default());
+        let hardware = Arc::new(FixedHardware {
+            snapshot,
+            samples: Mutex::new([host_only].into()),
+        });
+        facade.hardware = hardware.clone();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        facade.sample_clock = Arc::new(clock.clone());
+        let directory = root.join("telemetry");
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(directory.clone());
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), async {
+                wait_for_process_sample(&facade, &runtime, &clock).await;
+                if has_synchronized_sample {
+                    hardware.samples.lock().unwrap()[0] =
+                        memory_sample(32 * GIB, None, &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)]);
+                    clock.advance_to_next_wake().await;
+                    facade.startup_published.notified().await;
+                }
+                clock.advance(Duration::from_millis(1));
+                readiness.notify_one();
+                loop {
+                    tokio::select! {
+                        biased;
+                        event = event(&mut events) => {
+                            assert!(matches!(event, MeasurementEvent::Ready(_)));
+                            break;
+                        }
+                        _ = clock.advance_to_next_wake() => {}
+                    }
+                }
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+            })
+            .await
+            .expect("sample startup and finish the measurement");
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Finished, "finished", true)
+        );
+
+        let lines = read_measurement(directory);
+        let [launch] = lines.as_slice() else {
+            panic!("expected only a launch record");
+        };
+        let Some(Line::Launch(record)) = &launch.line else {
+            panic!("expected a controlled launch");
+        };
+        let startup = record.startup.as_ref().expect("startup");
+        let [growth] = startup.evidence.as_ref().unwrap().bounds.as_slice() else {
+            panic!("independent host growth without an enclosing counter")
+        };
+        assert_eq!(growth.method(), StartupBoundMethod::SampledHostUsedIncrease);
+        assert_eq!(
+            growth.samples.unwrap().overlap_reads,
+            Some(startup.start_peak.as_ref().unwrap().reading_count)
+        );
+        if !has_synchronized_sample {
+            let ready = startup.ready.as_ref().expect("host-only Ready reading");
+            assert_eq!((ready.host_bytes, ready.total_bytes), (Some(3 * GIB), None));
+            assert!(ready.gpus.is_empty());
+            assert!(
+                startup
+                    .ready_acquisition
+                    .unwrap()
+                    .start_since_launch_ms
+                    .unwrap()
+                    >= startup.duration_ms
+            );
+        }
+        let peak = startup.start_peak.as_ref().expect("peak");
+        let pools = &peak.read_quality.as_ref().unwrap().pools;
+        assert_eq!(pools.len(), 4);
+        assert_eq!(pools[3].quantity(), MemoryQuantity::HostUsedIncrease);
+        assert_eq!(pools[3].usable_reads, Some(0));
+        let highest = peak.highest.as_ref().unwrap();
+        assert_eq!(highest.host_bytes, Some(20 * GIB));
+        assert_eq!(
+            highest.gpus.iter().map(|gpu| gpu.bytes).collect::<Vec<_>>(),
+            has_synchronized_sample
+                .then_some(12 * GIB)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            highest.total_bytes,
+            has_synchronized_sample.then_some(15 * GIB)
+        );
+        let coverage = peak.coverage.as_ref().unwrap();
+        assert!(!coverage.complete);
+        assert!(coverage.missing_samples > 0);
+        assert_eq!(
+            coverage.first_sample_since_launch_ms.is_some(),
+            has_synchronized_sample
+        );
+        assert_eq!(peak.reading_count > 0, has_synchronized_sample);
+
+        let selection = fit_request();
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("check partial startup observations");
+        assert_eq!(
+            checked.incomplete_start_peaks.len(),
+            1,
+            "{case}: {:?}",
+            checked.skipped
+        );
+        let diagnostic = &checked.incomplete_start_peaks[0];
+        assert_eq!(diagnostic.record_id, launch.record_id);
+        assert_eq!(&diagnostic.sampled_peak, peak);
+        assert_eq!(diagnostic.above_unified_estimate_by_bytes, Some(4 * GIB));
+        assert!(checked.start_peaks.is_empty());
+        let expected_ready = has_synchronized_sample.then_some(("ready", 15 * GIB, GIB as i64));
+        assert_eq!(
+            checked
+                .points
+                .iter()
+                .map(|point| (point.kind, point.observed, point.headroom))
+                .collect::<Vec<_>>(),
+            expected_ready.into_iter().collect::<Vec<_>>()
+        );
+        assert!(checked.under_predictions.is_empty());
+        assert_eq!(
+            checked.failure().as_deref(),
+            Some("1 incomplete unified startup peak(s) already read above the estimate")
+        );
+        assert!(matches!(
+            sizing_fit::fit(&facade.catalog, &selection, &lines),
+            Err(FitError::NoUsableRecords { .. })
+        ));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn startup_devices_keep_their_own_clock_when_process_listing_stalls() {
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((Some(GIB), 12 * GIB)),
+            ..Default::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "startup-device-clock", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+        let launch = runtime.launches().pop().expect("launch");
+        handle.machine = Some(facade.machine_before_start(&launch).await.1);
+
+        for stall in [
+            Stall::Listing,
+            Stall::Device,
+            Stall::DeviceUntilReady,
+            Stall::ListingUntilReady,
+            Stall::ShortListing,
+        ] {
+            let (release, held) = std::sync::mpsc::channel();
+            let hardware = Arc::new(GatedDevice {
+                stall,
+                held: Mutex::new(held),
+                entered: Notify::new(),
+                devices: AtomicUsize::new(0),
+                listings: AtomicUsize::new(0),
+            });
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            let published = Arc::new(Notify::new());
+            let sampler = sampler::Sampler::arm(
+                runtime.clone(),
+                hardware.clone(),
+                &launch,
+                &handle,
+                25,
+                Arc::new(clock.clone()),
+                published.clone(),
+            )
+            .expect("arm");
+            real_time::bound(Duration::from_secs(4), async {
+                hardware.entered.notified().await;
+                match stall {
+                    Stall::Listing => {
+                        // The next read cannot queue a listing or reuse the held one.
+                        clock.advance(Duration::from_millis(25));
+                        assert_eq!(
+                            clock.next_wake().await,
+                            sampler.epoch() + Duration::from_millis(50)
+                        );
+                        assert_eq!(hardware.devices.load(Ordering::SeqCst), 2);
+                        assert_eq!(hardware.listings.load(Ordering::SeqCst), 1);
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                        release.send(()).unwrap();
+                    }
+                    Stall::Device | Stall::ShortListing => {
+                        let delay = if matches!(stall, Stall::Device) {
+                            55
+                        } else {
+                            7
+                        };
+                        clock.advance(Duration::from_millis(delay));
+                        release.send(()).unwrap();
+                        published.notified().await;
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                    }
+                    Stall::DeviceUntilReady | Stall::ListingUntilReady => {
+                        clock.advance(Duration::from_millis(1));
+                        sampler.note_ready();
+                        release.send(()).unwrap();
+                        published.notified().await;
+                    }
+                }
+            })
+            .await
+            .expect("startup device progress");
+            let mut startup = Default::default();
+            sampler.finish(&mut startup);
+            let peak = startup.start_peak.unwrap();
+            let evidence = startup.evidence.unwrap();
+            let (at, reads, late, missed) = match stall {
+                Stall::Listing => (0, 2, 0, 0),
+                Stall::Device => (55, 1, 1, 3),
+                Stall::DeviceUntilReady => {
+                    assert!(evidence.bounds.is_empty());
+                    assert_eq!(peak.coverage.unwrap().missing_samples, 1);
+                    continue;
+                }
+                Stall::ShortListing | Stall::ListingUntilReady => (0, 1, 0, 0),
+            };
+            let bound = &evidence.bounds[0];
+            let samples = bound.samples.unwrap();
+            assert_eq!(bound.upper_bytes, Some(19 * GIB));
+            assert_eq!(samples.peak_offset_ms, Some(at));
+            assert_eq!(samples.usable_reads, Some(reads));
+            assert_eq!(samples.late_reads, Some(late));
+            assert_eq!(bound.missed_sample_slots, Some(missed));
+            let synchronized = matches!(stall, Stall::ShortListing);
+            assert_eq!(peak.reading_count, u32::from(synchronized));
+            assert_eq!(samples.overlap_reads, Some(u32::from(synchronized)));
+            if synchronized {
+                assert_eq!(peak.highest_total_offset_ms, 7);
+                assert_eq!(peak.read_quality.unwrap().max_synchronized_skew_ms, Some(7));
+            }
+        }
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn blocked_process_read_does_not_consume_startup_hardware_slots() {
+        let (release, held) = std::sync::mpsc::channel();
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((Some(GIB), 12 * GIB)),
+            first_read_gate: Some(Mutex::new(held)),
+            ..Default::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "blocked-startup-process", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+        let launch = runtime.launches().pop().expect("launch");
+        handle.machine = Some(facade.machine_before_start(&launch).await.1);
+        let hardware = controlled_hardware();
+        *hardware.samples.lock().unwrap() = [15, 19, 17, 16, 22, 23]
+            .map(|used| memory_sample(32 * GIB, Some(used * GIB), &[]))
+            .into();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let sampler = sampler::Sampler::arm(
+            runtime.clone(),
+            hardware.clone(),
+            &launch,
+            &handle,
+            25,
+            Arc::new(clock.clone()),
+            Default::default(),
+        )
+        .expect("arm");
+        runtime.wait_for_measurement_reads(1).await;
+        real_time::bound(Duration::from_secs(4), async {
+            for slot in 1..=3 {
+                assert_eq!(
+                    clock.next_wake().await,
+                    sampler.epoch() + Duration::from_millis(slot * 25)
+                );
+                assert_eq!(hardware.samples.lock().unwrap().len(), 6 - slot as usize);
+                if slot < 3 {
+                    clock.advance(Duration::from_millis(25));
+                }
+            }
+        })
+        .await
+        .expect("hardware cadence stalled behind process discovery");
+        assert_eq!(runtime.measurement_reads.load(Ordering::SeqCst), 1);
+        clock.advance(Duration::from_millis(10));
+        assert_eq!(sampler.note_ready(), 60);
+        release.send(()).unwrap();
+        clock.advance(Duration::from_millis(15));
+        runtime.wait_for_measurement_reads(2).await;
+        sampler.sample_ready().await;
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(3));
+        assert_eq!(peak.reading_count, 0);
+        let evidence = startup.evidence.unwrap();
+        let bound = &evidence.bounds[0];
+        assert_eq!(bound.upper_bytes, Some(19 * GIB));
+        assert_eq!(bound.missed_sample_slots, Some(0));
+        let samples = bound.samples.as_ref().unwrap();
+        assert_eq!(samples.usable_reads, Some(3));
+        assert_eq!(samples.peak_offset_ms, Some(25));
+        assert_eq!(samples.overlap_reads, Some(0));
+        assert_eq!(hardware.samples.lock().unwrap().len(), 2);
+        assert_eq!(startup.ready.unwrap().total_bytes, Some(13 * GIB));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[tokio::test]
+    async fn native_apple_sampler_counts_the_footprint_without_a_separate_host_charge() {
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((None, 12 * GIB)),
+            ..RecordingDevelopmentRuntime::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "apple-footprint", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+
+        // Exercise a native target independently of the runner and the fixture catalog.
+        let mut launch = runtime.launches().pop().expect("launch");
+        launch.spec.required_platform = ExecutionPlatform::darwin_arm64();
+        runtime
+            .launches
+            .lock()
+            .expect("launches")
+            .push(launch.clone());
+        let (_, machine) = facade.machine_before_start(&launch).await;
+        assert_eq!(
+            (machine.os.as_str(), machine.architecture.as_str()),
+            ("darwin", "arm64")
+        );
+        handle.machine = Some(machine);
+        let sampler = sampler::Sampler::arm(
+            runtime.clone(),
+            facade.hardware.clone(),
+            &launch,
+            &handle,
+            25,
+            facade.sample_clock.clone(),
+            Default::default(),
+        )
+        .expect("arm");
+        runtime.wait_for_measurement_reads(2).await;
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        let quality = peak.read_quality.unwrap();
+        let [total] = quality.pools.as_slice() else {
+            panic!("one footprint")
+        };
+        assert_eq!(total.quantity(), MemoryQuantity::Total);
+        assert_eq!(
+            total.method.unwrap().gpu_source(),
+            GpuMemorySource::RuntimeReported
+        );
+        assert_eq!(quality.max_synchronized_skew_ms, None);
+        let reading = peak.highest.expect("footprint");
+        assert_eq!(
+            (reading.total_bytes, reading.host_bytes),
+            (Some(12 * GIB), None)
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[tokio::test]
+    async fn sampling_starts_during_native_create_and_eof_cleans_up_only_the_owner() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((Some(3 * GIB), 12 * GIB)),
+            starts_on_create: true,
+            reuse_measurement_pid_once: true,
+            loopback_port: Some(port),
+            ..RecordingDevelopmentRuntime::with_create_gate()
+        });
+        let (mut facade, mut request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-eof", true);
+        facade.namespace = DevelopmentRuntimeNamespace::derive("controlled-eof").expect("scope");
+        facade.hardware = controlled_hardware();
+        request.configuration.custom_argument_tokens.clear();
+        let gate = runtime.create_gate();
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let driver = async {
+            real_time::bound(Duration::from_secs(4), gate.entered.notified())
+                .await
+                .expect("runtime create entered");
+            assert!(handle.is_file());
+            assert!(
+                ScopeLock::try_acquire(&facade.namespace.runtime_scope)
+                    .expect("scope lock status")
+                    .is_none()
+            );
+            assert!(matches!(
+                events.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            runtime.wait_for_measurement_reads(4).await;
+            gate.release.notify_one();
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ready(_)
+            ));
+            commands.send(Some(begin(1))).await.expect("begin");
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Began(1, _)
+            ));
+            drop(commands);
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (
+                result.outcome,
+                result.reason,
+                result.scenarios,
+                result.cleanup_confirmed
+            ),
+            (MeasurementOutcome::Interrupted, "input_closed", 1, true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+        let lines = read_measurement(root.join("records"));
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            match line.line.as_ref().expect("record") {
+                Line::Launch(launch) => {
+                    let startup = launch.startup.as_ref().expect("startup");
+                    assert_eq!(startup.evidence.as_ref().unwrap().non_execution, None);
+                    let peak = startup.start_peak.as_ref().expect("startup peak");
+                    let quality = peak.read_quality.as_ref().unwrap();
+                    assert!(
+                        quality
+                            .pools
+                            .iter()
+                            .all(|pool| pool.gaps().any(|g| g == ReadGapReason::OwnershipLost))
+                    );
+                    assert!(
+                        startup
+                            .evidence
+                            .as_ref()
+                            .unwrap()
+                            .created_since_launch_ms
+                            .unwrap()
+                            <= peak
+                                .coverage
+                                .as_ref()
+                                .unwrap()
+                                .first_sample_since_launch_ms
+                                .unwrap()
+                    );
+                    assert!(
+                        peak.reading_count >= 2,
+                        "startup must sample before native create returns"
+                    );
+                    assert_eq!(
+                        peak.highest
+                            .as_ref()
+                            .and_then(|reading| reading.total_bytes),
+                        Some(15 * GIB)
+                    );
+                }
+                Line::Memory(memory) => {
+                    let scenario = memory.scenario.as_ref().expect("open scenario recorded");
+                    assert_eq!(
+                        (
+                            scenario.number,
+                            scenario.outcome(),
+                            scenario.observed.as_ref()
+                        ),
+                        (1, MeasurementOutcome::Interrupted, None)
+                    );
+                    assert!(
+                        !memory
+                            .peak
+                            .as_ref()
+                            .and_then(|peak| peak.coverage.as_ref())
+                            .expect("coverage")
+                            .complete
+                    );
+                }
+                _ => panic!("no router records in a controlled launch"),
+            }
+        }
+        let selection = fit_request();
+        let Err(FitError::NoUsableRecords { skipped }) =
+            sizing_fit::fit(&facade.catalog, &selection, &lines)
+        else {
+            panic!("interrupted session must not fit");
+        };
+        let checked = sizing_fit::check(&facade.catalog, &selection, &lines)
+            .expect("interrupted session is reported");
+        assert_eq!(checked.skipped, skipped);
+        assert_eq!(checked.failure().as_deref(), Some("no record was checked"));
+        assert_eq!(skipped[0].record_id, lines[0].record_id);
+        assert_eq!(
+            skipped[0].reason,
+            "scenario: controlled launch did not finish: interrupted"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn controlled_activity_requires_fresh_engine_progress_after_acknowledgement() {
+        let depth = u32::try_from(MeasurementControl::MAXIMUM_ACTIVITY_REQUESTS).unwrap();
+        for fresh in [true, false] {
+            let (port, server) = engine_server(true, 90_112).await;
+            let runtime = Arc::new(RecordingDevelopmentRuntime {
+                measurement_bytes: Some((Some(3 * GIB), 0)),
+                loopback_port: Some(port),
+                ..RecordingDevelopmentRuntime::default()
+            });
+            let (mut facade, mut request, root, _) =
+                direct_fixture(runtime, "controlled-activity", true);
+            let hardware = controlled_hardware();
+            facade.hardware = hardware.clone();
+            request.configuration.custom_argument_tokens.clear();
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            let origin = clock.now();
+            let elapsed = || (clock.now() - origin).as_millis() as u64;
+            facade.sample_clock = Arc::new(clock.clone());
+            let directory = root.join("records");
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+
+            let driver = async {
+                assert!(matches!(
+                    clocked_event(&mut events, &clock).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::Begin {
+                        number: 1,
+                        requested: DevelopmentLoad {
+                            context_tokens: 100,
+                            parallel_requests: depth,
+                        },
+                    }))
+                    .await
+                    .expect("begin");
+                let MeasurementEvent::Began(1, began) = event(&mut events).await else {
+                    panic!("began");
+                };
+                clock.advance(Duration::from_millis(5));
+                commands
+                    .send(Some(MeasurementControl::OpenActivity {
+                        number: 1,
+                        source: EngineFactSource::EngineStatus,
+                        timing_uncertainty_ms: 1,
+                        observed_since_launch_ms: began + 3,
+                        requests: (1..=depth)
+                            .map(|request_index| ConcurrentRequest {
+                                request_index,
+                                progress_before_tokens: 2,
+                                context_tokens: Some(110),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }))
+                    .await
+                    .expect("open activity");
+                assert!(
+                    matches!(event(&mut events).await, MeasurementEvent::ActivityOpened(1, at) if at == elapsed())
+                );
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands
+                    .send(Some(MeasurementControl::CloseActivity { number: 1 }))
+                    .await
+                    .expect("close activity");
+                let (marker, ack) = events.recv().await.expect("closing marker");
+                assert!(
+                    matches!(marker, MeasurementEvent::ActivityClosed(1, at) if at == elapsed())
+                );
+                let closed_marker = elapsed();
+                clock.advance(Duration::from_millis(5));
+                ack.send(()).expect("flush closing marker");
+                // The biased join polls the recorder's acknowledgement before advancing again.
+                tokio::task::yield_now().await;
+
+                hardware.samples.lock().unwrap()[0] = memory_sample(
+                    32 * GIB,
+                    Some(24 * GIB),
+                    &[(42, 1, 20 * GIB), (77, 3, 4 * GIB)],
+                );
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                let baseline = if fresh { elapsed() } else { closed_marker + 2 };
+                clock.advance(Duration::from_millis(5));
+                let observed = RequestLoad {
+                    started: depth,
+                    succeeded: depth,
+                    most_at_once: depth,
+                    largest_context_tokens: 120,
+                    prompt_tokens: 100 * u64::from(depth),
+                    completion_tokens: 20 * u64::from(depth),
+                    ..Default::default()
+                };
+                let proof = MeasurementControl::end_with_activity(
+                    1,
+                    observed,
+                    MeasurementOutcome::Finished,
+                    None,
+                    LaunchTimeSpan {
+                        start_since_launch_ms: Some(baseline),
+                        end_since_launch_ms: Some(elapsed() - 1),
+                    },
+                    began + 1,
+                    (1..=depth)
+                        .map(|request_index| ConcurrentRequest {
+                            request_index,
+                            progress_after_tokens: 3,
+                            context_tokens: Some(100),
+                            ..Default::default()
+                        })
+                        .collect(),
+                );
+                let received = elapsed();
+                commands.send(Some(proof)).await.expect("end");
+                advance_through_end(&commands, &clock).await;
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ended(1)
+                ));
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .expect("finish");
+                received
+            };
+            let (result, received) = tokio::join!(
+                biased;
+                facade.measure(request, control),
+                async { real_time::bound(Duration::from_secs(4), driver).await.expect("activity driver") },
+            );
+            server.abort();
+            assert_eq!(
+                (result.outcome, result.scenarios, result.cleanup_confirmed),
+                (MeasurementOutcome::Finished, 1, true),
+                "{}",
+                result.reason
+            );
+            let path = result.record_path.expect("encoded controlled records");
+            let bytes = std::fs::read(path).expect("record file");
+            let lines = read_measurement(directory);
+            if fresh {
+                let [scenario, launch, b""] =
+                    bytes.split(|byte| *byte == b'\n').collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected two terminated JSON records");
+                };
+                assert!(
+                    scenario.len() <= 8 * 1024,
+                    "scenario encoded to {} bytes",
+                    scenario.len()
+                );
+                assert_eq!(
+                    serde_json::from_slice::<RecordLine>(scenario).unwrap(),
+                    lines[0]
+                );
+                assert_eq!(
+                    serde_json::from_slice::<RecordLine>(launch).unwrap(),
+                    lines[1]
+                );
+            }
+            let [scenario, _] = lines.as_slice() else {
+                panic!("one scenario and one launch");
+            };
+            let Some(Line::Memory(memory)) = &scenario.line else {
+                panic!("scenario record")
+            };
+            let whole = memory.peak.as_ref().unwrap();
+            assert_eq!(whole.highest.as_ref().unwrap().total_bytes, Some(23 * GIB));
+            assert!(whole.coverage.as_ref().unwrap().complete);
+            let scenario = memory.scenario.as_ref().unwrap();
+            assert_eq!(scenario.end_received_since_launch_ms, Some(received));
+            assert_eq!(
+                whole.coverage.as_ref().unwrap().end_since_launch_ms,
+                received.next_multiple_of(25)
+            );
+            if fresh {
+                let activity = scenario.active.as_ref().expect("verified active evidence");
+                assert_eq!(activity.source(), EngineFactSource::EngineStatus);
+                assert_eq!(activity.timing_uncertainty_ms, Some(1));
+                assert_eq!(
+                    activity
+                        .requests
+                        .iter()
+                        .map(|request| {
+                            (
+                                request.request_index,
+                                request.progress_before_tokens,
+                                request.progress_after_tokens,
+                                request.context_tokens,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    (1..=depth)
+                        .map(|index| (index, 2, 3, Some(100)))
+                        .collect::<Vec<_>>()
+                );
+                let peak = activity.peak.as_ref().unwrap();
+                assert_eq!(peak.highest.as_ref().unwrap().total_bytes, Some(15 * GIB));
+                assert!(peak.coverage.as_ref().unwrap().complete);
+                assert_eq!(peak.reading_count, 1);
+                let span = activity.acquisitions.as_ref().unwrap();
+                assert_eq!(
+                    span.start_since_launch_ms,
+                    peak.coverage.as_ref().unwrap().first_sample_since_launch_ms
+                );
+                assert_eq!(
+                    span.end_since_launch_ms,
+                    peak.coverage.as_ref().unwrap().last_sample_since_launch_ms
+                );
+            } else {
+                assert_eq!(scenario.active, None);
+            }
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_end_or_lost_acknowledgement_never_records_a_successful_scenario() {
+        for (failure, reason, outcome) in [
+            ("invalid", "invalid_control", MeasurementOutcome::Failed),
+            ("work", "invalid_scenario_work", MeasurementOutcome::Failed),
+            ("queued", "control_during_close", MeasurementOutcome::Failed),
+            ("output", "output_closed", MeasurementOutcome::Interrupted),
+            ("cancel", "cancelled", MeasurementOutcome::Interrupted),
+            ("unacked", "cancelled", MeasurementOutcome::Interrupted),
+            ("engine", "engine_exited", MeasurementOutcome::Failed),
+        ] {
+            let (port, server) = engine_server(true, 90_112).await;
+            let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+            let (mut facade, mut request, root, _) =
+                direct_fixture(runtime.clone(), "controlled-close-interrupted", true);
+            facade.hardware = controlled_hardware();
+            request.configuration.custom_argument_tokens.clear();
+            let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+            facade.sample_clock = Arc::new(clock.clone());
+            let directory = root.join("records");
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            let cancellation = control.cancellation.clone();
+
+            let driver = async {
+                assert!(matches!(
+                    // No memory reading is available. Let Ready's real I/O bound expire
+                    // without advancing the sampler past the scenario deadline.
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                clock.advance_to_next_wake().await;
+                clock.next_wake().await;
+                clock.advance(Duration::from_millis(1));
+                commands.send(Some(begin(1))).await.expect("begin");
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Began(1, _)
+                ));
+                commands
+                    .send(Some(MeasurementControl::End {
+                        number: 1,
+                        observed: RequestLoad::default(),
+                        outcome: MeasurementOutcome::Finished,
+                        work: (failure == "work").then_some(ScenarioWork {
+                            uncached_prompt_tokens: Some(100),
+                            work_source: EngineFactSource::EngineResponseUsage.into(),
+                            ..Default::default()
+                        }),
+                        active_proof: None,
+                    }))
+                    .await
+                    .expect("end");
+                if failure == "work" {
+                    return (commands, events, None);
+                }
+                drop(commands.reserve().await.expect("End handled"));
+                let ack = match failure {
+                    "invalid" => {
+                        commands.send(None).await.expect("bad command");
+                        None
+                    }
+                    "queued" => {
+                        commands
+                            .send(Some(MeasurementControl::Finish))
+                            .await
+                            .expect("early command");
+                        None
+                    }
+                    "output" => {
+                        events.close();
+                        None
+                    }
+                    "cancel" => {
+                        cancellation.cancel();
+                        None
+                    }
+                    "unacked" => {
+                        clock.advance_to_next_wake().await;
+                        let (event, ack) = events.recv().await.expect("ended event");
+                        assert!(matches!(event, MeasurementEvent::Ended(1)));
+                        cancellation.cancel();
+                        Some(ack)
+                    }
+                    "engine" => {
+                        *runtime.running.lock().unwrap() = false;
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                (commands, events, ack)
+            };
+            let (result, pipes) = tokio::join!(facade.measure(request, control), async {
+                real_time::bound(Duration::from_secs(4), driver)
+                    .await
+                    .expect("interruption driver")
+            },);
+            drop(pipes);
+            server.abort();
+            assert_eq!(
+                (result.outcome, result.reason, result.cleanup_confirmed),
+                (outcome, reason, true),
+                "{failure}"
+            );
+            let lines = read_measurement(directory);
+            let Some(Line::Memory(memory)) = &lines[0].line else {
+                panic!("scenario record")
+            };
+            let scenario = memory.scenario.as_ref().unwrap();
+            assert_eq!(
+                scenario.end_received_since_launch_ms.is_some(),
+                failure != "work"
+            );
+            assert_eq!(scenario.work, None);
+            assert_eq!(scenario.outcome(), outcome);
+            assert_eq!(scenario.active, None);
+            assert!(
+                !memory
+                    .peak
+                    .as_ref()
+                    .unwrap()
+                    .coverage
+                    .as_ref()
+                    .unwrap()
+                    .complete
+            );
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_sampling_and_output_ack_do_not_hold_cleanup() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+        let (mut facade, request, root, handle) =
+            direct_fixture(runtime.clone(), "controlled-blocked-output", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-blocked-output").expect("scope");
+        let sample_entered = Arc::new(Notify::new());
+        let (release, blocked) = std::sync::mpsc::channel();
+        facade.hardware = Arc::new(StalledHardware {
+            entered: sample_entered.clone(),
+            blocked: Mutex::new(blocked),
+        });
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let cancellation = control.cancellation.clone();
+        let keep_output_blocked = async {
+            let (event, ack) = real_time::bound(Duration::from_secs(4), events.recv())
+                .await
+                .expect("ready event deadline")
+                .expect("ready event");
+            assert!(matches!(event, MeasurementEvent::Ready(_)));
+            real_time::bound(Duration::from_secs(4), sample_entered.notified())
+                .await
+                .expect("blocked sample entered");
+            cancellation.cancel();
+            (commands, events, ack)
+        };
+        let (result, pipes) = tokio::join!(facade.measure(request, control), keep_output_blocked);
+        release
+            .send(())
+            .expect("release sampler only after cleanup returned");
+        drop(pipes);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Interrupted, "cancelled", true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        assert_eq!(
+            facade.inspect_handle(&handle).await.expect("inspect").state,
+            DevelopmentInspectionState::Removed
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_end_closes_the_open_scenario_without_claiming_observed_load() {
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+        let (mut facade, request, root, _) =
+            direct_fixture(runtime.clone(), "controlled-mismatch", true);
+        facade.namespace =
+            DevelopmentRuntimeNamespace::derive("controlled-mismatch").expect("scope");
+        facade.hardware = controlled_hardware();
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(root.join("records"));
+        let driver = async {
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ready(_)
+            ));
+            commands.send(Some(begin(1))).await.expect("begin");
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Began(1, _)
+            ));
+            commands
+                .send(Some(MeasurementControl::End {
+                    number: 2,
+                    observed: RequestLoad::default(),
+                    outcome: MeasurementOutcome::Finished,
+                    work: None,
+                    active_proof: None,
+                }))
+                .await
+                .expect("mismatched end");
+        };
+        let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+        server.abort();
+        assert_eq!(
+            (result.outcome, result.reason, result.cleanup_confirmed),
+            (MeasurementOutcome::Failed, "invalid_end", true)
+        );
+        assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+        let read = RecordLines::read(&[root.join("records")]).expect("controlled records");
+        let scenario = read
+            .lines
+            .iter()
+            .find_map(|record| match record.line.line.as_ref() {
+                Some(Line::Memory(memory)) => memory.scenario.as_ref(),
+                _ => None,
+            })
+            .expect("open scenario recorded");
+        assert_eq!(
+            (
+                scenario.number,
+                scenario.outcome(),
+                scenario.observed.as_ref()
+            ),
+            (1, MeasurementOutcome::Failed, None)
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    // A clock wake can now be the attribution deadline. Advance only after publication.
+    async fn wait_for_process_sample(
+        facade: &DirectWorkloadFacade,
+        runtime: &RecordingDevelopmentRuntime,
+        clock: &VirtualClock,
+    ) {
+        loop {
+            facade.startup_published.notified().await;
+            if runtime.measurement_reads.load(Ordering::SeqCst) != 0 {
+                return;
+            }
+            clock.advance_to_next_wake().await;
+        }
+    }
+
+    async fn advance_through_end(
+        commands: &mpsc::Sender<Option<MeasurementControl>>,
+        clock: &VirtualClock,
+    ) {
+        real_time::bound(Duration::from_secs(4), async {
+            // This channel has one slot. On the joined driver, a freed slot means End has
+            // been processed through its first wait, before we advance to the sampling cutoff.
+            drop(commands.reserve().await.expect("End received"));
+            clock.advance_to_next_wake().await;
+        })
+        .await
+        .expect("advance through End");
+    }
+
+    async fn clocked_event(
+        events: &mut mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+        clock: &VirtualClock,
+    ) -> MeasurementEvent {
+        real_time::bound(Duration::from_secs(4), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    event = event(events) => break event,
+                    _ = clock.advance_to_next_wake() => {}
+                }
+            }
+        })
+        .await
+        .expect("clocked measurement event")
+    }
+
+    fn read_measurement(directory: PathBuf) -> Vec<RecordLine> {
+        let read = RecordLines::read_launches_and_memory(&[directory]).expect("controlled records");
+        assert!(read.malformed.is_empty(), "{:?}", read.malformed);
+        read.lines.into_iter().map(|record| record.line).collect()
+    }
+
+    fn fit_request() -> FitRequest {
+        FitRequest {
+            model_id: FIXTURE_MODEL_ID.to_owned(),
+            configuration_id: "fixture-configuration".to_owned(),
+            hardware_class_id: "fixture-nvidia".to_owned(),
+            binding_id: "fixture-artifact".to_owned(),
+            equation: FitEquation::Estimate(ACCELERATOR_MEMORY_RESOURCE.to_owned()),
+            parameters: Vec::new(),
+            observed: ObservedQuantity::AttributedBytes,
+            series: SeriesSelection::AllRealizable,
+            include_custom_argument_records: false,
+            include_simulated_records: false,
+        }
+    }
+    struct ControlFixture {
+        control: ControlledMeasurement,
+        commands: mpsc::Sender<Option<MeasurementControl>>,
+        events: mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+    }
+
+    impl ControlFixture {
+        fn new(directory: PathBuf) -> Self {
+            let (commands, input) = mpsc::channel(1);
+            let (output, events) = mpsc::channel(1);
+            let control = ControlledMeasurement {
+                interval_ms: 25,
+                capacity_comparison: None,
+                deadline: Instant::now() + Duration::from_secs(8),
+                directory,
+                input,
+                output,
+                cancellation: CancellationToken::new(),
+            };
+            Self {
+                control,
+                commands,
+                events,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Stall {
+        Listing,
+
+        ShortListing,
+
+        Device,
+
+        DeviceUntilReady,
+
+        ListingUntilReady,
+    }
+
+    struct GatedDevice {
+        stall: Stall,
+        held: Mutex<std::sync::mpsc::Receiver<()>>,
+        entered: Notify,
+        devices: AtomicUsize,
+        listings: AtomicUsize,
+    }
+
+    impl GatedDevice {
+        fn block(&self) {
+            self.entered.notify_one();
+            self.held
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(8))
+                .unwrap();
+        }
+    }
+
+    impl HardwareSnapshotSource for GatedDevice {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            machine_snapshot()
+        }
+
+        fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+            Default::default()
+        }
+
+        fn sample_device_memory(&self) -> MemorySample {
+            let index = self.devices.fetch_add(1, Ordering::SeqCst);
+            if index == 0 && matches!(self.stall, Stall::Device | Stall::DeviceUntilReady) {
+                self.block();
+            }
+            let used = if index == 0 { 19 } else { 15 };
+            memory_sample(32 * GIB, Some(used * GIB), &[])
+        }
+
+        fn complete_device_memory(&self, _: &mut MemorySample) {
+            let index = self.listings.fetch_add(1, Ordering::SeqCst);
+            if index == 0
+                && matches!(
+                    self.stall,
+                    Stall::Listing | Stall::ShortListing | Stall::ListingUntilReady
+                )
+            {
+                self.block();
+            }
+        }
+    }
+
+    struct StalledHardware {
+        entered: Arc<Notify>,
+        blocked: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HardwareSnapshotSource for StalledHardware {
+        fn collect_snapshot(&self) -> HardwareSnapshot {
+            machine_snapshot()
+        }
+
+        fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+            dotcore_domain::hardware_observation::HardwareSample::default()
+        }
+
+        fn sample_memory(&self) -> MemorySample {
+            self.entered.notify_one();
+            self.blocked
+                .lock()
+                .expect("blocked sampler receiver")
+                .recv()
+                .expect("release sample");
+            memory_sample(32 * GIB, None, &[])
+        }
+    }
+    fn controlled_hardware() -> Arc<FixedHardware> {
+        Arc::new(FixedHardware {
+            snapshot: machine_snapshot(),
+            samples: Mutex::new(
+                [memory_sample(
+                    32 * GIB,
+                    Some(19 * GIB),
+                    &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)],
+                )]
+                .into(),
+            ),
+        })
+    }
+
+    fn begin(number: u32) -> MeasurementControl {
+        MeasurementControl::Begin {
+            number,
+            requested: DevelopmentLoad {
+                context_tokens: 4096,
+                parallel_requests: 4,
+            },
+        }
+    }
+
+    async fn event(
+        events: &mut mpsc::Receiver<(MeasurementEvent, oneshot::Sender<()>)>,
+    ) -> MeasurementEvent {
+        let (event, ack) = real_time::bound(Duration::from_secs(4), events.recv())
+            .await
+            .expect("event deadline")
+            .expect("measurement event");
+        ack.send(()).expect("acknowledge event");
+        event
+    }
+}
 #[tokio::test]
 async fn the_started_context_read_reports_the_mode_the_claim_and_what_the_engine_picked() {
     let (port, server) = engine_server(true, 90_112).await;
@@ -664,6 +3000,284 @@ async fn a_runtime_that_starts_on_create_launches_and_tears_down_with_the_same_c
 
     assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
     assert_eq!(runtime.mutations(), ["create", "stop", "remove"]);
+}
+
+#[tokio::test]
+async fn an_exit_with_readiness_unknown_is_left_unrecorded_and_a_running_engine_reads_as_none() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "exited", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    let running = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("running read");
+    *runtime.running.lock().expect("running") = false;
+
+    // The fixture's llama.cpp engine prints no typed refusal, so its exit proves nothing.
+    let exited = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("exited read");
+
+    assert_eq!(running, DevelopmentFailedStart::NotExited);
+    assert_eq!(
+        exited,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine exited without refusing to start in its output, so it may have become ready first"
+        )
+    );
+    facade.teardown(&handle_path).await.expect("teardown");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn reusing_scope_keeps_runtime_custody_but_gives_each_launch_its_own_telemetry_key() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        EngineCacheState, StartupOutcome, record_line::Line,
+    };
+
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "launch-keys", true);
+    let mut keys = Vec::new();
+    for engine_cache in [
+        EngineCacheState::Cold,
+        EngineCacheState::Existing,
+        EngineCacheState::Unspecified,
+    ] {
+        *runtime.cache_state.lock().expect("cache state") = Some(engine_cache);
+        let launch = facade
+            .launch(
+                DirectWorkloadLaunchRequest {
+                    handle_path: handle_path.clone(),
+                    owner_id: request.owner_id.clone(),
+                    model_id: request.model_id.clone(),
+                    profile_id: request.profile_id.clone(),
+                    configuration: request.configuration.clone(),
+                    execution_target: request.execution_target.clone(),
+                },
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("launch");
+        let mut observed = Vec::new();
+        for _ in 0..2 {
+            let (identity, ()) = facade
+                .with_live_process(&handle_path, CancellationToken::new(), |_| async {})
+                .await
+                .expect("measurement custody");
+            assert_eq!(identity.generation, launch.correlation.reconcile_generation);
+            assert_eq!(identity.launch_inputs.engine_cache(), engine_cache);
+            observed.push(launch_key(&identity));
+        }
+        assert_eq!(observed[0], observed[1]);
+        if let Some(previous_key) = keys.first() {
+            for error in [
+                facade
+                    .read_engine_startup_facts(&handle_path, previous_key)
+                    .await
+                    .expect_err("stale startup figures read"),
+                facade
+                    .read_measured_started_context(&handle_path, previous_key)
+                    .await
+                    .expect_err("stale started context read"),
+            ] {
+                assert!(matches!(
+                    error,
+                    DirectWorkloadTeardownError::Dirty(reason) if reason == "ownership handle no longer describes the measured launch"
+                ));
+            }
+        }
+        keys.push(observed.remove(0));
+
+        if engine_cache == EngineCacheState::Unspecified {
+            let transaction =
+                OwnershipHandleFile::open(&handle_path).expect("open persisted handle");
+            let refusal = StartupRefusal::NoRoomForKvCache {
+                line: "engine refusal".to_owned(),
+            };
+            let DevelopmentFailedStart::Failed(line) =
+                failed_start(transaction.handle(), Some(1), false, Some(&refusal))
+            else {
+                panic!("typed refusal should produce a failed start line");
+            };
+            assert_eq!(line.key.as_ref(), keys.last());
+            let Some(Line::Launch(launch)) = line.line else {
+                panic!("expected failed launch line");
+            };
+            assert_eq!(
+                launch.inputs.as_ref().map(LaunchInputs::engine_cache),
+                Some(engine_cache)
+            );
+            assert_eq!(
+                launch.startup.expect("startup").outcome(),
+                StartupOutcome::Failed
+            );
+        }
+
+        facade.teardown(&handle_path).await.expect("teardown");
+    }
+    let runtime_launches = runtime.launches();
+    for launch in &runtime_launches[1..] {
+        assert_eq!(launch.correlation, runtime_launches[0].correlation);
+        assert_eq!(
+            launch.correlation_workload_id(),
+            runtime_launches[0].correlation_workload_id()
+        );
+        assert_eq!(launch.spec.storage, runtime_launches[0].spec.storage);
+        assert_eq!(
+            launch.exact_intent_fingerprint(),
+            runtime_launches[0].exact_intent_fingerprint()
+        );
+    }
+    std::fs::remove_dir_all(root).expect("cleanup");
+    assert_ne!(
+        keys[0], keys[1],
+        "cold and warm launches have distinct keys"
+    );
+    assert_ne!(
+        keys[0], keys[2],
+        "cold and failed launches have distinct keys"
+    );
+    assert_ne!(
+        keys[1], keys[2],
+        "warm and failed launches have distinct keys"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_seen_ready_then_exited_is_no_failed_start() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "ready", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    {
+        let mut transaction = OwnershipHandleFile::open(&handle_path).expect("handle");
+        note_ready(&mut transaction);
+    }
+    *runtime.running.lock().expect("running") = false;
+
+    let exited = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("exited read");
+
+    assert!(
+        OwnershipHandleFile::open(&handle_path)
+            .expect("handle")
+            .handle()
+            .ready_observed
+    );
+    assert_eq!(
+        exited,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine was seen ready before it exited, so it did not fail to start"
+        )
+    );
+    facade.teardown(&handle_path).await.expect("teardown");
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn an_engine_stopped_by_dotcore_is_no_failed_start() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, root, handle_path) = direct_fixture(runtime.clone(), "stopped", true);
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("launch");
+    facade.teardown(&handle_path).await.expect("teardown");
+
+    let stopped = facade
+        .read_failed_start(&handle_path)
+        .await
+        .expect("stopped read");
+
+    assert_eq!(stopped, DevelopmentFailedStart::NotExited);
+    std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn an_engine_that_refused_to_start_is_a_failed_start_with_its_typed_reason() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        StartupFailure, StartupFailureReason, StartupOutcome, record_line::Line,
+    };
+
+    let mut handle = DevelopmentOwnershipHandle::prepared(
+        "development-scope".to_owned(),
+        "runtime/docker".to_owned(),
+        "runner-owner".to_owned(),
+        7,
+        "a".repeat(64),
+        LaunchInputs {
+            model_id: "fixture-model".to_owned(),
+            ..LaunchInputs::default()
+        },
+        None,
+    )
+    .expect("prepared handle");
+    let refusal =
+        crate::model::engine::startup_refusal::StartupRefusal::InsufficientKvCacheMemory {
+            context_tokens: 131_072,
+            needed_bytes: 4_000,
+            available_bytes: 3_000,
+            line: "engine output text".to_owned(),
+        };
+
+    let refused = failed_start(&handle, Some(1), false, Some(&refusal));
+    handle.ready_observed = true;
+    let refused_after_ready = failed_start(&handle, Some(1), false, Some(&refusal));
+
+    let DevelopmentFailedStart::Failed(line) = refused else {
+        panic!("expected a failed start, got {refused:?}");
+    };
+    let Some(Line::Launch(launch)) = line.line else {
+        panic!("expected a launch line, got {:?}", line.line);
+    };
+    assert_eq!(
+        (
+            launch.inputs.map(|inputs| inputs.model_id),
+            launch
+                .startup
+                .map(|startup| (startup.outcome(), startup.failure)),
+        ),
+        (
+            Some("fixture-model".to_owned()),
+            Some((
+                StartupOutcome::Failed,
+                Some(StartupFailure {
+                    reason: StartupFailureReason::InsufficientKvCacheMemory.into(),
+                    needed_bytes: Some(4_000),
+                    available_bytes: Some(3_000),
+                    context_tokens: Some(131_072),
+                    exit_code: Some(1),
+                })
+            )),
+        )
+    );
+    assert_eq!(
+        refused_after_ready,
+        DevelopmentFailedStart::Unrecorded(
+            "the engine was seen ready before it exited, so it did not fail to start"
+        )
+    );
 }
 
 #[tokio::test]
@@ -1116,6 +3730,7 @@ async fn every_persisted_launch_and_teardown_boundary_recovers_after_interruptio
         }
         let mut transaction = OwnershipHandleFile::open(&handle_path).expect("open handle");
         let mut interrupted = transaction.handle().clone();
+        let launch_key = telemetry::handle_launch_key(&interrupted);
         interrupted.state = state;
         interrupted.dirty_reason =
             (state == DevelopmentOwnershipState::Dirty).then(|| "interrupted".to_owned());
@@ -1132,6 +3747,7 @@ async fn every_persisted_launch_and_teardown_boundary_recovers_after_interruptio
             .await
             .expect("recover teardown");
         assert_eq!(removed.state, DevelopmentOwnershipState::Removed);
+        assert_eq!(telemetry::handle_launch_key(&removed), launch_key);
         assert!(!*runtime.present.lock().expect("present"));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
@@ -1781,6 +4397,62 @@ async fn launch_parameters_are_the_selected_engine_release_and_configuration_opt
     assert!(runtime.launches().is_empty());
 }
 
+#[tokio::test]
+async fn a_launch_records_the_memory_free_before_its_engine_starts() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (mut facade, request, _, handle_path) =
+        direct_fixture(runtime.clone(), "free-before-start", true);
+    facade.hardware = Arc::new(FixedHardware {
+        snapshot: machine_snapshot(),
+        ..FixedHardware::default()
+    });
+
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("direct development launch");
+
+    let handle = OwnershipHandleFile::open(&handle_path).expect("handle");
+    assert_eq!(
+        handle.handle().launch_inputs.free_before_start,
+        Some(PoolBytes {
+            gpu_bytes: vec![30_000 * MIB],
+            host_bytes: Some(41_000 * MIB),
+        })
+    );
+    assert_eq!(runtime.launches().len(), 1);
+}
+
+#[tokio::test]
+async fn a_launch_on_unreadable_hardware_leaves_free_memory_absent_and_still_starts() {
+    let runtime = Arc::new(RecordingDevelopmentRuntime::default());
+    let (facade, request, _, handle_path) =
+        direct_fixture(runtime.clone(), "free-before-start-unread", true);
+
+    facade
+        .launch(
+            request,
+            CancellationToken::new(),
+            DevelopmentLaunchProgress::default(),
+        )
+        .await
+        .expect("direct development launch");
+
+    let handle = OwnershipHandleFile::open(&handle_path).expect("handle");
+    assert_eq!(
+        handle.handle().launch_inputs.free_before_start,
+        Some(PoolBytes {
+            gpu_bytes: Vec::new(),
+            host_bytes: None,
+        })
+    );
+    assert_eq!(runtime.launches().len(), 1);
+}
+
 fn direct_fixture(
     runtime: Arc<RecordingDevelopmentRuntime>,
     case: &str,
@@ -2141,6 +4813,76 @@ async fn facade_pins_prepares_and_launches_a_docker_delivered_engine_of_its_own_
     }
 }
 
+/// The snapshot records the catalog that declared the model and the master catalog revision.
+#[test]
+fn snapshot_records_the_catalog_source_and_revision() {
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/development-catalog");
+    let validator = crate::model::engine::declaration_validator();
+    let master_root = tempfile::tempdir().expect("master root");
+    let layer_root = tempfile::tempdir().expect("layer root");
+    for directory in ["engine-lines", "engines", "hardware-classes", "models"] {
+        std::fs::create_dir_all(master_root.path().join(directory)).expect("master directory");
+        std::fs::create_dir_all(layer_root.path().join(directory)).expect("layer directory");
+        for entry in std::fs::read_dir(fixture.join(directory)).expect("fixture directory") {
+            let entry = entry.expect("fixture entry");
+            let root = if directory == "models" {
+                &layer_root
+            } else {
+                &master_root
+            };
+            std::fs::copy(
+                entry.path(),
+                root.path().join(directory).join(entry.file_name()),
+            )
+            .expect("fixture file");
+        }
+    }
+    let configuration = selected_configuration(&development_catalog());
+    let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+        dotcore_domain::ExecutionPlatform::linux_amd64(),
+    );
+    let stamp = |catalog: &Catalog| {
+        let snapshot = resolve_local_launch(
+            catalog,
+            &CatalogModelId(FIXTURE_MODEL_ID.to_owned()),
+            FIXTURE_PROFILE_ID,
+            &configuration,
+            &target,
+            &inventory,
+            None,
+        )
+        .and_then(|resolution| resolution.generate_missing_secrets(&crate::RandomSecretGenerator))
+        .and_then(|resolution| resolution.into_snapshot())
+        .expect("resolved launch");
+        (
+            ModelCatalogSource::try_from(snapshot.catalog_source).expect("known source"),
+            snapshot.catalog_revision,
+        )
+    };
+
+    let master = Catalog::load_with_policy(&fixture, OciArtifactPolicy::Development, validator)
+        .expect("master catalog");
+    let site = Catalog::load_sources_with_policy(
+        master_root.path(),
+        layer_root.path(),
+        OciArtifactPolicy::Development,
+        validator,
+    )
+    .expect("site catalog");
+    let development =
+        Catalog::load_development_sources(master_root.path(), layer_root.path(), validator)
+            .expect("development catalog");
+
+    assert_eq!(stamp(&master), (ModelCatalogSource::Master, None));
+    assert_eq!(
+        stamp(&master.with_revision(Some(REVISION.to_owned()))),
+        (ModelCatalogSource::Master, Some(REVISION.to_owned()))
+    );
+    assert_eq!(stamp(&site), (ModelCatalogSource::Site, None));
+    assert_eq!(stamp(&development), (ModelCatalogSource::Development, None));
+}
+
 /// Model and profile of the development fixture catalog: a llama.cpp model whose profile enables
 /// vision and keeps the MTP draft on, so one launch materializes every mount and option.
 const FIXTURE_MODEL_ID: &str = "fixture-vision-model";
@@ -2212,6 +4954,23 @@ fn seed_selected_artifacts(
 /// Serves a llama.cpp loopback service, still loading or ready, whose properties give each slot
 /// `slot_context` tokens, until the returned task is aborted.
 async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::JoinHandle<()>) {
+    gated_engine_server(ready, slot_context, None).await
+}
+
+async fn gated_engine_server(
+    ready: bool,
+    slot_context: u64,
+    ready_gate: Option<Arc<Notify>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    engine_server_for(FIXTURE_MODEL_ID, ready, slot_context, ready_gate).await
+}
+
+async fn engine_server_for(
+    model_id: &'static str,
+    ready: bool,
+    slot_context: u64,
+    mut ready_gate: Option<Arc<Notify>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -2225,6 +4984,11 @@ async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::Joi
             let read = stream.read(&mut request).await.unwrap_or_default();
             let request = String::from_utf8_lossy(&request[..read]);
             let path = request.split_whitespace().nth(1).unwrap_or_default();
+            if path == "/health"
+                && let Some(gate) = ready_gate.take()
+            {
+                gate.notified().await;
+            }
             let (status, body) = match path {
                 "/health" if ready => ("200 OK", r#"{"status":"ok"}"#.to_owned()),
                 "/health" => (
@@ -2233,7 +4997,7 @@ async fn engine_server(ready: bool, slot_context: u64) -> (u16, tokio::task::Joi
                 ),
                 "/v1/models" => (
                     "200 OK",
-                    format!(r#"{{"object":"list","data":[{{"id":"{FIXTURE_MODEL_ID}"}}]}}"#),
+                    format!(r#"{{"object":"list","data":[{{"id":"{model_id}"}}]}}"#),
                 ),
                 // llama.cpp answers its properties before the model is loaded.
                 _ => (
@@ -2268,6 +5032,7 @@ fn temporary_cache_root() -> PathBuf {
 struct RecordingOciPreparer {
     requests: Mutex<Vec<OciPreparationRequest>>,
     local_images: Mutex<std::collections::BTreeMap<String, String>>,
+    identity_clock: Option<dotcore_domain::clock::VirtualClock>,
 }
 
 impl RecordingOciPreparer {
@@ -2306,7 +5071,14 @@ impl dotcore_artifact::LocalImageIdentityResolver for RecordingOciPreparer {
             .get(&reference)
             .cloned()
             .ok_or(dotcore_artifact::LocalImageIdentityResolutionError::LocalImageMissing);
-        Box::pin(ready(identity))
+        let clock = self.identity_clock.clone();
+        Box::pin(async move {
+            if let Some(clock) = clock {
+                tokio::task::yield_now().await;
+                clock.advance(Duration::from_micros(5_125));
+            }
+            identity
+        })
     }
 }
 
@@ -2327,6 +5099,16 @@ struct RecordingDevelopmentRuntime {
     process_override: Mutex<Option<DevelopmentProcessFacts>>,
     create_gate: Mutex<Option<Arc<CreateGate>>>,
     namespace_checks: AtomicUsize,
+    measurement_reads: AtomicUsize,
+    reuse_measurement_pid_once: bool,
+    measurement_changed: Notify,
+    first_read_gate: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+    measurement_bytes: Option<(Option<u64>, u64)>,
+    first_measurement_host_bytes: Option<u64>,
+    startup_log: Option<&'static str>,
+    startup_log_at: Mutex<Option<SystemTime>>,
+    host_process: Mutex<Option<dotcore_domain::host_process::HostProcessIdentity>>,
+    cache_state: Mutex<Option<dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState>>,
     removed_storage: Mutex<Vec<WorkloadStorageKey>>,
     /// Whether creating also starts the workload and reports its command, as a native runtime
     /// does.
@@ -2348,7 +5130,10 @@ impl RecordingDevelopmentRuntime {
     }
 
     fn observed(&self, workload: &WorkloadLaunch) -> ObservedWorkload {
-        observed_workload(workload, self.port())
+        ObservedWorkload {
+            host_process: self.host_process.lock().expect("host identity").clone(),
+            ..observed_workload(workload, self.port())
+        }
     }
 
     fn launches(&self) -> Vec<WorkloadLaunch> {
@@ -2399,6 +5184,53 @@ impl RecordingDevelopmentRuntime {
         self.failure.lock().expect("failure").take();
     }
 
+    fn measurement_reading(&self) -> Option<dotcore_runtime::ProcessMemoryObservation> {
+        let (host, footprint) = self.measurement_bytes?;
+        if !*self.running.lock().expect("running") {
+            return None;
+        }
+        let read = self.measurement_reads.fetch_add(1, Ordering::SeqCst);
+        let reused = self.reuse_measurement_pid_once && read == 1;
+        let host = if read == 0 {
+            self.first_measurement_host_bytes.or(host)
+        } else {
+            host
+        };
+        self.measurement_changed.notify_one();
+        if read == 0
+            && let Some(gate) = &self.first_read_gate
+        {
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(8));
+        }
+        Some(dotcore_runtime::ProcessMemoryObservation {
+            observed_at: real_time::wall_now(),
+            memory: if self.starts_on_create {
+                dotcore_runtime::ProcessMemory::Available {
+                    bytes: if reused { 99 * GIB } else { footprint },
+                }
+            } else {
+                dotcore_runtime::ProcessMemory::NotReported
+            },
+            host: host.map_or(dotcore_runtime::HostMemory::NotMeasured, |bytes| {
+                dotcore_runtime::HostMemory::ControlGroup { bytes }
+            }),
+            process: Some(HostProcessIdentity {
+                managed_node_id: SiteNodeId::for_test("development-node"),
+                process_id: 42,
+                process_start_token: if reused { 2 } else { 1 },
+            }),
+        })
+    }
+
+    async fn wait_for_measurement_reads(&self, count: usize) {
+        real_time::bound(Duration::from_secs(4), async {
+            while self.measurement_reads.load(Ordering::SeqCst) < count {
+                self.measurement_changed.notified().await;
+            }
+        })
+        .await
+        .expect("controlled memory reads");
+    }
     fn injected_failure(&self, boundary: &str) -> Option<RuntimeBackendError> {
         (*self.failure.lock().expect("failure") == Some(boundary))
             .then(|| RuntimeBackendError::invalid_launch(format!("injected {boundary} failure")))
@@ -2408,6 +5240,53 @@ impl RecordingDevelopmentRuntime {
 impl RuntimeBackend for RecordingDevelopmentRuntime {
     fn backend_id(&self) -> RuntimeBackendId {
         RuntimeBackendId("runtime/docker".to_owned())
+    }
+
+    fn observe_process_memory<'a>(
+        &'a self,
+        _: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, dotcore_runtime::ProcessMemoryObservation> {
+        Box::pin(ready(
+            self.measurement_reading()
+                .ok_or_else(RuntimeBackendError::workload_not_created),
+        ))
+    }
+
+    fn read_workload_logs<'a>(
+        &'a self,
+        _: &'a WorkloadId,
+        _: &'a RuntimeWorkloadLogQuery,
+    ) -> dotcore_runtime::RuntimeLogFuture<'a, RuntimeLogHistory> {
+        let Some(log) = self.startup_log else {
+            return Box::pin(ready(
+                Err(RuntimeBackendError::log_capability_unavailable()),
+            ));
+        };
+        Box::pin(ready(Ok(RuntimeLogHistory {
+            entries: vec![dotcore_runtime::RuntimeLogEntry {
+                source: RuntimeLogSource {
+                    name: "workload".to_owned(),
+                    label: "workload".to_owned(),
+                },
+                timestamp: self.startup_log_at.lock().unwrap().expect("startup time"),
+                stream: dotcore_runtime::RuntimeLogStreamKind::Stderr,
+                content: log.as_bytes().to_vec(),
+                truncated: false,
+            }],
+            has_older_output: false,
+            candidate_budget_truncated: false,
+        })))
+    }
+
+    fn storage_exists<'a>(&'a self, _: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        use dotcore_proto::dotcore::telemetry::record::v1::EngineCacheState;
+
+        let state = *self.cache_state.lock().expect("cache state");
+        Box::pin(ready(match state {
+            Some(EngineCacheState::Existing) => Ok(true),
+            None | Some(EngineCacheState::Cold) => Ok(false),
+            _ => Err(RuntimeBackendError::invalid_launch("cache unreadable")),
+        }))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
@@ -2472,6 +5351,9 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         self.mutations.lock().expect("mutations").push("start");
         *self.running.lock().expect("running") = true;
+        if self.startup_log.is_some() {
+            *self.startup_log_at.lock().unwrap() = Some(real_time::wall_now());
+        }
         if let Some(error) = self.injected_failure("start") {
             return Box::pin(ready(Err(error)));
         }
@@ -2527,6 +5409,14 @@ impl RuntimeBackend for RecordingDevelopmentRuntime {
 }
 
 impl DevelopmentRuntime for RecordingDevelopmentRuntime {
+    fn measurement_processes(
+        &self,
+        _runtime_id: &str,
+        root: HostProcessIdentity,
+        rows: &mut AcceleratorProcessObservation,
+    ) -> Option<BTreeSet<HostProcessIdentity>> {
+        matches!(rows, AcceleratorProcessObservation::Observed(_)).then(|| BTreeSet::from([root]))
+    }
     fn starts_on_create(&self) -> bool {
         self.starts_on_create
     }
@@ -2549,7 +5439,8 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
         Box::pin(async move {
             self.mutations.lock().expect("mutations").push("create");
             let gate = self.create_gate.lock().expect("create gate").clone();
-            if let Some(gate) = gate {
+            let hold_running_create = self.starts_on_create && self.measurement_bytes.is_some();
+            if !hold_running_create && let Some(gate) = &gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
             }
@@ -2559,6 +5450,10 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 .push(workload.clone());
             *self.running.lock().expect("running") = self.starts_on_create;
             *self.present.lock().expect("present") = true;
+            if hold_running_create && let Some(gate) = &gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             if let Some(error) = self.injected_failure("create") {
                 return Err(error);
             }
@@ -2570,6 +5465,23 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
         })
     }
 
+    fn observe_creating_memory<'a>(
+        &'a self,
+        correlation: &'a dotcore_runtime::WorkloadCorrelation,
+        fingerprint: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<dotcore_runtime::ProcessMemoryObservation>>
+    {
+        let owned = self
+            .launches
+            .lock()
+            .expect("launches")
+            .last()
+            .is_some_and(|launch| {
+                &launch.correlation == correlation
+                    && launch.exact_intent_fingerprint() == fingerprint
+            });
+        Box::pin(ready(owned.then(|| self.measurement_reading()).flatten()))
+    }
     fn inspect_process<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
@@ -2596,7 +5508,11 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
             .exact_intent_fingerprint();
         Box::pin(ready(Ok(DevelopmentProcessFacts {
             runtime_process_id: "sha256:development-container".to_owned(),
-            process_id: running.then_some(4242),
+            process_id: running.then_some(if self.measurement_bytes.is_some() {
+                42
+            } else {
+                4242
+            }),
             launch_fingerprint,
             command: self.starts_on_create.then(|| {
                 vec![
@@ -2653,3 +5569,156 @@ impl CorrelationWorkloadId for WorkloadLaunch {
         ))
     }
 }
+
+/// A machine whose hardware reads return a fixed snapshot and a series of memory samples, the last
+/// one repeating. By default it reads nothing, as a machine whose hardware can't be read.
+#[derive(Default)]
+pub(super) struct FixedHardware {
+    pub(super) snapshot: HardwareSnapshot,
+    pub(super) samples: Mutex<std::collections::VecDeque<MemorySample>>,
+}
+
+impl HardwareSnapshotSource for FixedHardware {
+    fn collect_snapshot(&self) -> HardwareSnapshot {
+        self.snapshot.clone()
+    }
+
+    fn sample(&self) -> dotcore_domain::hardware_observation::HardwareSample {
+        dotcore_domain::hardware_observation::HardwareSample::default()
+    }
+
+    fn sample_memory(&self) -> MemorySample {
+        let mut samples = self.samples.lock().expect("samples");
+        if samples.len() > 1 {
+            return samples.pop_front().expect("a sample");
+        }
+        samples.front().cloned().unwrap_or_else(|| MemorySample {
+            host: None,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Unavailable(
+                dotcore_proto::dotcore::observation::v1::ObservationUnavailable::default(),
+            ),
+        })
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// A machine with 41,000 MiB of host memory available and 2,000 of 32,000 MiB used on its one GPU.
+fn machine_snapshot() -> HardwareSnapshot {
+    HardwareSnapshot {
+        host: Some(HostObservation {
+            result: Some(host_observation::Result::Facts(HostFacts {
+                total_memory_bytes: 64_000 * MIB,
+                available_memory_bytes: 41_000 * MIB,
+                ..HostFacts::default()
+            })),
+        }),
+        accelerators: vec![AcceleratorObservation {
+            vendor: AcceleratorVendor::Nvidia.into(),
+            result: Some(accelerator_observation::Result::Facts(
+                AcceleratorFactsSet {
+                    facts: vec![AcceleratorFacts {
+                        vendor: AcceleratorVendor::Nvidia.into(),
+                        memory_architecture: AcceleratorMemoryArchitecture::Dedicated.into(),
+                        total_memory_bytes: Some(32_000 * MIB),
+                        used_memory_bytes: Some(2_000 * MIB),
+                        device_id: "GPU-a".to_owned(),
+                        model: "Fixture GPU".to_owned(),
+                        vendor_index: Some(0),
+                        ..AcceleratorFacts::default()
+                    }],
+                },
+            )),
+        }],
+        ..HardwareSnapshot::default()
+    }
+}
+
+/// Readings of the workload `identity` names, root process 42 started at token 1, over `samples`,
+/// with its container's held memory from `read_held_bytes`.
+pub(super) fn readings_on(
+    identity: &DevelopmentWorkloadProcessIdentity,
+    unified: bool,
+    samples: Vec<MemorySample>,
+    read_held_bytes: fn(u32) -> anyhow::Result<u64>,
+) -> MeasurementReadings {
+    let gpu = dotcore_node_hardware::vram::VramGpuIdentity {
+        index: 0,
+        uuid: "GPU-a".to_owned(),
+        name: "NVIDIA GPU".to_owned(),
+        driver_version: "580.95".to_owned(),
+        cuda_driver_version: 13_000,
+        memory: if unified {
+            dotcore_node_hardware::vram::VramGpuMemory::Unified {
+                host_total_bytes: 64 * GIB,
+                host_available_bytes: 24 * GIB,
+            }
+        } else {
+            dotcore_node_hardware::vram::VramGpuMemory::Dedicated {
+                total_bytes: 32 * GIB,
+            }
+        },
+    };
+    let count = samples.len();
+    let mut readings = MeasurementReadings::from_parts(
+        Arc::new(FixedHardware {
+            samples: Mutex::new(samples.into()),
+            ..FixedHardware::default()
+        }),
+        identity,
+        Some(dotcore_domain::host_process::HostProcessIdentity {
+            managed_node_id: SiteNodeId::for_test("development"),
+            process_id: 42,
+            process_start_token: 1,
+        }),
+        crate::hardware::memory_reading::HostScope::Separate,
+        read_held_bytes,
+    );
+    for index in 0..count {
+        readings.read(&gpu, Duration::from_millis(25 * index as u64));
+    }
+    readings
+}
+
+/// A memory sample of a 64 GiB host with `host_used` in use, and GPU `GPU-a` with `device_used`
+/// in use and its process rows, each a process id, start token and bytes.
+pub(super) fn memory_sample(
+    host_used: u64,
+    device_used: Option<u64>,
+    rows: &[(u32, u64, u64)],
+) -> MemorySample {
+    MemorySample {
+        host: Some(dotcore_domain::hardware_observation::HostMemorySample {
+            total_bytes: 64 * GIB,
+            available_bytes: 64 * GIB - host_used,
+            cached_bytes: None,
+        }),
+        accelerators: vec![dotcore_domain::hardware_observation::AcceleratorSample {
+            memory_total_bytes: device_used.map(|_| 32 * GIB),
+            memory_used_bytes: device_used,
+            ..dotcore_domain::hardware_observation::AcceleratorSample::new("GPU-a".to_owned())
+        }],
+        accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+            dotcore_domain::hardware_observation::AcceleratorVendorProcessObservation {
+                vendor: dotcore_proto::dotcore::observation::v1::AcceleratorVendor::Nvidia,
+                result:
+                    dotcore_domain::hardware_observation::AcceleratorVendorProcessResult::Observed(
+                        rows.iter()
+                            .map(|&(process_id, process_start_token, bytes)| {
+                                dotcore_domain::hardware_observation::ObservedAcceleratorProcess {
+                                    device_id: "GPU-a".to_owned(),
+                                    process_id,
+                                    process_start_token,
+                                    ancestors: Vec::new(),
+                                    used_memory_bytes: Some(bytes),
+                                }
+                            })
+                            .collect(),
+                    ),
+            },
+        ]),
+    }
+}
+
+pub(super) const GIB: u64 = 1024 * MIB;

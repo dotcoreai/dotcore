@@ -1,12 +1,14 @@
 //! Bounded readiness and started context for a Strata service on its loopback endpoint.
 //!
 //! Dotcore starts Strata eagerly, so it accepts connections only after the model has loaded.
-//! A successful health answer naming the model but reporting it unloaded means the engine child
-//! stopped while the service stayed up. Started context is read only from a loaded model.
+//! If a health response names the expected model but reports it unloaded, the engine child
+//! stopped while the service stayed up. Only a loaded model supplies the actual context per
+//! request that Dotcore checks before serving and records as the engine's launch figures.
 
 use std::time::Duration;
 
 use dotcore_domain::real_time;
+use dotcore_proto::dotcore::telemetry::record::v1::{StrataFigures, startup::EngineFigures};
 use dotcore_runtime::LoopbackEndpoint;
 use serde::Deserialize;
 
@@ -82,6 +84,11 @@ pub(super) async fn started_context(
     Ok(ReportedContext {
         total_context_tokens: None,
         context_tokens_per_request: Some(health.max_context),
+        engine_figures: (health.max_context > 0).then_some(EngineFigures::Strata(StrataFigures {
+            reported_maximum_context_tokens: Some(health.max_context),
+            // The Glimmer health report does not expose runtime chunks or physical page layout.
+            ..StrataFigures::default()
+        })),
     })
 }
 
@@ -226,6 +233,24 @@ mod tests {
             ReportedContext {
                 total_context_tokens: None,
                 context_tokens_per_request: Some(32_768),
+                engine_figures: Some(EngineFigures::Strata(StrataFigures {
+                    reported_maximum_context_tokens: Some(32_768),
+                    ..StrataFigures::default()
+                })),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn health_with_a_zero_context_preserves_the_serving_report_without_telemetry_figures() {
+        let port = serve(200, &LOADED.replace("32768", "0")).await;
+        assert_eq!(
+            started_context(loopback_endpoint(port), MODEL)
+                .await
+                .expect("started context"),
+            ReportedContext {
+                context_tokens_per_request: Some(0),
+                ..ReportedContext::default()
             }
         );
     }

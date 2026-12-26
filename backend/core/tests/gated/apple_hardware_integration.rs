@@ -40,6 +40,7 @@ use dotcore_proto::dotcore::{
         accelerator_observation, host_observation,
     },
     site::v1::NativeWorkloadLifetime,
+    telemetry::record::v1::{AttributedScope, HostMemoryMethod},
 };
 use dotcore_runtime_backends::docker::capabilities::SystemDockerCapabilityProbe;
 use dotcore_site::{
@@ -62,7 +63,9 @@ use tokio::{
 };
 use tonic::transport::Channel;
 
-use crate::{decision_requests, nvidia_qualification, support};
+use crate::{
+    decision_requests, nvidia_qualification, support, telemetry_assertions::wait_for_ready_launch,
+};
 
 const MODEL_ID: &str = "gemma-4-e2b";
 const PROFILE_ID: &str = "fast-start";
@@ -166,6 +169,7 @@ async fn hw_apple_llama_cpp_on_metal_serves_chat_and_survives_a_backend_restart(
     );
 
     let mut models = model_client(&backend).await;
+    let created_at = dotcore_domain::real_time::wall_now();
     let deployment_id = create_deployment(
         &mut models,
         &site,
@@ -196,6 +200,30 @@ async fn hw_apple_llama_cpp_on_metal_serves_chat_and_survives_a_backend_restart(
         memory >= MINIMUM_ENGINE_FOOTPRINT_BYTES,
         "deployment memory {memory} bytes is below the engine's plausible footprint"
     );
+
+    let (_, launch) = wait_for_ready_launch(&site.root, &deployment_id, created_at)
+        .await
+        .expect("ready Apple launch record");
+    let method = launch.memory_method.expect("Apple memory method");
+    assert_eq!(method.gpu_scope(), AttributedScope::ProcessTree);
+    assert_eq!(method.host(), HostMemoryMethod::NotApplicable);
+    let ready = launch
+        .startup
+        .and_then(|startup| startup.ready)
+        .expect("ready Apple memory reading");
+    let [footprint] = ready.gpus.as_slice() else {
+        panic!("expected one Apple process-tree footprint: {ready:?}");
+    };
+    assert!(
+        footprint.bytes >= MINIMUM_ENGINE_FOOTPRINT_BYTES,
+        "ready process tree is smaller than the model's plausible footprint: {ready:?}"
+    );
+    assert_eq!(
+        ready.host_bytes, None,
+        "host bytes are part of the footprint"
+    );
+    assert_eq!(ready.total_bytes, Some(footprint.bytes), "{ready:?}");
+    eprintln!("[apple-metal] ready telemetry {ready:?}");
 
     let restart_started = Instant::now();
     backend.restart();

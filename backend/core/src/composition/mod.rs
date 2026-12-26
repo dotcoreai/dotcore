@@ -24,10 +24,7 @@ use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use anyhow::anyhow;
 use dotcore_catalog::{Catalog, service::CatalogService};
 use dotcore_domain::{
-    SitePaths,
-    clock::Clock,
-    hardware_observation::HardwareSnapshotSource,
-    timing::{SchedulingTiming, Timing},
+    SitePaths, clock::Clock, hardware_observation::HardwareSnapshotSource, timing::Timing,
 };
 use dotcore_observability::{
     InMemoryMetricStore, InMemoryStoreConfig, InProcessBucketTransport, MetricBucketIngest,
@@ -310,20 +307,35 @@ where
         error_kind = field::Empty,
     );
     let timing = process.timing;
+    let catalog_revision = process
+        .dotcore_sources
+        .packaged
+        .as_ref()
+        .map(|source| source.revision().to_owned());
     let result = async {
-        let (foundation, node_start) =
-            manager_foundation_for(configuration, current, collector, &settings, timing).await?;
+        let (foundation, node_start) = manager_foundation_for(
+            configuration,
+            current,
+            catalog_revision,
+            collector,
+            &settings,
+            timing,
+        )
+        .await?;
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&foundation.inputs.catalog),
             foundation.inputs.site_repository.state_pointer(),
         );
         let (serving_targets_publisher, serving_targets) = ServingTargetsPublisher::new();
+        // The manager's router writes request batches into the telemetry folder its own node
+        // writes launch and memory lines to.
         let routing = routing_for(
             &foundation.inputs.site_repository,
             serving_targets,
             Arc::clone(&foundation.clock),
-            timing.scheduling,
+            &timing,
+            process.telemetry_sink.clone(),
         )?;
         let manager_host = bound_node_host(&foundation.bound_node)?;
         let publication_host = publication_host_for(
@@ -462,6 +474,7 @@ struct ManagerNodeViews {
 async fn manager_foundation_for<C>(
     configuration: &SitePaths,
     current: Option<FileCurrentState>,
+    catalog_revision: Option<String>,
     collector: C,
     settings: &BackendSettings,
     timing: Timing,
@@ -469,7 +482,7 @@ async fn manager_foundation_for<C>(
 where
     C: HardwareSnapshotSource + Send + Sync + 'static,
 {
-    let inputs = complete_inputs(configuration, current)?;
+    let inputs = complete_inputs(configuration, current, catalog_revision)?;
     let bound_node = node_binding::node_configuration_for(&configuration.root, &inputs.site)?;
     let trust_root = configuration
         .root
@@ -780,6 +793,7 @@ fn manager_services_for(
         recorder: foundation.metric_store.recorder(),
         requests: foundation.recent_requests.recorder(),
         clock: Arc::clone(&foundation.clock),
+        request_records: routing.request_records,
     })
     .with_friend_refresh(Arc::new(owners.model_controller.clone()));
     let model_controller = &owners.model_controller;
@@ -884,15 +898,19 @@ struct ManagerRoutingComposition {
 
     /// The model scheduler's end of the wake channel whose other end the router signals.
     wakes: WakeInbox,
+
+    /// Request batches the router writes; none when telemetry records aren't kept.
+    request_records: Option<crate::telemetry::RequestRecords>,
 }
 
 fn complete_inputs(
     configuration: &SitePaths,
     current: Option<FileCurrentState>,
+    catalog_revision: Option<String>,
 ) -> CompositionResult<CompleteCompositionInputs> {
     debug!(event_kind = "backend_inputs_loading", site_root = %configuration.root.display(), "loading backend catalog and site inputs");
     node_binding::require_full_site_manager(&configuration.root)?;
-    let catalog = Arc::new(load_backend_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration, catalog_revision)?);
     let current = match current {
         Some(current) => current,
         None => open_owner_state(configuration)?,
@@ -975,15 +993,17 @@ fn manager_node_targets(
         .collect()
 }
 
-/// Composes the route manager, the request activity and the wake channel the inference router
-/// is later built over, around the serving targets the model owner publishes.
+/// Composes the route manager, the request activity, the wake channel and the request batches
+/// the inference router is later built over, around the serving targets the model owner
+/// publishes. Request batches go to `request_sink` when telemetry records are kept.
 fn routing_for(
     site_repository: &SiteRepository,
     serving_targets: ServingTargetsSource,
     clock: Arc<dyn Clock>,
-    timing: SchedulingTiming,
+    timing: &Timing,
+    request_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
 ) -> CompositionResult<ManagerRoutingComposition> {
-    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing);
+    let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing.scheduling);
     let route_manager = RouteManager::new(
         RouteDeclarationRepository::new(site_repository.clone()),
         RouteAvailabilityTargetsSource::new(serving_targets.clone())
@@ -996,6 +1016,9 @@ fn routing_for(
     serving_targets.register_change_observer(Arc::new(move || {
         target_change_manager.observe_serving_target_change();
     }));
+    let request_records = request_sink.map(|sink| {
+        crate::telemetry::RequestRecords::start(sink, Arc::clone(&clock), timing.telemetry)
+    });
     let activity = ActivityTracker::new(clock);
     activity.follow_serving_targets(&serving_targets);
     let route_service = RouteService::new(route_manager.clone());
@@ -1006,6 +1029,7 @@ fn routing_for(
         activity,
         wake_signals,
         wakes,
+        request_records,
     })
 }
 
@@ -1057,12 +1081,13 @@ fn capture_observers(
 pub fn catalog_service_for(configuration: &SitePaths) -> CompositionResult<SelectedCatalogService> {
     Ok(CatalogService::new(Arc::new(load_backend_catalog(
         configuration,
+        None,
     )?)))
 }
 
 /// Loads the complete desired site and its catalog without opening current state.
 pub fn desired_site_for(configuration: &SitePaths) -> CompositionResult<SiteRepository> {
-    let catalog = Arc::new(load_backend_catalog(configuration)?);
+    let catalog = Arc::new(load_backend_catalog(configuration, None)?);
     desired_site_from_catalog(configuration, catalog)
 }
 

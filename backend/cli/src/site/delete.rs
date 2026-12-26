@@ -12,7 +12,8 @@ use dotcore_runtime::SiteRuntimeCleanup;
 use dotcore_site::reset::{
     persistence::SitePersistenceReset,
     transaction::{
-        SiteDeleteTransaction, SiteResetLockError, SiteResetSession, SiteResetTransactionError,
+        SiteDeleteTransaction, SiteResetIdentityError, SiteResetLockError, SiteResetSession,
+        SiteResetTransactionError,
     },
 };
 
@@ -34,6 +35,10 @@ pub struct SiteDeleteArgs {
     #[arg(long)]
     pub non_interactive: bool,
 
+    /// Keep a directory that only holds telemetry recorded before site initialization.
+    #[arg(long, hide = true)]
+    pub preserve_uninitialized_telemetry: bool,
+
     #[command(flatten)]
     pub removal: RuntimeRemovalArgs,
 }
@@ -47,7 +52,7 @@ pub(crate) async fn delete(
     let site_dir = paths.site_dir()?;
     let cache_root = paths.configured_cache_root()?;
     let mut terminal = LazyTerminal::new();
-    delete_with(
+    let outcome = delete_with(
         arguments,
         &site_dir,
         cache_root.as_deref(),
@@ -55,10 +60,16 @@ pub(crate) async fn delete(
         site_runtime_cleanup,
     )
     .await?;
+    let (name, message) = match outcome {
+        DeleteOutcome::Deleted => ("deleted", "Site deleted"),
+        DeleteOutcome::PreservedTelemetry => {
+            ("preservedTelemetry", "Site not initialized; telemetry kept")
+        }
+    };
     if format == OutputFormat::Yaml {
-        return write_yaml(&SiteDocument::at("deleted", &site_dir)?);
+        return write_yaml(&SiteDocument::at(name, &site_dir)?);
     }
-    write_directory_outcome("Site deleted", &site_dir)
+    write_directory_outcome(message, &site_dir)
 }
 
 async fn delete_with(
@@ -67,14 +78,22 @@ async fn delete_with(
     cache_root: Option<&Path>,
     terminal: &mut dyn Terminal,
     select_runtime: impl FnOnce(&SiteResetSession) -> anyhow::Result<Box<dyn SiteRuntimeCleanup>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<DeleteOutcome> {
     let cleanups = site_runtime_cleanups(cache_root);
     let session = if arguments.removal.skip_runtime_cleanup {
         SiteResetSession::begin_unidentified(site_dir, Arc::clone(&cleanups))
     } else {
         SiteResetSession::begin(site_dir, Arc::clone(&cleanups))
-    }
-    .map_err(|error| delete_failure(error, site_dir))?;
+    };
+    let session = match session {
+        Ok(session) => session,
+        Err(SiteResetTransactionError::ExistingSiteIdentity(
+            SiteResetIdentityError::UninitializedTelemetry,
+        )) if arguments.preserve_uninitialized_telemetry => {
+            return Ok(DeleteOutcome::PreservedTelemetry);
+        }
+        Err(error) => return Err(delete_failure(error, site_dir)),
+    };
     let transaction = SiteDeleteTransaction::new(
         select_runtime(&session)?,
         Box::new(SitePersistenceReset::new(cleanups)),
@@ -101,8 +120,13 @@ async fn delete_with(
     transaction
         .delete(session)
         .await
-        .map(drop)
+        .map(|_| DeleteOutcome::Deleted)
         .map_err(|error| delete_failure(error, site_dir))
+}
+
+enum DeleteOutcome {
+    Deleted,
+    PreservedTelemetry,
 }
 
 fn delete_failure(error: SiteResetTransactionError, site_dir: &Path) -> anyhow::Error {
@@ -113,6 +137,18 @@ fn delete_failure(error: SiteResetTransactionError, site_dir: &Path) -> anyhow::
         ),
         SiteResetTransactionError::Lock(SiteResetLockError::NodeRunning { .. }) => format!(
             "cannot delete the node folder at {}; stop the node server and retry",
+            site_dir.display()
+        ),
+        SiteResetTransactionError::ExistingSiteIdentity(
+            SiteResetIdentityError::UninitializedTelemetry
+            | SiteResetIdentityError::InitializationIncomplete,
+        ) => super::reset::initialization_required(site_dir, "delete"),
+        SiteResetTransactionError::ExistingSiteIdentity(
+            SiteResetIdentityError::UnrecognizedRoot { .. }
+            | SiteResetIdentityError::UnexpectedRoot { .. }
+            | SiteResetIdentityError::Inspection(_),
+        ) => format!(
+            "cannot safely identify a site or node folder at {}; nothing was deleted",
             site_dir.display()
         ),
         SiteResetTransactionError::ExistingSiteIdentity(_) => format!(
@@ -143,6 +179,31 @@ mod tests {
         },
         test_support::FakeSiteRuntime,
     };
+
+    #[test]
+    fn telemetry_without_site_identity_cannot_be_deleted_even_when_runtime_cleanup_is_skipped() {
+        let fixture = Fixture::new(&["model-one"]);
+        fs::remove_file(fixture.site_dir.join("site.yaml")).expect("uninitialized site");
+        let telemetry = fixture.site_dir.join("telemetry");
+        fs::create_dir(&telemetry).expect("telemetry directory");
+        let day = telemetry.join("2026-12-23.jsonl");
+        fs::write(&day, b"measurement\n").expect("measurement");
+        let mut terminal = ScriptedTerminal::interactive([]);
+        for skip in [false, true] {
+            let error = fixture
+                .run(&mut terminal, true, skip, false)
+                .expect_err("no site identity");
+            assert!(
+                error.to_string().contains("run dotc site init --site-dir"),
+                "{error:#}"
+            );
+        }
+        assert_eq!(
+            fs::read(&day).expect("telemetry retained"),
+            b"measurement\n"
+        );
+        assert!(fixture.calls().is_empty());
+    }
 
     #[test]
     fn empty_inventory_deletes_without_prompting() {
@@ -553,6 +614,7 @@ mod tests {
                 .block_on(delete_with(
                     SiteDeleteArgs {
                         non_interactive,
+                        preserve_uninitialized_telemetry: false,
                         removal: RuntimeRemovalArgs {
                             yes,
                             skip_runtime_cleanup,
@@ -563,6 +625,7 @@ mod tests {
                     terminal,
                     move |_| Ok(Box::new(runtime)),
                 ))
+                .map(drop)
         }
     }
 }

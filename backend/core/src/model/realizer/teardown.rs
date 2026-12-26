@@ -8,6 +8,8 @@
 //! lifecycle state with a retryable failure message instead of deleting
 //! state, so a later unload can retry.
 
+use std::time::SystemTime;
+
 use dotcore_domain::{diagnostic::diagnostic_chain, timing::ReconcileOutcome};
 use dotcore_proto::dotcore::{
     model::v1::{
@@ -20,7 +22,7 @@ use dotcore_runtime::WorkloadObservation;
 use dotcore_site::view::fencing::{LifecycleOperationAttempt, LifecycleOperationToken};
 use tracing::{Instrument, Span, error, field, info_span};
 
-use super::{ModelRealizerInner, ownership::validate_teardown_observation};
+use super::{AcceleratorAttribution, ModelRealizerInner, ownership::validate_teardown_observation};
 use crate::model::deployment_state::{
     current_error, observation_identity, teardown_failed_state, unloading_state,
 };
@@ -140,8 +142,14 @@ impl ModelRealizerInner {
             Err(error) => TeardownOutcome::StateError(error),
             Ok(()) => {
                 let result = async {
-                    let completion =
-                        teardown_workload(&self.runtimes, site, desired, observation).await?;
+                    let completion = teardown_workload(
+                        &self.runtimes,
+                        self.accelerator_attribution.as_ref(),
+                        site,
+                        desired,
+                        observation,
+                    )
+                    .await?;
                     if completion.absent {
                         remove_deployment_storage(&self.runtimes, desired, &completion.operation)
                             .await?;
@@ -155,8 +163,12 @@ impl ModelRealizerInner {
                         let _operation = self.operation.lock().await;
                         let commit = self.commit_operation(&completion.operation, || {
                             if completion.absent {
-                                self.finalize_absent(desired, completion.realization_generation)
-                                    .map(|()| TeardownOutcome::Settled)
+                                self.finalize_absent(
+                                    desired,
+                                    completion.realization_generation,
+                                    completion.exited_at,
+                                )
+                                .map(|()| TeardownOutcome::Settled)
                             } else {
                                 Ok(TeardownOutcome::Pending)
                             }
@@ -243,11 +255,15 @@ fn record_teardown_result(span: &Span, outcome: &TeardownOutcome) {
 pub(super) struct TeardownWorkloadResult {
     absent: bool,
     realization_generation: Option<u64>,
+
+    /// When the runtime saw the engine's last process end; `None` when it can't tell.
+    exited_at: Option<SystemTime>,
     operation: LifecycleOperationToken,
 }
 
 pub(super) async fn teardown_workload(
     runtimes: &RuntimeTargetMap,
+    attribution: Option<&AcceleratorAttribution>,
     site: &Site,
     desired: &ModelDeploymentDeclaration,
     observation: Option<TargetObservation>,
@@ -269,6 +285,7 @@ pub(super) async fn teardown_workload(
         return Ok(TeardownWorkloadResult {
             absent: true,
             realization_generation,
+            exited_at: None,
             operation,
         });
     };
@@ -278,10 +295,19 @@ pub(super) async fn teardown_workload(
         return Ok(TeardownWorkloadResult {
             absent: true,
             realization_generation,
+            exited_at: None,
             operation,
         });
     }
-    let inspected = stop_and_inspect_workload(runtimes, &operation, &observation, workload).await?;
+    let inspected = stop_and_inspect_workload(
+        runtimes,
+        attribution,
+        desired,
+        &operation,
+        &observation,
+        workload,
+    )
+    .await?;
     validate_teardown_observation(
         site,
         runtimes,
@@ -291,12 +317,15 @@ pub(super) async fn teardown_workload(
         &inspected,
     )
     .map_err(|source| TeardownError::InvalidInspection { source })?;
+    let mut exited_at = None;
     let absent = match inspected {
         WorkloadObservation::Absent(_) => true,
         WorkloadObservation::Stopped {
             workload: inspected,
+            exited_at: exited,
             ..
         } => {
+            exited_at = exited;
             remove_and_confirm_absence(
                 runtimes,
                 site,
@@ -322,12 +351,15 @@ pub(super) async fn teardown_workload(
     Ok(TeardownWorkloadResult {
         absent,
         realization_generation,
+        exited_at,
         operation,
     })
 }
 
 async fn stop_and_inspect_workload(
     runtimes: &RuntimeTargetMap,
+    attribution: Option<&AcceleratorAttribution>,
+    desired: &ModelDeploymentDeclaration,
     operation: &LifecycleOperationToken,
     observation: &TargetObservation,
     workload: &dotcore_runtime::ObservedWorkload,
@@ -342,14 +374,20 @@ async fn stop_and_inspect_workload(
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
         | WorkloadObservation::Unavailable(_) => {
-            runtimes
-                .stop_workload_admitted(
-                    operation,
-                    &observation.execution_target_id,
-                    &workload.workload_id,
-                )
-                .await
-                .map_err(|source| TeardownError::Stop { source })?;
+            let stop = runtimes.stop_workload_admitted(
+                operation,
+                &observation.execution_target_id,
+                &workload.workload_id,
+            );
+            match attribution {
+                Some(attribution) => {
+                    attribution
+                        .stopping(&desired.model_deployment_id, workload, stop)
+                        .await
+                }
+                None => stop.await,
+            }
+            .map_err(|source| TeardownError::Stop { source })?;
             runtimes
                 .inspect_workload(&observation.execution_target_id, &workload.workload_id)
                 .await
@@ -499,6 +537,7 @@ impl ModelRealizerInner {
         &self,
         desired: &ModelDeploymentDeclaration,
         realization_generation: Option<u64>,
+        exited_at: Option<SystemTime>,
     ) -> Result<(), ModelLifecycleError> {
         let preparation = self.preparations.entry(&desired.model_deployment_id);
         let incarnation = preparation.incarnation();
@@ -524,7 +563,7 @@ impl ModelRealizerInner {
         self.preparations
             .retire(&desired.model_deployment_id, incarnation);
         if let Some(attribution) = &self.accelerator_attribution {
-            attribution.forget(&desired.model_deployment_id);
+            attribution.forget(&desired.model_deployment_id, exited_at);
         }
         Ok(())
     }
@@ -683,6 +722,7 @@ mod tests {
 
     #[tokio::test]
     async fn teardown_stops_inspects_removes_and_confirms_absence_without_recreation() {
+        let exited_at = Some(std::time::UNIX_EPOCH + Duration::from_secs(1_704_067_200));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let workload = teardown_workload_identity();
         let mut builder = RuntimeTargetMapBuilder::new();
@@ -691,7 +731,12 @@ mod tests {
                 "target-one",
                 TeardownRuntime {
                     calls: calls.clone(),
-                    inspection: WorkloadObservation::stopped(workload.clone()),
+                    inspection: WorkloadObservation::Stopped {
+                        workload: workload.clone(),
+                        exit_status: Some(0),
+                        out_of_memory_killed: false,
+                        exited_at,
+                    },
                     absence_confirmation: WorkloadObservation::Absent(workload.clone()),
                     failure: None,
                     advance_after_stop: None,
@@ -699,20 +744,20 @@ mod tests {
             )
             .expect("Runtime adapter");
 
-        assert!(
-            teardown_workload(
-                &builder.build().expect("Runtime map"),
-                &test_site(),
-                &teardown_desired(),
-                Some(TargetObservation {
-                    execution_target_id: "target-one".to_owned(),
-                    observation: WorkloadObservation::Running(workload),
-                }),
-            )
-            .await
-            .expect("teardown")
-            .absent
-        );
+        let result = teardown_workload(
+            &builder.build().expect("Runtime map"),
+            None,
+            &test_site(),
+            &teardown_desired(),
+            Some(TargetObservation {
+                execution_target_id: "target-one".to_owned(),
+                observation: WorkloadObservation::Running(workload),
+            }),
+        )
+        .await
+        .expect("teardown");
+        assert!(result.absent);
+        assert_eq!(result.exited_at, exited_at);
         assert_eq!(
             calls.lock().expect("calls").as_slice(),
             ["stop", "inspect", "remove", "inspect"]
@@ -741,6 +786,7 @@ mod tests {
 
         let error = teardown_workload(
             &builder.build().expect("Runtime map"),
+            None,
             &test_site(),
             &desired,
             Some(TargetObservation {
@@ -758,6 +804,49 @@ mod tests {
             }
         ));
         assert_eq!(calls.lock().expect("calls").as_slice(), ["stop", "inspect"]);
+    }
+
+    #[tokio::test]
+    async fn teardown_notes_only_a_stop_the_runtime_took_on_the_recorded_launch() {
+        for (failure, requested) in [(None, true), (Some(TeardownAction::Stop), false)] {
+            let workload = teardown_workload_identity();
+            let mut builder = RuntimeTargetMapBuilder::new();
+            builder
+                .insert(
+                    "target-one",
+                    TeardownRuntime {
+                        calls: Arc::new(Mutex::new(Vec::new())),
+                        inspection: WorkloadObservation::stopped(workload.clone()),
+                        absence_confirmation: WorkloadObservation::Absent(workload.clone()),
+                        failure,
+                        advance_after_stop: None,
+                    },
+                )
+                .expect("Runtime adapter");
+            let desired = teardown_desired();
+            let attribution = crate::model::realizer::launch_records::tests::recording_attribution(
+                &desired,
+                workload.clone(),
+            );
+
+            let result = teardown_workload(
+                &builder.build().expect("Runtime map"),
+                Some(&attribution),
+                &test_site(),
+                &desired,
+                Some(TargetObservation {
+                    execution_target_id: "target-one".to_owned(),
+                    observation: WorkloadObservation::Running(workload),
+                }),
+            )
+            .await;
+
+            assert_eq!(result.is_ok(), requested);
+            assert_eq!(
+                attribution.has_stop_request(&desired.model_deployment_id),
+                requested
+            );
+        }
     }
 
     #[tokio::test]
@@ -785,6 +874,7 @@ mod tests {
             let desired = teardown_desired();
             let result = teardown_workload(
                 &builder.build().expect("Runtime map"),
+                None,
                 &test_site(),
                 &desired,
                 Some(TargetObservation {
@@ -836,6 +926,7 @@ mod tests {
 
         let error = teardown_workload(
             &builder.build().expect("Runtime map"),
+            None,
             &test_site(),
             &teardown_desired(),
             Some(TargetObservation {
@@ -897,6 +988,7 @@ mod tests {
 
             let result = teardown_workload(
                 &builder.build().expect("Runtime map"),
+                None,
                 &test_site(),
                 &desired,
                 Some(TargetObservation {
@@ -954,6 +1046,7 @@ mod tests {
 
             let error = teardown_workload(
                 &builder.build().expect("Runtime map"),
+                None,
                 &test_site(),
                 &teardown_desired(),
                 Some(TargetObservation {
@@ -1198,7 +1291,10 @@ mod tests {
                 .expect("current state");
             current.fail_next(failure);
             let inner = test_inner(desired, current, calls.clone());
-            assert_result(failure, inner.finalize_absent(&teardown_desired(), None));
+            assert_result(
+                failure,
+                inner.finalize_absent(&teardown_desired(), None, None),
+            );
             assert!(calls.lock().expect("calls").ends_with(&["current remove"]));
         }
 
@@ -1217,7 +1313,10 @@ mod tests {
                 .upsert(current_deployment("deployment"), None)
                 .expect("current state");
             let inner = test_inner(desired.clone(), current.clone(), calls.clone());
-            assert_result(failure, inner.finalize_absent(&teardown_desired(), None));
+            assert_result(
+                failure,
+                inner.finalize_absent(&teardown_desired(), None, None),
+            );
             assert!(
                 current
                     .snapshot()
@@ -1253,7 +1352,7 @@ mod tests {
         let old_incarnation = inner.preparations.entry("deployment").incarnation();
 
         inner
-            .finalize_absent(&teardown_desired(), None)
+            .finalize_absent(&teardown_desired(), None, None)
             .expect("confirmed teardown finalization");
         let new_incarnation = inner.preparations.entry("deployment").incarnation();
 
@@ -1330,7 +1429,7 @@ mod tests {
         assert_eq!(projection_code(), "WORKLOAD_NODE_MISMATCH");
 
         inner
-            .finalize_absent(&teardown_desired(), None)
+            .finalize_absent(&teardown_desired(), None, None)
             .expect("confirmed teardown");
         let mut replacement = teardown_workload_identity();
         replacement.workload_id = WorkloadId("replacement".to_owned());

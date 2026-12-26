@@ -19,7 +19,7 @@ use dotcore_domain::{
     clock::Clock,
     hardware_observation::{
         AcceleratorProcessObservation, AcceleratorVendorProcessObservation,
-        AcceleratorVendorProcessResult, HardwareSample, HardwareSnapshotSource,
+        AcceleratorVendorProcessResult, HardwareSample, HardwareSnapshotSource, MemorySample,
         NodeHardwareObservation, ObservedAcceleratorProcess,
     },
     host_process::HostProcessIdentity,
@@ -186,6 +186,17 @@ impl HardwareSnapshotSource for DeclaredMachine {
         HardwareSample::from_snapshot(&self.collect_snapshot())
     }
 
+    fn sample_memory(&self) -> MemorySample {
+        // One lock, so memory and process rows describe the same running workloads.
+        let running = self.workloads.lock().expect("declared machine workloads");
+        let sample = HardwareSample::from_snapshot(&self.render(&running));
+        MemorySample {
+            host: sample.host.memory,
+            accelerators: sample.accelerators,
+            accelerator_processes: self.accelerator_processes(&running),
+        }
+    }
+
     fn collect_observation(&self) -> NodeHardwareObservation {
         // One lock, so the snapshot and the process rows describe the same running workloads.
         let running = self.workloads.lock().expect("declared machine workloads");
@@ -246,7 +257,7 @@ impl RunningWorkloads {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use dotcore_domain::clock::VirtualClock;
+    use dotcore_domain::{clock::VirtualClock, hardware_observation::AcceleratorSample};
     use dotcore_proto::dotcore::observation::v1::host_observation;
 
     use super::*;
@@ -295,6 +306,26 @@ mod tests {
         assert_eq!(
             machine.sample(),
             HardwareSample::from_snapshot(&observation.snapshot)
+        );
+        let memory = machine.sample_memory();
+        assert_eq!(
+            memory.accelerators,
+            vec![AcceleratorSample {
+                // The card's real capacity, and its driver reserve beside the workload's bytes.
+                memory_total_bytes: Some(34_190_917_632),
+                memory_used_bytes: Some(5 * GIB + 521_142_272),
+                ..AcceleratorSample::new(GPU_5090.to_owned())
+            }]
+        );
+        assert_eq!(
+            memory.host,
+            HardwareSample::from_snapshot(&observation.snapshot)
+                .host
+                .memory
+        );
+        assert_eq!(
+            memory.accelerator_processes,
+            observation.accelerator_processes
         );
         assert_eq!(second.managed_node_id, node);
         assert_ne!(first.process_id, second.process_id);

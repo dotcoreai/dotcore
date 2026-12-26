@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     future::Future,
+    io,
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -25,7 +26,9 @@ use tracing::{error, info};
 use crate::{
     NODE_FILE, SITE_FILE,
     initial::{
-        input_store::{InitialSiteInputWriter, InitialSiteWriteError},
+        input_store::{
+            InitialSiteInputWriter, InitialSiteWriteError, SiteTarget, inspect_site_target,
+        },
         inputs::InitialSiteInputs,
     },
     node::folder::{WORKER_MANIFEST_FILE, WorkerNodeCustody, WorkerNodeCustodyError},
@@ -113,7 +116,7 @@ impl SiteResetTransaction {
     ) -> Result<RemovedSite, SiteResetTransactionError> {
         let SiteResetSession {
             site_root,
-            identity,
+            target,
             cleanups,
             lock,
             _custody,
@@ -123,7 +126,7 @@ impl SiteResetTransaction {
             self.persistence.as_ref(),
             cleanups.as_ref(),
             &site_root,
-            identity,
+            target,
         )
         .await?;
         Ok(RemovedSite {
@@ -210,7 +213,7 @@ impl SiteDeleteTransaction {
     ) -> Result<SiteRuntimeCleanupReport, SiteResetTransactionError> {
         let SiteResetSession {
             site_root,
-            identity,
+            target,
             cleanups,
             lock: _lock,
             _custody,
@@ -221,7 +224,7 @@ impl SiteDeleteTransaction {
             self.persistence.as_ref(),
             cleanups.as_ref(),
             &site_root,
-            identity,
+            target,
         )
         .await;
         match &result {
@@ -276,7 +279,7 @@ impl SiteResetPublisher for InitialSiteInputWriter {
 #[derive(Debug)]
 pub struct SiteResetSession {
     site_root: PathBuf,
-    identity: Option<ExistingSiteIdentity>,
+    target: RemovalTarget,
     /// Runtime-specific cleanups, selected by the runtime binding kinds the site uses.
     cleanups: Arc<dyn SiteRuntimeCleanups>,
     lock: SiteResetLock,
@@ -292,11 +295,17 @@ impl SiteResetSession {
         cleanups: Arc<dyn SiteRuntimeCleanups>,
     ) -> Result<Self, SiteResetTransactionError> {
         let lock = SiteResetLock::try_acquire(site_root)?;
+        let occupied = has_content_to_remove(site_root)?;
         let custody = acquire_node_custody(site_root)?;
-        let identity = existing_site_identity(site_root)?;
+        let target = if occupied {
+            require_recognizable_root(site_root, &[SITE_FILE, NODE_FILE, WORKER_MANIFEST_FILE])?;
+            RemovalTarget::Identified(existing_site_identity(site_root)?)
+        } else {
+            RemovalTarget::EmptyOrAbsent
+        };
         Ok(Self {
             site_root: site_root.to_owned(),
-            identity,
+            target,
             cleanups,
             lock,
             _custody: custody,
@@ -333,11 +342,17 @@ impl SiteResetSession {
         markers: &[&str],
     ) -> Result<Self, SiteResetTransactionError> {
         let lock = SiteResetLock::try_acquire(site_root)?;
+        let occupied = has_content_to_remove(site_root)?;
         let custody = acquire_node_custody(site_root)?;
-        require_recognizable_root(site_root, markers)?;
+        let target = if occupied {
+            require_recognizable_root(site_root, markers)?;
+            RemovalTarget::Unidentified
+        } else {
+            RemovalTarget::EmptyOrAbsent
+        };
         Ok(Self {
             site_root: site_root.to_owned(),
-            identity: None,
+            target,
             cleanups,
             lock,
             _custody: custody,
@@ -380,10 +395,13 @@ impl SiteResetSession {
         &self,
         runtime: &dyn SiteRuntimeCleanup,
     ) -> Result<SiteRuntimeInventory, SiteResetTransactionError> {
+        if matches!(self.target, RemovalTarget::EmptyOrAbsent) {
+            return Ok(SiteRuntimeInventory::default());
+        }
         runtime_removal(
             self.cleanups.as_ref(),
             &self.site_root,
-            self.identity.as_ref(),
+            self.target.identity(),
         )
         .inventory(runtime)
         .await
@@ -396,7 +414,7 @@ impl SiteResetSession {
     pub fn runtime_cleanup(
         &self,
     ) -> Result<Box<dyn SiteRuntimeCleanup>, SiteRuntimeResetConfigurationError> {
-        let bound = match &self.identity {
+        let bound = match self.target.identity() {
             None => BTreeSet::new(),
             Some(identity) => match identity.runtime_binding_kinds() {
                 Ok(Some(bound)) => bound,
@@ -410,6 +428,21 @@ impl SiteResetSession {
     }
 }
 
+#[derive(Debug)]
+enum RemovalTarget {
+    EmptyOrAbsent,
+    Identified(ExistingSiteIdentity),
+    Unidentified,
+}
+
+impl RemovalTarget {
+    fn identity(&self) -> Option<&ExistingSiteIdentity> {
+        match self {
+            Self::Identified(identity) => Some(identity),
+            Self::EmptyOrAbsent | Self::Unidentified => None,
+        }
+    }
+}
 /// Holds the exclusive site reset lock until dropped.
 #[derive(Debug)]
 pub struct SiteResetLock {
@@ -505,6 +538,17 @@ pub enum SiteResetIdentityError {
     #[error("site.yaml siteId must match [a-z][a-z0-9-]{{0,62}}")]
     InvalidSiteId,
 
+    /// The root holds only measurements and has no site identity.
+    #[error("site is not initialized; its telemetry was kept")]
+    UninitializedTelemetry,
+
+    /// A first initialization has not committed its site declaration yet.
+    #[error("site initialization is incomplete; its telemetry was kept")]
+    InitializationIncomplete,
+
+    /// The root could not be classified without risking unrelated data.
+    #[error("site root could not be safely inspected: {0}")]
+    Inspection(#[source] InitialSiteWriteError),
     /// The root is a non-empty directory with no site or node folder input file.
     #[error("{path} is not empty and has no site.yaml, node.yaml, or worker.yaml")]
     UnrecognizedRoot {
@@ -599,16 +643,34 @@ async fn remove_site(
     persistence: &dyn SitePersistenceCleanup,
     cleanups: &dyn SiteRuntimeCleanups,
     site_root: &Path,
-    identity: Option<ExistingSiteIdentity>,
+    target: RemovalTarget,
 ) -> Result<SiteRuntimeCleanupReport, SiteResetTransactionError> {
     persistence
         .preflight(site_root)
         .await
         .map_err(SiteResetTransactionError::PersistenceCleanup)?;
-    let report = runtime_removal(cleanups, site_root, identity.as_ref())
+    if matches!(target, RemovalTarget::EmptyOrAbsent) {
+        // Standalone recorders do not take the lifecycle lock. A root that gained its first
+        // record after inspection must not be passed to recursive persistence cleanup.
+        match tokio::fs::remove_dir(site_root).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(SiteResetTransactionError::PersistenceCleanup(
+                    anyhow::Error::new(error).context(format!(
+                        "remove empty site directory {}",
+                        site_root.display()
+                    )),
+                ));
+            }
+        }
+        return Ok(SiteRuntimeCleanupReport::default());
+    }
+    let identity = target.identity();
+    let report = runtime_removal(cleanups, site_root, identity)
         .cleanup(runtime)
         .await?;
-    if let Some(identity) = &identity {
+    if let Some(identity) = identity {
         // Workload caches sit outside the site root and are keyed by site id, and no workload
         // runs any more, so they go once the runtimes are clean.
         cleanups
@@ -651,23 +713,34 @@ fn bound_site_node_id(site_root: &Path) -> Option<SiteNodeId> {
     SiteNodeId::parse(&binding.node_id).ok()
 }
 
-/// Accepts an absent or empty root, or one holding at least one of the `markers` input files.
-fn require_recognizable_root(
-    site_root: &Path,
-    markers: &[&str],
-) -> Result<(), SiteResetIdentityError> {
-    let mut entries = match fs::read_dir(site_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => {
+fn has_content_to_remove(site_root: &Path) -> Result<bool, SiteResetIdentityError> {
+    match fs::symlink_metadata(site_root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
             return Err(SiteResetIdentityError::UnexpectedRoot {
                 path: site_root.to_owned(),
             });
         }
-    };
-    let recognizable =
-        entries.next().is_none() || markers.iter().any(|name| site_root.join(name).is_file());
-    if recognizable {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(SiteResetIdentityError::SiteYaml(
+                dotcore_proto::yaml::RestrictedYamlError::FileReadError(error),
+            ));
+        }
+    }
+    match inspect_site_target(site_root).map_err(SiteResetIdentityError::Inspection)? {
+        SiteTarget::Absent => Ok(false),
+        SiteTarget::Occupied => Ok(true),
+        SiteTarget::TelemetryOnly => Err(SiteResetIdentityError::UninitializedTelemetry),
+        SiteTarget::IncompletePublication => Err(SiteResetIdentityError::InitializationIncomplete),
+    }
+}
+
+fn require_recognizable_root(
+    site_root: &Path,
+    markers: &[&str],
+) -> Result<(), SiteResetIdentityError> {
+    if markers.iter().any(|name| site_root.join(name).is_file()) {
         Ok(())
     } else {
         Err(SiteResetIdentityError::UnrecognizedRoot {
@@ -678,28 +751,19 @@ fn require_recognizable_root(
 
 fn existing_site_identity(
     site_root: &Path,
-) -> Result<Option<ExistingSiteIdentity>, SiteResetIdentityError> {
-    match fs::symlink_metadata(site_root) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => {
-            return Err(SiteResetIdentityError::UnexpectedRoot {
-                path: site_root.to_owned(),
-            });
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(SiteResetIdentityError::SiteYaml(
-                dotcore_proto::yaml::RestrictedYamlError::FileReadError(error),
-            ));
-        }
+) -> Result<ExistingSiteIdentity, SiteResetIdentityError> {
+    let site = site_root.join(SITE_FILE);
+    if fs::symlink_metadata(&site).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(SiteResetIdentityError::Inspection(
+            InitialSiteWriteError::Symlink { path: site },
+        ));
     }
-    let identity =
-        dotcore_proto::yaml::from_file::<ExistingSiteIdentity>(&site_root.join(SITE_FILE))
-            .map_err(SiteResetIdentityError::SiteYaml)?;
+    let identity = dotcore_proto::yaml::from_file::<ExistingSiteIdentity>(&site)
+        .map_err(SiteResetIdentityError::SiteYaml)?;
     if !dotcore_domain::valid_id(&identity.site_id) {
         return Err(SiteResetIdentityError::InvalidSiteId);
     }
-    Ok(Some(identity))
+    Ok(identity)
 }
 
 /// Takes custody of a joined node folder (a regular `worker.yaml`), so a running node server

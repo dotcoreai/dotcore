@@ -19,6 +19,7 @@ use dotcore_proto::dotcore::{
     },
     engine::v1::{EngineKind, ResolvedEngineModelState},
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -99,10 +100,28 @@ pub(crate) trait EngineDefinition: Send + Sync {
         false
     }
 
-    /// Whether an engine path with these settings takes more memory after it is ready, so a
-    /// deployment's estimate counts for its whole life; glue for what the release's declaration
-    /// can't express per configuration.
+    /// Whether the context of an engine path with these settings takes more memory after it is
+    /// ready, so its ready reading cannot establish what the context needs; glue for what the
+    /// release's declaration can't express per configuration.
     fn grows_after_ready(&self, _settings: EngineSettings<'_>) -> bool {
+        false
+    }
+
+    /// Whether a by-context launch of the configuration with these option values may take part of
+    /// its estimate only after it is ready, so the estimate stays claimed for the deployment's
+    /// whole life. An engine path that grows always does; one that only loads an enabled option
+    /// on first use does too, while its ready reading can still be sized from.
+    fn claims_while_running(
+        &self,
+        configuration: &ModelEngineConfiguration,
+        _option_values: &[ModelOptionValues],
+    ) -> bool {
+        self.grows_after_ready(EngineSettings::Configuration(configuration))
+    }
+
+    /// Whether the engine grows its context into free memory after it is ready in full GPU.
+    /// For such engines, the ready reading cannot establish what the full context needs.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
         false
     }
 
@@ -185,9 +204,8 @@ pub(crate) trait EngineDefinition: Send + Sync {
 
     /// Reads what the engine reports about the context it started with, from its service on
     /// `endpoint` or its startup `output`, once it is ready. It answers only figures the engine
-    /// itself reports, in tokens: the adapter may convert the engine's own unit or apply a
-    /// measured correction of its own, but never derives one figure from another. An engine that
-    /// reports none answers nothing.
+    /// itself reports, in tokens. The adapter may normalize engine figures; the shared reader
+    /// fills missing values using the release's context behavior.
     fn started_context<'a>(
         &'a self,
         _endpoint: LoopbackEndpoint,
@@ -195,6 +213,14 @@ pub(crate) trait EngineDefinition: Send + Sync {
         _output: &'a dyn StartupOutput,
     ) -> InferenceFuture<'a, Result<ReportedContext, StartedContextReadError>> {
         Box::pin(std::future::ready(Ok(ReportedContext::default())))
+    }
+
+    /// How the adapter obtained the total it returns as part of a context report.
+    fn reported_total_context_source(
+        &self,
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> ContextValueSource {
+        ContextValueSource::EngineReported
     }
 
     /// Rejects resolved engine state this engine cannot bind a service with.
@@ -210,6 +236,17 @@ pub(crate) trait EngineDefinition: Send + Sync {
 
     /// Returns the parser for engine-reported startup memory facts, when the engine has one.
     fn startup_fact_extractor(&self) -> Option<&dyn StartupFactExtractor> {
+        None
+    }
+
+    /// Reads the figures a ready engine reports about its own start from its service on
+    /// `endpoint`, for its launch record; none for an engine that doesn't report them this way.
+    /// The read runs apart from readiness and never holds up serving.
+    fn reported_figures(
+        &self,
+        _endpoint: LoopbackEndpoint,
+        _snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
         None
     }
 

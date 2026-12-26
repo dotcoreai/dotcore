@@ -3,7 +3,8 @@
 //! The binding performs exactly one transport attempt and preserves cancellation,
 //! fallback disposition, streaming, and passthrough response evidence for the router.
 //! It recognizes vLLM's refusals of a chat prompt too large for the deployment, so clients learn
-//! to shorten the request instead of seeing an engine failure.
+//! to shorten the request instead of seeing an engine failure. vLLM answers memory pressure by
+//! preempting requests rather than refusing one, so no failure is marked as a memory refusal.
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ impl EngineTransportFactory for VllmTransportFactory {
             RejectionClassifiers {
                 chat: Some(classify_chat_rejection),
                 decision: None,
+                memory: None,
             },
         )
     }

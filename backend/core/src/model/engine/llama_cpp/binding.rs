@@ -3,7 +3,9 @@
 //! The binding performs exactly one transport attempt and preserves cancellation,
 //! fallback disposition, streaming, and passthrough response evidence for the router.
 //! It recognizes llama.cpp's refusals of a decision or chat prompt too large for the deployment,
-//! so clients learn to shorten the request instead of seeing an engine failure.
+//! so clients learn to shorten the request instead of seeing an engine failure. It also marks the
+//! chat failure llama.cpp answers when its shared context pool has no room left for a request, so
+//! telemetry counts it as a memory refusal.
 
 use std::sync::Arc;
 
@@ -24,6 +26,7 @@ impl EngineTransportFactory for LlamaCppTransportFactory {
             RejectionClassifiers {
                 chat: Some(classify_chat_rejection),
                 decision: Some(classify_decision_rejection),
+                memory: Some(is_memory_refusal),
             },
         )
     }
@@ -40,6 +43,17 @@ fn classify_decision_rejection(status: u16, body: &[u8]) -> Option<InvalidReques
 /// Recognizes llama.cpp's refusal of a chat prompt larger than the deployment's context.
 fn classify_chat_rejection(status: u16, body: &[u8]) -> Option<InvalidRequest> {
     classify(&OVERSIZED_CHAT_REJECTIONS, status, body)
+}
+
+/// Recognizes llama.cpp failing a chat request because its context pool has no free cell left
+/// for the request's next batch, before or during generation.
+///
+/// Every slot shares one pool, so the refusal reflects memory taken by the requests running beside
+/// it, not a request too long for its own context, which llama.cpp refuses with another message.
+/// Only the exact server error is recognized; the generic compute error is left out, since it also
+/// covers failures that have nothing to do with memory.
+fn is_memory_refusal(status: u16, body: &[u8]) -> bool {
+    status == 500 && error_message(body).as_deref() == Some(CONTEXT_POOL_FULL)
 }
 
 fn classify(rejections: &[(u16, &str)], status: u16, body: &[u8]) -> Option<InvalidRequest> {
@@ -68,6 +82,10 @@ const OVERSIZED_PROMPT_REJECTIONS: [(u16, &str); 2] = [
     ),
 ];
 
+/// llama.cpp's message when decoding finds no memory slot for a batch in its context pool, sent
+/// as a server error to every request being processed (`tools/server/server-context.cpp`).
+const CONTEXT_POOL_FULL: &str = "Context size has been exceeded.";
+
 /// llama.cpp's refusal of a chat prompt larger than a slot's context: the HTTP status it answers
 /// with and its message format (`tools/server/server-context.cpp`).
 const OVERSIZED_CHAT_REJECTIONS: [(u16, &str); 1] = [(
@@ -95,6 +113,14 @@ mod tests {
     const CHAT_CONTEXT_REJECTION: &str = r#"{"error":{"code":400,"message":"request (140016 tokens) exceeds the available context size (131072 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":140016,"n_ctx":131072}}"#;
 
     const CONTEXT_REJECTION: &str = r#"{"error":{"code":400,"message":"input (5000 tokens) is larger than the max context size (4096 tokens). skipping","type":"exceed_context_size_error","n_prompt_tokens":5000,"n_ctx":4096}}"#;
+
+    /// llama.cpp's error when its context pool has no room left for a batch
+    /// (`format_error_response` in `tools/server/server-common.cpp`).
+    const POOL_FULL: &str =
+        r#"{"code":500,"message":"Context size has been exceeded.","type":"server_error"}"#;
+
+    /// llama.cpp's error for a failed batch computation, whatever its cause.
+    const COMPUTE_ERROR: &str = r#"{"code":500,"message":"Compute error.","type":"server_error"}"#;
 
     #[tokio::test]
     async fn oversized_decision_rejections_fail_as_context_length_invalid_requests() {
@@ -177,6 +203,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_full_context_pool_is_a_memory_refusal() {
+        let error = |body: &str| format!(r#"{{"error":{body}}}"#);
+
+        assert!(is_memory_refusal(500, error(POOL_FULL).as_bytes()));
+        for (status, body) in [
+            (400, error(POOL_FULL)),
+            (500, error(COMPUTE_ERROR)),
+            (
+                500,
+                error(
+                    r#"{"code":500,"message":"Context size has been exceeded","type":"server_error"}"#,
+                ),
+            ),
+            (400, CHAT_CONTEXT_REJECTION.to_owned()),
+            (500, "Context size has been exceeded.".to_owned()),
+        ] {
+            assert!(
+                !is_memory_refusal(status, body.as_bytes()),
+                "{status} {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_context_pool_passes_through_unchanged_and_marked() {
+        let body = format!(r#"{{"error":{POOL_FULL}}}"#);
+        for stream in [false, true] {
+            let attempt = chat(respond(500, &body), stream).await;
+
+            let Ok(ChatResponse::Passthrough(passthrough)) = attempt else {
+                panic!("a full context pool (stream {stream}) must pass through");
+            };
+            assert_eq!(
+                (
+                    passthrough.status,
+                    passthrough.body,
+                    passthrough.memory_refusal
+                ),
+                (500, body.as_bytes().to_vec(), true),
+                "stream {stream}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_context_pool_ending_a_stream_is_a_marked_engine_error() {
+        // llama.cpp opens the stream without data when a prompt starts, sends the role chunk with
+        // the first token, and ends the stream with an error frame.
+        let role = r#"data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":7,"id":"chatcmpl-a","model":"served","object":"chat.completion.chunk"}"#;
+        let token = r#"data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Hi"}}],"created":7,"id":"chatcmpl-a","model":"served","object":"chat.completion.chunk"}"#;
+        for (case, frames, memory_refusal) in [
+            ("during prefill", vec![POOL_FULL], true),
+            ("during generation", vec![role, token, POOL_FULL], true),
+            ("compute error", vec![role, token, COMPUTE_ERROR], false),
+        ] {
+            let body = frames
+                .iter()
+                .map(|frame| match frame.strip_prefix("data: ") {
+                    Some(_) => format!("{frame}\n\n"),
+                    None => format!("data: {{\"error\":{frame}}}\n\n"),
+                })
+                .collect::<String>();
+            let Ok(ChatResponse::Stream(mut events)) = chat(respond_stream(&body), true).await
+            else {
+                panic!("{case}: the stream opens");
+            };
+
+            let error = loop {
+                match events.recv().await {
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => break error,
+                    None => panic!("{case}: the stream must end with its error"),
+                }
+            };
+            assert_eq!(
+                (error.is_memory_refusal(), error.stage()),
+                (memory_refusal, "engine_error"),
+                "{case}"
+            );
+        }
+    }
+
     /// Sends one chat request through a llama.cpp binding whose engine answers `response`.
     async fn chat(response: String, stream: bool) -> InferenceAttempt<ChatResponse> {
         let (port, engine) = serve(response).await;
@@ -232,6 +341,13 @@ mod tests {
                 .expect("engine response");
         });
         (port, engine)
+    }
+
+    /// An open event stream carrying the SSE `body`, closed when it ends.
+    fn respond_stream(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        )
     }
 
     fn respond(status: u16, body: &str) -> String {

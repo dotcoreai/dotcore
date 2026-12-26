@@ -27,6 +27,7 @@ use dotcore_proto::dotcore::{
         v1::{EngineKind, ResolvedEngineModelState},
     },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
 
@@ -110,6 +111,11 @@ impl EngineDefinition for Basalt {
         false
     }
 
+    // In full GPU Basalt's one context pool grows into free memory once it is ready.
+    fn grows_after_ready_in_full_gpu(&self) -> bool {
+        true
+    }
+
     fn realize_model(
         &self,
         model: &Model,
@@ -178,6 +184,41 @@ impl EngineDefinition for Basalt {
         })
     }
 
+    fn reported_total_context_source(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> ContextValueSource {
+        // Dense status names a context per slot, not a pool total. The adapter multiplies
+        // by the reported serving slots, which may differ from the resolved parallel requests.
+        if matches!(
+            plan::context_pool(snapshot),
+            Ok(plan::ContextPool::Dense { .. })
+        ) {
+            ContextValueSource::Derived
+        } else {
+            ContextValueSource::EngineReported
+        }
+    }
+
+    /// Reads optional cache figures without waiting for them before serving. Bounded expert
+    /// pools already report their cache together with context.
+    fn reported_figures(
+        &self,
+        endpoint: LoopbackEndpoint,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
+        let model_id = snapshot.model_id.clone();
+        match plan::context_pool(snapshot).ok()? {
+            plan::ContextPool::Dense { .. } => {
+                Some(Box::pin(readiness::dense_figures(endpoint, model_id)))
+            }
+            plan::ContextPool::Elastic => {
+                Some(Box::pin(readiness::started_figures(endpoint, model_id)))
+            }
+            plan::ContextPool::Bounded(_) => None,
+        }
+    }
+
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
         Arc::new(binding::BasaltTransportFactory)
     }
@@ -212,6 +253,7 @@ fn plain_relative_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::engine::EngineContext;
 
     #[test]
     fn basalt_needs_a_context_per_request_but_no_sizing_by_context() {
@@ -221,6 +263,17 @@ mod tests {
             ))
         );
         assert!(!Basalt.by_context_needs_sizing());
+    }
+
+    #[test]
+    fn basalt_grows_after_ready_in_full_gpu_only() {
+        assert!(Basalt.grows_after_ready_in_full_gpu());
+        assert!(!EngineContext::full_gpu_grows_after_ready(
+            EngineKind::LlamaCpp as i32
+        ));
+        assert!(EngineContext::full_gpu_grows_after_ready(
+            EngineKind::Basalt as i32
+        ));
     }
 
     #[test]

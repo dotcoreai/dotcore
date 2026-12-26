@@ -4,7 +4,9 @@
 //! validated request under the engine's served model id, with its instruction messages shaped for
 //! model chat templates, decodes complete or streamed answers, and passes unsuccessful engine
 //! responses through unchanged. Streams are checked for order and completeness before any event
-//! reaches the router, and an engine failing a stream ends it with a typed engine error.
+//! reaches the router, and an engine failing a stream ends it with a typed engine error. An
+//! answer the engine's binding recognizes as a refusal for lack of memory is marked as one,
+//! without changing what reaches the client.
 
 #[cfg(test)]
 use dotcore_proto::dotcore::inference::v1::{ChatMessage, ChatMessageRole, chat_message};
@@ -18,7 +20,7 @@ use tracing::{Instrument, debug, debug_span, field};
 
 use super::instruction_roles;
 use super::loopback_http::{
-    self as http, ChunkedBodyDecoder, RejectionClassifier, invalid_response, read_chunked_body,
+    self as http, ChunkedBodyDecoder, RejectionClassifiers, invalid_response, read_chunked_body,
     read_http_head, read_http_response, read_remaining_body, transfer_encoding, upstream_transport,
 };
 use crate::inference::{
@@ -27,15 +29,16 @@ use crate::inference::{
 };
 
 /// Makes one chat attempt on the engine listening on `port`, which serves the model as
-/// `served_model_id`, failing the rejections `classify` recognizes as invalid requests.
+/// `served_model_id`, failing the chat rejections `rejections` recognizes as invalid requests and
+/// marking the answers it recognizes as refusals for lack of memory.
 pub(super) async fn attempt(
     port: u16,
     served_model_id: &str,
     request: ChatRequest,
-    classify: Option<RejectionClassifier>,
+    rejections: RejectionClassifiers,
     cancellation: InferenceCancellation,
 ) -> InferenceAttempt<ChatResponse> {
-    invoke_loopback(port, served_model_id, request, classify, cancellation).await
+    invoke_loopback(port, served_model_id, request, rejections, cancellation).await
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(operation = "inference_upstream"))]
@@ -43,7 +46,7 @@ async fn invoke_loopback(
     port: u16,
     served_model_id: &str,
     mut request: ChatRequest,
-    classify: Option<RejectionClassifier>,
+    rejections: RejectionClassifiers,
     mut cancellation: InferenceCancellation,
 ) -> Result<ChatResponse, InferenceError> {
     request.messages = instruction_roles::fold(std::mem::take(&mut request.messages))
@@ -60,40 +63,66 @@ async fn invoke_loopback(
     )
     .await?;
     if request.stream.unwrap_or(false) {
-        return read_stream(stream, request, classify, cancellation).await;
+        return read_stream(stream, request, rejections, cancellation).await;
     }
     let (status, headers, body) = read_http_response(&mut stream, &mut cancellation).await?;
-    let upstream = InferencePassthroughResponse {
-        status,
-        headers,
-        body,
-    };
-    if !(200..300).contains(&upstream.status) {
-        return unsuccessful(upstream, classify);
+    if !(200..300).contains(&status) {
+        return unsuccessful(status, headers, body, rejections);
     }
-    codec::decode_completion(&upstream.body)
-        .map_err(|error| upstream_transport(TransportError::CompletionDecode(error)))
+    codec::decode_completion(&body)
+        .map_err(|error| {
+            let error = TransportError::CompletionDecode(error);
+            // An engine that already answered success can only report a later failure in the
+            // body, as oMLX does when it aborts a request whose answer it was keeping alive.
+            if refused_for_memory(rejections, status, &body) {
+                InferenceError::memory_refusal(anyhow::Error::new(error))
+            } else {
+                upstream_transport(error)
+            }
+        })
         .map(|mut completion| {
             completion.model_id = request.model_id;
             ChatResponse::Complete(completion)
         })
 }
 
-/// Fails an unsuccessful engine answer that `classify` recognizes as an invalid request; any
-/// other passes through unchanged.
+/// Fails an unsuccessful engine answer that `rejections` recognizes as an invalid request; any
+/// other passes through unchanged, marked when it is a refusal for lack of memory.
 fn unsuccessful(
-    upstream: InferencePassthroughResponse,
-    classify: Option<RejectionClassifier>,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    rejections: RejectionClassifiers,
 ) -> Result<ChatResponse, InferenceError> {
-    if let Some(invalid) = classify.and_then(|classify| classify(upstream.status, &upstream.body)) {
+    if let Some(invalid) = rejections.chat.and_then(|classify| classify(status, &body)) {
         debug!(
-            status = upstream.status,
+            status,
             category = %invalid.category,
             "Engine chat rejection classified as an invalid request"
         );
         return Err(InferenceError::InvalidRequest(invalid));
     }
-    Ok(ChatResponse::Passthrough(upstream))
+    let memory_refusal = refused_for_memory(rejections, status, &body);
+    if memory_refusal {
+        debug!(
+            status,
+            "Engine chat rejection classified as a memory refusal"
+        );
+    }
+    Ok(ChatResponse::Passthrough(InferencePassthroughResponse {
+        status,
+        headers,
+        body,
+        memory_refusal,
+    }))
+}
+
+/// Whether `rejections` recognizes the engine's answer, by its status and body, as a refusal or
+/// failure for lack of memory.
+fn refused_for_memory(rejections: RejectionClassifiers, status: u16, body: &[u8]) -> bool {
+    rejections
+        .memory
+        .is_some_and(|classify| classify(status, body))
 }
 
 #[cfg(test)]
@@ -105,13 +134,20 @@ async fn invoke(
     request: ChatRequest,
     cancellation: InferenceCancellation,
 ) -> Result<ChatResponse, InferenceError> {
-    invoke_loopback(port, TEST_SERVED_MODEL_ID, request, None, cancellation).await
+    invoke_loopback(
+        port,
+        TEST_SERVED_MODEL_ID,
+        request,
+        RejectionClassifiers::default(),
+        cancellation,
+    )
+    .await
 }
 
 async fn read_stream(
     mut stream: TcpStream,
     request: ChatRequest,
-    classify: Option<RejectionClassifier>,
+    rejections: RejectionClassifiers,
     mut cancellation: InferenceCancellation,
 ) -> Result<ChatResponse, InferenceError> {
     let (status, headers, pending) = read_http_head(&mut stream, &mut cancellation).await?;
@@ -122,14 +158,7 @@ async fn read_stream(
         } else {
             read_remaining_body(&mut stream, &mut cancellation, &mut pending).await?;
         }
-        return unsuccessful(
-            InferencePassthroughResponse {
-                status,
-                headers,
-                body: pending,
-            },
-            classify,
-        );
+        return unsuccessful(status, headers, pending, rejections);
     }
     let (pending, chunked) = if transfer_encoding(&headers)?.is_some() {
         let mut decoder = ChunkedBodyDecoder::new();
@@ -151,7 +180,7 @@ async fn read_stream(
             let result = forward_stream(
                 &mut stream,
                 &request,
-                classify,
+                rejections,
                 &mut cancellation,
                 pending,
                 chunked,
@@ -180,7 +209,7 @@ async fn read_stream(
 async fn forward_stream(
     stream: &mut TcpStream,
     request: &ChatRequest,
-    classify: Option<RejectionClassifier>,
+    rejections: RejectionClassifiers,
     cancellation: &mut InferenceCancellation,
     mut pending: Vec<u8>,
     mut chunked: Option<ChunkedBodyDecoder>,
@@ -191,6 +220,7 @@ async fn forward_stream(
     let mut forwarded = false;
     let include_usage = request.include_stream_usage.unwrap_or(false);
     let mut validator = codec::StreamValidator::new(include_usage);
+    let mut drafts = codec::StreamDrafts::default();
     loop {
         while !done {
             let Some((end, separator_len)) = sse_frame_end(&pending) else {
@@ -208,12 +238,12 @@ async fn forward_stream(
                 done = true;
                 break;
             }
-            let events = match codec::decode_sse_frame(data)
+            let events = match codec::decode_sse_frame(data, &mut drafts)
                 .map_err(|error| upstream_transport(TransportError::StreamDecode(error)))?
             {
                 codec::SseFrame::Events(events) => events,
                 codec::SseFrame::Error(error) => {
-                    return Err(stream_failure(error, forwarded, classify));
+                    return Err(stream_failure(error, forwarded, rejections));
                 }
             };
             for mut event in events {
@@ -291,16 +321,19 @@ async fn forward_stream(
 }
 
 /// Fails a stream the engine ended with an error frame. Before any event reached the router, the
-/// response is not committed yet, so a rejection `classify` recognizes fails as an invalid
-/// request; any other error frame is an engine failure.
+/// response is not committed yet, so a rejection `rejections` recognizes fails as an invalid
+/// request; any other error frame is an engine failure, marked as a refusal for lack of memory
+/// when `rejections` recognizes one, before or after events reached the router.
 fn stream_failure(
     error: codec::StreamErrorFrame,
     forwarded: bool,
-    classify: Option<RejectionClassifier>,
+    rejections: RejectionClassifiers,
 ) -> InferenceError {
     error.log_failure(forwarded);
     if !forwarded
-        && let Some(invalid) = classify.and_then(|classify| classify(error.status, &error.body))
+        && let Some(invalid) = rejections
+            .chat
+            .and_then(|classify| classify(error.status, &error.body))
     {
         debug!(
             status = error.status,
@@ -308,6 +341,15 @@ fn stream_failure(
             "Engine stream error classified as an invalid request"
         );
         return InferenceError::InvalidRequest(invalid);
+    }
+    if refused_for_memory(rejections, error.status, &error.body) {
+        debug!(
+            status = error.status,
+            forwarded, "Engine stream error classified as a memory refusal"
+        );
+        return InferenceError::memory_refusal(anyhow::Error::new(
+            TransportError::EngineStreamError(error),
+        ));
     }
     upstream_transport(TransportError::EngineStreamError(error))
 }
@@ -886,7 +928,7 @@ mod tests {
     async fn an_error_frame_before_any_event_fails_as_the_rejection_its_engine_recognizes() {
         let refusal = b"data: {\"error\":{\"message\":\"prompt is too long\",\"type\":\"BadRequestError\",\"param\":null,\"code\":400}}\n\ndata: [DONE]\n\n";
 
-        let (events, error) = engine_stream_failure(refusal, Some(reject_long_prompts)).await;
+        let (events, error) = engine_stream_failure(refusal, recognizing_long_prompts()).await;
 
         assert_eq!(events, []);
         assert!(
@@ -894,7 +936,7 @@ mod tests {
             "{error:?}"
         );
 
-        let (events, error) = engine_stream_failure(refusal, None).await;
+        let (events, error) = engine_stream_failure(refusal, RejectionClassifiers::default()).await;
 
         assert_eq!(events, []);
         assert!(matches!(error, InferenceError::Provider(_)), "{error:?}");
@@ -907,7 +949,7 @@ mod tests {
         let ((events, error), records, _) = capture_records_async(|| {
             engine_stream_failure(
                 b"data: {\"id\":\"chatcmpl_failed\",\"model\":\"served-model\",\"created\":7,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"prompt is too long\",\"type\":\"BadRequestError\",\"param\":null,\"code\":400}}\n\ndata: [DONE]\n\n",
-                Some(reject_long_prompts),
+                recognizing_long_prompts(),
             )
         })
         .await;
@@ -946,6 +988,80 @@ mod tests {
                         && fields.get("forwarded") == Some(&"true".to_owned())
             )),
             "{records:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_memory_refusal_error_frame_is_marked_before_and_after_the_first_chunk() {
+        let refusal = b"data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n";
+        let mid_stream = b"data: {\"id\":\"chatcmpl_failed\",\"model\":\"served-model\",\"created\":7,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n";
+        let other = b"data: {\"error\":{\"message\":\"Compute error.\",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n";
+
+        for (case, body, forwarded, memory_refusal) in [
+            ("before any event", refusal.as_slice(), 0, true),
+            ("after the first chunk", mid_stream.as_slice(), 2, true),
+            ("unrecognized", other.as_slice(), 0, false),
+        ] {
+            let (events, error) = engine_stream_failure(body, recognizing_memory_refusals()).await;
+
+            // The failure stays the engine error the client is answered with, only marked.
+            assert_eq!(
+                (
+                    events.len(),
+                    error.is_memory_refusal(),
+                    error.stage(),
+                    error.allows_fallback()
+                ),
+                (forwarded, memory_refusal, "engine_error", false),
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsuccessful_answer_passes_through_unchanged_and_marked_when_it_refuses_for_memory()
+    {
+        let refusal = b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 70\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"code\":500}}";
+        let other = b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 70\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Compute error\",\"type\":\"server_error\",\"code\":500}}";
+
+        for (case, response, memory_refusal) in [
+            ("memory refusal", refusal.as_slice(), true),
+            ("other error", other.as_slice(), false),
+        ] {
+            for stream in [false, true] {
+                let Ok(ChatResponse::Passthrough(answer)) =
+                    invoke_recognizing(stream, recognizing_memory_refusals(), response).await
+                else {
+                    panic!("{case} (stream {stream}) must pass through");
+                };
+
+                let body = &response[response.len() - 70..];
+                assert_eq!(
+                    (answer.status, answer.body.as_slice(), answer.memory_refusal),
+                    (500, body, memory_refusal),
+                    "{case} (stream {stream})"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_memory_refusal_in_a_successful_answer_body_is_a_marked_decoding_failure() {
+        // An engine that answered success while it kept the request alive reports its abort in
+        // the body; the client gets the same decoding failure as before.
+        let attempt = invoke_recognizing(
+            false,
+            recognizing_memory_refusals(),
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n  {\"error\":{\"message\":\"out of memory\",\"type\":\"invalid_request_error\",\"code\":\"memory\"}}",
+        )
+        .await;
+
+        let Err(error) = attempt else {
+            panic!("an error body is no completion");
+        };
+        assert_eq!(
+            (error.is_memory_refusal(), error.stage()),
+            (true, "completion_decoding")
         );
     }
 
@@ -1239,11 +1355,11 @@ mod tests {
         error
     }
 
-    /// Streams `body` from an engine whose chat rejections `classify` recognizes, and returns the
-    /// events forwarded before the stream failed with its error.
+    /// Streams `body` from an engine whose chat rejections `rejections` recognizes, and returns
+    /// the events forwarded before the stream failed with its error.
     async fn engine_stream_failure(
         body: &'static [u8],
-        classify: Option<RejectionClassifier>,
+        rejections: RejectionClassifiers,
     ) -> (Vec<ChatStreamEvent>, InferenceError) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1263,7 +1379,7 @@ mod tests {
             port,
             TEST_SERVED_MODEL_ID,
             request(true),
-            classify,
+            rejections,
             cancellation,
         )
         .await
@@ -1288,6 +1404,56 @@ mod tests {
     fn reject_long_prompts(status: u16, body: &[u8]) -> Option<InvalidRequest> {
         (status == 400 && http::error_message(body).as_deref() == Some("prompt is too long"))
             .then(InvalidRequest::context_length)
+    }
+
+    /// Classifiers recognizing a prompt longer than the context, and nothing as a memory refusal.
+    fn recognizing_long_prompts() -> RejectionClassifiers {
+        RejectionClassifiers {
+            chat: Some(reject_long_prompts),
+            ..RejectionClassifiers::default()
+        }
+    }
+
+    /// Classifiers recognizing a prompt longer than the context, and an error whose message is
+    /// `out of memory` as a memory refusal.
+    fn recognizing_memory_refusals() -> RejectionClassifiers {
+        RejectionClassifiers {
+            chat: Some(reject_long_prompts),
+            decision: None,
+            memory: Some(|_, body| http::error_message(body).as_deref() == Some("out of memory")),
+        }
+    }
+
+    /// Answers one chat request of `stream` mode with `response` through an engine whose answers
+    /// `rejections` recognizes.
+    async fn invoke_recognizing(
+        stream: bool,
+        rejections: RejectionClassifiers,
+        response: &'static [u8],
+    ) -> InferenceAttempt<ChatResponse> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("upstream listener");
+        let port = listener.local_addr().expect("upstream address").port();
+        let upstream = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.expect("upstream connection");
+            read_request(&mut connection).await;
+            connection
+                .write_all(response)
+                .await
+                .expect("upstream response");
+        });
+        let (cancellation, _client, _route) = uncancelled();
+        let attempt = invoke_loopback(
+            port,
+            TEST_SERVED_MODEL_ID,
+            request(stream),
+            rejections,
+            cancellation,
+        )
+        .await;
+        upstream.await.expect("upstream task");
+        attempt
     }
 
     fn assert_no_fallback(attempt: &InferenceAttempt<ChatResponse>) {

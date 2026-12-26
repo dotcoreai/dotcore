@@ -106,6 +106,20 @@ in the same change that adds, removes or renames a folder it lists.
   them all, as CI does. An area that adds a `check` recipe adds a `ci-check` and joins
   `ci::check`.
 
+### Telemetry failures
+
+- When adding or sizing a model or qualifying an engine, ask: could a maintainer with only the
+  telemetry records establish the facts we needed from this launch?
+- If not, report a **telemetry failure**. For example, if only the engine log tells you whether
+  compilation ran, that gap counts even if the log settled the question. Checking a recorded
+  fact independently or needing a scenario you haven't run doesn't count by itself.
+- Use other permitted evidence to finish the task when possible. Keep the same qualification
+  criteria. Never describe a result that depended on outside evidence as records-only.
+- Even on success, give **Telemetry failures** its own section in the final report. For each
+  failure, say what was missing, which decision depended on it, how you worked around it (or
+  what remains unknown), and what the recorder, format or reader could change to close the gap.
+  Save that feedback in the active project docs when available. Fix telemetry only if authorized.
+
 ## Platform scope
 
 - For plans and implementations affecting artifacts, packaging, native dependencies, runtime

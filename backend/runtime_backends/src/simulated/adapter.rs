@@ -9,18 +9,19 @@ use std::{
 
 use dotcore_domain::{ExecutionPlatform, host_process::HostProcessIdentity};
 use dotcore_runtime::{
-    AssignedWorkloadEndpoint, ObservedWorkload, ObservedWorkloadGroup, RuntimeBackend,
-    RuntimeBackendError, RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery,
-    RuntimeLogFuture, RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSourceHistory,
-    RuntimeLogSourceSelection, RuntimeLogSourceStream, RuntimeLogStream,
-    RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadCorrelation,
-    WorkloadExpectedMemory, WorkloadGroupBackend, WorkloadGroupId, WorkloadGroupLaunch,
-    WorkloadGroupObservation, WorkloadId, WorkloadLaunch, WorkloadMaterializationRequirements,
-    WorkloadObservation, WorkloadServiceBinding, WorkloadStartupActivity, WorkloadStartupObserver,
-    WorkloadStartupPhase, WorkloadStartupProgress, WorkloadStartupProgressUnit,
-    WorkloadStartupRequest, WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName,
-    WorkloadUnitObservation, WorkloadUnitResourceObservation, WorkloadUnitResources,
-    WorkloadUnitResourcesUnavailable, WorkloadUnitState,
+    AssignedWorkloadEndpoint, HostMemory, ObservedWorkload, ObservedWorkloadGroup, ProcessMemory,
+    ProcessMemoryObservation, ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError,
+    RuntimeBackendId, RuntimeFuture, RuntimeGroupLogFollowQuery, RuntimeLogFuture,
+    RuntimeLogHistory, RuntimeLogQuery, RuntimeLogSourceHistory, RuntimeLogSourceSelection,
+    RuntimeLogSourceStream, RuntimeLogStream, RuntimeWorkloadLogFollowQuery,
+    RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadExpectedMemory, WorkloadGroupBackend,
+    WorkloadGroupId, WorkloadGroupLaunch, WorkloadGroupObservation, WorkloadId, WorkloadLaunch,
+    WorkloadMaterializationRequirements, WorkloadObservation, WorkloadServiceBinding,
+    WorkloadStartupActivity, WorkloadStartupObserver, WorkloadStartupPhase,
+    WorkloadStartupProgress, WorkloadStartupProgressUnit, WorkloadStartupRequest,
+    WorkloadStorageAttachment, WorkloadStorageKey, WorkloadUnitName, WorkloadUnitObservation,
+    WorkloadUnitResourceObservation, WorkloadUnitResources, WorkloadUnitResourcesUnavailable,
+    WorkloadUnitState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -212,17 +213,7 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
     }
 
     fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
-        // Test support keeps a ledger shared by every target, which tests seed and inspect.
-        let exists = match &self.config.test_support {
-            Some(support) => support.storage_exists(storage),
-            None => self
-                .state
-                .lock()
-                .expect("simulated runtime state")
-                .storage
-                .contains(storage),
-        };
-        Box::pin(std::future::ready(Ok(exists)))
+        Box::pin(std::future::ready(Ok(self.holds_storage(storage))))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {
@@ -529,6 +520,20 @@ impl WorkloadGroupBackend for InMemoryRuntimeBackend {
 }
 
 impl InMemoryRuntimeBackend {
+    /// Whether storage exists under one owner key.
+    fn holds_storage(&self, storage: &WorkloadStorageKey) -> bool {
+        // Test support keeps a ledger shared by every target, which tests seed and inspect.
+        match &self.config.test_support {
+            Some(support) => support.storage_exists(storage),
+            None => self
+                .state
+                .lock()
+                .expect("simulated runtime state")
+                .storage
+                .contains(storage),
+        }
+    }
+
     /// Synthetic figures of every requested unit, from its process on the declared machine. A
     /// unit without a running process, or of another launch generation, has none; without a
     /// machine, the runtime reports none.
@@ -830,6 +835,41 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
         })
     }
 
+    /// A simulated workload holds no process memory of its own: memory attribution reads the
+    /// declared machine's process rows. Its host memory is the estimate it takes on the declared
+    /// machine while it runs.
+    fn observe_process_memory<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+    ) -> RuntimeFuture<'a, ProcessMemoryObservation> {
+        let mut state = self.state.lock().expect("simulated runtime state");
+        let result = match state.workloads.get_mut(&workload_id.0) {
+            Some(workload) => {
+                // Brings a finished stop up to date, so a stopped workload holds nothing.
+                self.observation(workload);
+                let host = match (&self.config.machine, &workload.machine_process) {
+                    (None, _) => HostMemory::NotMeasured,
+                    (Some(_), Some(_)) => HostMemory::Estimate {
+                        bytes: workload.expected_memory.host_bytes,
+                    },
+                    (Some(_), None) => {
+                        HostMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+                    }
+                };
+                Ok(ProcessMemoryObservation {
+                    observed_at: self.config.clock.wall_now(),
+                    memory: ProcessMemory::NotReported,
+                    host,
+                    process: workload.identity.host_process.clone(),
+                })
+            }
+            None => Err(RuntimeBackendError::invalid_launch(
+                "simulated workload is unknown",
+            )),
+        };
+        Box::pin(std::future::ready(result))
+    }
+
     fn discover_workloads<'a>(&'a self) -> RuntimeFuture<'a, Vec<WorkloadObservation>> {
         if self
             .config
@@ -1066,6 +1106,10 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
             state.absence_confirmation = Some(workload.identity);
         }
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn storage_exists<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, bool> {
+        Box::pin(std::future::ready(Ok(self.holds_storage(storage))))
     }
 
     fn remove_storage<'a>(&'a self, storage: &'a WorkloadStorageKey) -> RuntimeFuture<'a, ()> {

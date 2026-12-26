@@ -9,6 +9,7 @@ mod declaration;
 mod plan;
 mod readiness;
 mod realization;
+mod startup_facts;
 mod workload;
 
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use super::{
     definition::{CustomArgumentConflict, EngineDefinition},
     option_realization::ResolvedEngineSelection,
     started_context::StartupOutput,
+    startup_facts::StartupFactExtractor,
 };
 use crate::{
     inference::{
@@ -167,5 +169,9 @@ impl EngineDefinition for LlamaCpp {
 
     fn transport_factory(&self) -> Arc<dyn EngineTransportFactory> {
         Arc::new(binding::LlamaCppTransportFactory)
+    }
+
+    fn startup_fact_extractor(&self) -> Option<&dyn StartupFactExtractor> {
+        Some(&startup_facts::LlamaCppStartupFactExtractor)
     }
 }

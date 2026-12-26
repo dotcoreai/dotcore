@@ -284,6 +284,12 @@ message TokenUsage {
 
   // The completion tokens spent on reasoning, when the engine reports them.
   optional uint64 reasoning_tokens = 5;
+
+  // Speculative draft tokens the engine proposed, when it reports them.
+  optional uint64 draft_tokens = 6;
+
+  // Speculative draft tokens the model accepted, when the engine reports them.
+  optional uint64 accepted_draft_tokens = 7;
 }
 
 // One Chat-specific semantic stream event.

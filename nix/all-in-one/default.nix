@@ -210,6 +210,7 @@ let
     nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.curl pkgs.gnugrep pkgs.python3 pkgs.shellcheck ];
   } ''
     shellcheck ${./package.sh}
+    test -e ${dotcProvenanceTests}
     export DOTCORE_PACKAGE_LAUNCHER=${launcher}/bin/dotcore
     export DOTCORE_PACKAGE_BACKEND_COMMAND=${backend}/bin/dotc
     export DOTCORE_PACKAGE_CA_BUNDLE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
@@ -341,15 +342,52 @@ let
     touch "$out"
   '';
 
-  # The backend's `dotc` with the packaged catalog and source as defaults, the same ones the
-  # launcher gives the server, so commands that read the catalog work outside the launcher. A
-  # caller's own values win; `.#backend` stays without a catalog.
+  # The effective catalog and source can be overridden without changing what this package bundled.
+  wrapDotc = command: bundledCatalog: bundledSource: ''
+    makeWrapper ${command} "$out/bin/dotc" \
+      --set-default DOTCORE_CATALOG_DIR ${bundledCatalog} \
+      --set DOTCORE_BUNDLED_CATALOG_DIR ${bundledCatalog} \
+      --set DOTCORE_BUNDLED_SOURCE_FLAKE ${pkgs.lib.escapeShellArg bundledSource} \
+      ${pkgs.lib.optionalString (bundledSource != "") "--set-default DOTCORE_PACKAGED_SOURCE_FLAKE ${pkgs.lib.escapeShellArg bundledSource}"}
+  '';
+
   dotc = pkgs.runCommand "dotc" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    makeWrapper ${backend}/bin/dotc $out/bin/dotc \
-      --set-default DOTCORE_CATALOG_DIR ${catalog} \
-      ${pkgs.lib.optionalString (packagedSource != "") "--set-default DOTCORE_PACKAGED_SOURCE_FLAKE ${pkgs.lib.escapeShellArg packagedSource}"}
+    ${wrapDotc "${backend}/bin/dotc" catalog packagedSource}
     ln -s ${backend}/share $out/share
   '';
+
+  dotcProvenanceTests =
+    let
+      bundledCatalog = pkgs.writeTextDir "catalog-fixture" "";
+      probe = pkgs.writeShellScript "dotc-provenance-probe" ''
+        printf '%s\n' "$DOTCORE_CATALOG_DIR" "$DOTCORE_BUNDLED_CATALOG_DIR" \
+          "$DOTCORE_BUNDLED_SOURCE_FLAKE" "''${DOTCORE_PACKAGED_SOURCE_FLAKE-unset}"
+      '';
+      wrapper = name: pinnedSource: pkgs.runCommand name { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+        (wrapDotc probe bundledCatalog pinnedSource);
+      pinned = wrapper "dotc-pinned-wrapper" fixtureSource;
+      unpinned = wrapper "dotc-unpinned-wrapper" "";
+    in
+    pkgs.runCommand "dotc-bundled-provenance-tests" { } ''
+      verify() {
+        local actual=$1 expected=$2
+        if [[ "$actual" != "$expected" ]]; then
+          printf 'unexpected wrapper metadata:\n%s\nexpected:\n%s\n' "$actual" "$expected" >&2
+          exit 1
+        fi
+      }
+
+      source=${pkgs.lib.escapeShellArg fixtureSource}
+      bundled=${bundledCatalog}
+      verify "$(${pinned}/bin/dotc)" "$(printf '%s\n' "$bundled" "$bundled" "$source" "$source")"
+      export DOTCORE_CATALOG_DIR=/override
+      export DOTCORE_PACKAGED_SOURCE_FLAKE=override-source
+      export DOTCORE_BUNDLED_CATALOG_DIR=/untrusted
+      export DOTCORE_BUNDLED_SOURCE_FLAKE=untrusted-source
+      verify "$(${pinned}/bin/dotc)" "$(printf '%s\n' /override "$bundled" "$source" override-source)"
+      verify "$(${unpinned}/bin/dotc)" "$(printf '%s\n' /override "$bundled" "" override-source)"
+      touch "$out"
+    '';
 
 in
 {
@@ -359,6 +397,7 @@ in
     passthru = (launcher.passthru or { }) // {
       inherit caddyfile catalog;
       tests.default = packageTests;
+      tests.dotcProvenance = dotcProvenanceTests;
       tests.failures = realChildFailureTests;
       tests.catalog = catalogTests;
     };

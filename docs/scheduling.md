@@ -6,9 +6,7 @@ A model that a rule wakes stays listed to your tools while it sleeps. A request 
 
 ## Idle rule
 
-Pauses its models after they've had no requests for a while, and wakes them when one arrives.
-
-**Pick it when** a model is used now and then, and its memory is better free in between, for example a large model you reach for a few times a day.
+Use an idle rule to free memory between requests to a model you use occasionally.
 
 **Settings**
 
@@ -22,9 +20,7 @@ Pauses its models after they've had no requests for a while, and wakes them when
 
 ## Swap group
 
-Its models take turns in memory: a request for a paused one pauses others in the group to make room, then wakes it.
-
-**Pick it when** several models don't fit in memory at once and you use one at a time, for example a chat model and a coding model on one GPU.
+Use a swap group when models share a GPU but don't fit in memory together.
 
 **How a swap goes**
 

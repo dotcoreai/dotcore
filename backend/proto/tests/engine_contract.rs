@@ -409,6 +409,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("configuration_id", 4),
             ("profile_id", 5),
             ("engine_artifact", 6),
+            ("model_artifact_binding_id", 30),
             ("model_artifact", 7),
             ("auxiliary_artifacts", 8),
             ("hardware_support", 21),
@@ -428,6 +429,8 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("selected_target", 19),
             ("memory_mode", 25),
             ("sizing", 20),
+            ("catalog_source", 28),
+            ("catalog_revision", 29),
         ]
     );
     assert_eq!(

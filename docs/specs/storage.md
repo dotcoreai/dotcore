@@ -39,7 +39,7 @@ flowchart TB
     AM["Artifact manager: artifacts, caches, Nix roots"]
     NS["Node store: realization state"]
     FW["Metric forwarder"]
-    TS["Workload resource records"]
+    TS["Telemetry records"]
     W["Workloads"]
   end
   SRC["Source components"] -.->|"copies"| BK["Backups manager"]
@@ -50,7 +50,8 @@ flowchart TB
   MS -->|"queries, live streams"| API
   RT -->|"request lifecycle updates"| RH
   RH -->|"scoped live reads"| API
-  IC["Inference controller on the hosting node, development tooling"] -->|"telemetry sink"| TS
+  IC["Hosting node's model realization, development tooling"] -->|"telemetry sink"| TS
+  R["Site manager's inference router"] -->|"request batches"| TS
 ```
 
 - The artifact manager verifies, stores and transfers artifacts, and keeps their caches and Nix
@@ -236,15 +237,20 @@ Operator-triggered cleanup of one machine's disk.
 - Storage shared by an app, which teardown keeps, is removed only by this cleanup
   ([storage placements](apps.md#app-storage)).
 
-### Workload resource records
+### Telemetry records
 
-- A node-local dataset of the records written through observability's telemetry sink: resolved
-  launch inputs, the hardware class, observed GPU memory and, on unified memory, the workload's
-  total memory use, never protected values. The inference controller records them on the hosting
-  node for its ready local deployments, and development tooling for its own workload measurements.
-- They have no query, export or console surface. They're read only to fit catalog sizing constants
-  per hardware class. A configuration's fit uses the records of its own release and of releases its
-  engine line says hold memory the same way, except for configurations it names.
+- Observability keeps [telemetry](telemetry.md) in the site folder on each machine. The hosting
+  node keeps launch and memory records. The site manager keeps request batches.
+- Development workloads can record before the site or server exists. [Site configuration](sites.md#site-configuration)
+  governs initialization, reset and deletion.
+- Limit ordinary records by age and total size, oldest day first. Protect recent files even over
+  budget. Repeat each running engine's launch record daily with the same identity so its later
+  measurements remain usable.
+- Prune only the node's own site folder. Keep files containing development measurements or too
+  damaged to classify. Development files don't count toward the size limit.
+- Preserve issued start numbers even if the launch was never written. If the highest issued number
+  can't be recovered, don't prune. Retry failed removals without interrupting recording.
+- Local records are inputs to sizing tools, not a query, export or console interface.
 
 ### Recent request history
 
@@ -325,7 +331,7 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Own the site-wide metric store, hosted with the site manager behind a backend-neutral boundary.
 - Own the recent request history, in the site manager's memory
   ([keeping recent requests](#keeping-recent-requests)).
-- Keep the node-local workload resource records.
+- Keep the node-local telemetry records, the site manager's request batches included.
 
 #### Boundaries
 
@@ -351,8 +357,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 - Where data is stored, or over which protocol, never changes who owns it.
 - Catalog declarations, artifact bytes and caches are distinct from each other, and from app and
   customer data and backups.
-- Recording metrics or recent requests never slows the work measured. Metric history and recent
-  requests are operational, never usage accounting.
+- Recording metrics, recent requests or telemetry records never slows the work measured.
+  All three are operational, never per-user usage accounting.
 
 ## Future direction
 
@@ -369,6 +375,6 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
   folders.
 - Supported storage backends and protection enforcement.
 - Backup coverage, app data protection, retention, recovery objectives and restore coordination.
-- Durable telemetry, audit and batch result retention, and how workload resource records are
-  retained and aggregated.
+- Audit and batch result retention, and how telemetry is aggregated and kept beyond a node's local
+  records.
 - Health thresholds, metrics export requirements and external time-series backends.

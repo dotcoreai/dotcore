@@ -26,15 +26,15 @@ pub use capability_probes::{
 };
 pub use errors::{RuntimeBackendError, RuntimeFuture};
 pub use individual_workload::{
-    ExecutionTarget, LoopbackEndpoint, MAX_RUNTIME_LOG_ENTRIES, MAX_RUNTIME_LOG_SOURCES,
-    ObservedWorkload, ProcessMemory, ProcessMemoryObservation, ProcessMemoryUnavailable,
-    RuntimeBackend, RuntimeBackendId, RuntimeLogEntry, RuntimeLogEvent, RuntimeLogFollowQuery,
-    RuntimeLogFuture, RuntimeLogHistory, RuntimeLogQuery, RuntimeLogQueryError, RuntimeLogSource,
-    RuntimeLogSourceSelection, RuntimeLogStream, RuntimeLogStreamKind,
-    RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery, WorkloadAssetMaterialization,
-    WorkloadCorrelation, WorkloadId, WorkloadIpcMode, WorkloadLaunch,
+    ExecutionTarget, HostMemory, LoopbackEndpoint, MAX_RUNTIME_LOG_ENTRIES,
+    MAX_RUNTIME_LOG_SOURCES, ObservedWorkload, ProcessMemory, ProcessMemoryObservation,
+    ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendId, RuntimeLogEntry, RuntimeLogEvent,
+    RuntimeLogFollowQuery, RuntimeLogFuture, RuntimeLogHistory, RuntimeLogQuery,
+    RuntimeLogQueryError, RuntimeLogSource, RuntimeLogSourceSelection, RuntimeLogStream,
+    RuntimeLogStreamKind, RuntimeWorkloadLogFollowQuery, RuntimeWorkloadLogQuery,
+    WorkloadAssetMaterialization, WorkloadCorrelation, WorkloadId, WorkloadIpcMode, WorkloadLaunch,
     WorkloadMaterializationRequirements, WorkloadObservation, WorkloadRealizationProvenance,
-    WorkloadServiceAccess, WorkloadServiceBinding, WorkloadServiceReference,
+    WorkloadServiceAccess, WorkloadServiceBinding, WorkloadServiceReference, WorkloadStartObserver,
     WorkloadStartupActivity, WorkloadStartupObserver, WorkloadStartupPhase,
     WorkloadStartupProgress, WorkloadStartupProgressUnit, WorkloadStartupRequest,
     WorkloadStorageAttachment, WorkloadStorageKey, WorkloadStorageKind,

@@ -1,122 +1,209 @@
-//! Observability's local telemetry dataset: workload resource records that
-//! the inference controller and development workload VRAM measurement emit,
-//! and that the sizing fit reads back to fit catalog sizing constants.
+//! Observability's local telemetry dataset: the record lines the hosting node writes for each
+//! engine start, the request batches the site manager's router writes for the starts it serves,
+//! and those development workload measurement writes, which the sizing fit reads back to fit
+//! catalog sizing constants.
 //!
-//! Records are appended as one JSON line each to a per-day file under the
-//! telemetry directory, for example `<dir>/workload-resources/2026-09-25.jsonl`.
-//! Recording is best-effort: a failed write is logged and never fails the
-//! launch, measurement, or reconciliation that produced it. Writers only
-//! emit; retention and reading stay inside this module.
+//! Each line is appended as one JSON line to a per-day file under the telemetry directory, for
+//! example `<dir>/records/2026-12-16.jsonl`. Recording is best-effort: a failed write is logged and
+//! never fails the launch, measurement, or reconciliation that produced it. Writers only emit;
+//! retention and reading stay inside this module. Only a running node's own site folder is
+//! pruned, by age and size, and never the day files holding development measurements; any other
+//! directory is only appended to and read.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
-use dotcore_domain::real_time;
-use dotcore_proto::timestamp::timestamp_from;
-use dotcore_proto::{
-    dotcore::telemetry::v1::{WorkloadResourceRecord, WorkloadResourceSource},
-    google::protobuf::Timestamp,
-};
-use time::OffsetDateTime;
+use dotcore_domain::{real_time, timing::TelemetryTiming};
+use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use tracing::{debug, warn};
 
 mod reader;
+mod records;
+mod requests;
+mod retention;
+mod sampling;
 
-pub use reader::{MalformedTelemetryLine, TelemetryReadError, WorkloadResourceRecords};
+pub use reader::{MalformedTelemetryLine, TelemetryReadError};
+pub(crate) use records::RecordCopy;
+pub use records::{RecordLines, RecordedLine, record_day};
+pub(crate) use requests::{RequestLaunch, RequestRecords};
+pub use retention::{PruneReport, RecordPruner, RetentionPolicy};
+pub(crate) use sampling::{SamplingSlots, all_samples_on_time};
 
 /// Environment variable selecting the telemetry directory; composition roots read it, this module never does.
 pub const TELEMETRY_DIR: &str = "DOTCORE_TELEMETRY_DIR";
 
 const SITE_TELEMETRY_CHILD: &str = "telemetry";
-const WORKLOAD_RESOURCES_CHILD: &str = "workload-resources";
 const RECORD_FILE_EXTENSION: &str = "jsonl";
-const PRODUCER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Receives telemetry records; implementations never fail or block their caller on storage errors.
+/// Receives telemetry record lines and hands back the ones already written; implementations
+/// never fail their caller on storage errors.
 pub trait TelemetrySink: Send + Sync {
-    /// Records one workload resource observation, best-effort.
-    fn record_workload_resource(&self, record: &WorkloadResourceRecord);
+    /// Appends one record line to the file of UTC day `day`, best-effort.
+    fn record_line(&self, line: &RecordLine, day: &str);
+
+    /// Reads back every launch and memory line written so far; a line or file that can't be read
+    /// is left out, and the newest day file left out is named.
+    fn recorded_launches_and_memory(&self) -> ReadBackLines;
+
+    /// The highest engine start number given out in each deployment's lifecycle generation, kept
+    /// apart from the day files, so later starts number after it even when its lines were pruned,
+    /// can't be read or were never written.
+    fn start_floors(&self) -> BTreeMap<(String, u64), u64> {
+        BTreeMap::new()
+    }
+
+    /// Keeps `engine_start` as given out in `deployment_id`'s `lifecycle_generation`, before any
+    /// reader learns it, best-effort.
+    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
+        let _ = (deployment_id, lifecycle_generation, engine_start);
+    }
+
+    /// The pruner of this sink's directory; only a node's own site folder has one.
+    fn record_pruner(&self) -> Option<RecordPruner> {
+        None
+    }
 }
 
-/// Appends records to per-day JSON-lines files under one local telemetry directory.
+/// Launch and memory lines a sink read back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReadBackLines {
+    pub lines: Vec<RecordedLine>,
+
+    /// UTC day, as `YYYY-MM-DD`, of the newest day file left out because it couldn't be read, so
+    /// lines written that day or before may be missing.
+    pub newest_unread_day: Option<String>,
+}
+
+impl From<Vec<RecordedLine>> for ReadBackLines {
+    fn from(lines: Vec<RecordedLine>) -> Self {
+        Self {
+            lines,
+            newest_unread_day: None,
+        }
+    }
+}
+
+/// Appends record lines to per-day JSON-lines files under one local telemetry directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileTelemetrySink {
     directory: PathBuf,
+    retention: Option<RetentionPolicy>,
 }
 
 impl FileTelemetrySink {
+    /// A sink over `directory` that is only appended to and read, never pruned.
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            retention: None,
+        }
     }
 
-    /// Returns the file a record with this timestamp is appended to.
-    pub fn workload_resource_path(&self, recorded_at: Option<&Timestamp>) -> PathBuf {
-        let date = recorded_at
-            .and_then(|timestamp| {
-                OffsetDateTime::from_unix_timestamp(timestamp.seconds)
-                    .ok()
-                    .map(OffsetDateTime::date)
-            })
-            .unwrap_or_else(|| OffsetDateTime::now_utc().date());
-        self.directory
-            .join(WORKLOAD_RESOURCES_CHILD)
-            .join(format!("{date}.{RECORD_FILE_EXTENSION}"))
+    /// A sink over the telemetry directory of a running node. It is pruned only when
+    /// `directory` is the telemetry folder of the node's own site folder `site_root`, never an
+    /// explicitly chosen one that measurements write to or sizing reads.
+    pub fn for_site(directory: PathBuf, site_root: &Path, timing: &TelemetryTiming) -> Self {
+        let own = directory == site_root.join(SITE_TELEMETRY_CHILD);
+        Self {
+            directory,
+            retention: own.then(|| RetentionPolicy::site(timing)),
+        }
     }
 
-    /// Appends one record and returns its file, reporting failures to the caller.
-    pub fn append_workload_resource(
-        &self,
-        record: &WorkloadResourceRecord,
-    ) -> Result<PathBuf, TelemetryWriteError> {
-        let path = self.workload_resource_path(record.recorded_at.as_ref());
-        let mut line = serde_json::to_vec(record).map_err(TelemetryWriteError::Encode)?;
-        line.push(b'\n');
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| TelemetryWriteError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        // One append-mode write per complete line keeps concurrent writers from interleaving.
-        let written = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut file| file.write(&line));
-        match written {
-            Ok(count) if count == line.len() => Ok(path),
-            Ok(count) => Err(TelemetryWriteError::Io {
-                path,
-                source: io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    format!("short append of {count} of {} bytes", line.len()),
-                ),
-            }),
-            Err(source) => Err(TelemetryWriteError::Io { path, source }),
-        }
+    /// Appends one record line to the file of UTC day `day` and returns the file, reporting
+    /// failures to the caller.
+    pub fn append(&self, line: &RecordLine, day: &str) -> Result<PathBuf, TelemetryWriteError> {
+        records::append_record_line(&self.directory, line, day)
     }
 }
 
 impl TelemetrySink for FileTelemetrySink {
-    fn record_workload_resource(&self, record: &WorkloadResourceRecord) {
-        match self.append_workload_resource(record) {
+    fn record_line(&self, line: &RecordLine, day: &str) {
+        match self.append(line, day) {
             Ok(path) => debug!(
                 event_kind = "telemetry_recorded",
-                record_id = %record.record_id,
+                record_id = %line.record_id,
                 path = %path.display(),
-                "workload resource telemetry recorded"
+                "telemetry record line recorded"
             ),
             Err(error) => warn!(
                 event_kind = "telemetry_record_failed",
-                record_id = %record.record_id,
+                record_id = %line.record_id,
                 error = %error,
-                "workload resource telemetry was not recorded"
+                "telemetry record line was not recorded"
             ),
         }
+    }
+
+    fn recorded_launches_and_memory(&self) -> ReadBackLines {
+        if !self.directory.is_dir() {
+            return ReadBackLines::default();
+        }
+        match RecordLines::read_launches_and_memory_skipping(&self.directory) {
+            Ok((read, unread)) => {
+                for malformed in &read.malformed {
+                    warn!(
+                        event_kind = "telemetry_line_unreadable",
+                        path = %malformed.path.display(),
+                        line = malformed.line,
+                        error = %malformed.message,
+                        "telemetry record line could not be read back"
+                    );
+                }
+                for unread in &unread {
+                    warn!(
+                        event_kind = "telemetry_file_unreadable",
+                        day = %unread.day,
+                        error = %unread.error,
+                        "telemetry day file could not be read back; the others are read"
+                    );
+                }
+                ReadBackLines {
+                    lines: read.lines,
+                    newest_unread_day: unread.into_iter().map(|unread| unread.day).max(),
+                }
+            }
+            Err(error) => {
+                warn!(
+                    event_kind = "telemetry_lines_unreadable",
+                    error = %error,
+                    "telemetry record lines could not be read back"
+                );
+                ReadBackLines::default()
+            }
+        }
+    }
+
+    fn start_floors(&self) -> BTreeMap<(String, u64), u64> {
+        retention::read_start_floors(&self.directory)
+    }
+
+    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
+        if let Err(error) = retention::raise_start_floor(
+            &self.directory,
+            (deployment_id.to_owned(), lifecycle_generation),
+            engine_start,
+        ) {
+            warn!(
+                event_kind = "telemetry_start_floor_unwritten",
+                deployment_id,
+                lifecycle_generation,
+                engine_start,
+                error = %error,
+                "telemetry engine start number was not kept"
+            );
+        }
+    }
+
+    fn record_pruner(&self) -> Option<RecordPruner> {
+        self.retention
+            .map(|policy| RecordPruner::new(self.directory.clone(), policy))
     }
 }
 
@@ -142,21 +229,8 @@ pub fn resolve_directory(explicit: Option<&Path>, site_root: Option<&Path>) -> O
     }
 }
 
-/// Creates a record with a fresh unique id, the observation time, and this build's version.
-pub fn new_workload_resource_record(
-    source: WorkloadResourceSource,
-    recorded_at: SystemTime,
-) -> WorkloadResourceRecord {
-    WorkloadResourceRecord {
-        record_id: new_record_id(),
-        recorded_at: Some(timestamp_from(recorded_at)),
-        producer_version: PRODUCER_VERSION.to_owned(),
-        source: source.into(),
-        ..WorkloadResourceRecord::default()
-    }
-}
-
-fn new_record_id() -> String {
+/// Returns a fresh unique record identity.
+pub(crate) fn new_record_id() -> String {
     let mut bytes = [0_u8; 16];
     // A clock-derived id still dedupes correctly when entropy is unavailable.
     if getrandom::fill(&mut bytes).is_err() {
@@ -169,48 +243,44 @@ fn new_record_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Appends one encoded line to `path` as a single write, creating its folder.
+fn append_line(path: &Path, mut line: Vec<u8>) -> Result<(), TelemetryWriteError> {
+    line.push(b'\n');
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| TelemetryWriteError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    // One append-mode write per complete line keeps concurrent writers from interleaving.
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write(&line));
+    match written {
+        Ok(count) if count == line.len() => Ok(()),
+        Ok(count) => Err(TelemetryWriteError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(
+                io::ErrorKind::WriteZero,
+                format!("short append of {count} of {} bytes", line.len()),
+            ),
+        }),
+        Err(source) => Err(TelemetryWriteError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::Arc,
-        time::{Duration, UNIX_EPOCH},
-    };
+    use std::sync::Arc;
 
-    use dotcore_proto::{
-        dotcore::{
-            catalog::v1::{
-                ModelOptionParameterValue, ModelOptionValues, ParameterValue, ParameterValues,
-                model_option_parameter_value::Value as OptionValue,
-                parameter_value::Value as EngineValue,
-            },
-            model::v1::{
-                DeploymentMemoryMode, FullGpuMemoryMode, StartedContext,
-                deployment_memory_mode::Mode,
-            },
-            observation::v1::AcceleratorMemoryArchitecture,
-            telemetry::v1::{
-                AttributedMemoryScope, VllmStartupFacts, WorkloadRealizationKey,
-                WorkloadResourceDevice, WorkloadResourceInputs, WorkloadResourceNode,
-                WorkloadResourceObservation, WorkloadResourceObservationKind,
-                WorkloadResourceRecord, WorkloadResourceSource,
-                workload_resource_observation::EngineFacts,
-            },
-        },
-        google::protobuf::Duration as ProtoDuration,
-    };
+    use dotcore_proto::dotcore::telemetry::record::v1::{LaunchKey, LaunchLine, record_line::Line};
 
     use super::*;
-
-    #[test]
-    fn populated_record_round_trips_through_json() {
-        let record = populated_record("round-trip");
-
-        let json = serde_json::to_string(&record).expect("record encodes");
-        let decoded: WorkloadResourceRecord = serde_json::from_str(&json).expect("record decodes");
-
-        assert_eq!(decoded, record);
-        assert!(!json.contains('\n'));
-    }
 
     #[test]
     fn explicit_directory_wins_over_site_fallback() {
@@ -232,25 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn records_land_in_a_utc_day_file() {
+    fn lines_land_in_their_day_file() {
         let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
         let sink = FileTelemetrySink::new(directory.path().to_path_buf());
-        let record = populated_record("day-file");
+        let line = launch_line("day-file");
 
-        let path = sink
-            .append_workload_resource(&record)
-            .expect("record appends");
+        let path = sink.append(&line, "2026-09-25").expect("line appends");
 
         assert_eq!(
             path,
-            directory
-                .path()
-                .join("workload-resources")
-                .join("2026-09-25.jsonl")
+            directory.path().join("records").join("2026-09-25.jsonl")
         );
-        let records =
-            WorkloadResourceRecords::read(&[directory.path().to_path_buf()]).expect("records read");
-        assert_eq!(records.records, vec![record]);
+        let read = RecordLines::read(&[directory.path().to_path_buf()]).expect("lines read");
+        assert_eq!(
+            read.lines,
+            vec![RecordedLine {
+                line,
+                last_day: "2026-09-25".to_owned(),
+            }]
+        );
     }
 
     #[test]
@@ -262,9 +332,8 @@ mod tests {
                 let sink = Arc::clone(&sink);
                 std::thread::spawn(move || {
                     for index in 0..50 {
-                        sink.record_workload_resource(&populated_record(&format!(
-                            "{writer}-{index}"
-                        )));
+                        sink.append(&launch_line(&format!("{writer}-{index}")), "2026-12-16")
+                            .expect("line appends");
                     }
                 })
             })
@@ -273,11 +342,10 @@ mod tests {
             writer.join().expect("writer finishes");
         }
 
-        let records =
-            WorkloadResourceRecords::read(&[directory.path().to_path_buf()]).expect("records read");
+        let read = RecordLines::read(&[directory.path().to_path_buf()]).expect("lines read");
 
-        assert_eq!(records.records.len(), 400);
-        assert_eq!(records.malformed, Vec::new());
+        assert_eq!(read.lines.len(), 400);
+        assert_eq!(read.malformed, Vec::new());
     }
 
     #[test]
@@ -288,121 +356,80 @@ mod tests {
         let sink = FileTelemetrySink::new(blocker);
 
         assert!(matches!(
-            sink.append_workload_resource(&populated_record("blocked")),
+            sink.append(&launch_line("blocked"), "2026-12-16"),
             Err(TelemetryWriteError::Io { .. })
         ));
-        sink.record_workload_resource(&populated_record("blocked"));
+        sink.record_line(&RecordLine::default(), "2026-12-16");
+        assert_eq!(
+            sink.recorded_launches_and_memory(),
+            ReadBackLines::default()
+        );
     }
 
     #[test]
-    fn new_records_have_unique_ids_and_the_build_version() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
-        let first = new_workload_resource_record(WorkloadResourceSource::Development, now);
-        let second = new_workload_resource_record(WorkloadResourceSource::Development, now);
+    fn an_unreadable_day_file_is_left_out_and_named_while_the_others_are_read() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let sink = FileTelemetrySink::new(directory.path().to_path_buf());
+        let line = launch_line("kept");
+        sink.append(&line, "2026-12-16").expect("line appends");
+        // A folder where a day file should be can't be read as one.
+        fs::create_dir(directory.path().join("records/2026-12-15.jsonl")).expect("unreadable day");
 
-        assert_ne!(first.record_id, second.record_id);
-        assert_eq!(first.record_id.len(), 32);
-        assert_eq!(first.producer_version, PRODUCER_VERSION);
         assert_eq!(
-            first.recorded_at,
-            Some(Timestamp {
-                seconds: 1_790_000_000,
-                nanos: 0
-            })
+            sink.recorded_launches_and_memory(),
+            ReadBackLines {
+                lines: vec![RecordedLine {
+                    line,
+                    last_day: "2026-12-16".to_owned(),
+                }],
+                newest_unread_day: Some("2026-12-15".to_owned()),
+            }
         );
-        assert_eq!(first.source, WorkloadResourceSource::Development as i32);
+        assert!(
+            matches!(
+                RecordLines::read(&[directory.path().to_path_buf()]),
+                Err(TelemetryReadError::Io { .. })
+            ),
+            "a sizing read still fails on it"
+        );
     }
 
-    pub(super) fn populated_record(record_id: &str) -> WorkloadResourceRecord {
-        WorkloadResourceRecord {
+    #[test]
+    fn a_start_number_kept_as_given_out_is_never_lowered() {
+        let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
+        let sink = FileTelemetrySink::new(directory.path().join("telemetry"));
+
+        sink.keep_start_floor("deployment-1", 7, 3);
+        sink.keep_start_floor("deployment-1", 7, 2);
+        sink.keep_start_floor("deployment-2", 1, 1);
+
+        assert_eq!(
+            sink.start_floors(),
+            BTreeMap::from([
+                (("deployment-1".to_owned(), 7), 3),
+                (("deployment-2".to_owned(), 1), 1),
+            ])
+        );
+    }
+
+    #[test]
+    fn new_record_ids_are_unique() {
+        let first = new_record_id();
+        let second = new_record_id();
+
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 32);
+    }
+
+    fn launch_line(record_id: &str) -> RecordLine {
+        RecordLine {
             record_id: record_id.to_owned(),
-            recorded_at: Some(Timestamp {
-                seconds: 1_790_298_000,
-                nanos: 5,
+            key: Some(LaunchKey {
+                deployment_id: "deployment-1".to_owned(),
+                lifecycle_generation: 7,
+                engine_start: 1,
             }),
-            producer_version: "0.1.0".to_owned(),
-            source: WorkloadResourceSource::Deployment.into(),
-            realization: Some(WorkloadRealizationKey {
-                owner_id: "deployment-1".to_owned(),
-                generation: 7,
-            }),
-            inputs: Some(WorkloadResourceInputs {
-                model_id: "qwen3-8-27b".to_owned(),
-                configuration_id: "vllm-nvidia-cuda".to_owned(),
-                hardware_class_id: "nvidia".to_owned(),
-                profile_id: "nvfp4-text".to_owned(),
-                model_artifact_id: "nvfp4".to_owned(),
-                auxiliary_artifact_ids: vec!["chat-template".to_owned()],
-                engine_release_id: "vllm-v0-34-0".to_owned(),
-                engine_artifact_id: "linux-amd64-cuda".to_owned(),
-                engine_artifact_reference: "docker.io/vllm/vllm-openai@sha256:d392".to_owned(),
-                engine_parameter_values: Some(ParameterValues {
-                    values: vec![
-                        ParameterValue {
-                            parameter_id: "kv-cache-memory-bytes".to_owned(),
-                            value: Some(EngineValue::UnsignedInteger(6_000_000_000)),
-                        },
-                        ParameterValue {
-                            parameter_id: "prefix-caching".to_owned(),
-                            value: Some(EngineValue::Boolean(false)),
-                        },
-                    ],
-                }),
-                option_values: vec![ModelOptionValues {
-                    option_id: "mtp".to_owned(),
-                    values: vec![ModelOptionParameterValue {
-                        parameter_id: "token-count".to_owned(),
-                        value: Some(OptionValue::UnsignedInteger(0)),
-                    }],
-                }],
-                custom_argument_tokens: vec![
-                    "--seed".to_owned(),
-                    "7".to_owned(),
-                    "--api-key".to_owned(),
-                    "<redacted>".to_owned(),
-                ],
-                memory_mode: Some(DeploymentMemoryMode {
-                    mode: Some(Mode::FullGpu(FullGpuMemoryMode {})),
-                }),
-            }),
-            node: Some(WorkloadResourceNode {
-                node_id: "gpu1".to_owned(),
-                host_total_memory_bytes: Some(64_000_000_000),
-                host_available_memory_bytes: Some(40_000_000_000),
-                devices: vec![WorkloadResourceDevice {
-                    device_id: "GPU-1".to_owned(),
-                    model: "NVIDIA GeForce RTX 5090".to_owned(),
-                    driver_version: "580.95".to_owned(),
-                    memory_architecture: AcceleratorMemoryArchitecture::Dedicated.into(),
-                    total_memory_bytes: Some(34_190_917_632),
-                    attributed_memory_bytes: 30_559_698_944,
-                    unattributed_peak_memory_bytes: Some(1_200_000_000),
-                }],
-            }),
-            observation: Some(WorkloadResourceObservation {
-                kind: WorkloadResourceObservationKind::Startup.into(),
-                since_ready: Some(ProtoDuration {
-                    seconds: 12,
-                    nanos: 0,
-                }),
-                attributed_memory_bytes: 30_559_698_944,
-                started_context: Some(StartedContext {
-                    total_context_tokens: Some(172_480),
-                    context_tokens_per_request: Some(43_120),
-                    overcommit: None,
-                }),
-                attributed_scope: AttributedMemoryScope::Accelerator.into(),
-                total_memory_use_bytes: None,
-                host_used_increase_bytes: None,
-                engine_facts: Some(EngineFacts::Vllm(VllmStartupFacts {
-                    extractor_version: 1,
-                    kv_cache_token_capacity: Some(172_480),
-                    kv_cache_reserved_bytes: Some(6_002_196_234),
-                    model_loading_bytes: Some(22_913_568_604),
-                    cuda_graph_bytes: Some(601_295_421),
-                    startup_cuda_free_bytes: Some(33_135_910_010),
-                })),
-            }),
+            line: Some(Line::Launch(LaunchLine::default())),
         }
     }
 }

@@ -255,6 +255,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
     // Generation gets its whole timeout from admission, whatever the hold took.
     watchers.restart_timeout();
     meter.admitted();
+    let images = crate::router::selection::image_count(&request);
     let mut attempted_deployments = BTreeSet::new();
     // The request counts in flight on the deployment of its current attempt until the response
     // ends; it lives until the function returns, after the response is written.
@@ -275,7 +276,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
             fallback_group_index,
             attempt_index,
         );
-        meter.start_attempt(lease.target());
+        meter.start_attempt(lease.target(), images);
         let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
         // Replacing the previous attempt's claim ends the request on that deployment.
         _activity = Some(activity);
@@ -404,6 +405,13 @@ async fn serve_route<W: AsyncWrite + Unpin>(
                         response_committed = committed,
                         "inference stream failed",
                     );
+                }
+                if let Ok(StreamWriteOutcome::Failed {
+                    memory_refusal: true,
+                    ..
+                }) = &result
+                {
+                    meter.memory_refused();
                 }
                 let (attempt_outcome, stage) = stream_attempt_end(&result);
                 meter.end_attempt(attempt_outcome, stage);
@@ -536,6 +544,11 @@ fn end_answered_attempt(
                 meter.observe_decision_usage(usage);
             }
         }
+        Ok(
+            InferenceResponse::Chat(ChatResponse::Passthrough(response))
+            | InferenceResponse::Decision(DecisionResponse::Passthrough(response)),
+        ) if response.memory_refusal => meter.memory_refused(),
+        Err(error) if error.is_memory_refusal() => meter.memory_refused(),
         _ => {}
     }
     meter.end_attempt(outcome, stage);

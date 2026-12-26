@@ -12,7 +12,7 @@ use tracing::{error, info};
 pub struct BackendConfiguration {
     pub site_paths: SitePaths,
     pub role: BackendRole,
-    /// Local directory receiving workload resource telemetry, or none to record nothing.
+    /// Local directory receiving telemetry records, or none to record nothing.
     pub telemetry_directory: Option<PathBuf>,
     /// Dotcore sources this process's SiteNode builds Nix artifacts from: its development checkout,
     /// without which `self` deployments fail on this node, and the source a packaged runtime was

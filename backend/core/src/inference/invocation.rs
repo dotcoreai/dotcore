@@ -90,6 +90,10 @@ pub(crate) struct InferencePassthroughResponse {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
+
+    /// Whether the engine refused the request for lack of memory, as its engine binding
+    /// recognized from the response. It never changes what the client receives.
+    pub(crate) memory_refusal: bool,
 }
 
 /// Failure of one inference attempt, independent of how the target was reached.
@@ -123,6 +127,17 @@ impl InferenceError {
     /// A provider failure with a fixed message and no source.
     pub(crate) fn provider(message: &str) -> Self {
         Self::Provider(anyhow::anyhow!(message.to_owned()))
+    }
+
+    /// A provider failure `source` that the engine's answer names as a refusal or failure for lack
+    /// of memory. It falls back, answers and reports its stage exactly as `source` alone does.
+    pub(crate) fn memory_refusal(source: anyhow::Error) -> Self {
+        Self::Provider(source.context(MemoryRefusal))
+    }
+
+    /// Whether the engine refused or failed the attempt for lack of memory.
+    pub(crate) fn is_memory_refusal(&self) -> bool {
+        matches!(self, Self::Provider(source) if source.downcast_ref::<MemoryRefusal>().is_some())
     }
 
     /// Whether the router may still try another target after this failure.
@@ -176,6 +191,11 @@ impl InferenceError {
     }
 }
 
+/// Marks a provider failure the engine's answer names as a refusal or failure for lack of memory.
+#[derive(Debug, thiserror::Error)]
+#[error("engine refused the request for lack of memory")]
+struct MemoryRefusal;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +237,37 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_memory_refusal_keeps_the_stage_and_disposition_of_the_failure_it_marks() {
+        let frame = || {
+            anyhow::Error::new(TransportError::EngineStreamError(
+                super::super::openai_compatible_codec::StreamErrorFrame {
+                    status: 500,
+                    body: b"{}".to_vec(),
+                },
+            ))
+        };
+        let refusal = InferenceError::memory_refusal(frame());
+        let failure = InferenceError::Provider(frame());
+
+        assert_eq!(
+            (
+                refusal.is_memory_refusal(),
+                refusal.stage(),
+                refusal.disposition()
+            ),
+            (
+                true,
+                "engine_error",
+                InferenceAttemptDisposition::StartedOrAmbiguous
+            )
+        );
+        assert_eq!(
+            (failure.is_memory_refusal(), failure.stage()),
+            (false, "engine_error")
+        );
+        assert!(!InferenceError::Unavailable(anyhow::anyhow!("refused")).is_memory_refusal());
     }
 }

@@ -842,28 +842,527 @@ fn dev_commands_without_a_master_catalog_name_the_option_and_variable() {
         }
     }
 
-    let telemetry = dotc()
+    assert_telemetry_failure(
+        telemetry_analysis("fit")
+            .env_remove("DOTCORE_CATALOG_DIR")
+            .env("DOTCORE_TELEMETRY_DIR", "/tmp/no-telemetry"),
+        missing,
+    );
+}
+
+#[test]
+fn telemetry_distinguishes_unconfigured_and_missing_directories() {
+    let root = support::canonical_tempdir().expect("temporary site paths");
+    assert_telemetry_failure(
+        telemetry_analysis("fit")
+            .env("HOME", root.path())
+            .env_remove("DOTCORE_CATALOG_DIR"),
+        "no telemetry directory: pass --telemetry-dir, set DOTCORE_TELEMETRY_DIR, or configure a site with --site-dir or DOTCORE_SITE_DIR",
+    );
+    assert_telemetry_failure(
+        telemetry_analysis("check")
+            .env("DOTCORE_SITE_DIR", root.path().join("env-site"))
+            .arg("--site-dir")
+            .arg(root.path()),
+        &format!(
+            "read telemetry records: telemetry directory {} does not exist",
+            root.path().join("telemetry").display()
+        ),
+    );
+}
+
+#[tokio::test]
+async fn telemetry_fit_and_check_read_standalone_workload_evidence() {
+    use dotcore::{development::append_development_telemetry, telemetry::RecordLines};
+    use dotcore_proto::dotcore::telemetry::record::v1::record_line::Line;
+
+    const RECORD_ID: &str = "q4-k-m-f16-8192-p1";
+    const TOTAL_BYTES: u64 = 22_810_181_632;
+
+    let root = support::canonical_tempdir().expect("temporary site paths");
+    let site = root.path().join("site");
+    let telemetry = site.join("telemetry");
+    let source = sizing_fit_fixture().join("telemetry");
+    let mut record = RecordLines::read_launches_and_memory(&[source])
+        .expect("read fixture records")
+        .lines
+        .into_iter()
+        .find(|record| record.line.record_id == RECORD_ID)
+        .expect("fixture workload observation")
+        .line;
+    let Some(Line::Launch(launch)) = &mut record.line else {
+        panic!("expected a launch line");
+    };
+    let peak = launch
+        .development
+        .as_mut()
+        .and_then(|run| run.peak.as_mut())
+        .and_then(|peak| peak.highest.as_mut())
+        .expect("fixture peak");
+    // The synthetic total includes the fixture's GPU bytes and 128 MiB of host allocations.
+    peak.host_bytes = Some(128 * 1024 * 1024);
+    peak.total_bytes = Some(TOTAL_BYTES);
+
+    let path = append_development_telemetry("cli-contract-telemetry", telemetry.clone(), record)
+        .await
+        .expect("write standalone workload evidence")
+        .expect("record file");
+    assert_eq!(path.parent(), Some(telemetry.join("records").as_path()));
+    assert!(!site.join("site.yaml").exists());
+    assert!(!site.join("node.yaml").exists());
+
+    assert_telemetry_failure(
+        telemetry_analysis("fit").env("DOTCORE_SITE_DIR", &site),
+        "fit sizing constants: every matching record was left out of the fit: legacy measurement has no verified scenario; use it to check the estimate",
+    );
+    let check = telemetry_analysis("check")
+        .env("DOTCORE_SITE_DIR", "relative")
+        .env("DOTCORE_TELEMETRY_DIR", &telemetry)
+        .output()
+        .expect("check written telemetry");
+    assert_eq!(check.status.code(), Some(0), "{}", text(&check.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).expect("check report");
+    assert_eq!(report["payload"]["record_count"], 1);
+    let point = &report["payload"]["check"]["points"][0];
+    assert_eq!(point["record_id"], RECORD_ID);
+    assert_eq!(point["reading"], "total-memory-use");
+    assert_eq!(point["observed"], TOTAL_BYTES);
+
+    assert_telemetry_failure(
+        telemetry_analysis("check")
+            .env("DOTCORE_SITE_DIR", &site)
+            .env("DOTCORE_TELEMETRY_DIR", &telemetry)
+            .arg("--telemetry-dir")
+            .arg(root.path())
+            .arg("--telemetry-dir")
+            .arg(&site),
+        "check stored sizing constants: no telemetry record matches the series []; refusing to fit a different series (0 matching records with custom arguments were skipped)",
+    );
+}
+
+#[test]
+fn telemetry_strict_fit_freezes_a_candidate_without_making_a_product_offer() {
+    use dotcore_catalog::test_support::{
+        create_empty_catalog_source, write_sizing_engine, write_sizing_model,
+    };
+    use serde_json::{Value, json};
+
+    let temporary = crate::support::canonical_tempdir().expect("fixture directory");
+    let root = temporary.path();
+    let catalog = root.join("catalog");
+    create_empty_catalog_source(&catalog);
+    write_sizing_engine(&catalog);
+    write_sizing_model(&catalog, "");
+    let command = |action: &str| {
+        let mut command = isolated_dotc();
+        command
+            .args([
+                "dev",
+                "telemetry",
+                action,
+                "--model-id=fixture-model",
+                "--configuration-id=local",
+                "--hardware-class-id=nvidia",
+                "--binding-id=sized",
+            ])
+            .env("DOTCORE_CATALOG_DIR", &catalog);
+        command
+    };
+    let run = |command: &mut Command, success| {
+        let output = command.output().expect("run strict telemetry command");
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{command:?}: {}\n{}",
+            text(&output.stderr),
+            text(&output.stdout)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).expect("strict JSON envelope")
+    };
+    let target = json!({ "catalogRevision": "fixture-revision", "modelId": "fixture-model",
+        "configurationId": "local", "hardwareClassId": "nvidia", "bindingId": "sized", "engineReleaseId": "fixture-engine" });
+    let method = json!({ "host": "HOST_MEMORY_METHOD_UNAVAILABLE", "gpuScope": "ATTRIBUTED_SCOPE_ACCELERATOR",
+        "gpuSource": "GPU_MEMORY_SOURCE_PROCESS_OBSERVATIONS" });
+    let quality = |quantity| {
+        json!({"quantity": quantity, "usableReads": 1, "missedSlots": 0,
+        "lateReads": 0, "firstUsableOffsetMs": 2, "lastUsableOffsetMs": 2, "longestGapMs": 8, "method": method })
+    };
+    let point = |name: &str, context, active| {
+        let parameters = json!([
+            {"parameterId": "context-per-request", "unsignedInteger": context},
+            {"parameterId": "total-context", "unsignedInteger": 4 * context},
+            {"parameterId": "parallel-requests", "unsignedInteger": 4},
+            {"parameterId": "prompt-cache-memory-mib", "unsignedInteger": 0}
+        ]);
+        let key = json!({"deploymentId": name, "lifecycleGeneration": 1, "engineStart": 1});
+        let source = if active {
+            "LAUNCH_SOURCE_DEVELOPMENT"
+        } else {
+            "LAUNCH_SOURCE_DEPLOYMENT"
+        };
+        let size = 4 * context + 192;
+        let memory = json!({"gpus": [{"bytes": size}], "totalBytes": size});
+        let mut launch = json!({ "recordId": name, "key": key, "launch": {
+            "startedAtUnixMs": 1, "build": {"nodeRevision": "fixture-node", "catalogRevision": "fixture-revision"},
+            "eligibility": {"source": source}, "memoryMethod": method,
+            "inputs": {"modelId": "fixture-model", "configurationId": "local", "profileId": "balanced", "hardwareClassId": "nvidia",
+                "modelArtifactBindingId": "sized", "modelArtifactId": "sized-weights", "engineReleaseId": "fixture-engine",
+                "engineArtifactId": "linux-amd64", "engineVersion": "fixture", "maximumContextTokens": 262144,
+                "engineCache": "ENGINE_CACHE_STATE_NONE", "memoryMode": "MEMORY_MODE_BY_CONTEXT", "engineParameterValues": parameters},
+            "machine": {"hostMemoryBytes": 200000, "gpus": [{"model": "Synthetic GPU", "deviceId": "gpu0",
+                "memoryArchitecture": "MEMORY_ARCHITECTURE_DEDICATED", "memoryBytes": 100000}]},
+            "startup": {"outcome": "STARTUP_OUTCOME_READY", "durationMs": 5, "ready": memory, "readyMemoryMethod": method,
+                "readyAcquisition": {"startSinceLaunchMs": 5, "endSinceLaunchMs": 6}, "llamaCpp": {"layersOnGpu": 1, "layerCount": 1}}
+        }});
+        let mut cell = json!({"id": name, "profileId": "balanced", "engineParameterValues": parameters,
+            "optionValues": [], "auxiliaryArtifactIds": [], "claims": {},
+            "attempt": {"launchKey": key, "launchRecordId": name}});
+        let mut rows = vec![];
+        if active {
+            launch["launch"]["development"] = json!({"controlled": {
+                "outcome": "MEASUREMENT_OUTCOME_FINISHED", "endSinceLaunchMs": 21,
+                "capacityDecision": {"sinceLaunchMs": -5, "policy": "CAPACITY_POLICY_TOTAL", "pools": [
+                    {"kind": "CAPACITY_POOL_KIND_DEVICE", "totalBytes": 100000}, {"kind": "CAPACITY_POOL_KIND_HOST", "totalBytes": 200000}],
+                    "scenario": {"engineParameterValues": [parameters[2].clone(), parameters[3].clone()]}}
+            }});
+            let load = json!({"contextTokens": 8, "parallelRequests": 1});
+            cell["load"] = load.clone();
+            cell["attempt"]["scenario"] = json!({"recordId": "holdout-window", "number": 1});
+            cell["claims"] = json!({"predictionToleranceBytes": 0, "windowSafety": true, "projection": "CAPACITY_POLICY_TOTAL"});
+            let mut gpu = quality("MEMORY_QUANTITY_GPU");
+            gpu["gpuIndex"] = json!(0);
+            gpu["method"].as_object_mut().unwrap().remove("host");
+            let peak = json!({"highest": memory, "highestTotalOffsetMs": 2, "readingCount": 1, "intervalMs": 10,
+                "coverage": {"startSinceLaunchMs": 10, "endSinceLaunchMs": 20, "firstSampleSinceLaunchMs": 12,
+                    "lastSampleSinceLaunchMs": 12, "longestGapMs": 8, "complete": true},
+                "readQuality": {"attemptedReads": 1, "pools": [gpu, quality("MEMORY_QUANTITY_TOTAL")]}});
+            rows.push(json!({"recordId": "holdout-window", "key": key, "memory": { "peak": peak,
+                "scenario": {"number": 1, "requested": load, "outcome": "MEASUREMENT_OUTCOME_FINISHED", "endReceivedSinceLaunchMs": 20,
+                    "observed": {"started": 1, "succeeded": 1, "mostAtOnce": 1, "promptTokens": 6, "completionTokens": 2, "largestContextTokens": 8},
+                    "active": {"peak": peak, "source": "ENGINE_FACT_SOURCE_ENGINE_STATUS", "timingUncertaintyMs": 1,
+                        "acquisitions": {"startSinceLaunchMs": 11, "endSinceLaunchMs": 13},
+                        "requests": [{"requestIndex": 1, "progressBeforeTokens": 1, "progressAfterTokens": 1, "contextTokens": 8}]}}
+            }}));
+        }
+        rows.push(launch);
+        (cell, rows)
+    };
+    let write_records = |dir: &Path, rows: &[Value]| {
+        let records = dir.join("records");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("2026-12-26.jsonl"),
+            rows.iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    };
+    let manifest = |phase, cells: Vec<Value>| {
+        json!({ "target": target, "nodeRevision": "fixture-node",
+        "developmentBuild": false, "engineArtifactId": "linux-amd64", "engineCache": "ENGINE_CACHE_STATE_NONE",
+        "memoryMethod": method, "phase": phase, "quantity": "attributed_bytes", "maximumSkewMs": 2, "cells": cells })
+    };
+    let train = root.join("train");
+    let (first, mut rows) = point("train-one", 4096, false);
+    let (second, other) = point("train-two", 16384, false);
+    rows.extend(other);
+    let mut gpu = quality("MEMORY_QUANTITY_GPU");
+    gpu["gpuIndex"] = json!(0);
+    gpu["method"].as_object_mut().unwrap().remove("host");
+    rows.push(
+        json!({"recordId":"train-last", "key":rows[0]["key"], "memory":{
+            "stop":{"reason":"STOP_REASON_STOPPED","sinceReadyMs":10},
+            "peak":{"highest":{"gpus":[{"bytes":16600}]},"intervalMs":10,
+                "readQuality":{"attemptedReads":1,"pools":[gpu]}}
+        }}),
+    );
+    write_records(&train, &rows);
+    let training = root.join("training.json");
+    std::fs::write(
+        &training,
+        manifest("ready", vec![first, second]).to_string(),
+    )
+    .unwrap();
+    let fit = run(
+        command("fit")
+            .args([
+                "--catalog-revision=fixture-revision",
+                "--equation",
+                "${base} + ${total-context}",
+                "--parameter=base",
+            ])
+            .arg("--manifest")
+            .arg(&training)
+            .arg("--telemetry-dir")
+            .arg(&train),
+        true,
+    );
+    let base = fit["payload"]["fit"]["fit"]["joint"]["parameters"]["base"]
+        .as_f64()
+        .expect("fitted base");
+    assert_eq!(base, 192.0);
+    assert_eq!(fit["payload"]["fit"]["fit"]["point_count"], 2);
+    let growth = &fit["payload"]["fit"]["fit"]["warm_growth"];
+    let launches = growth["realizations"].as_array().unwrap();
+    assert_eq!(
+        launches
+            .iter()
+            .map(|launch| (&launch["owner_id"], &launch["growth_bytes"]))
+            .collect::<Vec<_>>(),
+        [
+            (&json!("train-one"), &json!(24)),
+            (&json!("train-two"), &Value::Null)
+        ]
+    );
+    assert_eq!(growth["maximum_growth_bytes"], Value::Null);
+    assert_eq!(fit["payload"]["fit"]["fit"]["proposal"]["block"], "");
+    assert_eq!(
+        fit["payload"]["fit"]["allowance_support"]["outcome"],
+        "insufficient"
+    );
+
+    let candidate = root.join("candidate.json");
+    std::fs::write(
+        &candidate,
+        json!({"target": target, "sizing": {"constants": {"base": base as u64},
+        "acceleratorMemory": {"equation": "${base} + ${total-context}", "allowance": "1000"}}})
+        .to_string(),
+    )
+    .unwrap();
+    let digest = run(
+        command("check")
+            .arg("--print-candidate-digest")
+            .arg("--candidate")
+            .arg(&candidate),
+        true,
+    );
+    let (holdout, lines) = point("holdout-launch", 8192, true);
+    let mut expected = manifest("active", vec![holdout]);
+    expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    let holdouts = root.join("holdouts.json");
+    let evidence = root.join("holdout");
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    write_records(&evidence, &lines);
+    let check = || {
+        let mut check = command("check");
+        check
+            .arg("--catalog-revision=fixture-revision")
+            .arg("--manifest")
+            .arg(&holdouts)
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--telemetry-dir")
+            .arg(&evidence);
+        check
+    };
+    let result = run(&mut check(), true);
+    let report = &result["payload"]["check"];
+    let cell = &report["evidence"]["cells"][0];
+    assert_eq!(report["catalog_sized"], false);
+    assert!(report["product_offer"].is_null());
+    assert_eq!(cell["claims"]["prediction"]["outcome"], "passed");
+    assert_eq!(cell["claims"]["window_safety"]["outcome"], "passed");
+    assert_eq!(
+        cell["candidate"]["projection"]["outcome"]["total_context_tokens"],
+        98304
+    );
+
+    let training_digest = run(
+        command("check")
+            .arg("--print-candidate-digest")
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--training-manifest")
+            .arg(&training),
+        true,
+    )["payload"]["training_manifest_digest"]
+        .clone();
+    let (ready_holdout, ready_rows) = point("ready-holdout", 8192, false);
+    let mut ready_expected = manifest("ready", vec![ready_holdout]);
+    ready_expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    ready_expected["trainingManifestDigest"] = training_digest;
+    ready_expected["cells"][0]["claims"] = json!({"allowanceSupport": true});
+    let ready_manifest = root.join("ready-holdout.json");
+    let ready_dir = root.join("ready-holdout");
+    std::fs::write(&ready_manifest, ready_expected.to_string()).unwrap();
+    write_records(&ready_dir, &ready_rows);
+    let ready_check = || {
+        let mut check = command("check");
+        check
+            .arg("--catalog-revision=fixture-revision")
+            .arg("--manifest")
+            .arg(&ready_manifest)
+            .arg("--candidate")
+            .arg(&candidate)
+            .arg("--telemetry-dir")
+            .arg(&ready_dir)
+            .arg("--telemetry-dir")
+            .arg(&train);
+        check
+    };
+    let result = run(
+        ready_check().arg("--training-manifest").arg(&training),
+        true,
+    );
+    let result = &result["payload"]["check"];
+    let cell = &result["evidence"]["cells"][0];
+    assert_eq!(cell["claims"]["allowance_support"]["outcome"], "passed");
+    let range = &cell["allowance_range"];
+    assert_eq!(range["total_context_tokens"], json!([16384, 65536]));
+    assert_eq!(range["local_slopes"][0]["delta_bytes"], 49152);
+    assert_eq!(
+        result["training"]["cells"][0]["observations"][0]["residual_bytes"],
+        0
+    );
+    assert_eq!(cell["allowance_range"]["phases"], json!(["ready"]));
+    assert_eq!(
+        run(&mut ready_check(), false)["payload"]["check"]["evidence"]["cells"][0]["claims"]["allowance_support"]
+            ["outcome"],
+        "insufficient"
+    );
+
+    // A changed training manifest must not silently drop a planned launch.
+    let mut reduced: Value = serde_json::from_slice(&std::fs::read(&training).unwrap()).unwrap();
+    reduced["cells"].as_array_mut().unwrap().pop();
+    let reduced_path = root.join("reduced-training.json");
+    std::fs::write(&reduced_path, reduced.to_string()).unwrap();
+    let changed = run(
+        ready_check().arg("--training-manifest").arg(reduced_path),
+        false,
+    );
+    assert_eq!(
+        changed["payload"]["check"]["evidence"]["cells"][0]["claims"]["allowance_support"]["outcome"],
+        "insufficient"
+    );
+    assert_telemetry_failure(
+        check().arg("--observed=total-memory-use"),
+        "--observed does not match the manifest quantity",
+    );
+
+    let mut invalid_capacity = lines.clone();
+    invalid_capacity[1]["launch"]["development"]["controlled"]["capacityDecision"]["sinceLaunchMs"] =
+        json!(1);
+    write_records(&evidence, &invalid_capacity);
+    let result = run(&mut check(), false);
+    let claims = &result["payload"]["check"]["evidence"]["cells"][0]["claims"];
+    assert_eq!(claims["prediction"]["outcome"], "passed");
+    assert_eq!(claims["window_safety"]["outcome"], "passed");
+    assert_eq!(claims["candidate_projection"]["outcome"], "insufficient");
+    assert!(
+        claims["candidate_projection"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("after launch")
+    );
+    write_records(&evidence, &lines);
+
+    expected["cells"][0]["claims"]["productOffer"] = json!(true);
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    let result = run(&mut check(), false);
+    assert_eq!(
+        result["payload"]["check"]["evidence"]["cells"][0]["claims"]["product_offer"]["outcome"],
+        "insufficient"
+    );
+
+    expected["cells"][0]["claims"]["predictionToleranceByte"] = json!(0);
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    let malformed = check().output().expect("malformed claims rejected");
+    assert_eq!(malformed.status.code(), Some(1));
+    assert!(malformed.stdout.is_empty());
+    assert!(text(&malformed.stderr).contains("unknown field `predictionToleranceByte`"));
+
+    let (mut ordinary, mut records) = point("ordinary", 8192, false);
+    ordinary["claims"] =
+        json!({"predictionToleranceBytes": 0, "servingRequests": true, "windowSafety": true});
+    ordinary["attempt"]["servingRecordIds"] = json!(["last", "requests"]);
+    let key = ordinary["attempt"]["launchKey"].clone();
+    let mut expected = manifest("ready", vec![ordinary]);
+    expected["candidateDigest"] = digest["payload"]["candidate_digest"].clone();
+    std::fs::write(&holdouts, expected.to_string()).unwrap();
+    records.push(json!({"recordId":"last", "key":key, "memory":{
+        "stop":{"reason":"STOP_REASON_STOPPED","sinceReadyMs":10},
+        "peak":{"highest":{"gpus":[{"bytes":33000}]},"intervalMs":10,
+            "readQuality":{"attemptedReads":1,"pools":[gpu]}}
+    }}));
+    records.push(json!({"recordId":"requests","key":key,"requests":{
+        "timingSource":"TIMING_SOURCE_ROUTER","clockUncertaintyMs":0,"startSinceReadyMs":1,
+        "load":{"started":1,"succeeded":1,"mostAtOnce":1},"droppedSamples":1,
+        "continuity":{"epoch":9,"firstAttemptSequence":2,"nextAttemptSequence":3,
+            "endSinceReadyMs":8,"lostAttempts":0,"unmatchedAttempts":0}
+    }}));
+    write_records(&evidence, &records);
+    let result = run(&mut check(), true);
+    let cell = &result["payload"]["check"]["evidence"]["cells"][0];
+    assert_eq!(cell["selected_bytes"], 32960);
+    assert_eq!(
+        cell["serving"]["windows"][0]["samples"][0]["growth_bytes"],
+        40
+    );
+    assert_eq!(cell["serving"]["batches"][0]["window_record_id"], "last");
+    assert_eq!(cell["serving"]["continuity"]["outcome"], "insufficient");
+
+    // The same records score the peak after Ready, 40 bytes above the reading at Ready.
+    let ready = expected.clone();
+    expected["phase"] = json!("ready_to_stop");
+    for (tolerance, passes) in [(40, true), (39, false)] {
+        expected["cells"][0]["claims"]["predictionToleranceBytes"] = json!(tolerance);
+        std::fs::write(&holdouts, expected.to_string()).unwrap();
+        let result = run(&mut check(), passes);
+        let evidence = &result["payload"]["check"]["evidence"];
+        assert_eq!(evidence["phase"], "ready_to_stop");
+        assert_eq!(evidence["quantity"], "attributed_bytes");
+        let scored = &evidence["cells"][0]["observations"][0];
+        assert_eq!(scored["observed_bytes"], 33000);
+        assert_eq!(scored["residual_bytes"], 40);
+        assert_eq!(scored["tolerance_bytes"], tolerance);
+        assert_eq!(scored["headroom_bytes"], 960);
+    }
+    std::fs::write(&holdouts, ready.to_string()).unwrap();
+
+    records.pop();
+    write_records(&evidence, &records);
+    let result = run(&mut check(), false);
+    let cell = &result["payload"]["check"]["evidence"]["cells"][0];
+    assert_eq!(cell["claims"]["prediction"]["outcome"], "passed");
+    assert_eq!(
+        cell["serving_custody"]["requests"]["outcome"],
+        "insufficient"
+    );
+    assert!(
+        cell["serving_custody"]["requests"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requests")
+    );
+}
+
+fn telemetry_analysis(action: &str) -> Command {
+    let mut command = isolated_dotc();
+    command
         .args([
             "dev",
             "telemetry",
-            "fit",
-            "--telemetry-dir",
-            "/tmp/no-telemetry",
-            "--model-id",
-            "model",
-            "--configuration-id",
-            "configuration",
-            "--hardware-class-id",
-            "class",
-            "--binding-id",
-            "binding",
+            action,
+            "--model-id=nanbeige-4-3-33b",
+            "--configuration-id=llama-cpp",
+            "--hardware-class-id=nvidia-unified",
+            "--binding-id=q4-k-m",
         ])
-        .clear_test_environment()
-        .output()
-        .expect("telemetry fit");
-    assert_eq!(telemetry.status.code(), Some(1));
-    assert!(telemetry.stdout.is_empty());
-    assert_eq!(text(&telemetry.stderr), format!("{missing}\n"));
+        .env("DOTCORE_CATALOG_DIR", sizing_fit_fixture().join("catalog"));
+    command
+}
+
+fn sizing_fit_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/sizing-fit")
+}
+
+fn assert_telemetry_failure(command: &mut Command, expected: &str) {
+    let output = command.output().expect("run telemetry analysis");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+    assert!(output.stdout.is_empty(), "{command:?}");
+    assert_eq!(stderr, format!("{expected}\n"), "{command:?}");
 }
 
 #[test]
@@ -1181,7 +1680,7 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert!(capacity.expect("GPU memory capacity") > observed_max);
 
     assert_eq!(payload["telemetry"]["status"], "recorded");
-    assert_eq!(payload["telemetry"]["engine_facts"], "unsupported");
+    assert_eq!(payload["telemetry"]["engine_facts"], "extracted");
     let record_path = payload["telemetry"]["path"].as_str().expect("record path");
     assert!(record_path.starts_with(telemetry.path().to_str().expect("UTF-8 telemetry path")));
     let records = std::fs::read_to_string(record_path).expect("telemetry records");
@@ -1189,23 +1688,43 @@ fn hw_nvidia_workload_vram_attributes_the_owned_process_to_one_device() {
     assert_eq!(lines.len(), 1);
     let record: serde_json::Value = serde_json::from_str(lines[0]).expect("record JSON");
     assert_eq!(record["recordId"], payload["telemetry"]["record_id"]);
-    assert_eq!(record["source"], "WORKLOAD_RESOURCE_SOURCE_DEVELOPMENT");
-    assert_eq!(record["inputs"]["modelId"], "gemma-4-e2b");
-    assert_eq!(record["inputs"]["profileId"], "fast-start");
-    assert!(
-        !launch_payload["engine_parameter_values"]["values"]
-            .as_array()
-            .expect("launch parameter values")
-            .is_empty()
+    // The first measurement of a launch is its launch line.
+    let launch = &record["launch"];
+    assert_eq!(launch["eligibility"]["source"], "LAUNCH_SOURCE_DEVELOPMENT");
+    assert_eq!(launch["inputs"]["modelId"], "gemma-4-e2b");
+    // Integer and boolean engine values are recorded as launched; free text never is.
+    let launched = launch_payload["engine_parameter_values"]["values"]
+        .as_array()
+        .expect("launch parameter values")
+        .iter()
+        .filter(|value| value.get("unsignedInteger").is_some() || value.get("boolean").is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!launched.is_empty());
+    assert_eq!(
+        launch["inputs"]["engineParameterValues"],
+        serde_json::Value::Array(launched)
     );
     assert_eq!(
-        record["inputs"]["engineParameterValues"],
-        launch_payload["engine_parameter_values"]
+        launch["development"]["observation"],
+        "DEVELOPMENT_OBSERVATION_PEAK_UNDER_LOAD"
     );
+    // The record reads memory as a deployment does, at each of the sampler's instants, so an idle
+    // engine on its own device reads the same bytes.
+    let peak = &launch["development"]["peak"];
     assert_eq!(
-        record["observation"]["attributedMemoryBytes"].as_str(),
+        peak["highest"]["gpus"][0]["bytes"].as_str(),
         Some(observed_max.to_string().as_str())
     );
+    assert_eq!(peak["highest"]["gpus"][0]["othersBytes"], "0");
+    assert_eq!(peak["readingCount"], samples.len());
+    assert_eq!(peak["intervalMs"], 25);
+    // The launch read the memory free before its engine started.
+    let free = &launch["inputs"]["freeBeforeStart"];
+    assert!(free["hostBytes"].as_str().is_some_and(|bytes| bytes != "0"));
+    if memory["architecture"] == "dedicated" {
+        assert_eq!(free["gpuBytes"].as_array().map(Vec::len), Some(1));
+    }
 }
 
 #[test]

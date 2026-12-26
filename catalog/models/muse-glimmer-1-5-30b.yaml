@@ -273,11 +273,105 @@ configurations:
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
-    # Weight floors for the target and default drafter, rounded up to GB, not sizing estimates.
+    # Prompt buffers, windows and checkpoints follow the engine's layout. Measured with one request
+    # from 16,384 to 262,144 tokens.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "hostBaseBytes", "marginBytes"]
+      parameters:
+        # Derived: 13 global layers hold two 128-value heads of keys and values. Only the FP8
+        # rate was measured on this class.
+        kvFp8BytesPerToken: 6656
+        kvInt8BytesPerToken: 7072
+        kvFp16BytesPerToken: 13312
+        kvNvfp4BytesPerToken: 3744
+        # Derived: a prompt's staging buffer, which FP16 does not use. It grows only past 106,496
+        # tokens of one request's context. Counting it on the whole total context keeps the estimate
+        # linear and never below it.
+        stagingBytesPerToken: 1024
+        # Derived: the position table.
+        positionBytesPerToken: 2
+        # Measured on a GB10: what each precision adds over FP8 for one request's sliding windows and
+        # buffers. NVFP4 keeps the windows in FP16.
+        windowInt8ExtraBytes: 8100000
+        windowFp16ExtraBytes: 124000000
+        # Bounded: the drafter with its buffers, credited below the 2.31 GB measured on a GB10.
+        dflashBytes: 2100000000
+        # Bounded: the encoder's working memory for the largest picture, none of it borrowed from
+        # the prompt buffers. A small picture added 67 MB on a GB10.
+        visionBytes: 1000000000
+        # Bounded: every request at the cost of the second one on a GB10, which includes
+        # buffers that are only allocated once. The base is reduced by the first one's share.
+        requestBytes: 480000000
+        # Bounded: with several requests, the page-locked checkpoints, 13 plus 3 per request within
+        # 4 GiB. Two requests on a GB10 added 19 blocks of this size at FP8.
+        checkpointFp8Bytes: 83000000
+        checkpointInt8Bytes: 88000000
+        checkpointFp16Bytes: 165000000
+        # Measured on a GB10: what the other precisions add to one request's checkpoints.
+        hostInt8ExtraBytes: 26000000
+        hostFp16ExtraBytes: 430000000
+        # Bounded: the sliding windows a parked conversation keeps, at FP16.
+        parkedBytes: 165000000
+        # Bounded: the encoder's page-locked weights, the largest picture and the picture cache. A
+        # small picture added 2.1 GB on a GB10.
+        visionHostBytes: 2700000000
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${options.dflash.enabled}, ${dflashBytes}, 0)
+            + if(${options.vision.enabled}, ${visionBytes}, 0)
+            + ${requestBytes} * ${parallel-requests}
+            + if(${options.kv-cache.precision} == "fp8", 1, 0) * ${kvFp8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "int8", 1, 0)
+              * (${kvInt8BytesPerToken} * ${total-context} + ${windowInt8ExtraBytes} * ${parallel-requests})
+            + if(${options.kv-cache.precision} == "fp16", 1, 0)
+              * (${kvFp16BytesPerToken} * ${total-context} + ${windowFp16ExtraBytes} * ${parallel-requests})
+            + if(${options.kv-cache.precision} == "nvfp4", 1, 0)
+              * (${kvNvfp4BytesPerToken} * ${total-context} + ${windowFp16ExtraBytes} * ${parallel-requests})
+            + (if(${options.kv-cache.precision} == "fp16", 0, ${stagingBytesPerToken}) + ${positionBytesPerToken})
+              * ${total-context}
+          allowance: ${marginBytes}
+        # The engine's explicit host features, not its own process.
+        # Idle requests keep their conversation in host memory even with the cache off, so the
+        # allowance holds the larger of the cache and every request's full context.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes}
+            + ${conversation-cache-mib} * MiB
+            + if(${options.kv-cache.precision} == "fp8", 0,
+              if(${options.kv-cache.precision} == "int8", ${hostInt8ExtraBytes}, ${hostFp16ExtraBytes}))
+            + if(${parallel-requests} > 1, 1, 0)
+              * if((13 + 3 * ${parallel-requests}) * if(${options.kv-cache.precision} == "fp8", ${checkpointFp8Bytes}, if(${options.kv-cache.precision} == "int8", ${checkpointInt8Bytes}, ${checkpointFp16Bytes})) < 4096 * MiB,
+              (13 + 3 * ${parallel-requests}) * if(${options.kv-cache.precision} == "fp8", ${checkpointFp8Bytes}, if(${options.kv-cache.precision} == "int8", ${checkpointInt8Bytes}, ${checkpointFp16Bytes})), 4096 * MiB)
+            + if(${options.vision.enabled}, ${visionHostBytes}, 0)
+          allowance: >-
+            if(${conversation-cache-mib} * MiB < (${parallel-requests} * ${parkedBytes}
+              + if(${options.kv-cache.precision} == "fp8", ${kvFp8BytesPerToken}, if(${options.kv-cache.precision} == "int8", ${kvInt8BytesPerToken}, if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvNvfp4BytesPerToken})))
+                * ${total-context}),
+              (${parallel-requests} * ${parkedBytes}
+              + if(${options.kv-cache.precision} == "fp8", ${kvFp8BytesPerToken}, if(${options.kv-cache.precision} == "int8", ${kvInt8BytesPerToken}, if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvNvfp4BytesPerToken})))
+                * ${total-context}),
+              ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        # The default estimate, one request of 32,768 tokens, with the 1% placement keeps free. The
+        # system minimum adds the engine's own process.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
+          minimumMemoryBytesPerDevice: "19920000000"
+          minimumSystemMemoryBytes: "1600000000"
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-11-0", date: "2026-12-24" }
+            parameters:
+              # The measured default launch without its drafter, request and context terms.
+              baseAccelBytes: 16749449984
+              # Derived: ten page-locked checkpoints of 2,048 window tokens.
+              hostBaseBytes: 410000000
+              # Differences between starts and device memory outside the process.
+              marginBytes: 134217728
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
@@ -355,12 +449,108 @@ configurations:
     artifactBindings:
       - bindingId: "basalt-nvfp4"
         modelArtifactId: "basalt-nvfp4"
-    # Weight floors for the target and default drafter, rounded up to GB, not sizing estimates.
+    # Prompt buffers, windows and checkpoints follow the engine's layout. Measured with one request
+    # from 8,192 to 262,144 tokens on a GB10, options one at a time.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "hostBaseBytes", "marginBytes"]
+      parameters:
+        # Derived: 13 global layers hold two 128-value heads of keys and values. The FP8 rate
+        # was measured, and each other precision at 122,880 tokens.
+        kvFp8BytesPerToken: 6656
+        kvInt8BytesPerToken: 7072
+        kvFp16BytesPerToken: 13312
+        kvNvfp4BytesPerToken: 3744
+        # Derived: a prompt's staging buffer, which FP16 does not use. It grows only past 106,496
+        # tokens of one request's context. Counting it on the whole total context keeps the estimate
+        # linear and never below it.
+        stagingBytesPerToken: 1024
+        # Derived: the position table.
+        positionBytesPerToken: 2
+        # Measured: what each precision adds over FP8 for one request's sliding windows and
+        # buffers. NVFP4 keeps the windows in FP16.
+        windowInt8ExtraBytes: 8100000
+        windowFp16ExtraBytes: 124000000
+        # Measured: the drafter with its buffers. Its smaller host share is not credited when off.
+        dflashBytes: 2309000000
+        # Bounded: the encoder's working memory for the largest picture, none of it borrowed from
+        # the prompt buffers. A small picture added 67 MB on a GB10.
+        visionBytes: 1000000000
+        # Bounded: every request at the cost of the second one on a GB10, which includes
+        # buffers that are only allocated once. The base is reduced by the first one's share.
+        requestBytes: 480000000
+        # Bounded: with several requests, the page-locked checkpoints, 13 plus 3 per request within
+        # 4 GiB. Two requests on a GB10 added 19 blocks of this size at FP8.
+        checkpointFp8Bytes: 83000000
+        checkpointInt8Bytes: 88000000
+        checkpointFp16Bytes: 165000000
+        # Measured: what the other precisions add to one request's checkpoints.
+        hostInt8ExtraBytes: 26000000
+        hostFp16ExtraBytes: 430000000
+        # Bounded: the sliding windows a parked conversation keeps, at FP16.
+        parkedBytes: 165000000
+        # Bounded: the encoder's page-locked weights, the largest picture and the picture cache. A
+        # small picture added 2.1 GB on a GB10.
+        visionHostBytes: 2700000000
+        # Bounded: the kernel's own memory for the GPU's allocations, at the share of the cache other
+        # models show. No growth stood out up to 262,144 tokens.
+        hostBytesPerContextToken: 600
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${options.dflash.enabled}, ${dflashBytes}, 0)
+            + if(${options.vision.enabled}, ${visionBytes}, 0)
+            + ${requestBytes} * ${parallel-requests}
+            + if(${options.kv-cache.precision} == "fp8", 1, 0) * ${kvFp8BytesPerToken} * ${total-context}
+            + if(${options.kv-cache.precision} == "int8", 1, 0)
+              * (${kvInt8BytesPerToken} * ${total-context} + ${windowInt8ExtraBytes} * ${parallel-requests})
+            + if(${options.kv-cache.precision} == "fp16", 1, 0)
+              * (${kvFp16BytesPerToken} * ${total-context} + ${windowFp16ExtraBytes} * ${parallel-requests})
+            + if(${options.kv-cache.precision} == "nvfp4", 1, 0)
+              * (${kvNvfp4BytesPerToken} * ${total-context} + ${windowFp16ExtraBytes} * ${parallel-requests})
+            + (if(${options.kv-cache.precision} == "fp16", 0, ${stagingBytesPerToken}) + ${positionBytesPerToken})
+              * ${total-context}
+          allowance: ${marginBytes}
+        # The engine process with its checkpoints, plus the memory in use that no process owns.
+        # Idle requests keep their conversation in host memory even with the cache off, so the
+        # allowance holds the larger of the cache and every request's full context.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes}
+            + ${conversation-cache-mib} * MiB
+            + if(${options.kv-cache.precision} == "fp8", 0,
+              if(${options.kv-cache.precision} == "int8", ${hostInt8ExtraBytes}, ${hostFp16ExtraBytes}))
+            + if(${parallel-requests} > 1, 1, 0)
+              * if((13 + 3 * ${parallel-requests}) * if(${options.kv-cache.precision} == "fp8", ${checkpointFp8Bytes}, if(${options.kv-cache.precision} == "int8", ${checkpointInt8Bytes}, ${checkpointFp16Bytes})) < 4096 * MiB,
+              (13 + 3 * ${parallel-requests}) * if(${options.kv-cache.precision} == "fp8", ${checkpointFp8Bytes}, if(${options.kv-cache.precision} == "int8", ${checkpointInt8Bytes}, ${checkpointFp16Bytes})), 4096 * MiB)
+            + if(${options.vision.enabled}, ${visionHostBytes}, 0)
+            + ${hostBytesPerContextToken} * ${total-context}
+          allowance: >-
+            if(${conversation-cache-mib} * MiB < (${parallel-requests} * ${parkedBytes}
+              + if(${options.kv-cache.precision} == "fp8", ${kvFp8BytesPerToken}, if(${options.kv-cache.precision} == "int8", ${kvInt8BytesPerToken}, if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvNvfp4BytesPerToken})))
+                * ${total-context}),
+              (${parallel-requests} * ${parkedBytes}
+              + if(${options.kv-cache.precision} == "fp8", ${kvFp8BytesPerToken}, if(${options.kv-cache.precision} == "int8", ${kvInt8BytesPerToken}, if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvNvfp4BytesPerToken})))
+                * ${total-context}),
+              ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        # The default estimate, accelerator and host together: one request of 32,768 tokens.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
-          minimumSystemMemoryBytes: "18000000000"
+          minimumMemoryBytesPerDevice: "21140000000"
+          minimumSystemMemoryBytes: "21140000000"
+        bindingSizing:
+          - bindingId: "basalt-nvfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-11-0", date: "2026-12-24" }
+            parameters:
+              # The measured default launch without its drafter, request and context terms.
+              baseAccelBytes: 15912991936
+              # The largest rise in used memory beyond the GPU's own, 1.63 GB, rounded up.
+              hostBaseBytes: 1640000000
+              # Differences between starts.
+              marginBytes: 134217728
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
@@ -438,11 +628,59 @@ configurations:
     artifactBindings:
       - bindingId: "strata-q4-k"
         modelArtifactId: "strata-q4-k"
-    # Weight floors for the target and default drafter, rounded up to GB, not sizing estimates.
+    # Measured with one request from 16,384 to 131,072 tokens.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "marginBytes"]
+      parameters:
+        # 13 global layers hold two 128-value heads of keys and values, with scales in Q8_0.
+        # Derived: each of the 26 buffers rounds up to 2 MiB, which matches every measured context
+        # exactly. The base holds the rounding.
+        kvQ8BytesPerToken: 7072
+        kvFp16BytesPerToken: 13312
+        # Derived: what FP16 adds to the 78 sliding-window buffers, 2 MiB each.
+        windowFp16ExtraBytes: 163577856
+        # Bounded: the drafter with its buffers, credited below the 2.46 GB measured on a GB10.
+        dflashBytes: 2245000000
+        # Bounded: the image encoder expanded to BF16 and its buffers, which load with the first
+        # picture. The largest picture added 4.73 GB on an RTX 5090 and 4.23 GB on a GB10.
+        visionBytes: 4900000000
+        # Bounded: one request's windows in FP16, with every buffer rounded up to 2 MiB. A
+        # second request on a GB10 added less. The base is reduced by the first one's share.
+        requestBytes: 268435456
+        # Bounded: the image encoder's file, one picture's buffers and the picture cache. One
+        # picture of the largest size used far less.
+        visionHostBytes: 2700000000
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${options.dflash.enabled}, ${dflashBytes}, 0)
+            + if(${options.vision.enabled}, ${visionBytes}, 0)
+            + ${requestBytes} * ${parallel-requests}
+            + if(${options.kv-cache.precision} == "fp16", ${windowFp16ExtraBytes}, 0)
+            + if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvQ8BytesPerToken}) * ${total-context}
+          allowance: ${marginBytes}
+        # The engine's explicit host features, not its own process.
+        hostMemory:
+          unit: bytes
+          equation: if(${options.vision.enabled}, ${visionHostBytes}, 0)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
+        # The default estimate, one request of 32,768 tokens, with the 1% placement keeps free. The
+        # system minimum is the engine's own process while it starts.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
+          minimumMemoryBytesPerDevice: "20520000000"
+          minimumSystemMemoryBytes: "2300000000"
+        bindingSizing:
+          - bindingId: "strata-q4-k"
+            evidence: { level: FITTED, engineReleaseId: "strata-0-2-41", date: "2026-12-24" }
+            parameters:
+              # The measured default launch without its drafter, request and context terms. It holds
+              # the largest prefill chunk, 4,096 tokens, so a smaller one never lowers the estimate.
+              baseAccelBytes: 17428382912
+              # Differences between starts and device memory outside the process.
+              marginBytes: 134217728
     engineConfiguration:
       engineKind: "ENGINE_KIND_STRATA"
       strata:
@@ -519,12 +757,66 @@ configurations:
     artifactBindings:
       - bindingId: "strata-q4-k"
         modelArtifactId: "strata-q4-k"
-    # Weight floors for the target and default drafter, rounded up to GB, not sizing estimates.
+    # Measured with one request from 16,384 to 131,072 tokens, options one at a time.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "hostBaseBytes", "marginBytes"]
+      parameters:
+        # 13 global layers hold two 128-value heads of keys and values, with scales in Q8_0.
+        # Both rates were measured.
+        kvQ8BytesPerToken: 7072
+        kvFp16BytesPerToken: 13312
+        # Measured: what FP16 adds to the sliding windows.
+        windowFp16ExtraBytes: 81788928
+        # Measured: the drafter with its buffers.
+        dflashBytes: 2460155904
+        # Bounded: the image encoder expanded to BF16 and its buffers, which load with the first
+        # picture. The largest picture added 4.73 GB on an RTX 5090 and 4.23 GB on a GB10.
+        visionBytes: 4900000000
+        # Bounded: one request's windows in FP16, with every buffer rounded up to 2 MiB. A
+        # second request on a GB10 added less. The base is reduced by the first one's share.
+        requestBytes: 268435456
+        # Bounded: the image encoder's file, one picture's buffers and the picture cache. One
+        # picture of the largest size used far less.
+        visionHostBytes: 2700000000
+        # Bounded: the kernel's own memory for the GPU's allocations, at the share of the cache other
+        # models show. Growth measured up to 1,048,576 tokens was well below it.
+        hostBytesPerContextToken: 600
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes}
+            + if(${options.dflash.enabled}, ${dflashBytes}, 0)
+            + if(${options.vision.enabled}, ${visionBytes}, 0)
+            + ${requestBytes} * ${parallel-requests}
+            + if(${options.kv-cache.precision} == "fp16", ${windowFp16ExtraBytes}, 0)
+            + if(${options.kv-cache.precision} == "fp16", ${kvFp16BytesPerToken}, ${kvQ8BytesPerToken}) * ${total-context}
+          allowance: ${marginBytes}
+        # The engine process, plus the memory in use that no process owns.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes}
+            + ${hostBytesPerContextToken} * ${total-context}
+            + if(${options.vision.enabled}, ${visionHostBytes}, 0)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
+        # The default estimate, accelerator and host together: one request of 32,768 tokens.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "18000000000"
-          minimumSystemMemoryBytes: "18000000000"
+          minimumMemoryBytesPerDevice: "22320000000"
+          minimumSystemMemoryBytes: "22320000000"
+        bindingSizing:
+          - bindingId: "strata-q4-k"
+            evidence: { level: FITTED, engineReleaseId: "strata-0-2-41", date: "2026-12-24" }
+            parameters:
+              # The measured default launch without its drafter, request and context terms. It holds
+              # the largest prefill chunk, 4,096 tokens, so a smaller one never lowers the estimate.
+              baseAccelBytes: 16411967488
+              # The largest rise in used memory beyond the GPU's own and the context term, seen with
+              # a 100,000-token prompt, rounded up.
+              hostBaseBytes: 2650000000
+              # Differences between starts, which moved used memory by up to 0.3 GB.
+              marginBytes: 268435456
     engineConfiguration:
       engineKind: "ENGINE_KIND_STRATA"
       strata:

@@ -107,6 +107,24 @@ test("up bootstraps what is missing, announces it, then starts the stack", async
   assert.equal(await readFile(path.join(root, "frontend", "node_modules", ".dotcore-lock"), "utf8"), "lock-v1\n");
 });
 
+test("up bootstraps a site that already has standalone development telemetry", async (t) => {
+  const { root, run, bootstrapFrontend, recorded } = await fixture(t);
+  await bootstrapFrontend();
+  const directory = path.join(root, "site", "telemetry", "records");
+  await mkdir(directory, { recursive: true });
+  const day = path.join(directory, "2026-12-23.jsonl");
+  await writeFile(day, "measurement\n");
+
+  const first = run(["dev", "up"]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(normalized(root, await recorded()), [...siteInit, "started"]);
+  assert.equal(await readFile(day, "utf8"), "measurement\n");
+
+  const again = run(["dev", "up"]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(normalized(root, await recorded()), [...siteInit, "started", "started"]);
+  assert.equal(await readFile(day, "utf8"), "measurement\n");
+});
 test("up starts silently when both are already bootstrapped", async (t) => {
   const { run, bootstrapFrontend, bootstrapBackend, recorded } = await fixture(t);
   await bootstrapFrontend();

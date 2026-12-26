@@ -38,6 +38,20 @@ just dev::up
 
 Models and apps are added with the `add-model` and `add-app` skills in `.agents/skills/`. Coding agents find them on their own. They're plain Markdown, so you can also follow them by hand.
 
+## Controlled development measurements
+
+Use `dotc dev workload measure` to measure startup and memory under load without creating a deployment. Check free memory first and leave room for the OS. Your caller supplies the traffic. Keep both control streams open and follow the acknowledgements in `dotc dev workload measure --help`.
+
+Keep the ownership handle until cleanup is confirmed. If the session stops unexpectedly, use `dotc dev workload inspect` and `dotc dev workload teardown` with the same handle and runtime scope.
+
+### Checking a proposed sizing equation
+
+1. Collect the original records and matching catalog. Measurements go to the recording node's site folder, even before initialization. For ordinary deployments, include request batches from the site manager. Copy records before resetting or deleting a site.
+2. Separate training launches from independent checks before measuring. Use `dotc dev telemetry fit` to choose the equation and safety margins. Pin the candidate and training data in the test manifest before inspecting the independent results.
+3. Use `dotc dev telemetry check` to compare predictions with each pool's measured use. Check exclusions and gaps before drawing conclusions. A missing reading isn't spare memory.
+
+Both commands read local records by default. See their `--help` for copied inputs and manifests, and [Reading the records](../specs/telemetry.md#reading-the-records) for what the measurements can prove.
+
 ## Workspaces
 
 Each checkout, jj workspace or Git worktree is its own workspace. Each one gets its own ports, site and stack, so several can run side by side.

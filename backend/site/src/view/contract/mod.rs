@@ -808,6 +808,7 @@ fn validate_deployment_status(
             .is_some_and(|failure| !valid_failure(failure))
         || !valid_binding_evidence(readiness, deployment)
         || !valid_progress(lifecycle, deployment)
+        || !valid_engine_launch(deployment)
         || deployment
             .placement
             .as_ref()
@@ -876,6 +877,13 @@ fn valid_accelerator_memory(node_id: &str, memory: &AcceleratorMemoryObservation
             _ => true,
         });
     valid_result && valid_refresh
+}
+
+/// An engine start number counts from one, and a ready time comes only with the start number it
+/// belongs to.
+fn valid_engine_launch(deployment: &ModelDeploymentStatus) -> bool {
+    deployment.engine_start != Some(0)
+        && (deployment.engine_ready_at.is_none() || deployment.engine_start.is_some())
 }
 
 /// A Ready binding names itself with a 64-character lowercase hex token and its runtime

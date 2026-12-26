@@ -626,7 +626,7 @@ mod tests {
         let lease = admitted_lease(Poll::Ready(wait_past_the_limit(&mut answered)));
         assert_eq!(lease.deployment_id(), "fallback");
         answered.meter.admitted();
-        answered.meter.start_attempt(lease.target());
+        answered.meter.start_attempt(lease.target(), 0);
         drop(lease);
         fixture.ready(&[]);
         let mut unanswered = HeldRequest::metered("waits", &metrics);
@@ -1091,6 +1091,7 @@ mod tests {
                 Arc::clone(&recorder) as Arc<dyn dotcore_observability::MetricRecorder>,
                 Arc::clone(&requests) as Arc<dyn dotcore_observability::RecentRequestRecorder>,
                 Arc::new(self.clock.clone()),
+                None,
                 None,
             );
             (metrics, recorder, requests)

@@ -45,7 +45,7 @@ flowchart TB
   R -->|"in process or peer endpoint"| EIR["Hosting node: engine integration registry"]
   EIR -->|"local binding"| W["Engine workload"]
   R -->|"upstream transport"| UP["Upstream endpoint"]
-  R -->|"request metrics, request lifecycle updates"| OBS["Observability"]
+  R -->|"request metrics, lifecycle updates and request batches"| OBS["Observability"]
   R -->|"request activity, wake signals, drained"| MS["Model scheduler"]
   MS -.->|"wake outcomes, wakeable deployments, closes"| R
   MS -.->|"sleeping members"| RM
@@ -55,7 +55,7 @@ flowchart TB
   availability.
 - The inference router carries live requests from the inference API. It applies the route policy to
   the serving targets, dispatches to a node-hosted or upstream serving target, and records request
-  metrics and the lifecycle of each request.
+  metrics, request batches and the lifecycle of each request.
 - The inference controller publishes the deployments a route can use ([models](models.md)).
 - The model scheduler pauses idle deployments, wakes sleeping ones and swaps members of a swap
   group ([scheduling](scheduling.md)).
@@ -334,6 +334,8 @@ flowchart LR
 - A closed node control stream and unrelated changes to the node's view don't revoke it, so a stream
   interruption doesn't cancel requests in flight.
 - Revoking a binding is terminal.
+- Each engine start gets a new binding, even when it restarts in place with the same workload, so a
+  request sent for an earlier start is refused before dispatch, which is safe to fall back from.
 
 ### Publishing request lifecycles
 
@@ -425,6 +427,9 @@ recent requests and a deployment's recent attempts as they run
   [invariants](storage.md#invariants)).
 - Publish each public request's lifecycle to observability's recent request history
   ([publishing request lifecycles](#publishing-request-lifecycles)).
+- Report each chat attempt, including each fallback, on the node-hosted deployment it reached.
+  Attribute it only if the hosting node reports the same engine start at dispatch and completion
+  ([telemetry](telemetry.md#recording-an-engine-start)).
 - Record each deployment's request activity, from admission until its answer ends and across
   fallback attempts, for the model scheduler. Admit no request to a deployment the scheduler closed
   to new requests, and tell the scheduler once its admitted requests have finished
@@ -440,7 +445,8 @@ recent requests and a deployment's recent attempts as they run
 
 #### Interfaces
 
-- Receive: route policy from the route manager, and serving targets from the inference controller.
+- Receive: route policy from the route manager, and serving targets from the inference controller,
+  with the engine start and ready time each hosting node reports for them.
 - Receive: requests by route name from the inference API, and by route identity from the share
   entry point.
 - Receive: wake outcomes, the wakeable deployments, and closes and reopens, from the model

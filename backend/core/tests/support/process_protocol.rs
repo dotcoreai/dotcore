@@ -51,6 +51,9 @@ pub enum ProcessCommand {
     /// Moves the manager's manual clock `by` ahead once every node but `expiring` has renewed
     /// and every `expiring` node has fallen silent.
     AdvanceClock { by: Duration, expiring: Vec<String> },
+
+    /// Lets every held simulated inference attempt finish, and every later one run unheld.
+    ReleaseHeldInference,
 }
 
 /// Static test settings of one backend subprocess, decided by the harness before it starts.
@@ -163,14 +166,15 @@ impl ProcessSettings {
     }
 
     /// Answers the harness's commands on standard input for the rest of this subprocess's life,
-    /// acting on the controls the backend runs with: `runtime` for simulated runtime gates and
-    /// `manager_clock` for a manager's manual clock.
+    /// acting on the controls the backend runs with: `runtime` for simulated runtime gates,
+    /// `inference` for held simulated inference and `manager_clock` for a manager's manual clock.
     ///
     /// A plain thread reads standard input so a blocked read never holds the backend's runtime
     /// open; it ends when the harness closes standard input or the process exits.
     pub(super) fn serve_commands(
         &self,
         runtime: Option<SimulatedRuntimeTestSupport>,
+        inference: Option<SimulatedInferenceTestSupport>,
         manager_clock: Option<ManagerClock>,
     ) {
         let gates = self.model_transition_gates.then_some(runtime).flatten();
@@ -179,7 +183,12 @@ impl ProcessSettings {
                 let request: CommandRequest =
                     serde_json::from_str(&line.expect("subprocess command line"))
                         .expect("decode subprocess command");
-                let result = execute(request.command, gates.as_ref(), manager_clock.as_ref());
+                let result = execute(
+                    request.command,
+                    gates.as_ref(),
+                    inference.as_ref(),
+                    manager_clock.as_ref(),
+                );
                 let acknowledgment = serde_json::to_string(&CommandAcknowledgment {
                     id: request.id,
                     result,
@@ -270,6 +279,7 @@ struct CommandAcknowledgment {
 pub fn execute(
     command: ProcessCommand,
     gates: Option<&SimulatedRuntimeTestSupport>,
+    inference: Option<&SimulatedInferenceTestSupport>,
     manager_clock: Option<&ManagerClock>,
 ) -> Result<(), String> {
     let gates = || gates.ok_or_else(|| "model transition gates are not enabled".to_owned());
@@ -279,6 +289,9 @@ pub fn execute(
         ProcessCommand::AdvanceClock { by, expiring } => manager_clock
             .ok_or_else(|| "the manager does not run on a manual clock".to_owned())?
             .advance(by, &expiring, ADVANCE_DEADLINE)?,
+        ProcessCommand::ReleaseHeldInference => inference
+            .ok_or_else(|| "simulated inference is not held".to_owned())?
+            .release_blocked_inference(),
     }
     Ok(())
 }

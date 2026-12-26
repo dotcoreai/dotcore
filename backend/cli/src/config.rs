@@ -132,3 +132,77 @@ pub(crate) fn environment_value(variable: &'static str) -> Result<Option<String>
         Err(error) => Err(anyhow::Error::new(error).context(format!("could not read {variable}"))),
     }
 }
+
+/// Returns the revision of the source a packaged Dotcore was built from, when it says so.
+pub(crate) fn packaged_revision() -> Result<Option<String>> {
+    Ok(
+        environment_value(dotcore::composition::PACKAGED_SOURCE_FLAKE_ENV)?
+            .as_deref()
+            .and_then(source_revision),
+    )
+}
+
+/// Reads the packaged build and the catalog bundled with it. Unknown inputs stay absent.
+pub(crate) fn workload_provenance() -> (Option<String>, Option<PathBuf>) {
+    workload_provenance_from(|variable| environment_value(variable).ok().flatten())
+}
+
+fn workload_provenance_from(
+    mut read: impl FnMut(&'static str) -> Option<String>,
+) -> (Option<String>, Option<PathBuf>) {
+    // The wrapper supplies these together; the legacy source setting remains overridable.
+    if let Some(source) = read("DOTCORE_BUNDLED_SOURCE_FLAKE") {
+        let build = source_revision(&source);
+        let catalog = build
+            .as_ref()
+            .and_then(|_| read("DOTCORE_BUNDLED_CATALOG_DIR"))
+            .map(PathBuf::from);
+        return (build, catalog);
+    }
+    (
+        read(dotcore::composition::PACKAGED_SOURCE_FLAKE_ENV)
+            .as_deref()
+            .and_then(source_revision),
+        None,
+    )
+}
+
+fn source_revision(value: &str) -> Option<String> {
+    dotcore_domain::nix::LocalDotcoreSource::parse(value.trim())
+        .map(|source| source.revision().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_bundled_source_can_identify_the_bundled_catalog() {
+        const SOURCE: &str = "path:/nix/store/0123456789abcdfghijklmnpqrsvwxyz-source?rev=0123456789abcdef0123456789abcdef01234567";
+        const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+        const OTHER_SOURCE: &str = "path:/nix/store/0123456789abcdfghijklmnpqrsvwxyz-source?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let known = |bundled_source: Option<&str>, catalog: Option<&str>, source: &str| {
+            workload_provenance_from(|variable| match variable {
+                "DOTCORE_BUNDLED_SOURCE_FLAKE" => bundled_source.map(str::to_owned),
+                "DOTCORE_BUNDLED_CATALOG_DIR" => catalog.map(str::to_owned),
+                dotcore::composition::PACKAGED_SOURCE_FLAKE_ENV => Some(source.to_owned()),
+                _ => unreachable!("unexpected provenance input"),
+            })
+        };
+        let catalog = Some("/nix/store/catalog");
+        assert_eq!(
+            known(Some(SOURCE), catalog, OTHER_SOURCE),
+            (Some(REVISION.to_owned()), catalog.map(PathBuf::from)),
+        );
+        assert_eq!(known(Some(""), catalog, SOURCE), (None, None));
+        assert_eq!(known(Some("invalid"), catalog, SOURCE), (None, None));
+        assert_eq!(
+            known(None, catalog, SOURCE),
+            (Some(REVISION.to_owned()), None)
+        );
+        assert_eq!(
+            known(Some(SOURCE), None, OTHER_SOURCE),
+            (Some(REVISION.to_owned()), None)
+        );
+    }
+}

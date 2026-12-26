@@ -12,6 +12,7 @@ use dotcore_proto::dotcore::{
     catalog::v1::StoragePlacement,
     engine::v1::EngineKind,
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
+    telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
 };
 use dotcore_runtime::{
     ExecutionTarget, LoopbackEndpoint, WorkloadServiceAccess, WorkloadServiceBinding, WorkloadSpec,
@@ -168,6 +169,23 @@ impl EngineIntegrationRegistry {
             .startup_refusal(output)
     }
 
+    /// Reads the figures the snapshot's engine reports about its own start from its loopback
+    /// service, for its launch record; none for a native service or an engine that reports none
+    /// this way.
+    pub(crate) fn reported_figures(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        service: &WorkloadServiceAccess,
+    ) -> Option<InferenceFuture<'static, Option<EngineFigures>>> {
+        let WorkloadServiceAccess::Loopback(endpoint) = service else {
+            return None;
+        };
+        self.snapshot_integration(snapshot)
+            .ok()?
+            .definition
+            .reported_figures(endpoint.clone(), snapshot)
+    }
+
     /// Reads what the engine behind a started service reports about the context it started with:
     /// the native provider's report for a native service, else the snapshot engine's own on its
     /// loopback endpoint and startup output.
@@ -200,6 +218,25 @@ impl EngineIntegrationRegistry {
                 .definition
                 .started_context(endpoint, snapshot, output),
             Err(error) => unavailable(error.into()),
+        }
+    }
+
+    /// Identifies the source of a total supplied by the adapter, before any shared context fill.
+    pub(super) fn reported_total_context_source(
+        &self,
+        snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        service: &WorkloadServiceAccess,
+    ) -> ContextValueSource {
+        match service {
+            WorkloadServiceAccess::Native => ContextValueSource::EngineReported,
+            WorkloadServiceAccess::Loopback(_) => self.snapshot_integration(snapshot).map_or(
+                ContextValueSource::Unspecified,
+                |integration| {
+                    integration
+                        .definition
+                        .reported_total_context_source(snapshot)
+                },
+            ),
         }
     }
 
@@ -516,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn only_vllm_extracts_startup_facts() {
+    fn only_vllm_and_llama_cpp_read_startup_figures_from_their_log() {
         let registry = EngineIntegrationRegistry::production();
         let has_extractor = |kind| {
             registry
@@ -527,7 +564,7 @@ mod tests {
         };
 
         assert!(has_extractor(EngineKind::Vllm));
-        assert!(!has_extractor(EngineKind::LlamaCpp));
+        assert!(has_extractor(EngineKind::LlamaCpp));
         assert!(!has_extractor(EngineKind::Ninfer));
         assert!(!has_extractor(EngineKind::Strata));
         assert!(!has_extractor(EngineKind::Omlx));

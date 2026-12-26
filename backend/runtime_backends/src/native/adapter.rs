@@ -25,11 +25,11 @@ use dotcore_launcher::{
     workload::{ExitStatus, LaunchSpec, Lifetime, PROCESS_FILE, ProcessRecord, StoredRecord},
 };
 use dotcore_runtime::{
-    LoopbackEndpoint, ObservedWorkload, ProcessMemory, ProcessMemoryObservation,
+    HostMemory, LoopbackEndpoint, ObservedWorkload, ProcessMemory, ProcessMemoryObservation,
     ProcessMemoryUnavailable, RuntimeBackend, RuntimeBackendError, RuntimeBackendId, RuntimeFuture,
     RuntimeLogFuture, RuntimeLogHistory, RuntimeLogStream, RuntimeWorkloadLogFollowQuery,
     RuntimeWorkloadLogQuery, WorkloadCorrelation, WorkloadId, WorkloadLaunch, WorkloadObservation,
-    WorkloadServiceBinding, WorkloadStorageKey,
+    WorkloadServiceBinding, WorkloadStartObserver, WorkloadStorageKey,
 };
 use tracing::{info, warn};
 
@@ -99,6 +99,30 @@ impl NativeRuntimeBackend {
             .await
             .map_err(|error| supervisor_error("scan native workloads", error))?;
         Ok(scanned.len())
+    }
+
+    /// Reads only the process of an exact launch, even while creation still watches its ports.
+    /// No discovery or workload mutation is needed before the launcher publishes its evidence.
+    pub async fn observe_development_launch_memory(
+        &self,
+        correlation: &WorkloadCorrelation,
+        fingerprint: &str,
+    ) -> Option<ProcessMemoryObservation> {
+        let id = workload_id(correlation);
+        let engine = || async {
+            let payload = self.read_payload(&id).await.ok()??.ok()?;
+            let NativeWorkloadClass::Owned(record) =
+                OwnershipEvidence::new(&self.config, &self.state_root).classify(&id, Ok(&payload))
+            else {
+                return None;
+            };
+            if &record.launch.correlation != correlation || payload.fingerprint != fingerprint {
+                return None;
+            }
+            self.host_process(&id).await
+        };
+        let observation = self.read_engine_memory(Some(engine().await?)).await.ok()?;
+        (observation.process.as_ref()? == &engine().await?).then_some(observation)
     }
 
     /// Returns the process facts of one known workload after re-reading its ownership evidence:
@@ -250,23 +274,31 @@ impl NativeRuntimeBackend {
     async fn create(
         &self,
         launch: &WorkloadLaunch,
+        observer: Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
         launch.spec.validate_runtime_platform(&host_platform()?)?;
         let id = workload_id(&launch.correlation);
         if self.known_workload(&id).is_some() {
-            return self.inspect(&id).await;
+            let observation = self.inspect(&id).await?;
+            if !matches!(observation, WorkloadObservation::Absent(_)) {
+                return Ok(observation);
+            }
         }
         let ports = assign_ports(&launch.spec.ports, &BTreeMap::new()).map_err(|error| {
             RuntimeBackendError::native_with_source("assign native workload loopback ports", error)
         })?;
-        self.launch(&id, launch, ports).await?;
+        self.launch(&id, launch, ports, observer).await?;
         info!(event_kind = "native_workload_created", workload_id = %id, "created native workload");
         self.inspect(&id).await
     }
 
     /// Relaunches a finished workload in place from its persisted owner record, keeping its
     /// assigned ports while they are free.
-    async fn start(&self, id: &str) -> Result<WorkloadObservation, RuntimeBackendError> {
+    async fn start(
+        &self,
+        id: &str,
+        observer: Option<&mut dyn WorkloadStartObserver>,
+    ) -> Result<WorkloadObservation, RuntimeBackendError> {
         let Some(known) = self.live_known_workload(id).await? else {
             return Err(RuntimeBackendError::invalid_launch(format!(
                 "native workload {id} no longer exists"
@@ -302,16 +334,19 @@ impl NativeRuntimeBackend {
         tolerate_gone(self.supervisor.remove(id).await).map_err(|error| {
             supervisor_error(format!("remove finished native workload {id}"), error)
         })?;
-        self.launch_prepared(id, prepared).await?;
+        self.launch_prepared(id, prepared, observer).await?;
         info!(event_kind = "native_workload_restarted", workload_id = %id, "relaunched native workload from its owner record");
         self.inspect(id).await
     }
 
+    /// Reads a known workload's state. It is absent, and no longer known, only once its directory
+    /// is gone or its evidence shows that nothing runs; an unknown workload is an error.
     async fn inspect(&self, id: &str) -> Result<WorkloadObservation, RuntimeBackendError> {
         let known = self
             .known_workload(id)
             .ok_or_else(|| unknown_workload(id))?;
         let Some(live) = self.live_known_workload(id).await? else {
+            self.forget(id);
             return Ok(WorkloadObservation::Absent(known.identity));
         };
         let Some(state) = self.workload_state(id).await? else {
@@ -338,22 +373,22 @@ impl NativeRuntimeBackend {
             self.stop_and_remove(id).await?;
             info!(event_kind = "native_workload_removed", workload_id = %id, "removed native workload");
         }
-        self.forget(id);
+        // The workload stays known until an inspection reports it absent, so the caller can
+        // confirm the removal.
         Ok(())
     }
 
-    /// Prepares and creates one workload directory and its launcher, then records the workload
-    /// as known.
+    /// Prepares and creates the workload's launcher and records its ownership.
     async fn launch(
         &self,
         id: &str,
         launch: &WorkloadLaunch,
         ports: BTreeMap<String, u16>,
+        observer: Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<(), RuntimeBackendError> {
         let prepared = self.prepare(launch, ports)?;
-        self.launch_prepared(id, prepared).await
+        self.launch_prepared(id, prepared, observer).await
     }
-
     /// Validates a launch against the host and builds its launcher request.
     fn prepare(
         &self,
@@ -375,7 +410,11 @@ impl NativeRuntimeBackend {
         &self,
         id: &str,
         prepared: PreparedLaunch,
+        observer: Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<(), RuntimeBackendError> {
+        if let Some(observer) = observer {
+            observer.before_start();
+        }
         self.supervisor
             .create(&prepared.workload_id, &prepared.spec)
             .await
@@ -453,6 +492,12 @@ impl NativeRuntimeBackend {
                     ExitStatus::Code(code) => i64::from(code),
                     ExitStatus::Signal(signal) => 128 + i64::from(signal),
                 }),
+                // macOS ends a process for memory pressure with a plain kill, which it can't tell
+                // apart from any other.
+                out_of_memory_killed: false,
+                // The launcher records when the workload's first process ended, which other
+                // processes of its group can outlive.
+                exited_at: None,
             },
             WorkloadState::Lost => WorkloadObservation::stopped(identity),
             WorkloadState::Absent { .. } => {
@@ -479,7 +524,8 @@ impl NativeRuntimeBackend {
     }
 
     /// Re-reads a known workload's launch record and returns the workload while its ownership
-    /// evidence still matches, or `None` once its directory is gone.
+    /// evidence still matches, or `None` once its directory is gone. The workload stays known, so
+    /// a log or memory read never takes away the absence an inspection has yet to report.
     async fn live_known_workload(
         &self,
         id: &str,
@@ -488,17 +534,13 @@ impl NativeRuntimeBackend {
             .known_workload(id)
             .ok_or_else(|| unknown_workload(id))?;
         match self.workload_state(id).await? {
-            None => {
-                self.forget(id);
-                return Ok(None);
-            }
+            None => return Ok(None),
             // The launch record of a create in flight is not published yet; the known entry
             // came from this backend's own create or relaunch.
             Some(WorkloadState::Creating | WorkloadState::Interrupted) => return Ok(Some(known)),
             Some(_) => {}
         }
         let Some(payload) = self.read_payload(id).await? else {
-            self.forget(id);
             return Ok(None);
         };
         let evidence = OwnershipEvidence::new(&self.config, &self.state_root);
@@ -577,6 +619,13 @@ impl NativeRuntimeBackend {
         } else {
             None
         };
+        self.read_engine_memory(engine).await
+    }
+
+    async fn read_engine_memory(
+        &self,
+        engine: Option<HostProcessIdentity>,
+    ) -> Result<ProcessMemoryObservation, RuntimeBackendError> {
         let memory = match engine.clone() {
             None => ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning),
             Some(engine) => tokio::task::spawn_blocking(move || {
@@ -597,6 +646,9 @@ impl NativeRuntimeBackend {
         Ok(ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory,
+            // A native process has no container whose charge separates host memory: on macOS the
+            // process tree's footprint already holds it, and on Linux nothing measures it.
+            host: HostMemory::NotMeasured,
             process: engine,
         })
     }
@@ -684,14 +736,30 @@ impl RuntimeBackend for NativeRuntimeBackend {
         &'a self,
         workload: &'a WorkloadLaunch,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(self.create(workload))
+        Box::pin(self.create(workload, None))
+    }
+
+    fn create_workload_observed<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(self.create(workload, observer))
     }
 
     fn start_workload<'a>(
         &'a self,
         workload_id: &'a WorkloadId,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        Box::pin(self.start(&workload_id.0))
+        Box::pin(self.start(&workload_id.0, None))
+    }
+
+    fn start_workload_observed<'a>(
+        &'a self,
+        workload_id: &'a WorkloadId,
+        observer: Option<&'a mut dyn WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation> {
+        Box::pin(self.start(&workload_id.0, observer))
     }
 
     fn inspect_workload<'a>(
@@ -969,23 +1037,39 @@ mod tests {
         let native = Native::new(SERVE);
         let launch = native.fixture.launch();
         let id = WorkloadId(workload_id(&launch.correlation));
+        let mut starts = StartCounter::default();
 
         let created = native
             .backend
-            .create_workload(&launch)
+            .create_workload_observed(&launch, Some(&mut starts))
             .await
             .expect("create");
         let first_pid = native.engine_pid(&id.0).await;
         native.wait_ready(&id.0).await;
         let first_ports = native.recorded_ports(&id.0);
         let first_identity = native.serving_identity(&launch, &first_ports);
+        assert_eq!(starts.0, 1);
+        let already_running = native
+            .backend
+            .start_workload_observed(&id, Some(&mut starts))
+            .await
+            .expect("start already running workload");
+        assert_eq!(
+            already_running,
+            WorkloadObservation::Running(first_identity.clone())
+        );
+        assert_eq!(starts.0, 1);
         native.backend.stop_workload(&id).await.expect("stop");
         let stopped = native
             .backend
             .inspect_workload(&id)
             .await
             .expect("inspect stopped");
-        let restarted = native.backend.start_workload(&id).await.expect("restart");
+        let restarted = native
+            .backend
+            .start_workload_observed(&id, Some(&mut starts))
+            .await
+            .expect("restart");
         let second_pid = native.engine_pid(&id.0).await;
         let restarted_ports = native.recorded_ports(&id.0);
         let restarted_identity = native.serving_identity(&launch, &restarted_ports);
@@ -997,13 +1081,113 @@ mod tests {
             WorkloadObservation::Stopped {
                 workload: expected_identity(&launch),
                 exit_status: Some(0),
+                out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         assert_eq!(restarted, WorkloadObservation::Running(restarted_identity));
+        assert_eq!(starts.0, 2);
         assert_ne!(first_pid, second_pid);
         assert_eq!(restarted_ports, first_ports);
         assert!(!native.directory(&id.0).exists());
-        assert!(native.backend.inspect_workload(&id).await.is_err());
+        assert_eq!(
+            native
+                .backend
+                .inspect_workload(&id)
+                .await
+                .expect("absence confirmation"),
+            WorkloadObservation::Absent(expected_identity(&launch))
+        );
+        // Once its absence is reported, the workload is unknown rather than absent.
+        assert!(matches!(
+            native.backend.inspect_workload(&id).await,
+            Err(RuntimeBackendError::InvalidLaunch(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn other_reads_of_a_removed_workload_leave_its_absence_to_be_confirmed() {
+        let native = Native::new(SERVE);
+        let launch = native.fixture.launch();
+        let id = WorkloadId(workload_id(&launch.correlation));
+        native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("create");
+        native.backend.remove_workload(&id).await.expect("remove");
+
+        let memory = native
+            .backend
+            .observe_process_memory(&id)
+            .await
+            .expect("memory of a removed workload");
+        native
+            .backend
+            .remove_workload(&id)
+            .await
+            .expect("repeated remove");
+        native
+            .backend
+            .stop_workload(&id)
+            .await
+            .expect("stop of a removed workload");
+
+        assert!(matches!(
+            memory.memory,
+            ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
+        ));
+        assert!(native.backend.start_workload(&id).await.is_err());
+        assert_eq!(
+            native
+                .backend
+                .inspect_workload(&id)
+                .await
+                .expect("absence confirmation"),
+            WorkloadObservation::Absent(expected_identity(&launch))
+        );
+        assert!(native.backend.known_workload(&id.0).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_removed_workload_relaunches_under_the_same_identity() {
+        let native = Native::new(SERVE);
+        let launch = native.fixture.launch();
+        let id = WorkloadId(workload_id(&launch.correlation));
+        native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("create");
+        let first_pid = native.engine_pid(&id.0).await;
+        native.backend.remove_workload(&id).await.expect("remove");
+
+        let relaunched = native
+            .backend
+            .create_workload(&launch)
+            .await
+            .expect("relaunch");
+        let second_pid = native.engine_pid(&id.0).await;
+        let identity = native.serving_identity(&launch, &native.recorded_ports(&id.0));
+        native.backend.remove_workload(&id).await.expect("remove");
+        let discovered = native.backend.discover_workloads().await.expect("discover");
+
+        assert_eq!(relaunched, WorkloadObservation::Running(identity));
+        assert_ne!(first_pid, second_pid);
+        // A removal nothing confirms is forgotten by the next discovery.
+        assert_eq!(discovered, []);
+        assert!(native.backend.known_workload(&id.0).is_none());
+    }
+
+    #[derive(Default)]
+    struct StartCounter(u8);
+
+    impl dotcore_runtime::WorkloadStartObserver for StartCounter {
+        fn storage_checked(&mut self, _: WorkloadStorageKey, _: bool) {}
+
+        fn before_start(&mut self) {
+            self.0 += 1;
+        }
     }
 
     #[tokio::test]
@@ -1032,6 +1216,22 @@ mod tests {
             .workload_process(&id)
             .await
             .expect("process facts");
+        let creating = native
+            .backend
+            .observe_development_launch_memory(
+                &launch.correlation,
+                &launch.exact_intent_fingerprint(),
+            )
+            .await
+            .expect("matching launch");
+        assert_eq!(creating.process.map(|p| p.process_id), Some(pid));
+        assert!(
+            native
+                .backend
+                .observe_development_launch_memory(&launch.correlation, "other")
+                .await
+                .is_none()
+        );
         let expected_endpoints = native.serving_identity(&launch, &ports).loopback_endpoints;
         native.backend.stop_workload(&id).await.expect("stop");
         let stopped = native
@@ -1098,6 +1298,8 @@ mod tests {
             [WorkloadObservation::Stopped {
                 workload: expected_identity(&launch),
                 exit_status: Some(7),
+                out_of_memory_killed: false,
+                exited_at: None,
             }]
         );
         restarted
@@ -1491,6 +1693,7 @@ mod tests {
                 &id.0,
                 &launch,
                 BTreeMap::from([("http".to_owned(), reserved.port())]),
+                None,
             )
             .await
             .expect("create");
@@ -1529,7 +1732,12 @@ mod tests {
 
         let failed = native
             .backend
-            .launch(&id, &launch, BTreeMap::from([("http".to_owned(), port)]))
+            .launch(
+                &id,
+                &launch,
+                BTreeMap::from([("http".to_owned(), port)]),
+                None,
+            )
             .await;
         let gone = !native.directory(&id).exists() && native.backend.known_workload(&id).is_none();
         drop(taken);
@@ -1545,6 +1753,8 @@ mod tests {
             WorkloadObservation::Stopped {
                 workload: expected_identity(&launch),
                 exit_status: Some(1),
+                out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         native
@@ -1908,7 +2118,10 @@ mod tests {
 
         assert!(ended.is_none());
         assert!(matches!(rejected, Err(RuntimeBackendError::LogCancelled)));
-        assert!(removed.is_err());
+        assert!(matches!(
+            removed,
+            Err(RuntimeBackendError::WorkloadNotCreated)
+        ));
     }
 
     #[tokio::test]
@@ -1972,6 +2185,7 @@ mod tests {
             running.process.map(|process| process.process_id),
             Some(engine)
         );
+        assert!(matches!(running.host, HostMemory::NotMeasured));
         assert!(matches!(
             stopped.memory,
             ProcessMemory::Unavailable(ProcessMemoryUnavailable::NotRunning)
@@ -2056,6 +2270,8 @@ mod tests {
             WorkloadObservation::Stopped {
                 workload: expected_identity(&launch),
                 exit_status: Some(3),
+                out_of_memory_killed: false,
+                exited_at: None,
             }
         );
         native.backend.remove_workload(&id).await.expect("remove");

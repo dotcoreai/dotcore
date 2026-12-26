@@ -28,7 +28,7 @@ use dotcore_proto::{
             ExecutionTarget, application_runtime_binding, execution_target, hardware_refresh_state,
             model_runtime_binding,
         },
-        telemetry::v1::AttributedMemoryScope,
+        telemetry::record::v1::AttributedScope,
     },
     google::protobuf::Empty,
 };
@@ -93,18 +93,23 @@ pub(crate) fn attribution_scope(
     Some(AttributionScope { node, source })
 }
 
-/// Returns what attributed memory covers for a workload on `target`: its whole process tree where a
-/// native runtime reports it on macOS, whose footprint holds the workload's GPU memory, and its
-/// accelerator allocations otherwise.
-pub(crate) fn attributed_memory_scope(target: &ExecutionTarget) -> AttributedMemoryScope {
+/// Returns what attributed memory covers for a workload on `target`. Native macOS measures a
+/// whole process tree and its simulated counterpart models the same footprint. Other targets
+/// attribute accelerator allocations separately from host memory.
+pub(crate) fn attributed_memory_scope(target: &ExecutionTarget) -> AttributedScope {
     let macos = target
         .platform
         .as_ref()
         .is_some_and(|platform| platform.operating_system == "darwin");
-    if macos && workload_runtime(target) == Some(WorkloadRuntime::Native) {
-        AttributedMemoryScope::ProcessTree
+    if macos
+        && matches!(
+            workload_runtime(target),
+            Some(WorkloadRuntime::Native | WorkloadRuntime::Simulated)
+        )
+    {
+        AttributedScope::ProcessTree
     } else {
-        AttributedMemoryScope::Accelerator
+        AttributedScope::Accelerator
     }
 }
 

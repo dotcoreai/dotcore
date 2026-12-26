@@ -772,8 +772,10 @@ mod tests {
         catalog::v1::{
             BooleanParameterSchema, HuggingFaceArtifactSource, HuggingFaceFileArtifact,
             HuggingFaceSnapshotFile, ModelConfigurationOption, ModelImageInputCapacity,
-            ModelInputCapabilities, ParameterDefinition, SpeculativeDecodingModelOption,
+            ModelInputCapabilities, ModelOptionParameterValue, ModelOptionValues,
+            ParameterDefinition, SpeculativeDecodingModelOption,
             StringEnumModelOptionParameterSchema, UnsignedIntegerParameterSchema,
+            model_option_parameter_value,
         },
         model::v1::{
             LocalModelDeploymentConfiguration, ResolvedLocalModelDeploymentSnapshot,
@@ -802,45 +804,72 @@ mod tests {
 
     #[test]
     fn only_the_inkling_engine_grows_after_ready_by_its_configuration_or_its_snapshot() {
-        let schema = release().parameter_schema.expect("Strata schema");
-        let configured = |configuration: &ModelEngineConfiguration| {
-            crate::model::engine::EngineContext::for_configuration(
-                EngineKind::Strata as i32,
-                &model(),
-                configuration,
-                &schema,
-            )
-            .expect("Strata context")
-            .grows_after_ready()
+        use dotcore_proto::dotcore::{
+            engine::strata::v1::StrataGlimmerEngine,
+            model::v1::{ModelDeploymentSnapshot, model_deployment_snapshot::Source},
         };
-        let resolved =
-            |snapshot: dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot| match snapshot
-                .source
-            {
-                Some(
-                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
-                        local,
-                    ),
-                ) => runs_inkling_engine(EngineSettings::Resolved(
-                    local.resolved_engine_state.as_ref().expect("engine state"),
-                )),
-                _ => panic!("local Strata snapshot"),
-            };
+
+        use crate::model::engine::{EngineContext, test_support::strata};
+
+        let configured = |configuration: &ModelEngineConfiguration| {
+            EngineContext::configuration_grows_after_ready(EngineKind::Strata as i32, configuration)
+        };
+        let resolved = |snapshot: ModelDeploymentSnapshot| match snapshot.source {
+            Some(Source::Local(local)) => runs_inkling_engine(EngineSettings::Resolved(
+                local.resolved_engine_state.as_ref().expect("engine state"),
+            )),
+            _ => panic!("local Strata snapshot"),
+        };
+        let mut glimmer = configuration();
+        fixed_settings(&mut glimmer).engine_path =
+            Some(EnginePath::GlimmerEngine(StrataGlimmerEngine {}));
 
         assert!(configured(&inkling_configuration()));
         assert!(!configured(&configuration()));
-        assert!(resolved(
-            crate::model::engine::test_support::strata::inkling_model_snapshot(
-                "fixture-inkling-pack",
-                false,
-                false
-            )
-        ));
-        assert!(!resolved(
-            crate::model::engine::test_support::strata::local_model_snapshot(
-                "fixture-strata-model"
-            )
-        ));
+        assert!(!configured(&glimmer));
+        assert!(resolved(strata::inkling_model_snapshot(
+            "fixture-inkling-pack",
+            false,
+            false
+        )));
+        assert!(!resolved(strata::local_model_snapshot(
+            "fixture-strata-model"
+        )));
+    }
+
+    #[test]
+    fn an_inkling_configuration_claims_its_memory_while_running_with_vision_on_or_off() {
+        let (_, configuration) = inkling_options_declaration();
+
+        for vision in [false, true] {
+            assert!(
+                crate::model::engine::EngineContext::claims_while_running(
+                    EngineKind::Strata as i32,
+                    &configuration,
+                    &[vision_option(vision)],
+                ),
+                "vision {vision}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_glimmer_launch_claims_its_memory_while_running_only_with_vision_on() {
+        const GIB: u64 = 1 << 30;
+        const BASE: u64 = GIB + 10 * 32_768;
+
+        for (mode, vision, expected) in [
+            (MemoryMode::ByContext, false, (false, Some(BASE))),
+            (MemoryMode::ByContext, true, (true, Some(BASE + 5 * GIB))),
+            (MemoryMode::FullGpu, false, (true, Some(34_190_917_632))),
+        ] {
+            let sizing = glimmer_launch(mode, vision).sizing.expect("sizing");
+            assert_eq!(
+                (sizing.claim_while_running, sizing.accelerator_memory_bytes),
+                expected,
+                "{mode:?}, vision {vision}"
+            );
+        }
     }
 
     #[test]
@@ -1980,6 +2009,49 @@ mod tests {
                 argv[position..position + 4],
                 ["--context", context, "--parallel", "1"]
             );
+        }
+    }
+
+    /// Resolves the Glimmer fixture on an NVIDIA target with its vision option as given.
+    fn glimmer_launch(mode: MemoryMode, vision: bool) -> ResolvedLocalModelDeploymentSnapshot {
+        let catalog = crate::model::engine::test_support::strata::load_glimmer_catalog();
+        let model_id = CatalogModelId("fixture-glimmer".to_owned());
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let configuration = apply_profile_defaults(
+            &catalog,
+            &model_id,
+            "glimmer",
+            &LocalModelDeploymentConfiguration {
+                memory_mode: Some(mode.to_proto()),
+                option_overrides: vec![vision_option(vision)],
+                ..Default::default()
+            },
+        )
+        .expect("profile defaults");
+
+        resolve_local_launch(
+            &catalog,
+            &model_id,
+            "glimmer",
+            &configuration,
+            &target,
+            &inventory,
+            None,
+        )
+        .and_then(|resolution| resolution.into_snapshot())
+        .expect("Glimmer launch")
+    }
+
+    /// The vision option's resolved values.
+    fn vision_option(enabled: bool) -> ModelOptionValues {
+        ModelOptionValues {
+            option_id: "vision".to_owned(),
+            values: vec![ModelOptionParameterValue {
+                parameter_id: "enabled".to_owned(),
+                value: Some(model_option_parameter_value::Value::Boolean(enabled)),
+            }],
         }
     }
 

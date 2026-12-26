@@ -265,6 +265,7 @@ impl Clock for FixedClock {
 struct FakeInventory {
     device_count: u32,
     driver_version: String,
+    cuda_driver_version: Option<i32>,
     models: Vec<String>,
     device_ids: Vec<String>,
     memories: Vec<Result<dotcore_nvml::DeviceMemory, dotcore_nvml::Unavailable>>,
@@ -293,6 +294,12 @@ impl NvidiaObservationSource for FakeInventory {
 
     fn driver_version(&self) -> Result<String, dotcore_nvml::Unavailable> {
         Ok(self.driver_version.clone())
+    }
+
+    fn cuda_driver_version(&self) -> Result<i32, dotcore_nvml::Unavailable> {
+        self.cuda_driver_version.ok_or_else(|| {
+            dotcore_nvml::Unavailable::from_kind(dotcore_nvml::UnavailableKind::Unsupported)
+        })
     }
 
     fn device_model(&self, index: u32) -> Result<String, dotcore_nvml::Unavailable> {
@@ -616,6 +623,28 @@ fn nvidia_adapter_with_processes(
 }
 
 #[test]
+fn host_versions_keep_the_kernel_only_beside_an_operating_system_that_lacks_it() {
+    let text = |value: &str| Some(value.to_owned());
+
+    assert_eq!(
+        host_versions(text("Linux 24.04 Ubuntu"), text("6.12.0-55-generic")),
+        Some((
+            "Linux 24.04 Ubuntu".to_owned(),
+            "6.12.0-55-generic".to_owned()
+        ))
+    );
+    assert_eq!(
+        host_versions(None, text("6.12.0-55-generic")),
+        Some(("6.12.0-55-generic".to_owned(), String::new()))
+    );
+    assert_eq!(
+        host_versions(text("Linux 24.04 Ubuntu"), None),
+        Some(("Linux 24.04 Ubuntu".to_owned(), String::new()))
+    );
+    assert_eq!(host_versions(None, None), None);
+}
+
+#[test]
 fn nvidia_adapter_reports_one_fact_per_device_with_per_device_values() {
     let adapter = nvidia_adapter_for(FakeInventory {
         device_count: 2,
@@ -639,6 +668,7 @@ fn nvidia_adapter_reports_one_fact_per_device_with_per_device_values() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
         uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+        cuda_driver_version: Some(12_080),
     });
 
     let facts = adapter.collect_accelerator_facts().expect("NVIDIA facts");
@@ -662,6 +692,7 @@ fn nvidia_adapter_reports_one_fact_per_device_with_per_device_values() {
             used_memory_bytes: Some(12_000_000_000),
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: "12.8".to_owned(),
         }
     );
     assert_eq!(
@@ -677,6 +708,7 @@ fn nvidia_adapter_reports_one_fact_per_device_with_per_device_values() {
             used_memory_bytes: Some(48_000_000_000),
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: "12.8".to_owned(),
         }
     );
 }
@@ -707,6 +739,7 @@ fn nvidia_adapter_reports_canonical_device_and_lifetime_safe_process_memory() {
             device_count_calls: Arc::new(AtomicUsize::new(0)),
             indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
             uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+            cuda_driver_version: None,
         },
         Arc::new(processes),
     );
@@ -714,6 +747,11 @@ fn nvidia_adapter_reports_canonical_device_and_lifetime_safe_process_memory() {
     let AcceleratorDiscovery::Detected(poller) = adapter.discover() else {
         panic!("fixture GPU must be detected");
     };
+    // Unresolved lifetimes invalidate a workload sample, not the independent device counter.
+    let reader = poller.memory_reader().unwrap();
+    assert_eq!(reader.devices()[0].memory_used_bytes, Some(400));
+    assert_eq!(reader.processes(), Err(UnavailableReason::CollectionFailed));
+
     let observation = poller.poll().expect("NVIDIA observation");
 
     assert_eq!(observation.facts[0].device_id, "GPU-stable");
@@ -756,6 +794,7 @@ fn nvidia_discovery_enumerates_once_and_every_poll_uses_fixed_uuid() {
         device_count_calls: Arc::clone(&device_count_calls),
         indexed_poll_calls: Arc::clone(&indexed_poll_calls),
         uuid_poll_calls: Arc::clone(&uuid_poll_calls),
+        cuda_driver_version: None,
     });
     let AcceleratorDiscovery::Detected(poller) = adapter.discover() else {
         panic!("fixture GPU must be detected");
@@ -805,6 +844,7 @@ fn nvidia_index_reorder_cannot_substitute_a_fixed_uuid() {
                 used_memory_bytes: Some(100),
                 working_set_limit_bytes: None,
                 supported_signals: Vec::new(),
+                cuda_driver_version: String::new(),
             },
             AcceleratorFacts {
                 vendor: AcceleratorVendor::Nvidia as i32,
@@ -817,6 +857,7 @@ fn nvidia_index_reorder_cannot_substitute_a_fixed_uuid() {
                 used_memory_bytes: Some(200),
                 working_set_limit_bytes: None,
                 supported_signals: Vec::new(),
+                cuda_driver_version: String::new(),
             },
         ]
     );
@@ -869,6 +910,7 @@ fn nvidia_adapter_accepts_unified_memory_without_a_dedicated_total() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
         uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+        cuda_driver_version: None,
     });
 
     assert_eq!(
@@ -886,6 +928,7 @@ fn nvidia_adapter_accepts_unified_memory_without_a_dedicated_total() {
             used_memory_bytes: None,
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         }]
     );
 }
@@ -902,6 +945,7 @@ fn nvidia_poller_reports_unified_memory_without_device_totals() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
         uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+        cuda_driver_version: None,
     });
     let AcceleratorDiscovery::Detected(poller) = adapter.discover() else {
         panic!("GB10 fixture must be detected");
@@ -920,6 +964,7 @@ fn nvidia_poller_reports_unified_memory_without_device_totals() {
             used_memory_bytes: None,
             working_set_limit_bytes: None,
             supported_signals: Vec::new(),
+            cuda_driver_version: String::new(),
         }]
     );
 }
@@ -938,6 +983,7 @@ fn nvidia_adapter_keeps_other_memory_failures_terminal() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
         uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+        cuda_driver_version: None,
     });
 
     let error = adapter
@@ -959,6 +1005,7 @@ fn nvidia_adapter_reports_no_device_when_there_are_no_devices() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
         uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+        cuda_driver_version: None,
     });
 
     assert_eq!(
@@ -1052,6 +1099,7 @@ fn amd_adapter_reports_one_fact_per_amd_card_with_module_version() {
                 used_memory_bytes: None,
                 working_set_limit_bytes: None,
                 supported_signals: Vec::new(),
+                cuda_driver_version: String::new(),
             },
             AcceleratorFacts {
                 vendor: AcceleratorVendor::Amd as i32,
@@ -1064,6 +1112,7 @@ fn amd_adapter_reports_one_fact_per_amd_card_with_module_version() {
                 used_memory_bytes: None,
                 working_set_limit_bytes: None,
                 supported_signals: Vec::new(),
+                cuda_driver_version: String::new(),
             },
         ]
     );
@@ -1132,6 +1181,7 @@ fn nvidia_sampling_reads_only_the_memory_of_the_discovered_devices() {
         device_count_calls: Arc::new(AtomicUsize::new(0)),
         indexed_poll_calls: Arc::clone(&indexed_poll_calls),
         uuid_poll_calls: Arc::clone(&uuid_poll_calls),
+        cuda_driver_version: None,
     });
     let AcceleratorDiscovery::Detected(poller) = adapter.discover() else {
         panic!("fixture GPUs must be detected");
@@ -1284,6 +1334,123 @@ fn only_a_signal_the_device_does_not_support_is_left_out_of_its_supported_signal
 }
 
 #[test]
+fn a_memory_sample_reads_host_device_memory_and_process_rows_of_discovered_vendors() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let processes = FakeProcessTable::new([(1, 0, 1), (41, 1, 700), (1275, 41, 800)]);
+    let collector = HardwareSnapshotCollector::new(
+        FakeHost(Ok(host_facts())),
+        vec![
+            Box::new(nvidia_adapter_with_processes(
+                FakeInventory {
+                    device_count: 1,
+                    driver_version: "570.42.01".to_owned(),
+                    models: vec!["Fixture GPU".to_owned()],
+                    device_ids: vec!["GPU-a".to_owned()],
+                    memories: vec![Ok(dotcore_nvml::DeviceMemory::Dedicated {
+                        total_bytes: 1_000,
+                        used_bytes: 400,
+                    })],
+                    processes: vec![vec![dotcore_nvml::ComputeProcessMemory {
+                        process_id: 1275,
+                        used_memory_bytes: Some(123),
+                    }]],
+                    device_count_calls: Arc::new(AtomicUsize::new(0)),
+                    indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
+                    uuid_poll_calls: calls.clone(),
+                    cuda_driver_version: None,
+                },
+                Arc::new(processes),
+            )),
+            Box::new(FakeAccelerator {
+                vendor: AcceleratorVendor::Apple,
+                result: Ok(vec![AcceleratorFacts {
+                    vendor: AcceleratorVendor::Apple as i32,
+                    device_id: "apple-gpu".to_owned(),
+                    ..AcceleratorFacts::default()
+                }]),
+            }),
+        ],
+        Arc::new(FixedClock),
+    );
+    let host = Some(HostMemorySample {
+        total_bytes: 68_719_476_736,
+        available_bytes: 34_359_738_368,
+        cached_bytes: Some(8_589_934_592),
+    });
+    let pending = |vendor, source: &str| AcceleratorVendorProcessObservation {
+        vendor,
+        result: AcceleratorVendorProcessResult::Unavailable(ObservationUnavailable {
+            code: "PROCESS_OBSERVATION_PENDING".to_owned(),
+            message: format!("{source} devices have not been discovered."),
+        }),
+    };
+
+    // Discovery belongs to the full snapshot, so rows before it are pending, never empty.
+    assert_eq!(
+        collector.sample_memory(),
+        MemorySample {
+            host,
+            accelerators: Vec::new(),
+            accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+                pending(AcceleratorVendor::Nvidia, "NVIDIA"),
+                pending(AcceleratorVendor::Apple, "Apple"),
+            ]),
+        }
+    );
+    collector.collect_observation();
+    calls.store(0, Ordering::SeqCst);
+    let mut staged = collector.sample_device_memory();
+    assert_eq!(staged.accelerators[0].memory_used_bytes, Some(400));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    collector.complete_device_memory(&mut staged);
+    // Two process listings verify the lifetime, without reading device memory again.
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(staged, collector.sample_memory());
+    assert_eq!(
+        collector.sample_memory(),
+        MemorySample {
+            host,
+            accelerators: vec![AcceleratorSample {
+                memory_total_bytes: Some(1_000),
+                memory_used_bytes: Some(400),
+                ..AcceleratorSample::new("GPU-a".to_owned())
+            }],
+            accelerator_processes: AcceleratorProcessObservation::Observed(vec![
+                AcceleratorVendorProcessObservation {
+                    vendor: AcceleratorVendor::Nvidia,
+                    result: AcceleratorVendorProcessResult::Observed(vec![
+                        ObservedAcceleratorProcess {
+                            device_id: "GPU-a".to_owned(),
+                            process_id: 1275,
+                            process_start_token: 800,
+                            ancestors: vec![
+                                ProcessLifetime {
+                                    process_id: 41,
+                                    start_token: 700,
+                                },
+                                ProcessLifetime {
+                                    process_id: 1,
+                                    start_token: 1,
+                                },
+                            ],
+                            used_memory_bytes: Some(123),
+                        }
+                    ]),
+                },
+                // A vendor whose workloads report their own memory has no rows to read.
+                AcceleratorVendorProcessObservation {
+                    vendor: AcceleratorVendor::Apple,
+                    result: AcceleratorVendorProcessResult::Unavailable(unavailable(
+                        UnavailableReason::Unsupported,
+                        "Apple"
+                    )),
+                },
+            ]),
+        }
+    );
+}
+
+#[test]
 fn a_collector_sample_reads_host_memory_and_only_discovered_accelerators() {
     let collector = HardwareSnapshotCollector::new(
         FakeHost(Ok(host_facts())),
@@ -1300,6 +1467,7 @@ fn a_collector_sample_reads_host_memory_and_only_discovered_accelerators() {
             device_count_calls: Arc::new(AtomicUsize::new(0)),
             indexed_poll_calls: Arc::new(AtomicUsize::new(0)),
             uuid_poll_calls: Arc::new(AtomicUsize::new(0)),
+            cuda_driver_version: None,
         }))],
         Arc::new(FixedClock),
     );
@@ -1916,6 +2084,7 @@ fn host_facts() -> HostFacts {
             fstype: "ext4".to_owned(),
             size_bytes: 1_099_511_627_776,
         }],
+        kernel_version: String::new(),
     }
 }
 
@@ -1931,6 +2100,7 @@ fn nvidia_facts() -> Vec<AcceleratorFacts> {
         used_memory_bytes: None,
         working_set_limit_bytes: None,
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }]
 }
 
@@ -1946,5 +2116,6 @@ fn amd_facts() -> Vec<AcceleratorFacts> {
         used_memory_bytes: Some(4_000),
         working_set_limit_bytes: None,
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }]
 }

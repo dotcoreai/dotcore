@@ -366,6 +366,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                 model_display_name: "Model One".to_owned(),
                 model_version: "1.0.0".to_owned(),
                 configuration_id: "configuration-one".to_owned(),
+                model_artifact_binding_id: Some("binding-one".to_owned()),
                 profile_id: "profile-one".to_owned(),
                 engine_artifact: Some(ResolvedEngineArtifact {
                     engine_release_id: "engine-one".to_owned(),
@@ -525,6 +526,8 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
             ),
         }),
         maximum_context_tokens: 32_768,
+        catalog_source: 0,
+        catalog_revision: None,
             },
         )),
     }
@@ -1478,5 +1481,6 @@ fn accelerator_facts(
         used_memory_bytes,
         working_set_limit_bytes: None,
         supported_signals: Vec::new(),
+        cuda_driver_version: String::new(),
     }
 }

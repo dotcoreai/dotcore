@@ -216,6 +216,10 @@ Each backend realizes workloads for one kind of target:
   memory. It's a passing observation, not product state or telemetry.
 - Return: the point-in-time CPU time and memory use of the workload groups they own, on request,
   where the infrastructure exposes it. Otherwise "unavailable", never an estimate.
+- Return: a local model workload's current host memory and measurement method on request. Include
+  shared memory but exclude clean file cache. Report incomplete or missing readings as unavailable,
+  never as zero. Simulated workloads report a labeled estimate. The node decides whether host
+  memory applies from the machine description.
 - Return: whether the workload's assets must be physically present on the host, or are virtualized.
 - Reject: an explicit requirement they don't support, before creating the workload, with no silent
   fallback.
@@ -261,7 +265,8 @@ Typed engine adapters, one per engine kind.
 - Development tooling may run its own transient workload through the runtime. It creates no product
   state or serving eligibility, and roots no artifacts. It may run a model on a named release of the
   configuration's engine line (its default, candidate or a pinned release) instead of the one
-  resolution picks, so a candidate is qualified before it becomes the default.
+  resolution picks, so a candidate is qualified before it becomes the default. Controlled measurement
+  sessions own their launches and cleanup ([telemetry](telemetry.md#controlled-development-measurements)).
 
 #### Responsibilities
 

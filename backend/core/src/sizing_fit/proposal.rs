@@ -3,7 +3,7 @@
 //! Each slope comes from the group that exercises it. A parameter the configuration's default
 //! choices use, such as the base, comes from the default group's intercept; one only another
 //! choice uses, such as a vision tower, comes from that group's intercept. The margin is the
-//! largest under-prediction of the proposed equation over every evaluated point, warm peaks
+//! largest under-prediction of the proposed equation over readings from the fitted launches, warm peaks
 //! included. The proposal renders
 //! as a binding entry ready to paste, with a provenance comment naming the hardware class, engine,
 //! ranges and residuals, but never the hosts.
@@ -11,13 +11,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dotcore_catalog::SizingFitTarget;
-use dotcore_proto::dotcore::telemetry::v1::WorkloadResourceRecord;
 use serde::Serialize;
 
 use super::{
-    EvaluatedPoint, ResidualSummary,
+    Evaluated, ResidualSummary,
     groups::{GroupReport, choices_label},
-    predict, signed_difference,
+    predict,
+    readings::{ReadingKind, key_of},
+    signed_difference,
 };
 
 /// Constants proposed for a binding, the margin, and the evidence behind them.
@@ -29,7 +30,7 @@ pub struct Proposal {
     /// Fitted parameters the groups leave undetermined, with the reason.
     pub undetermined: BTreeMap<String, String>,
 
-    /// Largest under-prediction of the proposed equation over every evaluated point, or zero;
+    /// Largest under-prediction of the proposed equation over readings from the fitted launches, or zero;
     /// none while a parameter is undetermined.
     pub margin: Option<u64>,
 
@@ -37,7 +38,7 @@ pub struct Proposal {
     /// uses exactly one.
     pub margin_parameter: Option<String>,
 
-    /// Residuals of every evaluated point against the proposed equation.
+    /// Residuals of readings from the fitted launches against the proposed equation.
     pub residuals: Option<ResidualSummary>,
 
     /// The proposal as a binding sizing entry, with a provenance comment.
@@ -60,7 +61,7 @@ pub(super) struct ProposalInputs<'a> {
 
     /// Fitted parameters with a non-zero coefficient under the configuration's default choices.
     pub(super) default_parameters: &'a BTreeSet<String>,
-    pub(super) evaluated: &'a [(&'a WorkloadResourceRecord, EvaluatedPoint)],
+    pub(super) evaluated: &'a [&'a Evaluated<'a>],
 }
 
 /// Proposes every fitted parameter's value from the groups, then the margin when all are known.
@@ -282,14 +283,21 @@ fn block(
     margin_parameter: Option<&String>,
     residuals: Option<&ResidualSummary>,
 ) -> String {
-    let records = inputs.evaluated.iter().map(|(record, _)| *record);
-    let accelerators = records
+    let readings = inputs.evaluated.iter().map(|(reading, _)| *reading);
+    let accelerators = readings
         .clone()
-        .filter_map(|record| Some(record.node.as_ref()?.devices.first()?.model.clone()))
+        .filter(|reading| {
+            reading
+                .launch
+                .machine
+                .as_ref()
+                .is_some_and(|machine| !machine.gpus.is_empty())
+        })
+        .map(|reading| reading.accelerator())
         .collect::<BTreeSet<_>>();
-    let engines = records
-        .filter_map(|record| {
-            let inputs = record.inputs.as_ref()?;
+    let engines = readings
+        .filter_map(|reading| {
+            let inputs = reading.inputs()?;
             Some(format!(
                 "{}/{}",
                 inputs.engine_release_id, inputs.engine_artifact_id
@@ -320,6 +328,12 @@ fn block(
         lines.push(format!(
             "# Residuals against these constants: {} to {}.",
             residuals.minimum, residuals.maximum
+        ));
+    }
+    let (without_later, launches) = launches_without_later_reading(inputs.evaluated);
+    if without_later > 0 {
+        lines.push(format!(
+            "# The margin includes no reading after ready for {without_later} of {launches} launches."
         ));
     }
     for (name, reason) in undetermined {
@@ -353,6 +367,17 @@ fn block(
         lines.push(format!("    {name}: {value}"));
     }
     lines.join("\n") + "\n"
+}
+
+/// Counts the launches whose only evaluated reading is the one at ready, and all the launches.
+fn launches_without_later_reading(evaluated: &[&Evaluated<'_>]) -> (usize, usize) {
+    let mut read_later = BTreeMap::new();
+    for (reading, _) in evaluated {
+        *read_later.entry(key_of(reading.key)).or_insert(false) |=
+            reading.kind != ReadingKind::Startup;
+    }
+    let without = read_later.values().filter(|later| !**later).count();
+    (without, read_later.len())
 }
 
 fn join(values: &BTreeSet<String>) -> String {

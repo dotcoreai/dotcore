@@ -36,19 +36,20 @@ use dotcore_proto::dotcore::{
         ScalarResourceEstimate as ProtoScalarResourceEstimate, UpstreamModelDeploymentSnapshot,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+    telemetry::record::v1::{CapacityDecisionInputs, CapacityPolicy, CapacityScenarioInputs},
 };
 use dotcore_site::node::target_inventory::TargetCapabilityInventory;
 
 use crate::{
     SecretGenerator,
-    capacity::{Estimate, whole_pool_claim},
+    capacity::{Estimate, decision_inputs::ClaimInventory, whole_pool_claim},
     hardware::selection::{
         HardwareClassSelectionError, SelectedTargetCapabilities, TargetCapabilitySelectionError,
         select_hardware_class, select_target_capabilities,
     },
     inference::memory_mode::MemoryMode,
     model::{
-        engine::resolved_launch::ResolvedHardwareRequirementsValue,
+        engine::resolved_launch::{ResolvedHardwareRequirementsValue, recorded_engine_value},
         engine::{
             CustomArgumentConflict, EngineContext, EngineIntegrationError,
             EngineIntegrationRegistry, engine_artifact_kinds,
@@ -74,6 +75,7 @@ use memory_mode::{
 pub(crate) struct ResolvedLocalModelValues {
     pub(crate) selection: LocalModelSelection,
     pub(crate) engine_parameter_values: ParameterValues,
+    pre_derivation_parameter_count: usize,
     pub(crate) derived_engine_parameter_values: ParameterValues,
     pub(crate) engine_parameter_schema: EngineParameterSchema,
     pub(crate) option_values: Vec<ModelOptionValues>,
@@ -186,6 +188,7 @@ impl ResolvedLocalModelValues {
 /// One local selection's evaluated values: [`ResolvedLocalModelValues`] without the selection.
 pub(crate) struct EvaluatedValues {
     pub(crate) engine_parameter_values: ParameterValues,
+    pre_derivation_parameter_count: usize,
     pub(crate) derived_engine_parameter_values: ParameterValues,
     pub(crate) engine_parameter_schema: EngineParameterSchema,
     pub(crate) option_values: Vec<ModelOptionValues>,
@@ -324,6 +327,30 @@ pub struct LocalLaunchResolution<'a> {
 }
 
 impl LocalLaunchResolution<'_> {
+    /// Records the selected capacity and validated settings a context comparison starts from.
+    /// Values filled by the launch and secret or free-text inputs do not belong in the comparison.
+    pub(crate) fn record_capacity_inputs(
+        &self,
+        policy: CapacityPolicy,
+        claims: ClaimInventory,
+    ) -> CapacityDecisionInputs {
+        let values = &self.values;
+        let mut engine_parameter_values = values.engine_parameter_values.values
+            [..values.pre_derivation_parameter_count]
+            .iter()
+            .filter_map(|value| recorded_engine_value(&values.engine_parameter_schema, value))
+            .collect::<Vec<_>>();
+        engine_parameter_values.sort_by(|left, right| left.parameter_id.cmp(&right.parameter_id));
+        CapacityDecisionInputs {
+            since_launch_ms: None,
+            pools: self.selected_target.capacity.record_pool_inputs(claims),
+            policy: policy.into(),
+            scenario: Some(CapacityScenarioInputs {
+                engine_parameter_values,
+            }),
+        }
+    }
+
     /// Generates a value for each secret engine parameter the operator did not supply, keeping
     /// each supplied one.
     pub fn generate_missing_secrets(
@@ -437,6 +464,8 @@ impl LocalLaunchResolution<'_> {
             .map_err(ModelLaunchResolutionError::EngineRealization)?;
 
         let maximum_context_tokens = selection.context.maximum_context_tokens();
+        let catalog_source =
+            catalog.model_source(&CatalogModelId(selection.model.model_id.clone())) as i32;
         let mut local = ResolvedLocalModelDeploymentSnapshot {
             model_id: selection.model.model_id,
             model_display_name: selection.model.display_name,
@@ -456,6 +485,7 @@ impl LocalLaunchResolution<'_> {
                 launch_identity: engine_launch_identity,
                 storage_bindings: selection.engine_release.storage_bindings,
             }),
+            model_artifact_binding_id: Some(selection.binding.binding_id),
             model_artifact: Some(selection.model_artifact),
             auxiliary_artifacts,
             hardware_support: Some(ResolvedHardwareSupport {
@@ -490,6 +520,8 @@ impl LocalLaunchResolution<'_> {
             request_kinds: selection.configuration.request_kinds,
             thinking: selection.configuration.thinking,
             maximum_context_tokens,
+            catalog_source,
+            catalog_revision: catalog.revision().map(str::to_owned),
         };
         local.desired_launch_plan = Some(
             EngineIntegrationRegistry::production()
@@ -934,6 +966,7 @@ fn evaluate_selected_values(
 ) -> Result<ResolvedLocalModelValues, ModelLaunchResolutionError> {
     let EvaluatedValues {
         engine_parameter_values,
+        pre_derivation_parameter_count,
         derived_engine_parameter_values,
         engine_parameter_schema,
         option_values,
@@ -947,6 +980,7 @@ fn evaluate_selected_values(
     Ok(ResolvedLocalModelValues {
         selection,
         engine_parameter_values,
+        pre_derivation_parameter_count,
         derived_engine_parameter_values,
         engine_parameter_schema,
         option_values,
@@ -1079,6 +1113,9 @@ pub(crate) fn evaluate_values(
     };
     validate_derived_ranges(&derived_engine_parameter_values, &schema)?;
     let mut complete_values = engine_parameter_values.clone();
+    // The prefix holds the validated supplied values and defaults, not the context or sizing
+    // values appended for this particular launch.
+    let pre_derivation_parameter_count = complete_values.values.len();
     complete_values
         .values
         .extend(derived_engine_parameter_values.values.iter().cloned());
@@ -1100,7 +1137,11 @@ pub(crate) fn evaluate_values(
     let memory = resolve_memory(
         memory_mode,
         has_sizing_record,
-        selection.context.grows_after_ready(),
+        EngineContext::claims_while_running(
+            selection.engine_release.engine_kind,
+            &selection.configuration,
+            &option_values,
+        ),
         selection.target_memory.as_ref(),
         &schema,
         &complete_values,
@@ -1129,6 +1170,7 @@ pub(crate) fn evaluate_values(
     };
     Ok(EvaluatedValues {
         engine_parameter_values: complete_values,
+        pre_derivation_parameter_count,
         derived_engine_parameter_values,
         engine_parameter_schema: schema,
         option_values,
@@ -1973,6 +2015,71 @@ mod tests {
     }
 
     #[test]
+    fn retained_launch_distinguishes_bindings_that_share_artifacts() {
+        use crate::model::engine::resolved_launch::ResolvedModelLaunch;
+
+        let catalog = variant_catalog(|model| {
+            model.replace(
+                "modelArtifactId: \"second-weights\"",
+                "modelArtifactId: \"sized-weights\"",
+            )
+        });
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let resolve = |binding_id: &str| {
+            resolve_local_launch(
+                &catalog,
+                &derived_model_id(),
+                "balanced",
+                &LocalModelDeploymentConfiguration {
+                    model_artifact_binding_id: binding_id.to_owned(),
+                    engine_parameter_values: Some(ParameterValues {
+                        values: context_and_request_values(),
+                    }),
+                    ..Default::default()
+                },
+                &target,
+                &inventory,
+                None,
+            )
+            .and_then(|resolution| resolution.into_snapshot())
+            .expect("selected binding resolves")
+        };
+        let first = resolve("sized");
+        let second = resolve("second");
+        assert_eq!(first.model_artifact, second.model_artifact);
+        assert_eq!(first.auxiliary_artifacts, second.auxiliary_artifacts);
+        let retained = |snapshot: &ResolvedLocalModelDeploymentSnapshot| {
+            let yaml = dotcore_proto::yaml::to_string(snapshot).expect("serialize snapshot");
+            let decoded = dotcore_proto::yaml::from_str(&yaml).expect("read retained snapshot");
+            ResolvedModelLaunch::from_local_snapshot(&decoded).expect("reconstruct retained launch")
+        };
+
+        for (snapshot, binding_id) in [(&first, Some("sized")), (&second, Some("second"))] {
+            assert_eq!(snapshot.model_artifact_binding_id.as_deref(), binding_id);
+            let launch = retained(snapshot);
+            let inputs = launch.launch_inputs();
+            assert_eq!(inputs.model_artifact_binding_id.as_deref(), binding_id);
+            assert_eq!(inputs.model_artifact_id, "sized-weights");
+            assert_eq!(
+                launch.artifact,
+                ResolvedModelLaunch::from_local_snapshot(snapshot)
+                    .expect("original launch")
+                    .artifact,
+            );
+        }
+
+        let old = ResolvedLocalModelDeploymentSnapshot {
+            model_artifact_binding_id: None,
+            ..second
+        };
+        let inputs = retained(&old).launch_inputs();
+        assert_eq!(inputs.model_artifact_binding_id, None);
+        assert_eq!(inputs.model_artifact_id, "sized-weights");
+    }
+
+    #[test]
     fn omitted_parameters_are_derived_retained_and_sized() {
         let catalog = derived_sizing_catalog("4096");
         let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
@@ -2438,6 +2545,70 @@ mod tests {
             ParameterValues {
                 values: default_context_values(),
             }
+        );
+    }
+
+    #[test]
+    fn capacity_comparison_omits_explicit_secret_parameter_values() {
+        use dotcore_proto::dotcore::telemetry::record::v1::CapacityPolicy;
+
+        use crate::{
+            capacity::decision_inputs::ClaimInventory,
+            model::engine::test_support::strata::{
+                API_KEY_PARAMETER_ID, CATALOG_MODEL, catalog_engine_with_api_key, load_catalog,
+            },
+        };
+
+        let catalog = load_catalog(&catalog_engine_with_api_key(), CATALOG_MODEL).expect("catalog");
+        let model_id = CatalogModelId("fixture-strata-model".to_owned());
+        let profile_id = "strata-q4";
+        let secret = ParameterValue {
+            parameter_id: API_KEY_PARAMETER_ID.to_owned(),
+            value: Some(parameter_value::Value::String(
+                "synthetic-fixture-api-key".to_owned(),
+            )),
+        };
+        let configuration = apply_profile_defaults(
+            &catalog,
+            &model_id,
+            profile_id,
+            &LocalModelDeploymentConfiguration {
+                engine_parameter_values: Some(ParameterValues {
+                    values: vec![secret.clone()],
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("profile defaults");
+        let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
+            ExecutionPlatform::linux_amd64(),
+        );
+        let resolution = resolve_local_launch(
+            &catalog,
+            &model_id,
+            profile_id,
+            &configuration,
+            &target,
+            &inventory,
+            None,
+        )
+        .expect("validated launch");
+        assert!(
+            resolution
+                .values
+                .engine_parameter_values
+                .values
+                .contains(&secret)
+        );
+        let scenario = resolution
+            .record_capacity_inputs(CapacityPolicy::Total, ClaimInventory::Unavailable)
+            .scenario
+            .expect("comparison settings");
+        assert!(
+            !scenario
+                .engine_parameter_values
+                .iter()
+                .any(|value| value.parameter_id == API_KEY_PARAMETER_ID)
         );
     }
 

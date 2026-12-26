@@ -402,7 +402,7 @@ pub(crate) struct ModelControllerDependencies {
     pub(crate) artifacts: ArtifactDependencies,
     pub(crate) target_capabilities: Arc<dyn TargetCapabilitySource>,
     pub(crate) engine_integrations: Arc<crate::model::engine::EngineIntegrationRegistry>,
-    /// Memory attribution and resource telemetry of the realized deployments; shared with the
+    /// Memory attribution and launch records of the realized deployments; shared with the
     /// node's status reporting on a hosting node.
     pub(crate) accelerator_attribution: Option<crate::model::realizer::AcceleratorAttribution>,
 
@@ -855,7 +855,7 @@ mod tests {
 
         controller
             .inner
-            .finalize_absent(&teardown, None)
+            .finalize_absent(&teardown, None, None)
             .expect("node cleanup result");
         let after = current.snapshot().expect("state after cleanup");
         assert_eq!(

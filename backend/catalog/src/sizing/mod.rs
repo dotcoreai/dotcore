@@ -14,11 +14,16 @@ use dotcore_proto::dotcore::catalog::v1::{
 };
 use serde::Deserialize;
 
+mod candidate;
 mod expression;
 mod layers;
 mod status;
 mod support;
 
+pub use candidate::{
+    CandidateMemoryEquation, CandidateResourceEstimate, CandidateSizingEquations,
+    CompiledCandidateSizing,
+};
 pub use layers::SizingLevel;
 pub(super) use layers::{CatalogSizingSource, ConfigurationSizingSource, SupportSizingSource};
 pub use status::{SizingRecord, SizingStatus};
@@ -333,21 +338,46 @@ pub(super) fn compile(
     schema: &EngineParameterSchema,
     configuration: &ModelEngineConfiguration,
 ) -> Result<CompiledSizing, SizingError> {
-    if source.parameters.len() > MAX_PARAMETERS {
-        return Err(SizingError::declaration("exceeds 32 parameters"));
-    }
+    validate_equation_counts(&source.parameters, source.estimates.len())?;
     if source.derived_parameters.len() > MAX_DERIVED_PARAMETERS {
         return Err(SizingError::declaration("exceeds 32 derived parameters"));
     }
-    if source.estimates.is_empty() {
+    let symbols = sizing_symbols(schema, configuration, &source.parameters)?;
+    let derived_parameters = compile_derived_parameters(source, schema, &symbols)?;
+    let estimates = compile_estimates(&source.estimates, &source.parameters, schema, &symbols)?;
+
+    Ok(CompiledSizing {
+        evidence: source.evidence.clone(),
+        parameters: source.parameters.clone(),
+        binding_parameters: source.binding_parameters.clone(),
+        derived_parameters,
+        estimates,
+    })
+}
+
+fn validate_equation_counts(
+    parameters: &BTreeMap<String, u64>,
+    estimate_count: usize,
+) -> Result<(), SizingError> {
+    if parameters.len() > MAX_PARAMETERS {
+        return Err(SizingError::declaration("exceeds 32 parameters"));
+    }
+    if estimate_count == 0 {
         return Err(SizingError::declaration("requires at least one estimate"));
     }
-    if source.estimates.len() > MAX_ESTIMATES {
+    if estimate_count > MAX_ESTIMATES {
         return Err(SizingError::declaration("exceeds 32 estimates"));
     }
+    Ok(())
+}
 
+fn sizing_symbols(
+    schema: &EngineParameterSchema,
+    configuration: &ModelEngineConfiguration,
+    parameters: &BTreeMap<String, u64>,
+) -> Result<BTreeMap<String, expression::ValueType>, SizingError> {
     let mut symbols = configuration_symbols(schema, configuration)?;
-    for name in source.parameters.keys() {
+    for name in parameters.keys() {
         if symbols
             .insert(name.clone(), expression::ValueType::Unsigned)
             .is_some()
@@ -357,9 +387,16 @@ pub(super) fn compile(
             )));
         }
     }
-    let derived_parameters = compile_derived_parameters(source, schema, &symbols)?;
-    let estimates = source
-        .estimates
+    Ok(symbols)
+}
+
+fn compile_estimates(
+    estimates: &BTreeMap<String, EstimateSource>,
+    parameters: &BTreeMap<String, u64>,
+    schema: &EngineParameterSchema,
+    symbols: &BTreeMap<String, expression::ValueType>,
+) -> Result<Vec<CompiledEstimate>, SizingError> {
+    let estimates = estimates
         .iter()
         .map(|(resource, estimate)| {
             if !valid_name(resource) {
@@ -374,13 +411,13 @@ pub(super) fn compile(
             }
             let available_when = expression::compile(
                 estimate.available_when.as_deref().unwrap_or("true"),
-                &symbols,
+                symbols,
                 expression::ValueType::Boolean,
             )
             .map_err(SizingError::InvalidExpression)?;
             let expression = expression::compile(
                 &estimate.equation,
-                &symbols,
+                symbols,
                 expression::ValueType::Unsigned,
             )
             .map_err(SizingError::InvalidExpression)?;
@@ -388,14 +425,14 @@ pub(super) fn compile(
                 .allowance
                 .as_deref()
                 .map(|allowance| {
-                    expression::compile(allowance, &symbols, expression::ValueType::Unsigned)
+                    expression::compile(allowance, symbols, expression::ValueType::Unsigned)
                         .map_err(SizingError::InvalidExpression)
                 })
                 .transpose()?;
             // A constant in both parts would make the fitted equation depend on the allowance,
             // which fits treat as absent.
             if let Some(allowance) = &allowance
-                && let Some(shared) = source.parameters.keys().find(|name| {
+                && let Some(shared) = parameters.keys().find(|name| {
                     let name = BTreeSet::from([(*name).clone()]);
                     expression.references_any(&name) && allowance.references_any(&name)
                 })
@@ -414,14 +451,7 @@ pub(super) fn compile(
         })
         .collect::<Result<Vec<_>, SizingError>>()?;
     validate_memory_parameters(schema, &estimates)?;
-
-    Ok(CompiledSizing {
-        evidence: source.evidence.clone(),
-        parameters: source.parameters.clone(),
-        binding_parameters: source.binding_parameters.clone(),
-        derived_parameters,
-        estimates,
-    })
+    Ok(estimates)
 }
 
 /// Validates every configuration-local compatibility predicate against its option schema.

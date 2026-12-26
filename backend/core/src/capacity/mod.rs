@@ -9,6 +9,7 @@
 //! and unknown or stale facts give an unknown answer rather than a guess.
 
 mod conversion;
+pub(crate) mod decision_inputs;
 mod evaluation;
 mod management;
 mod node;
@@ -558,10 +559,9 @@ impl Workload {
     /// known.
     ///
     /// The host estimate counts on unified memory because, on macOS, what the node attributes there
-    /// is the process's whole footprint, host memory included, and an engine that grows after ready
-    /// fills its host estimate after ready too. Where attribution covers only accelerator memory,
-    /// such as a GB10, this counts host use twice; whole-pool claims carry no host estimate, and no
-    /// engine path that grows after ready declares one there.
+    /// is the process's whole footprint, host memory included, and an engine that takes memory after
+    /// ready can fill its host estimate then too. Where attribution covers only accelerator memory,
+    /// such as a GB10, this counts host use twice; whole-pool claims carry no host estimate.
     fn running_estimate_in(&self, pool: &Pool) -> Option<u64> {
         match (self.memory_architecture, pool.kind) {
             (MemoryArchitecture::Dedicated, PoolKind::Device) => {
@@ -880,6 +880,7 @@ mod vocabulary {
     fn capacity_sources_have_no_controller_vocabulary() {
         for (name, source) in [
             ("mod.rs", include_str!("mod.rs")),
+            ("decision_inputs.rs", include_str!("decision_inputs.rs")),
             ("evaluation.rs", include_str!("evaluation.rs")),
             ("node.rs", include_str!("node.rs")),
             ("snapshot.rs", include_str!("snapshot.rs")),

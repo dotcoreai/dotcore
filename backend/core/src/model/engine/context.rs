@@ -13,8 +13,8 @@ use dotcore_catalog::{
 };
 use dotcore_proto::dotcore::{
     catalog::v1::{
-        EngineParameterSchema, EngineRelease, Model, ModelEngineConfiguration, ParameterValue,
-        ParameterValues,
+        EngineParameterSchema, EngineRelease, Model, ModelEngineConfiguration, ModelOptionValues,
+        ParameterValue, ParameterValues,
     },
     engine::v1::ResolvedEngineModelState,
     model::v1::ResolvedLocalModelDeploymentSnapshot,
@@ -23,15 +23,14 @@ use dotcore_proto::dotcore::{
 use super::definition;
 
 /// One engine configuration's context behavior, with the schema and maximum context its checks
-/// read, and whether its engine path grows after it is ready. An unsupported engine kind answers
-/// as an engine with no glue, by the engine definition's defaults.
+/// read. An unsupported engine kind answers as an engine with no glue, by the engine definition's
+/// defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EngineContext {
     kind: i32,
     behavior: ContextBehavior,
     schema: EngineParameterSchema,
     maximum_context_tokens: u32,
-    grows_after_ready: bool,
     sizes_context_per_request: bool,
 }
 
@@ -53,15 +52,14 @@ impl EngineContext {
             ),
             schema: schema.clone(),
             maximum_context_tokens: maximum_context_tokens(model, configuration),
-            grows_after_ready: Self::configuration_grows_after_ready(kind, configuration),
             sizes_context_per_request: definition::definition(kind).is_none_or(|engine| {
                 engine.sizes_context_per_request(EngineSettings::Configuration(configuration))
             }),
         })
     }
 
-    /// Whether a configuration's engine path, on the engine of raw kind `kind`, takes more memory
-    /// after it is ready.
+    /// Whether the context of a configuration's engine path, on the engine of raw kind `kind`,
+    /// takes more memory after it is ready. Sizing excludes its launches.
     pub(crate) fn configuration_grows_after_ready(
         kind: i32,
         configuration: &ModelEngineConfiguration,
@@ -69,6 +67,23 @@ impl EngineContext {
         definition::definition(kind).is_some_and(|engine| {
             engine.grows_after_ready(EngineSettings::Configuration(configuration))
         })
+    }
+
+    /// Whether a by-context launch of a configuration with these option values, on the engine of
+    /// raw kind `kind`, keeps its estimate claimed for the deployment's whole life.
+    pub(crate) fn claims_while_running(
+        kind: i32,
+        configuration: &ModelEngineConfiguration,
+        option_values: &[ModelOptionValues],
+    ) -> bool {
+        definition::definition(kind)
+            .is_some_and(|engine| engine.claims_while_running(configuration, option_values))
+    }
+
+    /// Whether this engine grows its context after readiness in full GPU.
+    /// Sizing excludes these launches because their initial allocation can grow under load.
+    pub(crate) fn full_gpu_grows_after_ready(kind: i32) -> bool {
+        definition::definition(kind).is_some_and(|engine| engine.grows_after_ready_in_full_gpu())
     }
 
     /// Whether a by-context launch on the engine needs the catalog's sizing.
@@ -83,12 +98,6 @@ impl EngineContext {
     /// Largest context one request may use: the model's maximum, or the configuration's lower one.
     pub(crate) fn maximum_context_tokens(&self) -> u64 {
         u64::from(self.maximum_context_tokens)
-    }
-
-    /// Whether the configuration's engine path takes more memory after it is ready, so its
-    /// estimate counts for a deployment's whole life.
-    pub(crate) fn grows_after_ready(&self) -> bool {
-        self.grows_after_ready
     }
 
     /// The context values of engine parameter values, parallel requests left out at the engine

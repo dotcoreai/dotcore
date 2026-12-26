@@ -541,10 +541,29 @@ async fn node_model_for(
 ) -> Result<(NodeModel, NodeObservation), CompositionError> {
     // The node attributes accelerator memory from its reporter's own collections, so no second
     // hardware collector runs on the node.
+    let record_pruner = sources
+        .telemetry_sink
+        .as_ref()
+        .and_then(|sink| sink.record_pruner());
+    let launch_recording =
+        sources
+            .telemetry_sink
+            .map(|sink| crate::model::realizer::LaunchRecording {
+                sink,
+                memory: observation.memory_source(),
+                node_revision: sources
+                    .nix
+                    .sources
+                    .packaged
+                    .as_ref()
+                    .map(|source| source.revision().to_owned()),
+                timing: sources.timing.telemetry,
+                clock: Arc::clone(&sources.clock),
+            });
     let accelerator_attribution =
         crate::model::realizer::AcceleratorAttribution::new(observation.inventory())
             .with_process_memory(Arc::new(sources.runtimes.clone()))
-            .with_telemetry(sources.telemetry_sink);
+            .with_launch_recording(launch_recording);
     // Runtime-reported workload memory is read with each collection, tagged with its revision.
     let observation =
         observation.with_collection_reading(Arc::new(accelerator_attribution.clone()));
@@ -628,6 +647,7 @@ async fn node_model_for(
         model_cache,
         nix_root_keeper: sources.nix_root_keeper,
         realizer_started,
+        record_pruner,
         timing: sources.timing,
         clock: sources.clock,
     }
@@ -657,6 +677,10 @@ struct ModelRealizerStart {
 
     /// Set once the realizer has discovered its workloads, which the node logs wait for.
     realizer_started: Arc<AtomicBool>,
+
+    /// Removes the node's record day files over the retention limits; only a node's own site
+    /// folder has one.
+    record_pruner: Option<crate::telemetry::RecordPruner>,
     timing: Timing,
     clock: Arc<dyn Clock>,
 }
@@ -670,7 +694,14 @@ impl ModelRealizerStart {
         let model_construction = Arc::clone(&lifecycle.construction);
         let model_shutdown = lifecycle.shutdown.clone();
         let model_root_keeper = Arc::clone(&lifecycle.root_keeper);
+        let model_record_pruner = Arc::clone(&lifecycle.record_pruner);
         Box::new(move || {
+            // Pruning runs on its own task, apart from reconciliation and requests.
+            if let Some(pruner) = self.record_pruner.clone() {
+                let pruning = tokio::spawn(pruner.run(Arc::clone(&self.clock)));
+                *model_record_pruner.lock().expect("node record pruner lock") =
+                    Some(pruning.abort_handle());
+            }
             // The node keeps the Nix artifacts it pins rooted for as long as it realizes
             // deployments.
             let keeper = tokio::spawn(log_unexpected_loop_end(
@@ -893,6 +924,10 @@ pub(super) struct NodeObservation {
     control: NodeControlObservations,
     inventory: Arc<NodeObservationInventory>,
 
+    /// The hardware collector the reporter collects from, for light memory reads between its
+    /// collections.
+    memory: Arc<dyn HardwareSnapshotSource + Send + Sync>,
+
     /// Whether the first report already completed, so the report loop starts one interval later.
     reported_initial: bool,
 }
@@ -916,10 +951,11 @@ impl NodeObservation {
             clock,
         } = inputs;
         let interval = Duration::from_secs(u64::from(observation_configuration.interval_seconds));
+        let memory: Arc<dyn HardwareSnapshotSource + Send + Sync> = Arc::from(hardware_collector);
         let reporter = NodeReporter::new(
             NodeObservationCollector::new(
                 observation_configuration,
-                Arc::new(LocalNodeCapability::new(hardware_collector)),
+                Arc::new(LocalNodeCapability::new(Arc::clone(&memory))),
                 probes,
                 Arc::clone(&clock),
             )
@@ -947,6 +983,7 @@ impl NodeObservation {
             reporter,
             control,
             inventory,
+            memory,
             reported_initial: false,
         })
     }
@@ -965,6 +1002,11 @@ impl NodeObservation {
     ) -> Self {
         self.reporter = self.reporter.with_collection_reading(reading);
         self
+    }
+
+    /// The node's hardware collector, for light memory reads between collections.
+    fn memory_source(&self) -> Arc<dyn HardwareSnapshotSource + Send + Sync> {
+        Arc::clone(&self.memory)
     }
 
     /// Hardware inventory read from this node's own collections.
@@ -1037,7 +1079,7 @@ pub(super) fn hardware_collector(
 }
 
 type SiteNodeReporter = NodeReporter<
-    Box<dyn HardwareSnapshotSource + Send + Sync>,
+    Arc<dyn HardwareSnapshotSource + Send + Sync>,
     Arc<dyn ObservationReportSink + Send + Sync>,
 >;
 
@@ -1266,6 +1308,7 @@ struct NodeModelLifecycle {
     realizer: Arc<Mutex<Option<crate::model::realizer::ModelRealizer>>>,
     construction: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     root_keeper: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+    record_pruner: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     shutdown: tokio_util::sync::CancellationToken,
 }
 
@@ -1275,6 +1318,7 @@ impl NodeModelLifecycle {
             realizer: Arc::new(Mutex::new(None)),
             construction: Arc::new(Mutex::new(None)),
             root_keeper: Arc::new(Mutex::new(None)),
+            record_pruner: Arc::new(Mutex::new(None)),
             shutdown: tokio_util::sync::CancellationToken::new(),
         }
     }
@@ -1283,7 +1327,7 @@ impl NodeModelLifecycle {
 impl Drop for NodeModelLifecycle {
     fn drop(&mut self) {
         self.shutdown.cancel();
-        for task in [&self.construction, &self.root_keeper] {
+        for task in [&self.construction, &self.root_keeper, &self.record_pruner] {
             if let Some(task) = task
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

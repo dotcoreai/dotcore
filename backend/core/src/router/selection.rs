@@ -17,7 +17,7 @@ use tracing::{debug, debug_span, field, warn};
 use super::{
     adapters::peer::PeerInferenceClient,
     cancellation::{RequestCancellation, RequestCancellationReason},
-    metrics::{RequestMeter, RouterMetrics},
+    metrics::{RequestMeter, RequestTelemetry, RouterMetrics},
 };
 use crate::{
     inference::{InferenceRequest, InvalidRequest, ResolvedModelImageInputCapacity},
@@ -86,6 +86,10 @@ pub(crate) struct RouterDependencies {
 
     /// The clock request metrics are measured on.
     pub(crate) clock: Arc<dyn dotcore_domain::clock::Clock>,
+
+    /// Request batches of the engine starts node-hosted targets serve; none when telemetry
+    /// records aren't kept.
+    pub(crate) request_records: Option<crate::telemetry::RequestRecords>,
 }
 
 impl RouterDependencies {
@@ -120,6 +124,7 @@ impl RouterDependencies {
                 dotcore_observability::test_support::CapturingRequestRecorder::default(),
             ),
             clock,
+            request_records: None,
         }
     }
 }
@@ -263,10 +268,21 @@ impl InferenceRouter {
             recorder,
             requests,
             clock,
+            request_records,
         } = dependencies;
         let (changed, target_changes) = watch::channel(());
         serving_targets.register_change_observer(Arc::new(move || changed.send_replace(())));
-        let metrics = RouterMetrics::start(recorder, requests, clock, Some(routes.clone()));
+        let request_telemetry = request_records.map(|records| RequestTelemetry {
+            records,
+            launches: serving_targets.clone(),
+        });
+        let metrics = RouterMetrics::start(
+            recorder,
+            requests,
+            clock,
+            Some(routes.clone()),
+            request_telemetry,
+        );
         Self {
             source: serving_targets,
             routes,
@@ -293,6 +309,11 @@ impl InferenceRouter {
     /// A meter for `request`, whose route handling starts now.
     pub(crate) fn meter(&self, request: &InferenceRequest) -> RequestMeter {
         self.metrics.meter(request.kind(), request.streams())
+    }
+
+    /// The request batches this router writes, if telemetry records are kept.
+    pub(crate) fn request_records(&self) -> Option<crate::telemetry::RequestRecords> {
+        self.metrics.request_records()
     }
 
     /// Returns the private peer client used to reach node-hosted targets.
@@ -1176,11 +1197,19 @@ fn unique_ready_target<'a>(
 }
 
 fn request_requires_image(request: &InferenceRequest) -> bool {
+    image_count(request) > 0
+}
+
+/// Images in a chat request's messages; none in a decision.
+pub(crate) fn image_count(request: &InferenceRequest) -> u32 {
     let InferenceRequest::Chat(request) = request else {
-        return false;
+        return 0;
     };
-    request.messages.iter().any(|message| {
-        message.content_parts.iter().any(|part| {
+    let images = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content_parts)
+        .filter(|part| {
             matches!(
                 part.content,
                 Some(
@@ -1190,7 +1219,8 @@ fn request_requires_image(request: &InferenceRequest) -> bool {
                 )
             )
         })
-    })
+        .count();
+    u32::try_from(images).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
