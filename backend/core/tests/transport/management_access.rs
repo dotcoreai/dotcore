@@ -1,6 +1,7 @@
-//! Who may call the management API: every method needs a credential except reading the sign-in
-//! status and signing in, whatever the caller's address, over native gRPC and gRPC-Web alike, and
-//! a stream ends with the session that opened it.
+//! Management access over native gRPC and gRPC-Web.
+//!
+//! Unless the site explicitly allows anonymous access, only sign-in and its status are public,
+//! even on loopback. A stream opened with a session ends with that session.
 
 use std::{str::FromStr, sync::Arc, time::Duration};
 
@@ -16,11 +17,17 @@ use dotcore_proto::{
             GetSignInStatusRequest, SignInRequest, SignOutRequest,
             session_service_client::SessionServiceClient,
         },
+        site::v1::{
+            ConsoleSettings, UpdateConsoleSettingsRequest, site_service_client::SiteServiceClient,
+        },
         watch::v1::{
-            ResourceSubscription, WatchResourcesRequest, WatchResourcesResponse,
-            resource_subscription, resource_watch_service_client::ResourceWatchServiceClient,
+            KeyedResource, ResourceSubscription, WatchResourcesRequest, WatchResourcesResponse,
+            keyed_resource::Payload, resource_subscription,
+            resource_watch_service_client::ResourceWatchServiceClient,
+            watch_resources_response::Event,
         },
     },
+    google::protobuf::FieldMask,
 };
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use http::uri::PathAndQuery;
@@ -581,7 +588,7 @@ async fn a_stalled_or_oversized_sign_in_and_an_idle_connection_end_while_a_strea
         timing.watch.heartbeat_interval = Duration::from_millis(100);
     })
     .await;
-    let (_token, mut watch) = backend.sign_in_and_watch().await;
+    let (token, mut watch) = backend.sign_in_and_watch().await;
 
     let stalled = read_until_closed(stall_sign_in(backend.address).await).await;
     assert!(stalled.contains("grpc-status: 4\r\n"), "{stalled}");
@@ -598,13 +605,23 @@ async fn a_stalled_or_oversized_sign_in_and_an_idle_connection_end_while_a_strea
         .await
         .expect("silent connection");
     assert_eq!(read_until_closed(silent).await, "");
-    for _ in 0..3 {
-        tokio::time::timeout(Duration::from_secs(10), watch.message())
-            .await
-            .expect("the watch keeps its heartbeat")
-            .expect("the watch stays open")
-            .expect("a watch event");
-    }
+
+    let hidden = ConsoleSettings {
+        get_started_hidden: true,
+    };
+    SiteServiceClient::new(backend.channel().await)
+        .update_console_settings(authorized_request(
+            UpdateConsoleSettingsRequest {
+                settings: Some(hidden),
+                update_mask: Some(FieldMask {
+                    paths: vec!["get_started_hidden".to_owned()],
+                }),
+            },
+            &token,
+        ))
+        .await
+        .expect("change settings after idle closure");
+    assert_eq!(next_settings(&mut watch).await, hidden);
     backend.stop().await;
 }
 
@@ -821,14 +838,15 @@ impl Running {
     }
 
     async fn sign_in_and_watch(&self) -> (String, tonic::Streaming<WatchResourcesResponse>) {
-        let channel = self.channel().await;
         let token = self.sign_in().await;
-        let mut watch = ResourceWatchServiceClient::new(channel)
+        let mut watch = ResourceWatchServiceClient::new(self.channel().await)
             .watch_resources(authorized_request(
                 WatchResourcesRequest {
                     subscriptions: vec![ResourceSubscription {
-                        key: "machines".to_owned(),
-                        kind: Some(resource_subscription::Kind::Machines(Default::default())),
+                        key: "console".to_owned(),
+                        kind: Some(resource_subscription::Kind::ConsoleSettings(
+                            Default::default(),
+                        )),
                     }],
                 },
                 &token,
@@ -836,11 +854,7 @@ impl Running {
             .await
             .expect("watch opened")
             .into_inner();
-        tokio::time::timeout(Duration::from_secs(10), watch.message())
-            .await
-            .expect("first event deadline")
-            .expect("first event")
-            .expect("watch open");
+        assert_eq!(next_settings(&mut watch).await, ConsoleSettings::default());
         (token, watch)
     }
 
@@ -910,6 +924,27 @@ async fn read_until_closed(mut stream: tokio::net::TcpStream) -> String {
     .expect("the connection is closed")
     .expect("a clean close");
     received
+}
+
+async fn next_settings(watch: &mut tonic::Streaming<WatchResourcesResponse>) -> ConsoleSettings {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = watch
+                .message()
+                .await
+                .expect("watch event")
+                .expect("open watch");
+            if let Some(Event::Resource(KeyedResource {
+                payload: Some(Payload::ConsoleSettings(settings)),
+                ..
+            })) = response.event
+            {
+                return settings.settings.expect("console settings");
+            }
+        }
+    })
+    .await
+    .expect("settings update deadline")
 }
 
 async fn assert_watch_ended(mut watch: tonic::Streaming<WatchResourcesResponse>) {

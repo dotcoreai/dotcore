@@ -180,7 +180,7 @@ parse_options() {
         ;;
       *)
         usage >&2
-        fail "Unknown option: $1"
+        fail "Unknown option."
         ;;
     esac
   done

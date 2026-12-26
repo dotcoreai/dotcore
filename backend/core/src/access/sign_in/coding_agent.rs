@@ -176,9 +176,9 @@ struct Shared {
 
 impl Shared {
     fn issue(&self, process: IssueCodingAgentCredentialRequest) -> Result<SecretValue, Status> {
-        let (id, token) = BearerToken::generate_agent_key().map_err(|error| {
-            internal_error(anyhow::anyhow!("draw coding-agent credential: {error}"))
-        })?;
+        let (id, token) = BearerToken::generate_agent_key()
+            .context("draw coding-agent credential")
+            .map_err(internal_error)?;
         let record = StoredCodingAgentCredential {
             token_sha256: token.sha256_hex(),
             process_id: process.process_id,

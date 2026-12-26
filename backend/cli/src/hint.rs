@@ -52,8 +52,16 @@ const REMOVE_LEAVE_THEN_JOIN: &str = " using `dotc node remove` on the manager, 
 /// Returns the text that completes the remedy of a backend error, starting with its separator.
 fn command_hint(error: &(dyn Error + 'static)) -> Option<&'static str> {
     if let Some(error) = error.downcast_ref::<AccessStoreError>() {
-        return matches!(error, AccessStoreError::AdministratorMissing)
-            .then_some(" with `dotc site administrator`");
+        return match error {
+            AccessStoreError::AdministratorMissing => Some(" with `dotc site administrator`"),
+            AccessStoreError::InvalidAdministrator { .. } => {
+                Some("; repair it with `dotc site administrator`")
+            }
+            AccessStoreError::Damaged { path, .. } if path.ends_with(dotcore_site::USERS_FILE) => {
+                Some("; repair it with `dotc site administrator`")
+            }
+            _ => None,
+        };
     }
     if let Some(error) = error.downcast_ref::<SiteRepositoryError>() {
         return matches!(error, SiteRepositoryError::SchemaMismatch(_)).then_some(SITE_RESET);

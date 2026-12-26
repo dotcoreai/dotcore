@@ -127,20 +127,28 @@ sequenceDiagram
   CLI->>ST: Administrator and password hash
   Note over OP,ST: Later, with the site stopped
   OP->>CLI: Set a new password
+  opt Missing or broken administrator account
+    CLI->>OP: Warn about losing user API keys
+    CLI->>ST: Revoke the previous user's keys
+  end
   CLI->>ST: New password hash, every session ended
 ```
 
 - Guided setup creates the site's first user, its administrator, and enables authentication. Scripted
-  setup reads the password from standard input, or explicitly chooses `--no-auth` at site creation or
-  reset. That choice persists across restarts in release and development builds.
+  setup reads the password from standard input unless you explicitly disable authentication at
+  site creation or reset. That choice persists across restarts in release and development builds.
 - A protected site refuses to start if the administrator is missing or its account is broken. An
   absent or broken account never grants access or disables authentication. No account is created or
   claimed through the network.
-- On a stopped site, local administrator setup creates or repairs the administrator and enables
-  authentication. It is exclusive stopped-site administration, not a console setup screen.
-- Setting a new password runs on the machine with the site stopped, as exclusive stopped-site
-  administration. It ends every session and keeps the site. On a running site the command changes
-  nothing and asks you to stop the site first.
+- Only explicit local administration on the manager machine can repair a broken account.
+  It requires exclusive control of the stopped site. On a running site it changes nothing and
+  asks you to stop the site first. Unsafe or unreadable storage blocks repair.
+- Setting a password enables authentication, ends every session and keeps the site and its
+  deployments. A password change keeps the administrator's identity and API keys.
+- Recreating a missing or broken account gives the administrator a new identity. The site warns
+  you before revoking the previous user's API keys. The new account cannot take effect until
+  those revocations and the end of all sessions are durable. App keys and site keys created
+  without a user are unaffected.
 - What a site reset removes is in [sites](sites.md#invariants).
 
 ### Calling a model

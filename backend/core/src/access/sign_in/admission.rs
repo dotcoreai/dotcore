@@ -211,7 +211,7 @@ mod tests {
     use super::*;
     use crate::access::sign_in::{
         LocalCredential, LocalCredentialFile, StoppedSiteAccess, manager::CallerCredential,
-        stopped_site::write_manager_site_inputs,
+        write_manager_site_inputs,
     };
 
     const MANAGEMENT: &str = "192.0.2.10:50051";

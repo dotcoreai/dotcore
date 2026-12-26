@@ -1,5 +1,5 @@
 import { type Timestamp, timestampDate, timestampMs } from "@bufbuild/protobuf/wkt";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import type { ApiKey } from "@/gen/dotcore/access/v1/api_keys_pb";
 import { formatRelativeTime } from "@/lib/format";
+import { createPollTimer } from "@/lib/poll-timer";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +25,8 @@ export function ApiKeysTable({
   keys: readonly ApiKey[];
   onRevoke: (key: ApiKey, opener: HTMLButtonElement) => void;
 }) {
+  const now = useExpiryClock(keys);
+
   return (
     <Table
       aria-labelledby="api-keys-heading"
@@ -45,7 +48,7 @@ export function ApiKeysTable({
       </TableHeader>
       <TableBody className="@max-[42rem]:block" role="rowgroup">
         {keys.map((key) => (
-          <ApiKeyRow key={key.apiKeyId} item={key} onRevoke={onRevoke} />
+          <ApiKeyRow key={key.apiKeyId} item={key} now={now} onRevoke={onRevoke} />
         ))}
       </TableBody>
     </Table>
@@ -54,12 +57,14 @@ export function ApiKeysTable({
 
 function ApiKeyRow({
   item,
+  now,
   onRevoke,
 }: {
   item: ApiKey;
+  now: number;
   onRevoke: (key: ApiKey, opener: HTMLButtonElement) => void;
 }) {
-  const state = keyState(item);
+  const state = keyState(item, now);
 
   return (
     <TableRow
@@ -88,7 +93,7 @@ function ApiKeyRow({
         className="px-3 text-right @max-[42rem]:col-start-4 @max-[42rem]:row-start-1 @max-[42rem]:p-0"
         role="cell"
       >
-        {state === "active" ? (
+        {!item.revokedAt ? (
           <Button
             className="text-destructive hover:bg-destructive/10 hover:text-destructive @max-[42rem]:px-2 motion-reduce:transition-none"
             aria-label={`Revoke ${item.name}`}
@@ -146,9 +151,38 @@ function formatDate(value: Timestamp | undefined, fallback: string) {
   return <time dateTime={date.toISOString()}>{dateFormat.format(date)}</time>;
 }
 
-function keyState(item: ApiKey) {
+/** Updates every badge together at the next expiry or when the tab becomes visible. */
+function useExpiryClock(keys: readonly ApiKey[]) {
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const timer = createPollTimer(refresh, { onVisible: refresh });
+
+    function refresh() {
+      const current = Date.now();
+      setNow(current);
+
+      let next = Infinity;
+      for (const key of keys) {
+        if (!key.expiresAt || key.revokedAt) continue;
+        const expiry = timestampMs(key.expiresAt);
+        if (expiry > current) next = Math.min(next, expiry);
+      }
+
+      // Browser timeouts accept only signed 32-bit delays, even for distant expiries.
+      if (next !== Infinity) timer.arm(Math.min(next - current, 2_147_483_647));
+    }
+
+    refresh();
+    return timer.dispose;
+  }, [keys]);
+
+  return now;
+}
+
+function keyState(item: ApiKey, now: number) {
   if (item.revokedAt) return "revoked";
-  if (item.expiresAt && timestampMs(item.expiresAt) <= Date.now()) return "expired";
+  if (item.expiresAt && timestampMs(item.expiresAt) <= now) return "expired";
   return "active";
 }
 

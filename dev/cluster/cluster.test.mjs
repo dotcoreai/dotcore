@@ -78,7 +78,7 @@ test("join leaves the running manager running", async (t) => {
   assert.equal(await f.record(), "local node-1\n");
 });
 
-test("join on a remote host prepares through run and joins through exec, feeding the token as input", async (t) => {
+test("remote join keeps the token private and removes it on exit or disconnect", async (t) => {
   const f = await fixture(t);
   await mkdir(f.site, { recursive: true });
   await f.setLiveSocket(f.env.PC_SOCKET_PATH);
@@ -95,13 +95,20 @@ test("join on a remote host prepares through run and joins through exec, feeding
 
   // Running the command the remote shell got, with that input, hands the token over in a private file
   // that is removed afterwards, and every argument survives as one word.
-  const remote = await f.runRemoteCommand();
-  assert.equal(remote.status, 0, remote.stderr);
-  assert.deepEqual(remote.words.slice(0, 2), ["dev::cluster::_worker-join", "--token-file"]);
-  assert.deepEqual(remote.words.slice(3), ["--name", "Spark one", "--note", "it's"]);
-  assert.equal(remote.token, "secret-token\n");
-  assert.equal(remote.mode, "600");
-  assert.equal(await f.exists(remote.words[2]), false);
+  for (const shell of ["sh", "bash", "dash"]) {
+    const available = spawnSync(shell, ["-c", "exit 0"]).error?.code !== "ENOENT";
+    for (const [outcome, status] of [["success", 0], ["failure", 42], ["TERM", 143], ["HUP", 129]]) {
+      await t.test(`${shell}: ${outcome}`, { skip: !available && `${shell} unavailable` }, async () => {
+        const remote = await f.runRemoteCommand(shell, outcome);
+        assert.deepEqual(remote.words.slice(0, 2), ["dev::cluster::_worker-join", "--token-file"]);
+        assert.deepEqual(remote.words.slice(3), ["--name", "Spark one", "--note", "it's"]);
+        assert.equal(remote.token, "secret-token\n");
+        assert.equal(remote.mode, "600");
+        assert.equal(await f.exists(remote.words[2]), false);
+        assert.equal(remote.status, status, remote.stderr);
+      });
+    }
+  }
   assert.equal(await f.record(), "gb10:spark node-1\n");
 });
 
@@ -667,7 +674,7 @@ printf 'process-compose site=%s args=%s\\n' "$DOTCORE_SITE_DIR" "$*" >> "$TEST_C
     },
     // Runs the command the remote tool was given, as the remote shell would, with the input it was fed
     // and a `just` that records what it got.
-    runRemoteCommand: async () => {
+    runRemoteCommand: async (shell, outcome) => {
       const command = await readFile(env.TEST_REMOTE_COMMAND, "utf8");
       const remoteBin = path.join(root, "remote-bin");
       await mkdir(remoteBin, { recursive: true });
@@ -675,10 +682,15 @@ printf 'process-compose site=%s args=%s\\n' "$DOTCORE_SITE_DIR" "$*" >> "$TEST_C
 printf '%s\\0' "$@" > "$TEST_REMOTE_WORDS"
 cp "$3" "$TEST_REMOTE_TOKEN"
 ls -ln "$3" | cut -c2-10 > "$TEST_REMOTE_MODE"
+case "$TEST_OUTCOME" in
+  failure) exit 42 ;;
+  TERM|HUP) kill -s "$TEST_OUTCOME" "$TEST_SHELL_PID" "$$" ;;
+esac
 `);
       await chmod(path.join(remoteBin, "just"), 0o755);
       const recorded = { words: "remote-words", token: "remote-token", mode: "remote-mode" };
-      const result = spawnSync("sh", ["-c", command], {
+      const result = spawnSync(shell, ["-c", "export TEST_SHELL_PID=$$; " + command], {
+        timeout: 10_000,
         encoding: "utf8",
         input: await readFile(env.TEST_REMOTE_INPUT),
         env: {
@@ -687,8 +699,11 @@ ls -ln "$3" | cut -c2-10 > "$TEST_REMOTE_MODE"
           TEST_REMOTE_WORDS: path.join(root, recorded.words),
           TEST_REMOTE_TOKEN: path.join(root, recorded.token),
           TEST_REMOTE_MODE: path.join(root, recorded.mode),
+          TEST_OUTCOME: outcome,
+          TMPDIR: root,
         },
       });
+      if (result.error) throw result.error;
       const read = (name) => readFile(path.join(root, name), "utf8");
       const mode = (await read(recorded.mode)).trim() === "rw-------" ? "600" : await read(recorded.mode);
       return { status: result.status, stderr: result.stderr, words: (await read(recorded.words)).split("\0").slice(0, -1), token: await read(recorded.token), mode };

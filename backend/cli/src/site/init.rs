@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use dotcore_site::initial::input_store::{
-    InitialSiteInputWriter, InitialSitePresence, InitialSiteWriteError,
+    InitialSiteInputWriter, InitialSitePresence, InitialSiteWriteError, LockedManagerSite,
 };
 
 use super::{
@@ -82,7 +82,7 @@ pub(super) async fn initialize(
     let mode = CollectionMode::select(&arguments.configuration, || {
         terminal.insert(open_terminal()).as_mut()
     })?;
-    let report = initialize_site(
+    let (report, setup) = initialize_site(
         arguments,
         &location,
         listener.as_ref(),
@@ -95,8 +95,8 @@ pub(super) async fn initialize(
     )
     .await?;
     drop(terminal);
-    if report.initialized_new_site() {
-        administrator::setup_after_write(site_dir, &plan)?;
+    if let Some(site) = setup {
+        administrator::setup_after_write(site, &plan)?;
     }
     report.print(format, start.as_ref())
 }
@@ -109,7 +109,7 @@ async fn initialize_site(
     listener: Option<&ListenerHost>,
     mode: CollectionMode<'_>,
     adapters: CollectionAdapters<'_>,
-) -> anyhow::Result<SiteReport> {
+) -> anyhow::Result<(SiteReport, Option<LockedManagerSite>)> {
     let site_dir = location.site_dir.as_path();
     let recorded = if arguments.replace {
         None
@@ -204,6 +204,69 @@ mod tests {
         },
         terminal::{ScriptedAnswer, ScriptedTerminal},
     };
+
+    #[test]
+    fn replacement_keeps_a_fresh_sites_authentication_choice() {
+        let runtime = crate::build_runtime().expect("runtime");
+        let prober = InitialSiteProber::new(Box::new(FakeDocker), Box::new(UnavailableNvidia));
+        for protected in [true, false] {
+            let fixture = SiteRoot::new();
+            let site_dir = fixture.root.join("site");
+            let initialize = |replace| {
+                let mut arguments = init_arguments(ApplicationsChoice::Simulated);
+                arguments.replace = replace;
+                if replace {
+                    arguments.configuration.display_name = Some("Replacement".to_owned());
+                }
+                runtime
+                    .block_on(initialize_site(
+                        arguments,
+                        &location(&site_dir),
+                        None,
+                        CollectionMode::Arguments,
+                        adapters(&prober, &mut named_identities(None)),
+                    ))
+                    .expect("publish inputs")
+                    .1
+            };
+
+            let site = initialize(false).expect("new site");
+            assert!(matches!(
+                dotcore::StoppedSiteAccess::open(&site_dir),
+                Err(dotcore::AccessStoreError::SiteRunning)
+            ));
+            let mut access = dotcore::StoppedSiteAccess::open_locked(site).expect("setup");
+            if protected {
+                access
+                    .set_administrator(
+                        "owner",
+                        &dotcore_domain::deployment::secret::SecretValue::new(
+                            "correct horse battery",
+                        ),
+                    )
+                    .expect("protected");
+            } else {
+                access.disable_authentication().expect("open");
+            }
+            drop(access);
+            let account = site_dir.join("access/users.json");
+            let before = fs::read(&account).expect("saved account");
+
+            assert!(initialize(true).is_none());
+            assert!(
+                fs::read_to_string(site_dir.join("site.yaml"))
+                    .expect("inputs")
+                    .contains("displayName: Replacement")
+            );
+            assert!(fs::read(&account).expect("preserved account") == before);
+            let access = dotcore::StoppedSiteAccess::open(&site_dir).expect("reopen");
+            assert_eq!(access.authentication_disabled(), !protected);
+            assert_eq!(
+                access.administrator_username(),
+                protected.then_some("owner")
+            );
+        }
+    }
 
     #[test]
     fn apple_init_declares_a_native_target_with_the_observed_device_and_lifetime() {

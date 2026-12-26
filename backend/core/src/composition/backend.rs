@@ -309,7 +309,7 @@ impl Backend {
                 }),
                 dotcore_sources: configuration.dotcore_sources.clone(),
                 timing,
-                session_write_custody: Some(custody.clone()),
+                manager_write_custody: Some(custody.clone()),
             },
             inference_port,
             settings,

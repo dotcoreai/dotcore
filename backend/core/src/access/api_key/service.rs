@@ -26,9 +26,14 @@ pub(crate) struct ApiKeyService {
 }
 
 impl ApiKeyService {
-    pub(crate) fn new(site: SiteRepository, clock: Arc<dyn Clock>, sign_in: SignInManager) -> Self {
+    pub(crate) fn new(
+        site: SiteRepository,
+        clock: Arc<dyn Clock>,
+        sign_in: SignInManager,
+        custody: Option<Arc<dyn Send + Sync>>,
+    ) -> Self {
         Self {
-            keys: ApiKeyManager::new(site, clock),
+            keys: ApiKeyManager::new(site, clock, custody),
             sign_in,
         }
     }

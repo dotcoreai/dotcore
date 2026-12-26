@@ -180,7 +180,7 @@ fn first_initialization_preserves_existing_telemetry_and_refuses_replacement() {
     assert!(!root.with_extension("lock").exists());
     assert!(matches!(
         writer.initialize(&root, &inputs, &request, false),
-        Ok(InitialSiteWriteOutcome::Created)
+        Ok(InitialSiteWriteOutcome::Created(_))
     ));
     assert_eq!(
         directory_entries(&root),
@@ -575,12 +575,21 @@ fn an_empty_site_folder_is_initialized_as_a_new_site() {
 
     let initialized = fixture.root.join("initialized");
     fs::create_dir(&initialized).expect("empty initialized folder");
-    assert!(matches!(
-        writer
-            .initialize(&initialized, &initial_site_inputs(), &request, false)
-            .expect("initialize empty folder"),
-        InitialSiteWriteOutcome::Created
-    ));
+    let publication = writer
+        .initialize(&initialized, &initial_site_inputs(), &request, false)
+        .expect("initialize empty folder");
+    assert!(matches!(publication, InitialSiteWriteOutcome::Created(_)));
+    assert!(
+        super::try_acquire_exclusive_manager_site_lock(&initialized)
+            .expect("competing administrator")
+            .is_none()
+    );
+    drop(publication);
+    assert!(
+        super::try_acquire_exclusive_manager_site_lock(&initialized)
+            .expect("setup finished")
+            .is_some()
+    );
     assert_eq!(
         directory_entries(&initialized),
         ["node.yaml", "site.yaml", "trust"]
@@ -704,7 +713,13 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
             );
             let inputs = initial_site_inputs();
             barrier.wait();
-            writer.initialize(&root, &inputs, &request, false)
+            writer
+                .initialize(&root, &inputs, &request, false)
+                .map(|outcome| match outcome {
+                    InitialSiteWriteOutcome::Created(_) => true,
+                    InitialSiteWriteOutcome::AlreadyInitialized(_) => false,
+                    InitialSiteWriteOutcome::Replaced => panic!("unexpected replacement"),
+                })
         }));
     }
     let outcomes = threads
@@ -716,20 +731,7 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
                 .expect("transaction")
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::Created))
-            .count(),
-        1
-    );
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|outcome| matches!(outcome, InitialSiteWriteOutcome::AlreadyInitialized(_)))
-            .count(),
-        1
-    );
+    assert_eq!(outcomes.iter().filter(|created| **created).count(), 1);
     assert_eq!(
         directory_entries(&root),
         ["node.yaml", "site.yaml", "trust"]
@@ -1033,6 +1035,51 @@ fn preserves_existing_targets_and_replaces_only_exact_owned_inputs() {
         .replace(&root, &initial_site_inputs())
         .expect("preserve non-owned catalog");
     assert!(root.join("catalog").is_dir());
+}
+
+#[test]
+fn replacement_rejects_unsafe_or_unknown_access_entries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer.create(&root, &initial_site_inputs()).expect("site");
+    let access = root.join("access");
+    let refused = |expected: &Path| {
+        let error = writer
+            .replace(&root, &initial_site_inputs())
+            .expect_err("unsafe access store");
+        assert!(
+            matches!(error, InitialSiteWriteError::UnexpectedEntry { path } | InitialSiteWriteError::Symlink { path } if path == expected)
+        );
+    };
+
+    symlink(root.join("trust"), &access).expect("linked directory");
+    refused(&access);
+    fs::remove_file(&access).expect("unlink");
+    fs::write(&access, []).expect("not a directory");
+    refused(&access);
+    fs::remove_file(&access).expect("remove file");
+    fs::create_dir(&access).expect("directory");
+    fs::set_permissions(&access, fs::Permissions::from_mode(0o755)).expect("public");
+    refused(&access);
+    fs::set_permissions(&access, fs::Permissions::from_mode(0o700)).expect("private");
+    let users = access.join("users.json");
+    symlink(root.join("site.yaml"), &users).expect("linked file");
+    refused(&users);
+    fs::remove_file(&users).expect("unlink");
+    fs::write(&users, []).expect("account");
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o644)).expect("public");
+    refused(&users);
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o600)).expect("private");
+    let link = fixture.root.join("linked");
+    fs::hard_link(&users, &link).expect("shared account");
+    refused(&users);
+    fs::remove_file(link).expect("unlink");
+    let unknown = access.join("other");
+    fs::rename(&users, &unknown).expect("unknown entry");
+    refused(&unknown);
 }
 
 #[test]

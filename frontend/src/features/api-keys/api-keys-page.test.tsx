@@ -1,11 +1,12 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ApiKeyClient } from "@/api/api-key-client";
 import { ApiKeysPage } from "@/features/api-keys/api-keys-page";
+import { ApiKeysTable } from "@/features/api-keys/api-keys-table";
 import {
   type ApiKey,
   ApiKeySchema,
@@ -13,6 +14,8 @@ import {
   ListApiKeysResponseSchema,
   RevokeApiKeyResponseSchema,
 } from "@/gen/dotcore/access/v1/api_keys_pb";
+import { productionTiming, setTiming } from "@/lib/timing";
+import { useFakeTimersWithWaits } from "@/test/fake-timers";
 import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 
@@ -56,7 +59,7 @@ function row(name: string) {
 }
 
 describe("API keys page", () => {
-  it("lists metadata and confirms revocation only for active keys", async () => {
+  it("lists metadata and confirms revocation for unrevoked keys", async () => {
     const { client, user } = setup([active, expired, revoked]);
     await screen.findByText(active.name);
     expect(row(active.name).getByText("Active")).toBeVisible();
@@ -64,7 +67,7 @@ describe("API keys page", () => {
     expect(row(active.name).getByText("No expiry")).toBeVisible();
     expect(row(expired.name).getByText("Expired")).toBeVisible();
     expect(row(revoked.name).getByText("Revoked")).toBeVisible();
-    expect(row(expired.name).queryByRole("button")).not.toBeInTheDocument();
+    expect(row(expired.name).getByRole("button", { name: `Revoke ${expired.name}` })).toBeEnabled();
     expect(row(revoked.name).queryByRole("button")).not.toBeInTheDocument();
 
     const opener = row(active.name).getByRole("button", { name: `Revoke ${active.name}` });
@@ -98,6 +101,46 @@ describe("API keys page", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Create API key" })).toHaveFocus(),
     );
+  });
+
+  it("refreshes expiry at the deadline and on tab return without blocking revocation", () => {
+    setTiming(productionTiming);
+    useFakeTimersWithWaits();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const soon = key("soon", "Trial", { expiresAt: timestampFromDate(new Date(Date.now() + 500)) });
+    const later = key("later", "Backup", { expiresAt: stamp("2091-07-16") });
+    const onRevoke = vi.fn();
+    const { unmount } = render(<ApiKeysTable keys={[soon, later, revoked]} onRevoke={onRevoke} />);
+
+    act(() => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(row(soon.name).getByText("Active")).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(row(soon.name).getByText("Expired")).toBeVisible();
+    expect(row(later.name).getByText("Active")).toBeVisible();
+    expect(vi.getTimerCount()).toBe(1);
+
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.setSystemTime(new Date("2092-01-01"));
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(row(later.name).getByText("Expired")).toBeVisible();
+    const button = row(later.name).getByRole("button", { name: "Revoke Backup" });
+    fireEvent.click(button);
+    expect(onRevoke).toHaveBeenCalledExactlyOnceWith(later, button);
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.setSystemTime(new Date("2091-01-01"));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(row(later.name).getByText("Active")).toBeVisible();
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("creates with an expiry, copies the exact secret, and removes it on Escape", async () => {

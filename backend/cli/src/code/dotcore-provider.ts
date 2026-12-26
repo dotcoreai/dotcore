@@ -8,11 +8,22 @@ export default function (pi: ExtensionAPI) {
   const raw = process.env.DOTCORE_PI_PROVIDER;
   if (!raw) return;
   const { baseUrl, models, id = "dotcore", keyEnv } = JSON.parse(raw);
+  // Pi's OpenAI client requires a key. Make its generated header visible to the hook
+  // so only this launch's placeholder is removed, never a key supplied by the caller.
+  const placeholder = keyEnv ? undefined : crypto.randomUUID();
+  if (placeholder) {
+    pi.on("before_provider_headers", ({ headers }) => {
+      if (headers.Authorization === `Bearer ${placeholder}`) {
+        headers.Authorization = null;
+      }
+    });
+  }
+
   pi.registerProvider(id, {
     name: "Dotcore",
     baseUrl,
-    // The key is resolved only when Pi calls this provider.
-    apiKey: keyEnv ? `$${keyEnv}` : "none",
+    apiKey: keyEnv ? `$${keyEnv}` : placeholder,
+    authHeader: !keyEnv,
     api: "openai-completions",
     models: models.map((id: string) => ({
       id,

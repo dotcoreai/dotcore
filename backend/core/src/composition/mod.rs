@@ -194,7 +194,7 @@ pub async fn model_service_with_sources_for(
                 telemetry_sink: None,
                 dotcore_sources,
                 timing: settings.checked_timing()?,
-                session_write_custody: None,
+                manager_write_custody: None,
             },
             0,
             settings,
@@ -236,7 +236,7 @@ pub async fn application_service_for(
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
                 timing: settings.checked_timing()?,
-                session_write_custody: None,
+                manager_write_custody: None,
             },
             inference_port,
             settings,
@@ -273,7 +273,7 @@ where
             telemetry_sink,
             dotcore_sources: Default::default(),
             timing: settings.checked_timing()?,
-            session_write_custody: None,
+            manager_write_custody: None,
         },
         inference_port,
         settings,
@@ -287,7 +287,7 @@ where
 /// Inputs of the site manager and its own SiteNode taken from the process rather than the site.
 struct ManagerProcessInputs {
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
-    session_write_custody: Option<Arc<dyn Send + Sync>>,
+    manager_write_custody: Option<Arc<dyn Send + Sync>>,
 
     /// Dotcore sources the manager node builds Nix artifacts from, when it hosts them.
     dotcore_sources: dotcore_domain::nix::DotcoreSources,
@@ -335,7 +335,7 @@ where
             configuration,
             &foundation,
             &timing,
-            process.session_write_custody.clone(),
+            process.manager_write_custody.clone(),
         )
         .await?;
         #[cfg(test)]
@@ -374,6 +374,7 @@ where
             &timing,
         )?;
         let node_views = node_views_for(&foundation, &owners, &routing);
+        let write_custody = process.manager_write_custody.clone();
         let manager_node = manager_node_for(
             configuration,
             &foundation,
@@ -403,6 +404,7 @@ where
             &manager_node,
             worker_channels,
             sign_in,
+            write_custody,
             &timing,
         )?;
         let (node_starters, node_lifecycle) = manager_node.into_starters(None);
@@ -802,6 +804,7 @@ fn manager_services_for(
     manager_node: &node::NodeServices,
     worker_channels: WorkerChannels,
     sign_in: crate::access::SignInManager,
+    write_custody: Option<Arc<dyn Send + Sync>>,
     timing: &Timing,
 ) -> CompositionResult<ManagerBackendServices> {
     let inputs = &foundation.inputs;
@@ -906,6 +909,7 @@ fn manager_services_for(
             inputs.site_repository.clone(),
             Arc::clone(&foundation.clock),
             sign_in.clone(),
+            write_custody,
         ),
         model_share_service: crate::access::ModelShareService::new(access),
         session_service: crate::access::SessionService::new(sign_in.clone()),

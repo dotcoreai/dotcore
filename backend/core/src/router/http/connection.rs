@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use dotcore_domain::real_time;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     sync::watch,
 };
 use tracing::{Instrument, Span, debug, field, info, warn};
@@ -29,7 +29,7 @@ use super::{
 use crate::{
     inference::{
         ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
-        InferenceResponse,
+        InferenceResponse, MAX_OPENAI_REQUEST_BODY_BYTES,
     },
     router::{
         cancellation::RequestCancellationReason,
@@ -40,8 +40,7 @@ use crate::{
     },
 };
 
-/// Longest a client refused as busy may keep sending its body after its answer; it bounds real
-/// network I/O.
+/// Longest to discard incoming bytes after sending a refusal. Bounds real network I/O.
 const UNREAD_BODY_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Serves one inference connection over its read and write halves: reads its request, routes it
@@ -67,7 +66,8 @@ where
 }
 
 /// Reads the head of a connection's request within the policy's deadline and lets `policy` judge
-/// it. A refused request is answered without reading its body, and nothing is returned for it.
+/// it. A refusal goes out before cleanup discards any pending upload. Only admitted connections
+/// return to the caller.
 pub(crate) async fn admit_inference_connection<R, W>(
     mut reader: R,
     mut writer: W,
@@ -107,9 +107,8 @@ where
             Err(response) => response,
         }
     };
-    write_openai_response(&mut writer, refusal)
-        .await
-        .map_err(ConnectionError::Write)?;
+    drop(head);
+    refuse(reader, writer, refusal).await?;
     Ok(None)
 }
 
@@ -158,25 +157,28 @@ where
 
     /// Tells the client that every place to serve its request is taken and when to try again.
     pub(crate) async fn refuse_busy(self, retry_after: Duration) -> Result<(), ConnectionError> {
-        let Self {
-            mut reader,
-            mut writer,
-            ..
-        } = self;
-        write_openai_response(&mut writer, openai::server_busy(retry_after))
-            .await
-            .map_err(ConnectionError::Write)?;
-
-        // Closing with the body unread would reset the connection, and a client still sending it
-        // could lose the answer. The answer is out, so a failure here changes nothing.
-        let _ = writer.shutdown().await;
-        let _ = real_time::bound(
-            UNREAD_BODY_DEADLINE,
-            tokio::io::copy(&mut reader, &mut tokio::io::sink()),
-        )
-        .await;
-        Ok(())
+        refuse(self.reader, self.writer, openai::server_busy(retry_after)).await
     }
+}
+
+async fn refuse(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    response: OpenAiResponse,
+) -> Result<(), ConnectionError> {
+    write_openai_response(&mut writer, response)
+        .await
+        .map_err(ConnectionError::Write)?;
+
+    // Closing with unread bytes can reset TCP while the client is still sending. End the
+    // response first, then discard raw bytes without parsing the upload.
+    let _ = real_time::bound(UNREAD_BODY_DEADLINE, async {
+        writer.shutdown().await?;
+        let mut upload = reader.take(MAX_OPENAI_REQUEST_BODY_BYTES as u64);
+        tokio::io::copy(&mut upload, &mut tokio::io::sink()).await
+    })
+    .await;
+    Ok(())
 }
 
 async fn handle_admitted_request<R, W>(

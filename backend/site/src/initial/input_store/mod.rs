@@ -16,7 +16,7 @@ use anyhow::anyhow;
 use dotcore_proto::dotcore::site::v1::{Site, SiteNode};
 
 use crate::{
-    NODE_FILE, SITE_FILE,
+    ACCESS_DIRECTORY, NODE_FILE, SESSIONS_FILE, SITE_FILE, USERS_FILE,
     initial::{
         inputs::{InitialSiteInputLoadError, InitialSiteInputs},
         request::InitialSiteRequest,
@@ -80,8 +80,7 @@ pub enum SiteInputLockError {
 }
 
 /// Acquires the shared lock held by a running backend for its entire lifetime.
-/// Site writers hold the exclusive lock only for one short transaction, so this waits at most
-/// `wait` for one to finish and then fails instead of blocking startup indefinitely.
+/// Waits at most `wait` for an exclusive operation such as setup to finish.
 pub fn acquire_shared_site_lock(
     site_root: &Path,
     wait: Duration,
@@ -115,11 +114,44 @@ pub fn try_acquire_exclusive_site_lock(
     Ok(acquired.then_some(SiteInputLock { file }))
 }
 
+/// Exclusive control of a stopped manager site. The directory travels with its lock so setup
+/// cannot apply the new account to a different site.
+#[derive(Debug)]
+pub struct LockedManagerSite {
+    root: PathBuf,
+    has_user_keys: bool,
+    _lock: SiteInputLock,
+}
+
+impl LockedManagerSite {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether the site had keys tied to a user when locked, including revoked keys.
+    pub fn has_user_keys(&self) -> bool {
+        self.has_user_keys
+    }
+
+    pub(crate) fn new(root: PathBuf, lock: SiteInputLock, site: &Site) -> Self {
+        let has_user_keys = site
+            .api_keys
+            .iter()
+            .filter_map(|record| record.key.as_ref())
+            .any(|key| key.owner_user_id.is_some());
+        Self {
+            root,
+            has_user_keys,
+            _lock: lock,
+        }
+    }
+}
+
 /// Takes the exclusive lock of an existing manager site without waiting. Confirms the local
 /// binding identifies its manager while the lock is held, before the caller changes any state.
 pub fn try_acquire_exclusive_manager_site_lock(
     site_root: &Path,
-) -> Result<Option<SiteInputLock>, SiteInputLockError> {
+) -> Result<Option<LockedManagerSite>, SiteInputLockError> {
     let site_root = lockable_site_root(site_root)?;
     let invalid_site = |source| SiteInputLockError::NotManagerSite {
         path: site_root.clone(),
@@ -130,13 +162,12 @@ pub fn try_acquire_exclusive_manager_site_lock(
     let Some(lock) = try_acquire_exclusive_site_lock(&site_root)? else {
         return Ok(None);
     };
-    validate_manager_identity(&site_root).map_err(invalid_site)?;
-    Ok(Some(lock))
+    let site = validate_manager_identity(&site_root).map_err(invalid_site)?;
+    Ok(Some(LockedManagerSite::new(site_root, lock, &site)))
 }
 
 /// Takes the exclusive lock for one writer transaction. A running backend holds its shared lock
-/// until it stops, so a running site is refused at once; another writer holds the lock only for
-/// one short transaction, so this waits a bounded time for it.
+/// until it stops, so a running site is refused at once. Other writers get a bounded wait.
 fn acquire_exclusive_site_lock(site_root: &Path) -> Result<SiteInputLock, InitialSiteWriteError> {
     let (file, lock_path) = open_site_lock(site_root, true)?;
     let deadline = Instant::now() + SITE_LOCK_WRITER_WAIT;
@@ -185,7 +216,6 @@ fn ensure_existing_site_lock_available(site_root: &Path) -> Result<(), InitialSi
     file.unlock()
         .map_err(|error| InitialSiteWriteError::Lock(lock_error(&lock_path, "release", error)))
 }
-
 
 fn open_site_lock(
     site_root: &Path,
@@ -317,17 +347,24 @@ impl InitialSiteInputWriter {
         request: &InitialSiteRequest,
         replace: bool,
     ) -> Result<InitialSiteWriteOutcome, InitialSiteWriteError> {
-        let _lock = acquire_exclusive_site_lock(site_root)?;
+        let lock = acquire_exclusive_site_lock(site_root)?;
         self.reject_recoverable_backup(site_root)?;
         match self.recover_and_inspect(site_root)? {
             SiteTarget::Absent => {
                 self.create_locked(site_root, inputs)?;
-
-                Ok(InitialSiteWriteOutcome::Created)
+                Ok(InitialSiteWriteOutcome::Created(LockedManagerSite::new(
+                    site_root.to_owned(),
+                    lock,
+                    inputs.site(),
+                )))
             }
             SiteTarget::TelemetryOnly => {
                 self.publish_with_telemetry(site_root, inputs)?;
-                Ok(InitialSiteWriteOutcome::Created)
+                Ok(InitialSiteWriteOutcome::Created(LockedManagerSite::new(
+                    site_root.to_owned(),
+                    lock,
+                    inputs.site(),
+                )))
             }
             SiteTarget::IncompletePublication => Err(InitialSiteWriteError::PublicationConflict {
                 path: site_root.to_owned(),
@@ -649,6 +686,10 @@ impl InitialSiteInputWriter {
                 }
                 continue;
             }
+            if name == ACCESS_DIRECTORY {
+                validate_setup_directory(&path, &metadata)?;
+                continue;
+            }
             if !metadata.is_file() || !matches!(name.as_str(), SITE_FILE | NODE_FILE) {
                 return Err(InitialSiteWriteError::UnexpectedEntry { path });
             }
@@ -717,6 +758,38 @@ impl InitialSiteInputWriter {
             }),
         }
     }
+}
+
+/// Only setup records belong on a fresh site. Leave their contents to the access store, but
+/// reject links, shared files and anything setup could not have created.
+fn validate_setup_directory(
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), InitialSiteWriteError> {
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        return Err(InitialSiteWriteError::UnexpectedEntry {
+            path: path.to_owned(),
+        });
+    }
+    let entries = fs::read_dir(path)
+        .map_err(|error| storage_error("read site access directory", path, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| storage_error("read site access entry", path, error))?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| storage_error("inspect site access entry", &path, error))?;
+        if metadata.is_symlink() {
+            return Err(InitialSiteWriteError::Symlink { path });
+        }
+        if !matches!(entry.file_name().to_str(), Some(USERS_FILE | SESSIONS_FILE))
+            || !metadata.is_file()
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Err(InitialSiteWriteError::UnexpectedEntry { path });
+        }
+    }
+    Ok(())
 }
 
 fn reject_provisioned_worker_topology_change(
@@ -920,8 +993,8 @@ pub enum InitialSitePresence {
     reason = "the successful initialization outcome returns the complete validated input bundle"
 )]
 pub enum InitialSiteWriteOutcome {
-    /// The requested inputs created a new site.
-    Created,
+    /// A new site, still locked for authentication setup.
+    Created(LockedManagerSite),
 
     /// The inputs were replaced without creating a new site.
     Replaced,
@@ -1120,7 +1193,7 @@ fn require_manager_input_files(site_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_manager_identity(site_root: &Path) -> anyhow::Result<()> {
+fn validate_manager_identity(site_root: &Path) -> anyhow::Result<Site> {
     require_manager_input_files(site_root)?;
     let site = decode_site(&site_root.join(SITE_FILE))?;
     let configuration = dotcore_proto::yaml::from_file(&site_root.join(NODE_FILE))?;
@@ -1128,7 +1201,7 @@ fn validate_manager_identity(site_root: &Path) -> anyhow::Result<()> {
     if node.declaration.site_manager.is_none() {
         return Err(anyhow!("node {} is not the site manager", node.node_id));
     }
-    Ok(())
+    Ok(site)
 }
 
 fn reject_symlink(path: &Path) -> anyhow::Result<()> {

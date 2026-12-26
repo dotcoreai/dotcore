@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use clap::Args;
 use dotcore::{AccessStoreError, StoppedSiteAccess};
 use dotcore_domain::deployment::secret::SecretValue;
-use dotcore_site::initial::input_store::SiteInputLockError;
+use dotcore_site::initial::input_store::{LockedManagerSite, SiteInputLockError};
 
 use super::InitialSiteConfigurationArgs;
 use crate::{
@@ -88,25 +88,22 @@ impl AdministratorPlan {
 
 /// What setup did to the administrator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SetupOutcome {
+enum SetupOutcome {
     AuthenticationDisabled,
-
-    /// The site already had an administrator, which setup keeps.
-    Kept,
 
     Created,
 }
 
-/// Records the authentication choice on the stopped site. Keeps an existing administrator.
-pub(super) fn setup(
+/// Records the authentication choice only for a new, unconfigured site.
+fn setup(
+    mut access: StoppedSiteAccess,
     site_dir: &Path,
     plan: &AdministratorPlan,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<SetupOutcome> {
-    let mut access = open(site_dir)?;
-    if access.has_administrator() {
-        return Ok(SetupOutcome::Kept);
+    if access.has_administrator() || access.authentication_disabled() {
+        bail!("the site already has an authentication policy");
     }
     let (name, stdin) = match plan {
         AdministratorPlan::DisableAuthentication => {
@@ -124,16 +121,23 @@ pub(super) fn setup(
 
 /// Saves authentication setup after creating the site. On failure, names how to set up
 /// the administrator before starting it.
-pub(super) fn setup_after_write(site_dir: &Path, plan: &AdministratorPlan) -> anyhow::Result<()> {
+pub(super) fn setup_after_write(
+    site: LockedManagerSite,
+    plan: &AdministratorPlan,
+) -> anyhow::Result<()> {
+    let site_dir = site.root().to_owned();
+    let access =
+        StoppedSiteAccess::open_locked(site).map_err(|error| access_failure(error, &site_dir))?;
     setup(
-        site_dir,
+        access,
+        &site_dir,
         plan,
         &mut LazyTerminal::new(),
         &mut std::io::stdin().lock(),
     )
     .map(|_| ())
     .with_context(|| {
-        format!("the site was written without an administrator; create one with {SET_COMMAND}")
+        format!("could not set up site authentication; set the administrator with {SET_COMMAND}")
     })
 }
 
@@ -203,7 +207,16 @@ pub(super) fn administer(
             "setting the password needs a terminal to ask on; run in a terminal or pass --administrator-password-stdin"
         );
     }
-    let mut access = open(site_dir)?;
+    let mut access =
+        StoppedSiteAccess::open_for_administration(site_dir, dotcore::composition::site_rules())
+            .map_err(|error| access_failure(error, site_dir))?;
+    if access.requires_recovery() {
+        let warning = "Recreating the administrator will revoke all user API keys. Create new keys for your scripts.";
+        notify_stderr(
+            &[Message::Warning(warning.to_owned())],
+            &format!("Warning: {warning}"),
+        );
+    }
     let existed = access.has_administrator();
     set_password(
         &mut access,
@@ -236,10 +249,6 @@ pub(super) fn can_ask(arguments: &InitialSiteConfigurationArgs, yaml: bool) -> b
     !yaml
         && !arguments.non_interactive
         && controlling_terminal_condition() == TerminalCondition::Interactive
-}
-
-fn open(site_dir: &Path) -> anyhow::Result<StoppedSiteAccess> {
-    StoppedSiteAccess::open(site_dir).map_err(|error| access_failure(error, site_dir))
 }
 
 /// Sets the administrator's password from standard input or by asking, and reports it.
@@ -343,8 +352,14 @@ fn access_failure(error: AccessStoreError, site_dir: &Path) -> anyhow::Error {
         ),
         AccessStoreError::Damaged { path, .. }
         | AccessStoreError::InvalidAdministrator { path } => format!(
-            "{} is damaged, so the site cannot start and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
+            "{} is damaged; run {SET_COMMAND} on this machine with the site stopped to repair the account",
             path.display()
+        ),
+        AccessStoreError::AdministratorMissing => format!(
+            "the administrator is missing; run {SET_COMMAND} on this machine with the site stopped"
+        ),
+        AccessStoreError::RecoveryKeys(_) | AccessStoreError::RecoverySync(_) => format!(
+            "could not confirm API key revocation; keep the site stopped and retry {SET_COMMAND}"
         ),
         AccessStoreError::NotOwnerOnly { path } => format!(
             "{} must be readable by its owner only; only the site's owner can administer it, on its machine",
@@ -362,7 +377,7 @@ mod tests {
     use dotcore::StoppedSiteAccess;
     use dotcore_domain::deployment::secret::SecretValue;
 
-    use super::{AdministratorPlan, SetupOutcome, offer, setup};
+    use super::{AdministratorPlan, SetupOutcome, offer};
     use crate::{
         site::test_support::SiteRoot,
         terminal::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal, TerminalCondition},
@@ -417,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn scripted_setup_reads_one_line_and_keeps_an_existing_administrator() {
+    fn scripted_setup_reads_one_line_and_refuses_an_unexpected_administrator() {
         let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         let plan = AdministratorPlan::Stdin {
@@ -431,15 +446,21 @@ mod tests {
             &mut Cursor::new(format!("{PASSWORD}\nignored\n")),
         )
         .expect("created");
-        let kept = setup(
-            &site.root,
-            &plan,
-            &mut terminal,
-            &mut Cursor::new(Vec::new()),
-        )
-        .expect("kept");
+        assert_eq!(created, SetupOutcome::Created);
 
-        assert_eq!((created, kept), (SetupOutcome::Created, SetupOutcome::Kept));
+        for choice in [plan, AdministratorPlan::DisableAuthentication] {
+            let error = setup(
+                &site.root,
+                &choice,
+                &mut terminal,
+                &mut Cursor::new(Vec::new()),
+            )
+            .expect_err("unexpected account");
+            assert_eq!(
+                error.to_string(),
+                "the site already has an authentication policy"
+            );
+        }
         assert_eq!(administrator_of(&site), (true, Some("owner".to_owned())));
     }
 
@@ -547,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_store_names_the_file_and_the_site_reset_way_out() {
+    fn setup_refuses_a_damaged_store_and_names_explicit_repair() {
         let site = manager_site();
         drop(StoppedSiteAccess::open(&site.root).expect("creates the access folder"));
         let users = site.root.join("access").join("users.json");
@@ -565,7 +586,7 @@ mod tests {
 
         let text = format!("{error:#}");
         assert!(text.contains(&users.display().to_string()), "{text}");
-        assert!(text.contains("dotc site reset"), "{text}");
+        assert!(text.contains("dotc site administrator"), "{text}");
         assert_eq!(fs::read(&users).expect("untouched"), b"{ not json");
     }
 
@@ -612,6 +633,17 @@ mod tests {
         .expect("offer");
         assert!(terminal.prompts().is_empty());
         assert_eq!(administrator_of(&unattended), (false, None));
+    }
+
+    fn setup(
+        site_dir: &std::path::Path,
+        plan: &AdministratorPlan,
+        terminal: &mut ScriptedTerminal,
+        input: &mut dyn std::io::BufRead,
+    ) -> anyhow::Result<SetupOutcome> {
+        let access = StoppedSiteAccess::open(site_dir)
+            .map_err(|error| super::access_failure(error, site_dir))?;
+        super::setup(access, site_dir, plan, terminal, input)
     }
 
     fn manager_site() -> SiteRoot {

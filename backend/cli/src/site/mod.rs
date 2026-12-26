@@ -72,8 +72,9 @@ enum SiteSubcommand {
 
     /// Create the site's administrator or set a new password, with the site stopped
     ///
-    /// Ends every session and keeps the site. The password comes from a hidden prompt or from
-    /// standard input, never from an argument.
+    /// Ends every session and keeps the site. A password change keeps your API keys. Recreating
+    /// a missing or damaged account revokes its API keys. The password comes from a hidden prompt
+    /// or from standard input, never from an argument.
     Administrator(SiteAdministratorArgs),
 
     /// Delete a stopped site, its runtime resources and its caches

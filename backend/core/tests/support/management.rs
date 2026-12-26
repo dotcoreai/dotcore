@@ -110,7 +110,7 @@ pub(super) fn with_http_authorization(request: &[u8], line: &str) -> Vec<u8> {
 /// Gives the stopped site at `root` the fixture administrator and records it, so clients find its
 /// local credential once it runs.
 pub fn administer_site(root: &Path) {
-    StoppedSiteAccess::open(root)
+    StoppedSiteAccess::open_for_administration(root, dotcore::composition::site_rules())
         .expect("stopped fixture site")
         .set_administrator(ADMINISTRATOR, &SecretValue::new(ADMINISTRATOR_PASSWORD))
         .expect("fixture administrator");

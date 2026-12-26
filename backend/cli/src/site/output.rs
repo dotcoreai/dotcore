@@ -10,7 +10,7 @@ use std::{fmt, path::Path};
 use anyhow::Context;
 use dotcore_proto::dotcore::site::v1::SiteNode;
 use dotcore_site::initial::{
-    input_store::InitialSiteWriteOutcome,
+    input_store::{InitialSiteWriteOutcome, LockedManagerSite},
     inputs::InitialSiteInputs,
     request::{InitialApplicationRuntime, InitialInferenceRuntime, InitialSiteRequest},
 };
@@ -77,11 +77,6 @@ impl fmt::Debug for SiteReport {
 }
 
 impl SiteReport {
-    /// Whether this operation created a new site, rather than keeping the existing one.
-    pub(super) fn initialized_new_site(&self) -> bool {
-        matches!(self.outcome, SiteOutcome::Initialized)
-    }
-
     /// Reports the outcome of a write: the site it published, or the matching site it kept.
     pub(super) fn written(
         outcome: InitialSiteWriteOutcome,
@@ -89,21 +84,26 @@ impl SiteReport {
         published: InitialSiteInputs,
         request: InitialSiteRequest,
         unreported_host: Option<SelectedHost>,
-    ) -> Self {
-        let (outcome, inputs) = match outcome {
-            InitialSiteWriteOutcome::Created => (SiteOutcome::Initialized, published),
-            InitialSiteWriteOutcome::Replaced => (SiteOutcome::InputsReplaced, published),
+    ) -> (Self, Option<LockedManagerSite>) {
+        let (outcome, inputs, setup) = match outcome {
+            InitialSiteWriteOutcome::Created(site) => {
+                (SiteOutcome::Initialized, published, Some(site))
+            }
+            InitialSiteWriteOutcome::Replaced => (SiteOutcome::InputsReplaced, published, None),
             InitialSiteWriteOutcome::AlreadyInitialized(existing) => {
-                (SiteOutcome::AlreadyInitialized, existing)
+                (SiteOutcome::AlreadyInitialized, existing, None)
             }
         };
-        Self {
-            outcome,
-            site_dir: site_dir.to_owned(),
-            inputs,
-            request,
-            unreported_host,
-        }
+        (
+            Self {
+                outcome,
+                site_dir: site_dir.to_owned(),
+                inputs,
+                request,
+                unreported_host,
+            },
+            setup,
+        )
     }
 
     /// Reports a site that a reset replaced.

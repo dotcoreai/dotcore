@@ -465,6 +465,8 @@ async fn a_policy_refusal_is_answered_before_the_body_is_read() {
         .await
         .expect("response deadline")
         .expect("response bytes");
+    // Even a client that never closes its write half cannot keep cleanup alive.
+    tokio::time::pause();
     tokio::time::timeout(WAIT_DEADLINE, handler)
         .await
         .expect("connection deadline")
@@ -3500,6 +3502,7 @@ async fn public_test_answer(
             .read_to_string(&mut received)
             .await
             .expect("HTTP response");
+        client.shutdown().await.expect("finish upload");
         handler.await.expect("connection task").expect("served");
         received
     })

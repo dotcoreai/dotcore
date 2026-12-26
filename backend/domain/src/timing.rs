@@ -203,6 +203,7 @@ impl Timing {
                 serving_slots: 64,
                 slot_wait: Duration::from_secs(30),
                 waiting_for_slot: 64,
+                busy_replies: 64,
                 retry_after: Duration::from_secs(5),
             },
             management_entry: ManagementEntryTiming {
@@ -386,6 +387,7 @@ impl Timing {
             || inference.retry_after.is_zero()
             || inference.unproven_connections == 0
             || inference.waiting_for_slot == 0
+            || inference.busy_replies == 0
         {
             return Err(TimingError::InferenceEntry);
         }
@@ -694,8 +696,8 @@ pub enum TimingError {
     PrivateHandshakes,
 
     #[error(
-        "the inference entry point's deadlines and retry pause must be nonzero, and at least one \
-         connection must be able to prove itself and one request to wait"
+        "the inference entry point's deadlines, retry pause and limits for unproven connections, \
+         waiting requests and busy replies must be nonzero"
     )]
     InferenceEntry,
 
@@ -1161,9 +1163,11 @@ pub struct InferenceEntryTiming {
     /// Longest an admitted request waits for a serving slot before it is told to retry.
     pub slot_wait: Duration,
 
-    /// Most admitted requests that wait for a serving slot at once; more are told to retry at
-    /// once.
+    /// Most admitted requests waiting for a serving slot at once.
     pub waiting_for_slot: usize,
+
+    /// Most busy replies in flight, including cleanup. Further overflow connections close.
+    pub busy_replies: usize,
 
     /// Pause a request that got no serving slot is told to wait before it tries again, rounded up
     /// to whole seconds.
@@ -1694,6 +1698,10 @@ mod tests {
         );
         assert_eq!(
             checked(|timing| timing.inference_entry.unproven_connections = 0),
+            Err(TimingError::InferenceEntry)
+        );
+        assert_eq!(
+            checked(|timing| timing.inference_entry.busy_replies = 0),
             Err(TimingError::InferenceEntry)
         );
         assert_eq!(

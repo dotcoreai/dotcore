@@ -282,6 +282,83 @@ async fn a_local_agent_key_admits_inference_and_ends_its_stream_when_the_launch_
 }
 
 #[tokio::test]
+async fn administrator_recovery_retires_only_user_keys_across_restart() {
+    let root = support::temporary_fast_fixture();
+    support::management::opt_out_site(&root);
+    let configuration = support::configuration(&root);
+    let backend = RunningBackend::start(configuration.clone()).await;
+    let mut keys = ApiKeyServiceClient::new(channel(&backend).await);
+    let open_key = keys
+        .create_api_key(CreateApiKeyRequest {
+            name: "site script".to_owned(),
+            expires_at: None,
+        })
+        .await
+        .expect("site key")
+        .into_inner();
+    let site_key = open_key.key.expect("site key metadata");
+    assert_eq!(site_key.owner_user_id, None);
+    backend.stop().await;
+
+    support::management::administer_site(&root);
+    let backend = RunningBackend::start(configuration.clone()).await;
+    let session = sign_in(&backend).await;
+    let mut keys = ApiKeyServiceClient::new(channel(&backend).await);
+    let owned = create_key(&mut keys, &session, "user script", None).await;
+    let user_key = owned.key.expect("user key metadata");
+    assert!(user_key.owner_user_id.is_some());
+    backend.stop().await;
+
+    // A password reset preserves the owner's key but closes the old session.
+    support::management::administer_site(&root);
+    let backend = RunningBackend::start(configuration.clone()).await;
+    let address = backend.inference_address();
+    let host = address.to_string();
+    assert_unauthorized(models_at(address, &host, &bearer(&session)).await);
+    assert_eq!(
+        models_at(address, &host, &bearer(&owned.secret))
+            .await
+            .status,
+        200
+    );
+    let session = sign_in(&backend).await;
+    let mut keys = ApiKeyServiceClient::new(channel(&backend).await);
+    let listed = keys
+        .list_api_keys(authorized_request(ListApiKeysRequest {}, &session))
+        .await
+        .expect("same owner")
+        .into_inner();
+    assert_eq!(listed.keys.len(), 2);
+    assert_eq!(listed.keys[1].api_key_id, user_key.api_key_id);
+    assert_eq!(listed.keys[1].owner_user_id, user_key.owner_user_id);
+    backend.stop().await;
+
+    std::fs::remove_file(root.join("access/users.json")).expect("missing account");
+    support::management::administer_site(&root);
+    let backend = RunningBackend::start(configuration).await;
+    let address = backend.inference_address();
+    let host = address.to_string();
+    assert_unauthorized(models_at(address, &host, &bearer(&owned.secret)).await);
+    assert_unauthorized(models_at(address, &host, &bearer(&session)).await);
+    assert_unauthorized(models_at(address, &host, "").await);
+    let session = sign_in(&backend).await;
+    let mut keys = ApiKeyServiceClient::new(channel(&backend).await);
+    let listed = keys
+        .list_api_keys(authorized_request(ListApiKeysRequest {}, &session))
+        .await
+        .expect("new owner")
+        .into_inner();
+    assert_eq!(listed.keys, [site_key]);
+    assert_eq!(
+        models_at(address, &host, &bearer(&open_key.secret))
+            .await
+            .status,
+        200
+    );
+    backend.stop().await;
+}
+
+#[tokio::test]
 async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause() {
     let root = support::temporary_fast_fixture();
     let configuration = support::configuration(&root);
@@ -329,6 +406,10 @@ async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause
         .expect_err("app key cannot manage user keys");
     assert_eq!(refused.code(), tonic::Code::Unauthenticated);
 
+    let session = sign_in(&backend).await;
+    let mut keys = ApiKeyServiceClient::new(channel(&backend).await);
+    let owned = create_key(&mut keys, &session, "before repair", None).await;
+
     apps.pause_deployment(PauseDeploymentRequest {
         application_deployment_id: app_id.clone(),
     })
@@ -342,6 +423,8 @@ async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause
     );
     backend.stop().await;
 
+    std::fs::write(root.join("access/users.json"), b"{").expect("damaged account");
+    support::management::administer_site(&root);
     let backend = RunningBackend::start_with_simulated_test_supports(
         configuration,
         SimulatedRuntimeTestSupport::with_stop_failures(0),
@@ -350,6 +433,8 @@ async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause
     .await;
     serve_fixture_model(&backend).await;
     let address = backend.inference_address();
+    assert_unauthorized(models_at(address, &address.to_string(), &bearer(&owned.secret)).await);
+    assert_unauthorized(models_at(address, &address.to_string(), &bearer(&session)).await);
     let stream = start_stream(address, key.expose()).await;
     backend
         .application_client()

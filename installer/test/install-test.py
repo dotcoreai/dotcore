@@ -689,12 +689,22 @@ def case_join_without_terminal():
         case.cleanup()
 
 
-def case_join_refused(args):
+def case_join_refused():
     case = Case("mac", "reachable")
     try:
-        r = Runner(case, args)
-        r.expect(r"Unknown option", "the refusal of a token on the command line")
-        check_exit(r, r.wait(), 1)
+        token = "dcjoin-test-token"
+        result = subprocess.run(
+            ["/bin/sh", INSTALLER, "--join", token],
+            capture_output=True,
+            env=case.env,
+            start_new_session=True,
+            timeout=EXIT_TIMEOUT,
+        )
+        check_equal("exit code", result.returncode, 1)
+        if token.encode() in result.stdout or token.encode() in result.stderr:
+            raise TestFailure("the installer printed the rejected join token")
+        if b"Unknown option" not in result.stderr:
+            raise TestFailure("expected the refusal of a token on the command line")
         check_markers(case, absent=NO_INSTALL_MARKERS + ["join-called"])
     finally:
         case.cleanup()
@@ -922,7 +932,7 @@ def main():
         ("macOS: a fresh join handoff runs without Docker", lambda: case_mac_join_handoff(False)),
         ("Join: a piped run hands the terminal to dotc with no token", lambda: case_mac_join_handoff(True)),
         ("Join: a piped run without a terminal fails before any change", case_join_without_terminal),
-        ("Join: a token after --join is refused", lambda: case_join_refused(["--join", "dcjoin-test-token"])),
+        ("Join: a token after --join is refused without echoing it", case_join_refused),
         ("Linux: the Docker prerequisite fails unchanged with no CLI", case_linux_unchanged),
         ("Share: a new machine installs, then hands a private share file to dotcore", case_share_new_machine),
         (

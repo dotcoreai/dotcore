@@ -3,7 +3,7 @@
 //! A connection starts in a small set of places for callers that haven't proven who they are,
 //! where a newcomer replaces the oldest. Once its request is admitted it leaves that set and waits,
 //! with its body unread, for one of the slots that serve requests. Stalled clients therefore never
-//! take a slot, and a wait too long or too crowded ends with an answer that says when to retry.
+//! take a slot. A full queue or expired wait gets a retry response while reply capacity lasts.
 
 use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
@@ -176,6 +176,10 @@ impl InferenceEntry {
                 real_time::bound(SERVING_BOUND, admitted.serve(&self.router, REQUEST_TIMEOUT)).await
             }
             None => {
+                let Ok(_reply) = self.slots.busy_replies.try_acquire() else {
+                    debug!("inference connection closed: busy reply limit reached");
+                    return;
+                };
                 info!(
                     event_kind = "inference_request_refused",
                     reason = "serving_slots_busy",
@@ -197,6 +201,7 @@ impl InferenceEntry {
 struct ServingSlots {
     slots: Arc<Semaphore>,
     waiting: Arc<Semaphore>,
+    busy_replies: Arc<Semaphore>,
     wait: Duration,
 }
 
@@ -205,6 +210,7 @@ impl ServingSlots {
         Self {
             slots: Arc::new(Semaphore::new(timing.serving_slots)),
             waiting: Arc::new(Semaphore::new(timing.waiting_for_slot)),
+            busy_replies: Arc::new(Semaphore::new(timing.busy_replies)),
             wait: timing.slot_wait,
         }
     }
@@ -299,6 +305,113 @@ mod tests {
         drop(busy);
         assert!(waiting.await.is_some());
         assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn busy_cleanup_has_its_own_limit_and_does_not_block_serving() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let entry = entry_with_one_place_per_stage(true);
+            let serving = entry.slots.take().await.expect("serving");
+            let _waiting = entry.slots.waiting.try_acquire().expect("waiting");
+
+            let (client, cleanup) = request(&entry, b"").await;
+            tokio::pin!(cleanup);
+            let (client, answer) = read_refusal(client, cleanup.as_mut()).await;
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+            assert!(answer.contains("\r\nretry-after: 1\r\n"), "{answer}");
+
+            // The client has not closed its write half, so cleanup still owns the last place.
+            let (mut excess, refused) = request(&entry, b"").await;
+            refused.await;
+            assert_eq!(excess.read(&mut [0]).await.expect("closed"), 0);
+
+            drop(serving);
+            let (mut next, served) = request(&entry, b"").await;
+            served.await;
+            let mut answer = String::new();
+            next.read_to_string(&mut answer).await.expect("answer");
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+            drop(client);
+            cleanup.await;
+            assert_eq!(entry.slots.busy_replies.available_permits(), 1);
+        })
+        .await
+        .expect("connection deadline");
+    }
+
+    #[tokio::test]
+    async fn an_upload_receives_the_authentication_error_before_it_finishes_sending() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let entry = entry_with_one_place_per_stage(false);
+            let (client, cleanup) = request(&entry, &[b'x'; 16 * 1024]).await;
+            tokio::pin!(cleanup);
+            let (mut client, answer) = read_refusal(client, cleanup.as_mut()).await;
+            assert!(answer.starts_with("HTTP/1.1 401 "), "{answer}");
+            assert!(answer.contains("\"code\":\"invalid_api_key\""), "{answer}");
+            client.write_all(b"x").await.expect("last byte");
+            client.shutdown().await.expect("end upload");
+            cleanup.await;
+        })
+        .await
+        .expect("connection deadline");
+    }
+
+    fn entry_with_one_place_per_stage(open: bool) -> InferenceEntry {
+        let policy = PublicInferencePolicy::new(
+            open,
+            Duration::from_secs(10),
+            ["localhost".parse().expect("authority")],
+            [],
+            |_| None,
+        );
+        InferenceEntry::new(
+            RoutingFixture::empty().router.clone(),
+            policy,
+            InferenceEntryTiming {
+                serving_slots: 1,
+                waiting_for_slot: 1,
+                busy_replies: 1,
+                ..Timing::test().inference_entry
+            },
+        )
+    }
+
+    async fn request(
+        entry: &InferenceEntry,
+        upload: &[u8],
+    ) -> (TcpStream, impl Future<Output = ()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let mut client = TcpStream::connect(listener.local_addr().expect("address"))
+            .await
+            .expect("client");
+        let (stream, _) = listener.accept().await.expect("accepted");
+        let mut bytes = if upload.is_empty() {
+            b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec()
+        } else {
+            format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                upload.len() + 1
+            )
+            .into_bytes()
+        };
+        bytes.extend_from_slice(upload);
+        client.write_all(&bytes).await.expect("request");
+        let place = entry.unproven.claim(None);
+        (client, entry.clone().serve_connection(stream, place))
+    }
+
+    // Stop polling the server once it half-closes. This holds cleanup in place without
+    // racing its deadline while the test checks the client and other connections.
+    async fn read_refusal(
+        mut client: TcpStream,
+        connection: impl Future<Output = ()>,
+    ) -> (TcpStream, String) {
+        let mut answer = String::new();
+        tokio::select! {
+            () = connection => panic!("connection ended before upload cleanup"),
+            result = client.read_to_string(&mut answer) => result.expect("reply"),
+        };
+        (client, answer)
     }
 
     #[tokio::test]

@@ -27,7 +27,8 @@ use crate::{
     NODE_FILE, SITE_FILE,
     initial::{
         input_store::{
-            InitialSiteInputWriter, InitialSiteWriteError, SiteTarget, inspect_site_target,
+            InitialSiteInputWriter, InitialSiteWriteError, LockedManagerSite, SiteTarget,
+            inspect_site_target,
         },
         inputs::InitialSiteInputs,
     },
@@ -105,6 +106,7 @@ impl SiteResetTransaction {
     ) -> Result<SiteRuntimeCleanupReport, SiteResetTransactionError> {
         let removed = self.remove_locked(session).await?;
         self.publish_removed(removed, inputs)
+            .map(|(report, _)| report)
     }
 
     /// Removes the site's runtime resources, workload caches and persisted state, keeping the
@@ -137,14 +139,17 @@ impl SiteResetTransaction {
         })
     }
 
-    /// Publishes the requested fresh inputs into a removed site and releases its exclusion.
+    /// Publishes the requested fresh inputs and keeps the site locked for authentication setup.
     pub fn publish_removed(
         &self,
         removed: RemovedSite,
         inputs: &InitialSiteInputs,
-    ) -> Result<SiteRuntimeCleanupReport, SiteResetTransactionError> {
+    ) -> Result<(SiteRuntimeCleanupReport, LockedManagerSite), SiteResetTransactionError> {
         self.publish(&removed.site_root, inputs, &removed.lock)?;
-        Ok(removed.report)
+        Ok((
+            removed.report,
+            LockedManagerSite::new(removed.site_root, removed.lock.input_lock, inputs.site()),
+        ))
     }
 
     fn publish(
@@ -446,7 +451,7 @@ impl RemovalTarget {
 /// Holds the exclusive site reset lock until dropped.
 #[derive(Debug)]
 pub struct SiteResetLock {
-    _lock: crate::initial::input_store::SiteInputLock,
+    input_lock: crate::initial::input_store::SiteInputLock,
 }
 
 impl SiteResetLock {
@@ -457,7 +462,7 @@ impl SiteResetLock {
             .ok_or_else(|| SiteResetLockError::SiteRunning {
                 site_root: site_root.to_owned(),
             })?;
-        Ok(Self { _lock: lock })
+        Ok(Self { input_lock: lock })
     }
 }
 

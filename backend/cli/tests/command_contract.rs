@@ -2302,26 +2302,104 @@ fn an_existing_site_without_an_administrator_names_the_command_that_creates_one(
 }
 
 #[test]
+fn site_administrator_warns_before_replacing_a_missing_key_owner() {
+    use dotcore_proto::dotcore::access::v1::{ApiKey, StoredApiKey};
+
+    let site = TemporarySite::new();
+    let path = site.site_path().join("site.yaml");
+    let repository =
+        dotcore_site::repository::SiteRepository::load(&path, dotcore::composition::site_rules())
+            .expect("fixture site");
+    repository
+        .mutate_api_keys(|keys| {
+            keys.push(StoredApiKey {
+                key: Some(ApiKey {
+                    api_key_id: "old-key".to_owned(),
+                    name: "script".to_owned(),
+                    owner_user_id: Some("lost".to_owned()),
+                    created_at: Some(Default::default()),
+                    ..Default::default()
+                }),
+                token_sha256: "a".repeat(64),
+            });
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .expect("user key");
+    std::fs::remove_file(site.site_path().join("access/users.json")).expect("missing account");
+    let before = std::fs::read(&path).expect("original site");
+    let cancelled = site_administrator(site.site_path(), "");
+    assert_eq!(cancelled.status.code(), Some(1));
+    assert!(cancelled.stdout.is_empty());
+    let warning = "Warning: Recreating the administrator will revoke all user API keys.";
+    assert!(text(&cancelled.stderr).starts_with(warning));
+    assert!(text(&cancelled.stderr).ends_with(
+        "site administrator failed: expected the administrator password on one line of standard input\n"
+    ));
+    assert!(std::fs::read(&path).expect("unchanged site") == before);
+
+    let repaired = site_administrator(site.site_path(), "a long replacement password\n");
+    assert_eq!(
+        repaired.status.code(),
+        Some(0),
+        "{}",
+        text(&repaired.stderr)
+    );
+    assert!(text(&repaired.stderr).starts_with(warning));
+    let reset = site_administrator(site.site_path(), "another replacement password\n");
+    assert_eq!(reset.status.code(), Some(0));
+    assert!(!text(&reset.stderr).contains("revoke"));
+}
+
+#[test]
+fn site_administrator_repairs_only_damaged_records_after_an_explicit_request() {
+    let invalid = br#"{
+        "authentication_disabled":true,
+        "users":[{"user_id":"old","username":"owner","password_hash":"invalid"}]
+    }"#;
+    for damage in [b"{".as_slice(), invalid] {
+        let site = TemporarySite::new();
+        let users = site.site_path().join("access/users.json");
+        std::fs::write(&users, damage).expect("damage account");
+        let address = MANAGER_PRIVATE_PORT.with(|port| format!("127.0.0.2:{}", port.port()));
+        let output = manager_start_command(site.site_path(), &address)
+            .output()
+            .expect("start");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(text(&output.stderr).contains("dotc site administrator"));
+        assert_eq!(std::fs::read(&users).expect("untouched"), damage);
+
+        let short = site_administrator(site.site_path(), "short\n");
+        assert_eq!(short.status.code(), Some(1));
+        assert_eq!(std::fs::read(&users).expect("untouched"), damage);
+
+        let repaired = site_administrator(site.site_path(), "replacement password\n");
+        assert_eq!(
+            repaired.status.code(),
+            Some(0),
+            "{}",
+            text(&repaired.stderr)
+        );
+        assert!(text(&repaired.stderr).contains("revoke"));
+        assert!(!text(&repaired.stderr).contains("replacement password"));
+        let access = dotcore::StoppedSiteAccess::open(site.site_path()).expect("repaired");
+        assert_eq!(access.administrator_username(), Some("admin"));
+        assert!(!access.authentication_disabled());
+    }
+}
+
+#[test]
 fn conditional_site_init_shows_administrator_warning_causes_only_when_verbose() {
     let site = TemporarySite::new();
     let users = site.site_path().join("access/users.json");
     std::fs::write(&users, b"{").expect("damage the fixture account");
 
     let remedy = format!(
-        "{} is damaged, so the site cannot start and dotc will not repair it; `dotc site reset` removes the site's account with the rest of its state and asks for a new one",
+        "{} is damaged; run dotc site administrator on this machine with the site stopped to repair the account",
         users.display()
     );
     let cause = format!("the access store file {} is damaged", users.display());
     let detail = "EOF while parsing an object at line 1 column 1";
-
-    // A command failure, unlike a successful conditional setup warning, keeps redirected causes.
-    let failure = site_administrator(site.site_path(), "");
-    assert_eq!(failure.status.code(), Some(1));
-    assert!(failure.stdout.is_empty());
-    assert_eq!(
-        text(&failure.stderr),
-        format!("site administrator failed: {remedy}: {cause}: {detail}\n")
-    );
 
     for terminal in [false, true] {
         for verbose in [false, true] {

@@ -152,9 +152,12 @@ flowchart TB
   The inference API never passes a caller's credential to an engine, a peer node or an upstream
   endpoint, and never logs it. Where a saved upstream credential may go is in
   [models](models.md#upstream-deployment).
-- **Credentials never travel as command arguments**, which other users on the machine can read.
-  Passwords come from a prompt or standard input, and other credentials from files or the
-  environment.
+- **Credentials stay out of command arguments** except for the [share string](access.md#sharing-a-model)
+  when adding a friend's model, including during installation. Passing the string as an argument
+  can leave it in shell history and expose it to other users on the machine through the process
+  list while the command runs.
+  Join tokens never travel as arguments. They come from a prompt or file, passwords from a prompt
+  or standard input, and other credentials from files or the environment.
 - **Bounded before authenticated.** Every entry point, the private node interfaces included, limits
   the connections, time and bytes a caller can hold before it is authenticated, so unauthenticated
   callers can't exhaust it or keep valid ones out. Long answers, slow model starts and open console

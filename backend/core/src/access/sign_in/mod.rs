@@ -25,3 +25,17 @@ pub use password::PasswordError;
 pub(crate) use service::SessionService;
 pub use stopped_site::StoppedSiteAccess;
 pub use store::AccessStoreError;
+
+#[cfg(test)]
+fn write_manager_site_inputs(site_root: &std::path::Path) {
+    std::fs::write(
+        site_root.join(dotcore_site::SITE_FILE),
+        "siteId: fixture-site\nnodes:\n- nodeId: fixture-manager\n  siteManager: {}\n",
+    )
+    .expect("site declaration");
+    std::fs::write(
+        site_root.join(dotcore_site::NODE_FILE),
+        "nodeId: fixture-manager\n",
+    )
+    .expect("local manager binding");
+}

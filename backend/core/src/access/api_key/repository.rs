@@ -345,6 +345,126 @@ mod tests {
         assert_ne!(key.api_key_id, replacement.api_key_id);
     }
 
+    #[tokio::test]
+    async fn cancelled_key_writes_keep_manager_custody_until_persisted() {
+        use std::fs::{File, TryLockError};
+
+        use dotcore_domain::real_time;
+
+        use crate::access::api_key::manager::ApiKeyManager;
+
+        for revoke in [false, true] {
+            let fixture = Fixture::new();
+            let prior = revoke.then(|| {
+                fixture
+                    .repository
+                    .create(owner("user"), "script", None)
+                    .expect("original key")
+                    .0
+            });
+            let lock_path = fixture.path.with_file_name("state.pb.lock");
+            let custody = File::create(&lock_path).expect("owner lock");
+            custody.try_lock().expect("manager owns state");
+            let replacement = File::open(&lock_path).expect("replacement");
+            let (started, entered) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let clock = GatedClock {
+                clock: fixture.clock.clone(),
+                gate: std::sync::Mutex::new(Some((started, blocked))),
+            };
+            let manager =
+                ApiKeyManager::new(fixture.reopen(), Arc::new(clock), Some(Arc::new(custody)));
+            let caller = tokio::spawn({
+                let manager = manager.clone();
+                let prior = prior.clone();
+                async move {
+                    if let Some(key) = prior {
+                        manager
+                            .revoke(owner("user"), key.api_key_id)
+                            .await
+                            .expect("revoke");
+                    } else {
+                        manager
+                            .create(owner("user"), "script".to_owned(), None)
+                            .await
+                            .expect("create");
+                    }
+                }
+            });
+            real_time::bound(Duration::from_secs(5), entered)
+                .await
+                .expect("writer deadline")
+                .expect("writer entered");
+            caller.abort();
+            assert!(caller.await.expect_err("cancelled").is_cancelled());
+            drop(manager);
+            assert!(matches!(
+                replacement.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+
+            release.send(()).expect("release writer");
+            real_time::bound(Duration::from_secs(5), async {
+                loop {
+                    match replacement.try_lock() {
+                        Ok(()) => break,
+                        Err(TryLockError::WouldBlock) => {
+                            real_time::pause(Duration::from_millis(5)).await
+                        }
+                        Err(error) => panic!("owner lock: {error}"),
+                    }
+                }
+            })
+            .await
+            .expect("replacement takes custody");
+            let keys = ApiKeyRepository::new(fixture.reopen(), Arc::new(fixture.clock.clone()))
+                .list(&owner("user"))
+                .expect("persisted keys");
+            assert_eq!(keys.len(), 1);
+            let now = timestamp_from(fixture.clock.wall_now());
+            if let Some(mut original) = prior {
+                original.revoked_at = Some(now);
+                assert_eq!(keys[0], original);
+            } else {
+                assert_eq!(keys[0].name, "script");
+                assert_eq!(keys[0].created_at, Some(now));
+                assert_eq!(keys[0].revoked_at, None);
+            }
+        }
+    }
+
+    /// Stops the writer when it timestamps the mutation inside the site transaction.
+    #[derive(Debug)]
+    struct GatedClock {
+        clock: VirtualClock,
+        gate: std::sync::Mutex<
+            Option<(
+                tokio::sync::oneshot::Sender<()>,
+                std::sync::mpsc::Receiver<()>,
+            )>,
+        >,
+    }
+
+    impl Clock for GatedClock {
+        fn now(&self) -> tokio::time::Instant {
+            self.clock.now()
+        }
+
+        fn wall_now(&self) -> std::time::SystemTime {
+            if let Some((started, release)) = self.gate.lock().expect("gate").take() {
+                started.send(()).expect("signal writer");
+                release
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("release writer");
+            }
+            self.clock.wall_now()
+        }
+
+        fn sleep_until(&self, deadline: tokio::time::Instant) -> dotcore_domain::clock::ClockSleep {
+            self.clock.sleep_until(deadline)
+        }
+    }
+
     struct Fixture {
         path: std::path::PathBuf,
         repository: ApiKeyRepository,

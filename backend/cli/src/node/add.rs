@@ -1,11 +1,8 @@
 //! Adding a node to the running site.
 //!
-//! Starts a join through the site manager's management API, shows how to run `dotc node join` on
-//! the new machine, and follows the join. The operator allows the specific machine that arrives
-//! (or the command does with `--yes`), and the manager records it only after the machine has
-//! installed its own folder. Ending the command before the join completes cancels the join. Asked
-//! for YAML, the command never asks, so it needs `--yes`, reports its progress and the command
-//! to run on the new machine on stderr, and prints one document once the node is recorded.
+//! Approval applies to the machine that requests to join. The manager records it only after
+//! the machine installs its node folder. Ending the command before the join completes cancels
+//! the join.
 
 use std::{
     io::Write,

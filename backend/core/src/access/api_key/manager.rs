@@ -21,13 +21,19 @@ use super::{
 pub(super) struct ApiKeyManager {
     repository: ApiKeyRepository,
     storage_slot: Arc<Semaphore>,
+    custody: Option<Arc<dyn Send + Sync>>,
 }
 
 impl ApiKeyManager {
-    pub(super) fn new(site: SiteRepository, clock: Arc<dyn Clock>) -> Self {
+    pub(super) fn new(
+        site: SiteRepository,
+        clock: Arc<dyn Clock>,
+        custody: Option<Arc<dyn Send + Sync>>,
+    ) -> Self {
         Self {
             repository: ApiKeyRepository::new(site, clock),
             storage_slot: Arc::new(Semaphore::new(1)),
+            custody,
         }
     }
 
@@ -79,8 +85,11 @@ impl ApiKeyManager {
             .await
             .expect("the API key store never closes its semaphore");
         let repository = self.repository.clone();
+        // Cancelling the request cannot stop a blocking write that has already started.
+        let custody = self.custody.clone();
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
+            let _custody = custody;
             action(repository)
         })
         .await

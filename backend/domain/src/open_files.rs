@@ -8,7 +8,7 @@ use std::io;
 
 use tracing::{info, warn};
 
-/// Open files the server needs. The connection limits of its entry points add up to about 600,
+/// Open files the server needs. The connection limits of its entry points add up to about 650,
 /// counting the engine connection behind each served request; the rest is for signed-in callers,
 /// nodes, files and child processes.
 ///
@@ -112,6 +112,7 @@ mod tests {
         let inference = timing.inference_entry;
         let connections = inference.unproven_connections
             + inference.waiting_for_slot
+            + inference.busy_replies
             // Each served request and share connection also holds one to an engine.
             + 2 * inference.serving_slots
             + 2 * timing.sharing.connections

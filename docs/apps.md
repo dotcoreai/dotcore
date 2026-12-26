@@ -15,8 +15,9 @@ Upstream: [Open WebUI](https://github.com/open-webui/open-webui).
 
 **Using it**
 
-- Chat opens with your routes listed as models.
-- **Require login** is on by default. If it's on, sign in with the email and password in the deployment's sidebar.
+- Open the app from the console and sign in with the email and password in the deployment's sidebar.
+- If **Require login** is off, you go straight to chat. Login is on by default except on development sites with site authentication disabled.
+- In chat, your routes appear as models.
 
 **Good to know**
 

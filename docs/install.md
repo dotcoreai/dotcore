@@ -41,7 +41,9 @@ Already have a site running on another machine? Don't install this one on its ow
 
 Sign in to manage your site. The console also uses your session to call models; other tools can use an [API key](usage.md#use-it-from-your-tools). Plain HTTP does not encrypt your password, key or other traffic. Use a trusted network or provide HTTPS through a trusted proxy. See [Security](../SECURITY.md).
 
-To reset the administrator password, stop the site and run `dotc site administrator` on the machine that hosts it. This also ends existing sessions. Run the same command to create an administrator and enable sign-in on a site created without it, then start the site again.
+To reset the administrator password, stop the site and run `dotc site administrator` on the machine that hosts it. This ends every session but keeps your API keys. You can also use this command to enable sign-in on a site created without it.
+
+If the administrator account is missing or damaged, the same command recreates it without removing your deployments. **Recreating the account revokes its API keys.** After restarting the site, create replacement keys for your tools. Apps keep their keys. API keys created while sign-in was disabled also keep working.
 
 For scripted site creation or reset, `dotc site init` and `dotc site reset` offer `--no-auth` with explicit workload choices. This saves the choice across restarts and lets anyone who can reach the site manage it and use its models. It is not part of guided setup. See the commands' `--help` for options.
 

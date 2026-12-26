@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Context;
 use clap::ValueEnum;
 
 use super::{codex, opencode, pi};
@@ -123,9 +124,7 @@ pub(super) struct LaunchAuth {
 impl LaunchAuth {
     pub(super) fn new() -> anyhow::Result<Self> {
         let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).map_err(|error| {
-            anyhow::anyhow!("cannot name the coding agent's local provider: {error}")
-        })?;
+        getrandom::fill(&mut nonce).context("cannot name the coding agent's local provider")?;
         let launch = u128::from_le_bytes(nonce);
         Ok(Self {
             provider_id: format!("dotcore-{launch:032x}"),

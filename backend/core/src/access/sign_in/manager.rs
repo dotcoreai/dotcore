@@ -854,8 +854,10 @@ mod tests {
 
     use dotcore_domain::{clock::VirtualClock, timing::Timing};
 
+    use dotcore_site::ACCESS_DIRECTORY;
+
     use super::*;
-    use crate::access::sign_in::{StoppedSiteAccess, store::ACCESS_DIRECTORY};
+    use crate::access::sign_in::StoppedSiteAccess;
 
     const USERNAME: &str = "admin";
     const PASSWORD: &str = "correct horse battery staple";
@@ -1514,7 +1516,7 @@ mod tests {
             let folder = tempfile::tempdir().expect("folder");
             let site_root = folder.path().join("site");
             fs::create_dir(&site_root).expect("site folder");
-            crate::access::sign_in::stopped_site::write_manager_site_inputs(&site_root);
+            crate::access::sign_in::write_manager_site_inputs(&site_root);
             Self {
                 _folder: folder,
                 site_root,

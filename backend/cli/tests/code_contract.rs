@@ -337,6 +337,8 @@ fn pi_loads_the_cached_extension_with_every_enabled_route_on_the_selected_model(
     assert_eq!(text(&output.stderr), "");
     assert_eq!(text(&output.stdout), "");
     assert_eq!(output.status.code(), Some(AGENT_EXIT_CODE));
+    assert_eq!(inference.requests(), ["GET /v1/models HTTP/1.1"]);
+    assert_eq!(inference.authorizations(), [None]);
     let extension = sandbox.pi_extension();
     let name = extension
         .file_name()

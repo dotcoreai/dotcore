@@ -263,7 +263,7 @@ struct JoinRun {
 
 async fn join_new_site(
     arguments: NodeJoinArgs,
-    token: JoinToken,
+    mut token: JoinToken,
     site_dir: PathBuf,
     command: &StartCommand,
     mut terminal: Option<&mut dyn Terminal>,
@@ -305,11 +305,8 @@ async fn join_new_site(
                 let Some(terminal) = lend(&mut terminal) else {
                     return Err(join_failure(error));
                 };
-                let token = prompt_replacement_token(terminal)?;
-                connection =
-                    connect_to_manager(&token, arguments.manager_host.clone(), timing).await?;
-                // The new token may name another site than the first one.
-                announce_connection(&connection, Some(terminal), format)?;
+                let replacement = prompt_replacement_token(terminal)?;
+                connection = reconnect(&mut token, replacement, &arguments, terminal, run).await?;
             }
             Err(NodeJoinError::DuplicateName(status)) if terminal.is_some() => {
                 let terminal = lend(&mut terminal).expect("checked by the guard");
@@ -341,7 +338,7 @@ async fn join_new_site(
 /// already holds the node's identity, targets, and private port.
 async fn rejoin_site(
     arguments: NodeJoinArgs,
-    token: JoinToken,
+    mut token: JoinToken,
     mut folder: RejoiningNodeFolder,
     command: &StartCommand,
     mut terminal: Option<&mut dyn Terminal>,
@@ -379,15 +376,12 @@ async fn rejoin_site(
                 let Some(terminal) = lend(&mut terminal) else {
                     return Err(join_failure(error));
                 };
-                let token = prompt_replacement_token(terminal)?;
+                let replacement = prompt_replacement_token(terminal)?;
                 // The folder is checked against the token again, which may name another site.
                 let root = folder.root().to_owned();
                 drop(folder);
-                folder = open_rejoining_folder(&root, &token, arguments.name.as_deref())?;
-                connection =
-                    connect_to_manager(&token, arguments.manager_host.clone(), timing).await?;
-                // The new token may name another site than the first one.
-                announce_connection(&connection, Some(terminal), format)?;
+                folder = open_rejoining_folder(&root, &replacement, arguments.name.as_deref())?;
+                connection = reconnect(&mut token, replacement, &arguments, terminal, run).await?;
             }
             Err(error) => return Err(join_failure(error)),
         }
@@ -450,6 +444,49 @@ fn ignored_rejoin_flags(arguments: &NodeJoinArgs) -> Option<String> {
     .filter_map(|(flag, given)| given.then_some(flag))
     .collect();
     (!flags.is_empty()).then(|| flags.join(", "))
+}
+
+async fn reconnect(
+    approved: &mut JoinToken,
+    replacement: JoinToken,
+    arguments: &NodeJoinArgs,
+    terminal: &mut dyn Terminal,
+    run: JoinRun,
+) -> anyhow::Result<JoinConnection> {
+    let connection =
+        connect_to_manager(&replacement, arguments.manager_host.clone(), run.timing).await?;
+    announce_connection(&connection, Some(terminal), run.format)?;
+    approve_replacement(approved, replacement, terminal)?;
+    Ok(connection)
+}
+
+fn approve_replacement(
+    approved: &mut JoinToken,
+    replacement: JoinToken,
+    terminal: &mut dyn Terminal,
+) -> anyhow::Result<()> {
+    // The handshake verifies both IDs and certificate pins. The listener address and
+    // one-time secret can change even when the destination stays the same.
+    if approved.site_id != replacement.site_id
+        || approved.manager_node_id != replacement.manager_node_id
+        || approved.site_ca_sha256 != replacement.site_ca_sha256
+        || approved.manager_certificate_sha256 != replacement.manager_certificate_sha256
+    {
+        terminal.prompt_context(&Message::KeyValues(vec![(
+            "manager certificate".to_owned(),
+            replacement.manager_certificate_sha256.as_str().to_owned(),
+        )]))?;
+        anyhow::ensure!(
+            terminal.confirm(&ConfirmPrompt::new(
+                "Send the proposal to this new destination?",
+                false,
+            ))?,
+            "join cancelled; proposal not resent"
+        );
+    }
+
+    *approved = replacement;
+    Ok(())
 }
 
 /// Shows which site and manager the token reached: next to the prompts on the terminal, and on
@@ -1033,6 +1070,55 @@ mod tests {
         );
         assert!(text.contains(MANAGER_HOST_HINT), "{text}");
         assert!(!text.contains("DOTCORE_MANAGER_HOST"), "{text}");
+    }
+
+    #[test]
+    fn declining_a_changed_destination_keeps_the_original_approval() {
+        let mut site = token();
+        site.site_id = "another-site".to_owned();
+        let mut manager = token();
+        manager.manager_node_id = "another-manager".to_owned();
+        let mut authority = token();
+        authority.site_ca_sha256 = CertificateFingerprint::from_bytes([3; 32]);
+        let mut certificate = token();
+        certificate.manager_certificate_sha256 = CertificateFingerprint::from_bytes([4; 32]);
+
+        for replacement in [site, manager, authority, certificate] {
+            let mut approved = token();
+            let original = approved.encode();
+            let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Confirm(false)]);
+
+            let error = approve_replacement(&mut approved, replacement, &mut terminal)
+                .expect_err("declined destination");
+
+            assert_eq!(error.to_string(), "join cancelled; proposal not resent");
+            assert!(approved.encode() == original);
+            assert_eq!(
+                terminal.prompts(),
+                [ScriptedPrompt::Confirm(ConfirmPrompt::new(
+                    "Send the proposal to this new destination?",
+                    false
+                ))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_fresh_token_for_the_last_approved_destination_needs_no_prompt() {
+        let mut approved = token();
+        let mut replacement = token();
+        replacement.site_id = "another-site".to_owned();
+        let mut fresh = token_at(50054);
+        fresh.site_id.clone_from(&replacement.site_id);
+        let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Confirm(true)]);
+
+        approve_replacement(&mut approved, replacement, &mut terminal).expect("approved change");
+        assert_eq!(approved.site_id, fresh.site_id);
+        assert_eq!(terminal.prompts().len(), 1);
+
+        approve_replacement(&mut approved, fresh.clone(), &mut terminal).expect("same site");
+        assert!(approved.encode() == fresh.encode());
+        assert_eq!(terminal.prompts().len(), 1);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::Context;
 use dotcore_runtime::SiteRuntimeCleanup;
 use dotcore_site::{
-    initial::input_store::InitialSiteInputWriter,
+    initial::input_store::{InitialSiteInputWriter, LockedManagerSite},
     reset::{
         persistence::SitePersistenceReset,
         transaction::{
@@ -54,7 +54,7 @@ pub(super) async fn reset(
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
     let mut terminal = LazyTerminal::new();
-    let report = reset_site(
+    let (report, site) = reset_site(
         arguments,
         &location,
         cache_root.as_deref(),
@@ -69,7 +69,7 @@ pub(super) async fn reset(
     )
     .await?;
     drop(terminal);
-    administrator::setup_after_write(&location.site_dir, &plan)?;
+    administrator::setup_after_write(site, &plan)?;
     report.print(format, Some(&StartCommand::for_paths(paths)))
 }
 
@@ -83,7 +83,7 @@ async fn reset_site(
     terminal: &mut dyn Terminal,
     adapters: CollectionAdapters<'_>,
     select_runtime: impl FnOnce(&SiteResetSession) -> anyhow::Result<Box<dyn SiteRuntimeCleanup>>,
-) -> anyhow::Result<SiteReport> {
+) -> anyhow::Result<(SiteReport, LockedManagerSite)> {
     let site_dir = location.site_dir.as_path();
     let skip_runtime_cleanup = arguments.removal.skip_runtime_cleanup;
     let cleanups = site_runtime_cleanups(cache_root);
@@ -123,14 +123,17 @@ async fn reset_site(
     )
     .await
     .context(REMOVED_BEFORE_COLLECTION)?;
-    transaction
+    let (_, site) = transaction
         .publish_removed(removed, &collected.prepared.inputs)
         .map_err(|error| reset_transaction_failure(error, site_dir))?;
-    Ok(SiteReport::reset(
-        site_dir,
-        collected.prepared.inputs,
-        collected.prepared.request,
-        collected.unreported_host,
+    Ok((
+        SiteReport::reset(
+            site_dir,
+            collected.prepared.inputs,
+            collected.prepared.request,
+            collected.unreported_host,
+        ),
+        site,
     ))
 }
 

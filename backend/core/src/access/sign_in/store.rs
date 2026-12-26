@@ -13,14 +13,12 @@ use std::{
     time::SystemTime,
 };
 
-use dotcore_site::atomic::{self, AtomicError, StdFileSystem};
+use dotcore_site::{
+    ACCESS_DIRECTORY, SESSIONS_FILE, USERS_FILE,
+    atomic::{self, AtomicError, StdFileSystem},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-/// The access store's folder in the site folder.
-pub(super) const ACCESS_DIRECTORY: &str = "access";
-
-const USERS_FILE: &str = "users.json";
-const SESSIONS_FILE: &str = "sessions.json";
 const LOCAL_CREDENTIAL_FILE: &str = "local-credential.json";
 const CODING_AGENT_CREDENTIALS_FILE: &str = "coding-agent-credentials.json";
 
@@ -145,14 +143,8 @@ impl AccessStore {
     /// link.
     fn read<T: DeserializeOwned>(&self, file: &str) -> Result<Option<T>, AccessStoreError> {
         let path = self.root.join(file);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(AccessStoreError::Read { path, source }),
-        };
-        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.nlink() > 1
-        {
-            return Err(AccessStoreError::NotOwnerOnly { path });
+        if !validate_record(&path)? {
+            return Ok(None);
         }
         let bytes = fs::read(&path).map_err(|source| AccessStoreError::Read {
             path: path.clone(),
@@ -165,6 +157,7 @@ impl AccessStore {
 
     fn write<T: Serialize>(&self, file: &str, value: &T) -> Result<(), AccessStoreError> {
         let path = self.root.join(file);
+        validate_record(&path)?;
         let bytes =
             serde_json::to_vec_pretty(value).map_err(|source| AccessStoreError::Encode {
                 path: path.clone(),
@@ -173,6 +166,26 @@ impl AccessStore {
         atomic::persist_bytes(&StdFileSystem, &path, &bytes)
             .map_err(|source| AccessStoreError::Write { path, source })
     }
+}
+
+/// Checks a record before reading or replacing it, including when clearing all sessions.
+fn validate_record(path: &Path) -> Result<bool, AccessStoreError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(AccessStoreError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 || metadata.nlink() != 1 {
+        return Err(AccessStoreError::NotOwnerOnly {
+            path: path.to_owned(),
+        });
+    }
+    Ok(true)
 }
 
 /// One user as stored: a stable identity apart from the username, and the password's slow hash.
@@ -219,6 +232,12 @@ pub enum AccessStoreError {
 
     #[error("the site is running or another command is changing it; stop the site and retry")]
     SiteRunning,
+
+    #[error("could not confirm revocation of the previous administrator's API keys")]
+    RecoveryKeys(#[source] dotcore_site::repository::SiteRepositoryError),
+
+    #[error("could not confirm that the site's API key records are durable")]
+    RecoverySync(#[source] io::Error),
 
     #[error("the site lock could not be taken")]
     Lock(#[source] dotcore_site::initial::input_store::SiteInputLockError),
