@@ -139,19 +139,11 @@ site-init inference="" applications="":
   #!/usr/bin/env bash
   set -euo pipefail
 
-  if { [ -z "{{inference}}" ] && [ -n "{{applications}}" ]; } || { [ -n "{{inference}}" ] && [ -z "{{applications}}" ]; }; then
-    echo 'pass both inference and applications, or neither to be asked' >&2
-    exit 2
-  fi
   source "{{module_directory()}}/site-choices.sh"
-  if [ -z "{{inference}}" ]; then
-    site_prompt_choice_flags
-  else
-    site_choice_flags "{{inference}}" "{{applications}}"
-  fi
+  site_setup_flags "{{inference}}" "{{applications}}"
 
   cd ../
-  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_flags[@]}" --non-interactive ${native_flags[@]+"${native_flags[@]}"} --no-auth
+  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}" --no-auth
 
 # Give the stopped development site an administrator to enable sign-in; `site-reset` disables authentication again.
 site-sign-in:
@@ -299,10 +291,8 @@ site-reset inference="" applications="":
   #!/usr/bin/env bash
   set -euo pipefail
 
-  if { [ -z "{{inference}}" ] && [ -n "{{applications}}" ]; } || { [ -n "{{inference}}" ] && [ -z "{{applications}}" ]; }; then
-    echo 'pass both inference and applications, or neither to be asked' >&2
-    exit 2
-  fi
+  source "{{module_directory()}}/site-choices.sh"
+  site_setup_flags "{{inference}}" "{{applications}}"
 
   # Only 1 enables the bypass, so a value like 0 or false never turns it on by accident.
   for variable in DOTCORE_YES DOTCORE_SKIP_RUNTIME_CLEANUP; do
@@ -316,19 +306,9 @@ site-reset inference="" applications="":
   skip_args=()
   if test "${DOTCORE_SKIP_RUNTIME_CLEANUP:-}" = 1; then skip_args=(--skip-runtime-cleanup); fi
 
-  source "{{module_directory()}}/site-choices.sh"
-  # Complete workload choices keep collection scripted without suppressing runtime confirmation.
-  mode_args=()
-  if [ -z "{{inference}}" ]; then
-    site_prompt_choice_flags
-  else
-    site_choice_flags "{{inference}}" "{{applications}}"
-    mode_args=(--non-interactive)
-  fi
-
   cd ../
   source dev/cluster/targets.sh
   if test -n "$(recorded_targets)"; then
     echo "the reset keeps this cluster's workers on: $(recorded_targets | tr '\n' ' '); remove them with just dev::cluster::clean" >&2
   fi
-  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${choice_flags[@]}" ${mode_args[@]+"${mode_args[@]}"} ${native_flags[@]+"${native_flags[@]}"} --no-auth ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
+  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}" --no-auth ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}

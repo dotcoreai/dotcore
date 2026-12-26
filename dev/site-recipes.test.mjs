@@ -27,6 +27,12 @@ if test -f "$TEST_HELD"; then
   printf 'cannot reset site at %s; stop the backend and retry\n' "$DOTCORE_SITE_DIR" >&2
   exit 1
 fi
+for argument in "$@"; do
+  if test "$argument" = --interactive; then
+    printf 'Continue setup? ' >&2
+    read -r answer && test "$answer" = yes || exit 130
+  fi
+done
 printf 'Site reset\n'
 `);
   await writeFile(path.join(bin, "process-compose"), `#!/bin/sh
@@ -153,22 +159,26 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
   ].join("\n"));
 });
 
-test("terminal recipes pass explicit simulated choices without starting guided setup", async (t) => {
+test("terminal recipes delegate guided setup and reset confirmation to dotc with authentication off", async (t) => {
   const { calls, prefix, runInTerminal } = await fixture(t);
 
   for (const command of ["site-init", "site-reset"]) {
-    const result = runInTerminal(command, [
-      ["Inference (", "simulated:rtx-4090\n"],
-      ["Applications (", "simulated\n"],
-    ]);
+    const result = runInTerminal(command, [["Continue setup? ", "yes\n"]]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <simulated:rtx-4090> <--applications> <simulated> <--non-interactive> <--no-auth>`,
-    `${prefix("reset")} <--inference> <simulated:rtx-4090> <--applications> <simulated> <--no-auth>`,
+    `${prefix("init")} <--interactive> <--no-auth>`,
+    `${prefix("reset")} <--interactive> <--no-auth>`,
     "",
   ].join("\n"));
+});
+
+test("site-reset propagates cancellation from guided setup", async (t) => {
+  const { runInTerminal } = await fixture(t);
+  const result = runInTerminal("site-reset", [["Continue setup? ", "no\n"]]);
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /Site reset/);
 });
 
 test("no-argument recipes require a terminal before running dotc", async (t) => {
@@ -179,36 +189,6 @@ test("no-argument recipes require a terminal before running dotc", async (t) => 
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /pass both inference and applications/);
   }
-  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
-});
-
-test("terminal recipes pass the selected Apple lifetime and leave reset confirmation to dotc", async (t) => {
-  const { calls, prefix, runInTerminal } = await fixture(t);
-
-  for (const [command, lifetime] of [["site-init", ""], ["site-reset", "ephemeral"]]) {
-    const result = runInTerminal(command, [
-      ["Inference (", "apple\n"],
-      ["Applications (", "none\n"],
-      ["Native workloads (", `${lifetime}\n`],
-    ]);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  }
-
-  assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <apple> <--applications> <none> <--non-interactive> <--native-workload-lifetime> <persistent> <--no-auth>`,
-    `${prefix("reset")} <--inference> <apple> <--applications> <none> <--native-workload-lifetime> <ephemeral> <--no-auth>`,
-    "",
-  ].join("\n"));
-});
-
-test("cancelling workload selection stops reset before any dotc call", async (t) => {
-  const { calls, runInTerminal } = await fixture(t);
-  const result = runInTerminal("site-reset", [
-    ["Inference (", "simulated\n"],
-    ["Applications (", "\u0004"],
-  ]);
-
-  assert.equal(result.status, 130, result.stdout + result.stderr);
   await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
 });
 
