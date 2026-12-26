@@ -26,6 +26,34 @@ artifacts:
       file:
         path: "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
         provenanceDigest: "90fd44e29e0d7cffeb0fd00dc73cfdab9ed0b0e95306ecf7821ea634c940c370"
+  # MLX community's 4-bit conversion for text chat on Apple Silicon.
+  - artifactId: "mlx-4bit"
+    weightQuantization: "MLX_4BIT"
+    source:
+      repository: "mlx-community/gemma-4-12B-it-qat-4bit"
+      revision: "e70c6b3ba0979b3357dcd2f223ad8bde7787a6b6"
+      snapshot:
+        files:
+          - path: "chat_template.jinja"
+            provenanceDigest: "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0"
+          - path: "config.json"
+            provenanceDigest: "fe091f98e6f7e5e80461bd8ec7ced6d87ac16987586239386ed44b82ecbc2b12"
+          - path: "generation_config.json"
+            provenanceDigest: "a8349d9bd64cc5841297fcb5002f0fdc4749c473c8f1b10ea337f9ce4ee7014e"
+          - path: "model-00001-of-00003.safetensors"
+            provenanceDigest: "9fc7406175fdfbca0f941767bfa222ecdaea71ab1d2865cd049eb2a0a1d9f2a1"
+          - path: "model-00002-of-00003.safetensors"
+            provenanceDigest: "62a2b9715c9bef3a4f0a2769fe2d5022ae55907b631731a24568f3e8f444d9e9"
+          - path: "model-00003-of-00003.safetensors"
+            provenanceDigest: "fd75a04eb5cc73be2760898715472e92626b0a8ba03b19ee57737419885da6c9"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "b87c93774de5d13ca9d0e21b045793e42e5df032fb5e7622212524f56f9695f2"
+          - path: "processor_config.json"
+            provenanceDigest: "016a1db9c4f41ea0c61919c46855ea5e7c45c6e4ae4bfbedfb5b6bed79a2fe92"
+          - path: "tokenizer.json"
+            provenanceDigest: "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "a4260621db48fa22f2b09ce3ba5ad0ec0cc0e032aa702e3ab743a0bc9d6e1d06"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "vision-projector"
     source:
@@ -205,6 +233,27 @@ configurations:
           values:
             - parameterId: "token-count"
               unsignedInteger: "3"
+  - configurationId: "omlx-apple"
+    engineLineId: "omlx"
+    artifactBindings:
+      - bindingId: "mlx-4bit"
+        modelArtifactId: "mlx-4bit"
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        # Weight floor only, not a runtime memory estimate.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "11000000000"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:
   - profileId: "gpu"
     displayName: "Unsloth Q4_K_XL"
@@ -220,6 +269,18 @@ profiles:
         values:
           - parameterId: "enabled"
             boolean: true
+  - profileId: "omlx-4bit"
+    displayName: "MLX 4-bit on oMLX"
+    description: "Runs the MLX 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
+    configurationIds: ["omlx-apple"]
+    defaultModelArtifactBindingId: "mlx-4bit"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+    # oMLX's total context is always the parallel requests times the context per request.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 intelligence:
   overall: 14
 license:
