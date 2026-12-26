@@ -1105,25 +1105,20 @@ mod controlled_measurement {
             real_time::bound(Duration::from_secs(4), async {
                 create.entered.notified().await;
                 // The clock passes its first two slots before a container can be attributed.
+                facade.startup_published.notified().await;
                 assert_eq!(
                     clock.advance_to_next_wake().await - origin,
                     Duration::from_millis(25)
                 );
-                clock.next_wake().await;
+                facade.startup_published.notified().await;
                 hardware.samples.lock().unwrap()[0].accelerators[0].memory_used_bytes =
                     Some(19 * GIB);
                 create.release.notify_one();
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = runtime.wait_for_measurement_reads(1) => break,
-                        _ = clock.advance_to_next_wake() => {}
-                    }
-                }
-                clock.next_wake().await;
+                clock.advance_to_next_wake().await;
+                wait_for_process_sample(&facade, &runtime, &clock).await;
                 hardware.samples.lock().expect("hardware samples")[0] = attributed;
                 clock.advance_to_next_wake().await;
-                clock.next_wake().await;
+                facade.startup_published.notified().await;
                 clock.advance(Duration::from_millis(1));
                 readiness.notify_one();
             })
@@ -1533,19 +1528,12 @@ mod controlled_measurement {
         } = ControlFixture::new(directory.clone());
         let driver = async {
             real_time::bound(Duration::from_secs(4), async {
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = runtime.wait_for_measurement_reads(1) => break,
-                        _ = clock.advance_to_next_wake() => {}
-                    }
-                }
-                clock.next_wake().await;
+                wait_for_process_sample(&facade, &runtime, &clock).await;
                 if has_synchronized_sample {
                     hardware.samples.lock().unwrap()[0] =
                         memory_sample(32 * GIB, None, &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)]);
                     clock.advance_to_next_wake().await;
-                    clock.next_wake().await;
+                    facade.startup_published.notified().await;
                 }
                 clock.advance(Duration::from_millis(1));
                 readiness.notify_one();
@@ -1667,6 +1655,83 @@ mod controlled_measurement {
     }
 
     #[tokio::test]
+    async fn blocked_process_read_does_not_consume_startup_hardware_slots() {
+        let (release, held) = std::sync::mpsc::channel();
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            starts_on_create: true,
+            measurement_bytes: Some((Some(GIB), 12 * GIB)),
+            first_read_gate: Some(Mutex::new(held)),
+            ..Default::default()
+        });
+        let (mut facade, request, root, path) =
+            direct_fixture(runtime.clone(), "blocked-startup-process", true);
+        facade.hardware = controlled_hardware();
+        facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let mut handle = facade.inspect_handle(&path).await.expect("inspect").handle;
+        let launch = runtime.launches().pop().expect("launch");
+        handle.machine = Some(facade.machine_before_start(&launch).await.1);
+        let hardware = controlled_hardware();
+        *hardware.samples.lock().unwrap() = [15, 19, 17, 16, 22, 23]
+            .map(|used| memory_sample(32 * GIB, Some(used * GIB), &[]))
+            .into();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let sampler = sampler::Sampler::arm(
+            runtime.clone(),
+            hardware.clone(),
+            &launch,
+            &handle,
+            25,
+            Arc::new(clock.clone()),
+            Default::default(),
+        )
+        .expect("arm");
+        runtime.wait_for_measurement_reads(1).await;
+        real_time::bound(Duration::from_secs(4), async {
+            for slot in 1..=3 {
+                assert_eq!(
+                    clock.next_wake().await,
+                    sampler.epoch() + Duration::from_millis(slot * 25)
+                );
+                assert_eq!(hardware.samples.lock().unwrap().len(), 6 - slot as usize);
+                if slot < 3 {
+                    clock.advance(Duration::from_millis(25));
+                }
+            }
+        })
+        .await
+        .expect("hardware cadence stalled behind process discovery");
+        assert_eq!(runtime.measurement_reads.load(Ordering::SeqCst), 1);
+        clock.advance(Duration::from_millis(10));
+        assert_eq!(sampler.note_ready(), 60);
+        release.send(()).unwrap();
+        clock.advance(Duration::from_millis(15));
+        runtime.wait_for_measurement_reads(2).await;
+        sampler.sample_ready().await;
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(3));
+        assert_eq!(peak.reading_count, 0);
+        let evidence = startup.evidence.unwrap();
+        let bound = &evidence.bounds[0];
+        assert_eq!(bound.upper_bytes, Some(19 * GIB));
+        assert_eq!(bound.missed_sample_slots, Some(0));
+        let samples = bound.samples.as_ref().unwrap();
+        assert_eq!(samples.usable_reads, Some(3));
+        assert_eq!(samples.peak_offset_ms, Some(25));
+        assert_eq!(samples.overlap_reads, Some(0));
+        assert_eq!(hardware.samples.lock().unwrap().len(), 2);
+        assert_eq!(startup.ready.unwrap().total_bytes, Some(13 * GIB));
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+    #[tokio::test]
     async fn native_apple_sampler_counts_the_footprint_without_a_separate_host_charge() {
         let runtime = Arc::new(RecordingDevelopmentRuntime {
             starts_on_create: true,
@@ -1707,6 +1772,7 @@ mod controlled_measurement {
             &handle,
             25,
             facade.sample_clock.clone(),
+            Default::default(),
         )
         .expect("arm");
         runtime.wait_for_measurement_reads(2).await;
@@ -2338,6 +2404,21 @@ mod controlled_measurement {
             (1, MeasurementOutcome::Failed, None)
         );
         std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    // A clock wake can now be the attribution deadline. Advance only after publication.
+    async fn wait_for_process_sample(
+        facade: &DirectWorkloadFacade,
+        runtime: &RecordingDevelopmentRuntime,
+        clock: &VirtualClock,
+    ) {
+        loop {
+            facade.startup_published.notified().await;
+            if runtime.measurement_reads.load(Ordering::SeqCst) != 0 {
+                return;
+            }
+            clock.advance_to_next_wake().await;
+        }
     }
 
     async fn advance_through_end(
@@ -4839,6 +4920,7 @@ struct RecordingDevelopmentRuntime {
     measurement_reads: AtomicUsize,
     reuse_measurement_pid_once: bool,
     measurement_changed: Notify,
+    first_read_gate: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
     measurement_bytes: Option<(Option<u64>, u64)>,
     first_measurement_host_bytes: Option<u64>,
     startup_log: Option<&'static str>,
@@ -4933,6 +5015,11 @@ impl RecordingDevelopmentRuntime {
             host
         };
         self.measurement_changed.notify_one();
+        if read == 0
+            && let Some(gate) = &self.first_read_gate
+        {
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(8));
+        }
         Some(dotcore_runtime::ProcessMemoryObservation {
             observed_at: real_time::wall_now(),
             memory: if self.starts_on_create {

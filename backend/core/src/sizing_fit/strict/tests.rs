@@ -1514,6 +1514,8 @@ fn independent_startup_diagnostic_never_repairs_attribution_or_encloses_gaps() {
             "none",
             "legacy",
             "ambiguous",
+            "missed attribution",
+            "wrong attempts",
             "impossible peak",
             "late",
             "no overlap",
@@ -1530,6 +1532,21 @@ fn independent_startup_diagnostic_never_repairs_attribution_or_encloses_gaps() {
             let counts = sample.samples.as_mut().unwrap();
             match defect {
                 "none" | "ambiguous" => (),
+                "missed attribution" | "wrong attempts" => {
+                    let quality = startup
+                        .start_peak
+                        .as_mut()
+                        .unwrap()
+                        .read_quality
+                        .as_mut()
+                        .unwrap();
+                    for pool in &mut quality.pools {
+                        pool.gaps = vec![ReadGapReason::MissedOrLate.into()];
+                    }
+                    if defect == "wrong attempts" {
+                        quality.attempted_reads = Some(1);
+                    }
+                }
                 "legacy" => sample.samples = None,
                 "impossible peak" => counts.peak_offset_ms = Some(4),
                 "late" => {
@@ -1564,7 +1581,7 @@ fn independent_startup_diagnostic_never_repairs_attribution_or_encloses_gaps() {
             assert_eq!(row.decision.outcome, Verdict::Insufficient);
             assert_eq!(
                 row.hardware_decision.outcome,
-                if defect == "none" {
+                if matches!(defect, "none" | "missed attribution") {
                     Verdict::Passed
                 } else {
                     Verdict::Insufficient

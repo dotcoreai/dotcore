@@ -132,6 +132,8 @@ pub struct DirectWorkloadFacade {
     /// reads its memory.
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
     sample_clock: Arc<dyn Clock>,
+    #[cfg(test)]
+    startup_published: Arc<tokio::sync::Notify>,
 
     /// Timing of this process, read once when the facade connects.
     timing: Timing,
@@ -239,6 +241,8 @@ impl DirectWorkloadFacade {
                 clock.clone(),
             )),
             sample_clock: clock,
+            #[cfg(test)]
+            startup_published: Default::default(),
             timing,
             build_revision: config.build_revision,
             #[cfg(test)]
@@ -261,6 +265,7 @@ impl DirectWorkloadFacade {
             secret_generator: crate::test_support::test_secret_generator(),
             hardware: Arc::new(tests::FixedHardware::default()),
             sample_clock: Arc::new(SystemClock),
+            startup_published: Default::default(),
             timing: Timing::test(),
             build_revision: None,
             test_target_capabilities: Some((
@@ -699,6 +704,8 @@ impl DirectWorkloadFacade {
                 handle.handle(),
                 interval,
                 self.sample_clock.clone(),
+                #[cfg(test)]
+                self.startup_published.clone(),
             )
             .map_err(DirectWorkloadLaunchError::MeasurementSampler)?;
             custody.capacity_decision = capacity_decision.map(|(decided_at, mut inputs)| {

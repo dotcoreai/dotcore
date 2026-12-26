@@ -48,6 +48,7 @@ impl Sampler {
         handle: &DevelopmentOwnershipHandle,
         interval: u64,
         clock: Arc<dyn Clock>,
+        #[cfg(test)] startup_published: Arc<Notify>,
     ) -> std::io::Result<Self> {
         let machine = handle
             .machine
@@ -77,6 +78,8 @@ impl Sampler {
             hardware,
             correlation: launch.correlation.clone(),
             fingerprint: launch.exact_intent_fingerprint(),
+            #[cfg(test)]
+            startup_published,
             host_used_before_start: handle.host_used_before_launch_bytes,
             state: state.clone(),
         };
@@ -425,6 +428,7 @@ impl Sampling {
             generation: windows.generation,
             slot,
             started: now,
+            ready: windows.ready_at,
             during_activity: windows
                 .scenario
                 .as_ref()
@@ -615,7 +619,14 @@ struct Pass {
     generation: u64,
     slot: u64,
     started: Duration,
+    ready: Option<Duration>,
     during_activity: bool,
+}
+
+#[derive(Default)]
+struct ProcessState {
+    lifetime: Option<HostProcessIdentity>,
+    opening: Option<StartupCharge>,
 }
 
 struct Worker {
@@ -623,16 +634,20 @@ struct Worker {
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
     correlation: WorkloadCorrelation,
     fingerprint: String,
+    #[cfg(test)]
+    startup_published: Arc<Notify>,
     host_used_before_start: Option<u64>,
     state: Arc<Sampling>,
 }
 
 impl Worker {
     async fn run(self) {
-        let state = &self.state;
+        let worker = Arc::new(self);
+        let state = &worker.state;
         let mut slot = 0;
-        let mut lifetime = None;
-        let mut opening = None;
+        let process = Arc::new(tokio::sync::Mutex::new(ProcessState::default()));
+        let independent = state.host_scope != HostScope::WithinGpu
+            && (!worker.runtime.starts_on_create() || state.gpus.iter().any(|gpu| !gpu.unified));
         loop {
             let next = state.epoch + Duration::from_millis(slot);
             tokio::select! {
@@ -641,28 +656,125 @@ impl Worker {
                 () = state.clock.sleep_until(next) => {}
             }
             if let Some((pass, workload)) = state.start_pass(slot) {
+                if independent && pass.ready.is_none() {
+                    slot = tokio::select! {
+                        biased;
+                        () = state.stop.cancelled() => break,
+                        next = worker.startup_read(pass, workload, &process) => next,
+                    };
+                    #[cfg(test)]
+                    worker.startup_published.notify_one();
+                    continue;
+                }
+
+                let read = async {
+                    let mut process = process.lock().await;
+                    worker
+                        .read(
+                            pass.ready,
+                            workload.as_ref(),
+                            &mut process,
+                            worker.sample(false),
+                        )
+                        .await
+                };
                 let reading = tokio::select! {
                     biased;
                     () = state.stop.cancelled() => break,
-                    reading = self.read(workload.as_ref(), &mut lifetime, &mut opening) => reading,
+                    reading = read => reading,
                 };
-                // Stamp completion after all observations and attribution, before the window lock.
-                let captured = state.elapsed();
-                state.publish(pass, captured, Some(reading));
+                state.publish(pass, state.elapsed(), Some(reading));
             }
             slot = (millis(state.elapsed()) / state.interval + 1) * state.interval;
         }
     }
 
+    // A process reader may block even while being polled. Give it one owned job, never a queue.
+    // Its only hardware input is this slot's sample; a late result has no path into another slot.
+    async fn startup_read(
+        self: &Arc<Self>,
+        pass: Pass,
+        workload: Option<(WorkloadId, String)>,
+        process: &Arc<tokio::sync::Mutex<ProcessState>>,
+    ) -> u64 {
+        let state = &self.state;
+        let job = process.clone().try_lock_owned().ok().map(|mut process| {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let worker = self.clone();
+            let job = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(async {
+                    tokio::select! {
+                        biased;
+                        () = worker.state.stop.cancelled() => None,
+                        read = worker.read(None, workload.as_ref(), &mut process, async {
+                            receive.await.ok().flatten()
+                        }) => Some(read),
+                    }
+                })
+            });
+            (send, job)
+        });
+
+        let sample = self.sample(true).await;
+        // A late hardware read consumes the slot it landed in. Attribution alone never does.
+        let next = sample
+            .as_ref()
+            .map_or(pass.slot + state.interval, |(_, at)| {
+                (millis(*at - state.epoch) / state.interval + 1) * state.interval
+            });
+        let deadline = Duration::from_millis(pass.slot + state.interval);
+        let reading = if let Some((send, job)) = job {
+            let _ = send.send(sample);
+            tokio::select! {
+                biased;
+                result = job => result.ok().flatten(),
+                () = state.clock.sleep_until(state.epoch + deadline) => None,
+            }
+        } else {
+            None
+        };
+
+        // Both branches may wake together. Never count a result from an expired slot,
+        // even when the clock has not moved again by the time the next slot completes.
+        let captured = state.elapsed();
+        state.publish(pass, captured, reading.filter(|_| captured < deadline));
+        next
+    }
+
+    async fn sample(&self, startup: bool) -> Option<(MemorySample, Instant)> {
+        if self.state.host_scope == HostScope::WithinGpu {
+            return None;
+        }
+        let hardware = self.hardware.clone();
+        let state = self.state.clone();
+        let baseline = (!self.runtime.starts_on_create())
+            .then_some(self.host_used_before_start)
+            .flatten();
+        tokio::task::spawn_blocking(move || {
+            if state.stop.is_cancelled() || (startup && state.windows().startup.is_none()) {
+                return None;
+            }
+            let sample = hardware.sample_memory();
+            let at = state.clock.now();
+            if startup {
+                state.stage_hardware(at - state.epoch, &sample, baseline);
+            }
+            Some((sample, at))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     async fn read(
         &self,
+        ready: Option<Duration>,
         workload: Option<&(WorkloadId, String)>,
-        lifetime: &mut Option<HostProcessIdentity>,
-        opening: &mut Option<StartupCharge>,
+        process: &mut ProcessState,
+        sample: impl Future<Output = Option<(MemorySample, Instant)>>,
     ) -> Capture {
         let state = &self.state;
         let native = self.runtime.starts_on_create();
-        let ready = state.windows().ready_at;
         let observe = async {
             let observation = if native {
                 self.runtime
@@ -675,25 +787,7 @@ impl Worker {
             };
             (observation, state.elapsed())
         };
-        let sample = async {
-            if state.host_scope == HostScope::WithinGpu {
-                return None;
-            }
-            let hardware = self.hardware.clone();
-            let clock = state.clock.clone();
-            let state = self.state.clone();
-            let baseline = (!native).then_some(self.host_used_before_start).flatten();
-            tokio::task::spawn_blocking(move || {
-                let sample = hardware.sample_memory();
-                let at = clock.now();
-                if ready.is_none() && (!native || state.gpus.iter().any(|gpu| !gpu.unified)) {
-                    state.stage_hardware(at - state.epoch, &sample, baseline);
-                }
-                (sample, at)
-            })
-            .await
-            .ok()
-        };
+        let ProcessState { lifetime, opening } = process;
         let ((observation, process_at), sample) = tokio::join!(biased; observe, sample);
         let hardware = sample.as_ref().map(|(_, at)| *at - state.epoch);
         let mut sample = sample.map_or_else(unavailable_memory_sample, |(sample, _)| sample);
@@ -920,6 +1014,37 @@ mod tests {
             assert_eq!(growth.missed_sample_slots, Some(missed));
             assert_eq!(growth.samples.unwrap().overlap_reads, Some(0));
         }
+    }
+
+    #[test]
+    fn hardware_only_slots_preserve_missing_and_late_readings() {
+        let (sampler, clock) = starting_sampler();
+        for (slot, completed, bytes) in [(0, 2, Some(42)), (25, 26, None), (50, 76, Some(99))] {
+            let (pass, _) = sampler.state.start_pass(slot).unwrap();
+            sampler.state.stage_hardware(
+                ms(completed),
+                &super::super::tests::memory_sample(100, bytes, &[]),
+                None,
+            );
+            sampler.state.publish(pass, ms(completed), None);
+            clock.advance(ms(25));
+        }
+        clock.advance(ms(2));
+        sampler.note_ready();
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        let evidence = startup.evidence.unwrap();
+        let bound = &evidence.bounds[0];
+        let samples = bound.samples.unwrap();
+        assert_eq!(bound.upper_bytes, Some(99));
+        assert_eq!(samples.peak_offset_ms, Some(76));
+        assert_eq!(samples.usable_reads, Some(2));
+        assert_eq!(samples.late_reads, Some(1));
+        // Unavailable, late, then the unattempted final slot.
+        assert_eq!(bound.missed_sample_slots, Some(3));
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(3));
+        assert_eq!(peak.coverage.unwrap().missing_samples, 4);
     }
 
     #[test]

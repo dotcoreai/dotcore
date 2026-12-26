@@ -166,7 +166,8 @@ sequenceDiagram
   coverage of the whole workload. Separate host and GPU peaks never add up to a measured total.
 - During controlled startup the recorder also samples whole-device use on dedicated GPUs and
   growth in host use on isolated unified hosts. These samples have their own acquisition times
-  and coverage, including before process discovery. A sample completed before readiness can
+  and coverage, including before process discovery. Slow attribution cannot hold up the next
+  hardware read. Only readings from the same pass can overlap. Hardware acquired before readiness can
   count even if attribution finishes later. Neither series measures a process tree.
 - The session attempts to clean up its own workload within a bound, including after failure or
   cancellation, and reports cleanup that isn't confirmed. After abrupt termination, the ownership
