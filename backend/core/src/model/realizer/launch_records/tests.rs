@@ -1661,14 +1661,14 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
     before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     before.ready("deployment", None, no_figures);
-    node.reading(2).await;
+    node.completed_reading(2).await;
     node.advance(HOUR);
-    node.reading(3).await;
+    node.completed_reading(3).await;
     node.lines(2).await;
     // The open hour's highest reading is lost with the backend, which stops no engine.
     node.set_engine((41, 700), 9_000, 100);
     node.advance(Duration::from_secs(60));
-    node.reading(4).await;
+    node.completed_reading(4).await;
     drop(before);
 
     let after = node.records();
@@ -1684,9 +1684,9 @@ async fn a_running_engine_keeps_its_hours_across_a_backend_restart_and_loses_onl
         &engine(41, 700),
     );
     let continued = node.identity(&after).await;
-    node.reading(5).await;
+    node.completed_reading(5).await;
     node.advance(Duration::from_secs(30 * 60));
-    node.reading(6).await;
+    node.completed_reading(6).await;
     after.ended("deployment", LaunchEnd::Stopped, None);
     let lines = node.lines(4).await;
 
@@ -1763,10 +1763,10 @@ async fn an_engine_that_ended_while_the_backend_was_down_gets_one_stop_line_acro
     before.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
     node.reading(1).await;
     before.ready("deployment", None, no_figures);
-    node.reading(2).await;
+    node.completed_reading(2).await;
     // The first hour closes on the next day, whose file repeats the launch line.
     node.advance(HOUR);
-    node.reading(3).await;
+    node.completed_reading(3).await;
     let written = node.lines(2).await;
     drop(before);
     let stopped = WorkloadObservation::Stopped {
@@ -2755,6 +2755,15 @@ impl Node {
             self.memory.reads.load(Ordering::SeqCst) >= count
         })
         .await;
+    }
+
+    /// Waits for the single recorder to schedule its next sample. Advancing the clock during
+    /// a file write would move that deadline past the reading the test expects.
+    async fn completed_reading(&self, count: usize) {
+        self.reading(count).await;
+        real_time::bound(Duration::from_secs(10), self.clock.next_wake())
+            .await
+            .expect("next memory reading scheduled");
     }
 
     /// Waits for `count` lines and returns them with their day.
