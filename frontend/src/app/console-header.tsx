@@ -2,11 +2,11 @@ import { Timer } from "lucide-react";
 import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
-import { ConsoleAccessContext } from "@/app/console-access-context";
 import { ConsoleSecurityWarning } from "@/app/console-security-warning";
 import { ProfileMenu } from "@/app/profile-menu";
 import { Badge } from "@/components/ui/badge";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import { useDeveloperSettings } from "@/hooks/use-developer-settings";
 
 /** The full console header, with navigation and site controls. */

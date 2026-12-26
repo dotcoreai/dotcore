@@ -1,5 +1,6 @@
 import { Code, ExternalLink } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -32,6 +33,7 @@ import { UseCase } from "@/gen/dotcore/catalog/v1/recommendation_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { Machine } from "@/gen/dotcore/site/v1/service_pb";
+import { panelPagePath, serializePanelStack } from "@/panels/panel-stack";
 
 import { Item } from "./proposal-card";
 
@@ -139,6 +141,14 @@ function ReadyModel({
 function ReadyApp({ deployment }: { deployment: ApplicationDeployment }) {
   const endpoint = applicationDeploymentEndpoint(deployment);
   const name = applicationDeploymentPresentationName(deployment);
+  const login = deployment.snapshot?.graph?.login;
+  const toggle =
+    login?.case === "loginSwitchParameterId"
+      ? deployment.snapshot?.parameterValues.find(({ parameterId }) => parameterId === login.value)
+          ?.value
+      : undefined;
+  const requiresLogin =
+    login?.case === "loginAlwaysOn" || (toggle?.case === "boolean" && toggle.value);
 
   return (
     <Item icon={AppsSectionIcon} kind="App">
@@ -164,6 +174,28 @@ function ReadyApp({ deployment }: { deployment: ApplicationDeployment }) {
       {endpoint ? (
         <DetailList>
           <Detail label="Address" value={<code>{endpoint}</code>} />
+          {requiresLogin ? (
+            <Detail
+              label="Sign in"
+              value={
+                <Link
+                  className="underline underline-offset-4"
+                  to={{
+                    pathname: panelPagePath("apps"),
+                    search: serializePanelStack("", [
+                      {
+                        page: "apps",
+                        screen: "deployment",
+                        resourceId: deployment.applicationDeploymentId,
+                      },
+                    ]),
+                  }}
+                >
+                  Login details
+                </Link>
+              }
+            />
+          ) : null}
         </DetailList>
       ) : null}
     </Item>

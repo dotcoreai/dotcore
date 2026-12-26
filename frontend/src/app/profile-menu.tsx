@@ -3,7 +3,6 @@ import { useContext, useRef, useState } from "react";
 import { useMatch, useNavigate } from "react-router-dom";
 
 import { useClients } from "@/api/clients";
-import { ConsoleAccessContext } from "@/app/console-access-context";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -19,6 +18,7 @@ import {
 } from "@/components/ui/section-icons";
 import { DiagnosticLogViewer } from "@/features/diagnostic-logs/diagnostic-log-viewer";
 import { ColorScheme } from "@/gen/dotcore/console/v1/preferences_pb";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useTheme } from "@/theme/theme-context";
 

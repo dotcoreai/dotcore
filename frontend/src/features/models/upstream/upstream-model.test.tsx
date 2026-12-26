@@ -1679,6 +1679,10 @@ describe("generic upstream endpoint UI", () => {
     await waitFor(() => expect(baseUrl).toHaveValue("https://endpoint.example/accepted"));
     await user.click(within(inspector).getByRole("button", { name: "Save endpoint" }));
     expect(screen.getByRole("button", { name: "Saving endpoint…" })).toBeDisabled();
+    expect(baseUrl).toBeDisabled();
+    expect(within(inspector).getByLabelText("Upstream model ID")).toBeDisabled();
+    expect(within(inspector).getByLabelText("API key")).toBeDisabled();
+    expect(within(inspector).getByLabelText("Deployment name")).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "Observe teardown" }));
     expect(

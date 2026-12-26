@@ -410,7 +410,9 @@ function EndpointSection({
         ) : null}
       </div>
       <p className="mt-3 text-sm text-muted-foreground">
-        Replace the endpoint configuration. A new address needs its own API key.
+        {saved.hasApiKey
+          ? "If you change the host, port or protocol, enter a new key or remove the saved one."
+          : "Leave the API key blank if the endpoint doesn't require one."}
       </p>
       <form
         aria-labelledby="endpoint-heading"
@@ -422,6 +424,7 @@ function EndpointSection({
         }}
       >
         <UpstreamEndpointFields
+          disabled={disabled}
           saved={saved}
           apiKeyRef={apiKeyRef}
           baseUrlRef={baseUrlRef}

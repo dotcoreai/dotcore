@@ -1,7 +1,11 @@
 export type CodingAgentCommands = ReturnType<typeof buildCodingAgentCommands>;
 
 /** Builds the connection examples for a model route. Coding agents run locally; curl calls the configured inference endpoint. */
-export function buildModelConnectionExamples(inferenceOrigin: string, modelId: string) {
+export function buildModelConnectionExamples(
+  inferenceOrigin: string,
+  modelId: string,
+  requiresKey = true,
+) {
   const baseUrl = `${inferenceOrigin.replace(/\/+$/, "")}/v1`;
   const requestBody = JSON.stringify({
     model: modelId,
@@ -15,8 +19,12 @@ export function buildModelConnectionExamples(inferenceOrigin: string, modelId: s
       "  --request POST \\",
       "  --url " + shellString(`${baseUrl}/chat/completions`) + " \\",
       "  --header 'Content-Type: application/json' \\",
-      "  --variable '%DOTCORE_API_KEY' \\",
-      "  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\",
+      ...(requiresKey
+        ? [
+            "  --variable '%DOTCORE_API_KEY' \\",
+            "  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\",
+          ]
+        : []),
       `  --data-raw ${shellString(requestBody)}`,
     ].join("\n"),
   };

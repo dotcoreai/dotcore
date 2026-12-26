@@ -22,6 +22,7 @@ export interface EditedEndpoint extends SavedEndpoint {
  * A base URL over plain HTTP carries a warning tag.
  */
 export function UpstreamEndpointFields({
+  disabled,
   values,
   onChange,
   saved,
@@ -31,6 +32,7 @@ export function UpstreamEndpointFields({
   baseUrlRef,
   upstreamModelIdRef,
 }: {
+  disabled?: boolean;
   values: UpstreamFormValues;
   onChange: (values: UpstreamFormValues) => void;
   /** The saved endpoint being edited; absent while deploying a new one. */
@@ -44,7 +46,7 @@ export function UpstreamEndpointFields({
   const set = <K extends keyof UpstreamFormValues>(key: K, value: UpstreamFormValues[K]) =>
     onChange({ ...values, [key]: value });
   return (
-    <div className="grid gap-4">
+    <fieldset className="grid min-w-0 gap-4" disabled={disabled}>
       <Field
         controlId="upstream-base-url"
         error={fieldErrors.get("baseUrl")}
@@ -122,7 +124,7 @@ export function UpstreamEndpointFields({
           )}
         </Field>
       ) : null}
-    </div>
+    </fieldset>
   );
 }
 

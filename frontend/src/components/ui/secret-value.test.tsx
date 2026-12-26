@@ -28,7 +28,8 @@ describe("SecretValue", () => {
     await user.click(screen.getByRole("button", { name: "Reveal Password" }));
     expect(await screen.findByText(SECRET)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Hide Password" }));
-    expect(container.textContent).not.toContain(SECRET);
+    expect(container).toHaveTextContent("••••••••");
+    expect(container.innerHTML).not.toContain(SECRET);
 
     await user.click(screen.getByRole("button", { name: "Reveal Password" }));
     expect(await screen.findByText(SECRET)).toBeVisible();
@@ -58,7 +59,8 @@ describe("SecretValue", () => {
     await user.click(screen.getByRole("button", { name: "Copy Password" }));
 
     expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(SECRET);
-    expect(container.textContent).not.toContain(SECRET);
+    expect(container).toHaveTextContent("••••••••");
+    expect(container.innerHTML).not.toContain(SECRET);
     expect(screen.getByRole("button", { name: "Reveal Password" })).toHaveAttribute(
       "aria-pressed",
       "false",

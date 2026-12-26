@@ -1,5 +1,5 @@
 import { Ban, CircleCheck, Code, Pencil, Share2, Trash2 } from "lucide-react";
-import type { RefObject } from "react";
+import { type RefObject, useContext } from "react";
 
 import { consoleInferenceOrigin } from "@/api/inference-origin";
 import type { MetricsClient } from "@/api/metrics-client";
@@ -30,6 +30,7 @@ import {
   SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
@@ -329,7 +330,8 @@ function StatusLabel({ slot, status }: { slot: string; status: StatusProjection 
 
 export function RouteConnectionView({ name }: { name: string }) {
   const origin = consoleInferenceOrigin();
-  const examples = buildModelConnectionExamples(origin, name);
+  const requiresKey = useContext(ConsoleAccessContext) !== null;
+  const examples = buildModelConnectionExamples(origin, name, requiresKey);
 
   return (
     <div className="inspector-sections" data-testid="route-connection-view">
@@ -339,19 +341,21 @@ export function RouteConnectionView({ name }: { name: string }) {
           <Detail label="Route name" value={name} />
           <Detail label="Inference API origin" value={origin} />
         </DetailList>
+        <p className="mt-3 text-sm text-muted-foreground">Run coding agents on the site manager.</p>
       </section>
       {[
         ["OpenCode", examples.opencodeCommand],
         ["Pi", examples.piCommand],
         ["Codex", examples.codexCommand],
       ].map(([label, command]) => (
-        <ConnectionExample key={label} label={label} value={command}>
-          Run this on the site manager.
-        </ConnectionExample>
+        <ConnectionExample key={label} label={label} value={command} />
       ))}
       <ConnectionExample label="curl example" value={examples.curl}>
-        Set <code>DOTCORE_API_KEY</code> in your environment and use curl 8.3 or later. If
-        authentication is disabled, omit <code>--variable</code> and <code>--expand-header</code>.
+        {requiresKey ? (
+          <>
+            Set <code>DOTCORE_API_KEY</code> in your environment and use curl 8.3 or later.
+          </>
+        ) : null}
       </ConnectionExample>
     </div>
   );

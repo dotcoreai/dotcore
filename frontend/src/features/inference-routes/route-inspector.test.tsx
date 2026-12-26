@@ -31,6 +31,7 @@ import {
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { MetricSeries } from "@/gen/dotcore/metrics/v1/metric_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import * as clipboard from "@/lib/clipboard";
 import { moreActionNames } from "@/test/inspector-actions";
 import { expectResourceMarker } from "@/test/resource-marker";
@@ -251,14 +252,21 @@ describe("RouteInspector", () => {
     expect(examples.opencodeCommand).toBe("dotc code opencode --model route/model-alpha");
     expect(examples.piCommand).toBe("dotc code pi --model route/model-alpha");
     expect(examples.codexCommand).toBe("dotc code codex --model route/model-alpha");
-    for (const agent of ["OpenCode", "Pi", "Codex"]) {
-      expect(screen.getByRole("region", { name: agent })).toHaveTextContent(
-        "Run this on the site manager.",
-      );
-    }
-    expect(screen.getByRole("region", { name: "curl example" })).not.toHaveTextContent(
-      "Run this on the site manager.",
+    expect(screen.getAllByText("Run coding agents on the site manager.")).toHaveLength(1);
+  });
+
+  it("copies curl without a credential on an open site", async () => {
+    const user = setupUser();
+    render(
+      <ConsoleAccessContext value={null}>
+        <RouteConnectionView name="chat" />
+      </ConsoleAccessContext>,
     );
+    const curl = screen.getByLabelText("curl example", { selector: "pre" }).textContent;
+    expect(curl).not.toContain("DOTCORE_API_KEY");
+    expect(curl).not.toContain("Authorization");
+    await user.click(screen.getByRole("button", { name: "Copy curl example" }));
+    expect(writeClipboard).toHaveBeenLastCalledWith(curl);
   });
 
   it("titles every Connect section and derives ids a document can carry", () => {

@@ -29,6 +29,16 @@ describe("buildModelConnectionExamples", () => {
     expect(generated).not.toContain("model_deployment_id");
   });
 
+  it("calls open sites without importing an environment variable", () => {
+    expect(buildModelConnectionExamples("http://localhost:50052", "chat", false).curl).toBe(
+      `curl --disable --fail-with-body --silent --show-error \\
+  --request POST \\
+  --url 'http://localhost:50052/v1/chat/completions' \\
+  --header 'Content-Type: application/json' \\
+  --data-raw '{"model":"chat","messages":[{"role":"user","content":"Hello from Dotcore."}]}'`,
+    );
+  });
+
   it("quotes only values with characters outside the safe set", () => {
     const origin = "https://gateway.example.test:7443/route/'$(touch pwned)";
     const routeName = `route/quote'";\n$(touch pwned)`;

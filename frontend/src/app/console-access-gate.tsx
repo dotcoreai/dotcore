@@ -1,13 +1,13 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ConsoleSession } from "@/api/console-session";
-import { ConsoleAccessContext } from "@/app/console-access-context";
 import { ConsoleTopBar } from "@/app/console-header";
 import { ConsoleSecurityWarning } from "@/app/console-security-warning";
 import { SignInForm } from "@/app/sign-in-form";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 
 /** Keeps protected pages and their data providers unmounted until the site allows access. */
