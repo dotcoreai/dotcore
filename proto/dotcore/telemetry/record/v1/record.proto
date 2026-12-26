@@ -761,7 +761,7 @@ message StartupEvidence {
   repeated StartupBound bounds = 3;
 }
 
-// Enclosing evidence for one startup quantity. It can support safety, not a measured workload peak.
+// Independent startup samples or an enclosing counter, never an attributed workload peak.
 message StartupBound {
   // Quantity the observation encloses.
   MemoryQuantity quantity = 1;
@@ -778,11 +778,33 @@ message StartupBound {
   // First and last instants enclosed, or the span sampled for a sampled bound.
   LaunchTimeSpan span = 5;
 
-  // Enclosing bytes for the scope; absent means no usable bound.
+  // Enclosing bytes or the sampled maximum only, according to the method.
   optional uint64 upper_bytes = 6;
 
   // Due slots not covered by a sampled observation in this span; absent when unknown or continuous.
   optional uint32 missed_sample_slots = 7;
+
+  // Independent hardware coverage on the controlled startup grid, absent for continuous counters.
+  StartupSamples samples = 8;
+}
+
+// Hardware acquisitions completed before readiness, including those before workload identity.
+// Comparisons use only the same pass's attributed device bytes or synchronized unified total.
+message StartupSamples {
+  // Usable independent readings, including late ones.
+  optional uint32 usable_reads = 1;
+
+  // Usable readings completed outside their scheduled slot.
+  optional uint32 late_reads = 2;
+
+  // Hardware completion time of the first maximum, in milliseconds from launch.
+  optional uint64 peak_offset_ms = 3;
+
+  // Readings with comparable attributed bytes from the same pass.
+  optional uint32 overlap_reads = 4;
+
+  // Overlapping readings smaller than the corresponding attributed bytes.
+  optional uint32 below_attributed_reads = 5;
 }
 
 // Bounded acquisition counts and provenance for a peak window. Missing evidence is not a zero read.
@@ -1313,6 +1335,9 @@ enum StartupBoundMethod {
 
   // A validated enforced limit on the stated scope across the whole span.
   STARTUP_BOUND_METHOD_ENFORCED_LIMIT = 4;
+
+  // Highest increase in unified host use from the isolated pre-launch baseline; never an enclosure.
+  STARTUP_BOUND_METHOD_SAMPLED_HOST_USED_INCREASE = 5;
 }
 
 // Source an adapter used for an applied engine fact or engine-backed progress observation.
