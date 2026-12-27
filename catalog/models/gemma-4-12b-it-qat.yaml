@@ -81,7 +81,14 @@ configurations:
     # parameters once and the binding parameters for every binding. Each constant has exactly one home
     # (shared, class or binding), so shared constants cannot be overridden.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken", "mtpHostBytes"]
+      classParameters:
+        - promptCacheOnAccelerator
+        - visionBytes
+        - mtpBaseBytes
+        - mtpBytesPerContextToken
+        - hostBytesPerContextToken
+        - mtpHostBytes
+        - mtpHostBytesPerContextToken
       bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "marginBytes", "baseHostBytes"]
       parameters:
         # Per-slot llama.cpp state: sliding-window KV, sized from the google/gemma-4-12B-it-qat-q4_0-unquantized
@@ -89,9 +96,6 @@ configurations:
         # layers x 8 KV heads x 256 x f16 K and V.
         # baseAccelBytes values exclude it: each is the 4-slot measurement minus 4 x slotStateBytes.
         slotStateBytes: 335544320
-        visionBytes: 359202816
-        mtpBaseBytes: 316877355
-        mtpBytesPerContextToken: 1028
       estimates:
         # The prompt cache lives in host memory. Where the accelerator allocates from the host pool
         # (promptCacheOnAccelerator 1), it counts in accelerator memory instead and the host memory
@@ -100,7 +104,6 @@ configurations:
           unit: bytes
           equation: >-
             ${baseAccelBytes}
-            + ${baseOffsetBytes}
             + ${accelBytesPerContextToken} * ${total-context}
             + ${parallel-requests} * ${slotStateBytes}
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
@@ -117,77 +120,76 @@ configurations:
           equation: >-
             ${baseHostBytes}
             + ${hostBytesPerContextToken} * ${total-context}
-            + if(${options.mtp.token-count} > 0, 1, 0) * ${mtpHostBytes}
+            + if(${options.mtp.token-count} > 0, 1, 0)
+            * (${mtpHostBytes} + ${mtpHostBytesPerContextToken} * ${total-context})
           allowance: >-
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
         # Admits the model at its defaults, with the host estimate, in the one shared pool.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "19830000000"
+          minimumMemoryBytesPerDevice: "21520000000"
           minimumSystemMemoryBytes: "32000000000"
-        # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
-        # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
-        # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # prompt cache budget. With vision and MTP off: 5.65 GB at 262,144 and 4.80-5.19 GB at 1,048,576
-        # beside the engine's slope, so the base is flat; it adds 256 MiB for start-to-start spread. MTP
-        # adds 1.30 GB at 1,048,576 against the same launch without it, counted flat. The defaults
-        # (131,072, vision and MTP on) read 4.72 GB.
+        # Four concurrent long requests need more host memory at the base and with MTP.
+        # Short requests show steeper growth with context. Use the larger base and slope
+        # for each term to cover both loads, with the prompt cache counted separately.
         parameters:
           promptCacheOnAccelerator: 0
-          hostBytesPerContextToken: 1536
+          visionBytes: 359202816
+          mtpBaseBytes: 316877355
+          mtpBytesPerContextToken: 1028
+          hostBytesPerContextToken: 1800
           mtpHostBytes: 1300000000
-          baseOffsetBytes: 0
-        # Measured on an NVIDIA GB10 host: unified host pool, linux/arm64, contexts 4096-131072.
+          mtpHostBytesPerContextToken: 1100
         bindingSizing:
           - bindingId: "primary"
             parameters:
-              baseAccelBytes: 5661197489
-              accelBytesPerContextToken: 17725
+              baseAccelBytes: 7212000000
+              accelBytesPerContextToken: 17424
               marginBytes: 84934656
               baseHostBytes: 5950000000
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
+          minimumMemoryBytesPerDevice: "12130000000"
           minimumSystemMemoryBytes: "32000000000"
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          visionBytes: 359202816
+          mtpBaseBytes: 316877355
+          mtpBytesPerContextToken: 1028
           # The engine's own host memory is outside the GPU's memory, so it is not estimated.
           hostBytesPerContextToken: 0
           mtpHostBytes: 0
-          # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
-          # the RTX 5090 host smoke runs of the speculative decoding project (b11429).
-          baseOffsetBytes: 419430400
-        # The accelerator binding parameters are the nvidia-unified (GB10) values verbatim until
-        # measured on dedicated memory, so a GB10 remeasurement updates both classes. The engine's own
-        # host memory is not estimated here.
+          mtpHostBytesPerContextToken: 0
         bindingSizing:
           - bindingId: "primary"
             parameters:
-              baseAccelBytes: 5661197489
-              accelBytesPerContextToken: 17725
+              baseAccelBytes: 7601389568
+              accelBytesPerContextToken: 17441
               marginBytes: 84934656
               baseHostBytes: 0
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
-        # Apple Silicon is always unified memory.
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-27" }
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "14610000000"
         parameters:
           promptCacheOnAccelerator: 1
+          visionBytes: 438000000
+          mtpBaseBytes: 505000000
+          mtpBytesPerContextToken: 0
           # The measured footprint already holds the engine's host memory.
           hostBytesPerContextToken: 0
           mtpHostBytes: 0
-          baseOffsetBytes: 0
-        # Derived, not measured: the GB10 nvidia-cuda equation adjusted to the macOS process
-        # footprint with the gemma-4-e2b Metal calibration.
+          mtpHostBytesPerContextToken: 0
         bindingSizing:
           - bindingId: "primary"
             parameters:
-              baseAccelBytes: 7166366227
-              accelBytesPerContextToken: 20029
-              marginBytes: 84934656
+              baseAccelBytes: 7880000000
+              accelBytesPerContextToken: 16500
+              marginBytes: 134217728
               baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"
