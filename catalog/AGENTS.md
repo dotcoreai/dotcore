@@ -34,21 +34,25 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
 
 ## Vision
 
-* Set `maximumImageCount` as high as the model and engine safely support across the profile's
-  hardware and selectable releases. Count the whole conversation sent in one request. A neighbor's
-  limit or a successful single picture isn't evidence. Explain the limiting factor beside the
-  declaration. Keep one only for a verified restriction.
-* Check the pinned processor, template and engine first. For a hard one-image limit, verify
-  one works and two fail for that reason. Otherwise enable vision, compare two distinct
-  pictures across turns and reverse them. Check the answer follows the order. Increase the count
-  with distinct small images, aiming past 32 where practical. Verify the proposed count through
-  Dotcore on a fresh deployment as well as testing the engine. Don't mistake a full context or
-  request body for an image-count limit.
-* Check decoding work, latency and peak memory with realistic sizes and parallel requests before
-  raising the count. Bound the cost before running a larger probe. Stop at a proven engine limit
-  or a defensible resource or quality limit, not at the first success. If evidence is missing,
-  report the gap instead of guessing. Record the release, hardware, counts and sizes tested,
-  result, memory impact and reason to stop in the change description.
+1. Set `maximumImageCount` for the whole request, including chat history. Aim for the highest
+   safe count across the profile's hardware, bindings and supported releases. Check the actual
+   processor, template and engine. Never copy a neighbor's limit. To claim a one-image restriction,
+   show that one works and two fail because of the count, not the context or request body.
+2. Enable vision for the test. Unless restricted to one, compare two pictures across turns.
+   Reverse them and check the answer follows the order. Try longer lists of distinct small
+   pictures, past 32 when safe. Stop at a proven engine limit or a measured memory, latency
+   or quality constraint.
+3. If full-size pictures cost too much together, use `maximumTotalPixels` to bound decoding
+   without excluding long lists of thumbnails. Preserve the old count times `maximumPixels`.
+   Test each limit and their combination, including a large picture mixed with thumbnails:
+   some processors spend a minimum number of tokens on every picture.
+4. Compare peak memory with the estimates under parallel requests. If a load exceeds the estimate,
+   isolate count from size and startup costs. Don't raise a shared limit while evidence is missing
+   or a shortfall is unexplained. Report the gap, not an assumed engine restriction.
+5. Verify the chosen count directly on the engine and through a fresh Dotcore deployment.
+   Check that Dotcore rejects one more without dropping pictures. Explain the bound beside the
+   declaration. Record releases, hardware, counts, sizes, results and memory impact in the change
+   description.
 
 ## Sizing
 

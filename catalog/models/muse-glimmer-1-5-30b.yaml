@@ -220,11 +220,11 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # The processor resizes an image to at most 4,096 visual tokens of 28 x 28 px each, so larger
-      # pictures cost no more than that. The limits are a policy: one image per request, as the other
-      # vision models here, and a 20 MiB encoded and 64 MiB decoded size cap.
+      # vLLM rejects the thousandth image. Bound source decoding separately to the pixels
+      # of four full-size pictures, even when most of the list is thumbnails.
       imageInputCapacity:
-        maximumImageCount: 1
+        maximumImageCount: 999
+        maximumTotalPixels: "64000000"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "67108864"
@@ -398,9 +398,11 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # The encoder follows Meta's image processor. One JPEG or PNG per request, as on vLLM.
+      # Two full-size pictures fit side by side. More source pixels can exceed the host
+      # estimate. Long lists also pay for serial encoding, about 35 seconds for 128 on GB10.
       imageInputCapacity:
-        maximumImageCount: 1
+        maximumImageCount: 128
+        maximumTotalPixels: "32000000"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "67108864"
@@ -577,9 +579,11 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # The encoder follows Meta's image processor. One JPEG or PNG per request, as on vLLM.
+      # Two full-size pictures fit side by side. More source pixels can exceed the host
+      # estimate. Long lists also pay for serial encoding, about 35 seconds for 128 on GB10.
       imageInputCapacity:
-        maximumImageCount: 1
+        maximumImageCount: 128
+        maximumTotalPixels: "32000000"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "67108864"
@@ -706,9 +710,11 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # Dotcore accepts one JPEG or PNG per request, as on vLLM and Basalt.
+      # The reader processes pictures in order. Twice this count already takes over a minute
+      # on GB10 with thumbnails. Limit decoding to four full-size pictures' worth of pixels.
       imageInputCapacity:
-        maximumImageCount: 1
+        maximumImageCount: 32
+        maximumTotalPixels: "64000000"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "67108864"
@@ -842,9 +848,11 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # Dotcore accepts one JPEG or PNG per request, as on vLLM and Basalt.
+      # The reader processes pictures in order. Twice this count already takes over a minute
+      # on GB10 with thumbnails. Limit decoding to four full-size pictures' worth of pixels.
       imageInputCapacity:
-        maximumImageCount: 1
+        maximumImageCount: 32
+        maximumTotalPixels: "64000000"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "67108864"

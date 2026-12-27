@@ -632,12 +632,11 @@ configurations:
         off: "none"
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
-      # ninfer admits media through aggregate source-byte, decoded-pixel, raw-patch, Vision-token,
-      # and live-memory budgets rather than an item count, and resizes oversize sources itself, so
-      # these bounds cap this node's own validation work. Full-resolution phone stills reach 64
-      # megapixels, and the decoded-byte bound stays at four bytes per admitted pixel.
+      # Each picture needs at least 64 of the processor's 32,768 vision tokens. Bound source
+      # decoding separately to four full-resolution pictures before the processor resizes them.
       imageInputCapacity:
-        maximumImageCount: 4
+        maximumImageCount: 512
+        maximumTotalPixels: "268435456"
         supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
         maximumEncodedBytes: "20971520"
         maximumDecodedBytes: "268435456"
