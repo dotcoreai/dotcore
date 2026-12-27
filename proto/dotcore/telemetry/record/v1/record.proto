@@ -36,7 +36,7 @@ message LaunchKey {
 }
 
 // One engine start. A deployment writes it at startup's end and repeats it each day it runs.
-// A controlled development session writes one launch line before any scenario lines.
+// A controlled development session writes its launch line last to confirm publication.
 message LaunchLine {
   // Time the engine started, in milliseconds since the Unix epoch. Absent when the node found the
   // engine already running with no launch line of its own, so its start time is unknown.
@@ -308,6 +308,18 @@ message ControlledDevelopmentRun {
 
   // Optional inputs of an explicit capacity comparison captured at decision time, not an offer.
   CapacityDecisionInputs capacity_decision = 3;
+
+  // How caller control ended before cleanup; absent in older records.
+  MeasurementOutcome session_outcome = 4;
+
+  // Whether cleanup proved removal, independent of session and scenario outcomes.
+  optional bool cleanup_confirmed = 5;
+
+  // Caller-generated random 128-bit identity in lowercase hex, declared before launch.
+  optional string attempt_id = 6;
+
+  // Versioned definition of the caller's checks, present only for qualification attempts.
+  QualificationSuite suite = 7;
 }
 
 // One local load window of a controlled development launch, never a router request batch.
@@ -338,6 +350,111 @@ message DevelopmentScenario {
 
   // Strata KV placement checked during this scenario; absence does not mean fully resident.
   ObservedKvPlacement strata_kv_placement = 9;
+
+  // Caller checks on one direct request; observed holds the independent request outcome.
+  QualificationVerdict verdict = 10;
+}
+
+// Only the checks defined for the case are present. The recorder never inspects the response.
+message QualificationVerdict {
+  // Fixed fixture and repetition within the launch's suite.
+  QualificationCase case = 1;
+
+  // Whether the final answer matched the fixture.
+  CheckOutcome answer_match = 2;
+
+  // Whether reasoning stayed separate from the final answer.
+  CheckOutcome reasoning_separated = 3;
+
+  // Whether the requested thinking setting took effect.
+  CheckOutcome thinking_control = 4;
+
+  // Whether the expected tool call was parsed.
+  CheckOutcome tool_parsed = 5;
+
+  // Whether the parsed arguments exactly matched the fixture.
+  CheckOutcome arguments_match = 6;
+
+  // Whether the request met the fixture's refusal condition.
+  CheckOutcome expected_refusal = 7;
+
+  // Caller stream observations, never engine prefill or decode timings.
+  StreamTiming timing = 8;
+}
+
+// Elapsed microseconds on the caller's monotonic clock, measured from sending one request.
+message StreamTiming {
+  // Direct caller only, including transport and queueing.
+  TimingSource source = 1;
+
+  // Time to the first nonempty answer content, excluding reasoning and metadata.
+  optional uint64 first_content_us = 2;
+
+  // Time to stream completion, including receipt of final usage.
+  optional uint64 finish_us = 3;
+
+  // Reported completion tokens less one, divided by the interval from first content to finish.
+  optional uint32 remaining_tokens = 4;
+}
+
+// Closed set of versioned caller definitions for controlled qualification.
+enum QualificationSuite {
+  // Not a qualification attempt.
+  QUALIFICATION_SUITE_UNSPECIFIED = 0;
+
+  // Single-request chat checks and a four-request streaming comparison.
+  QUALIFICATION_SUITE_CHAT_V1 = 1;
+}
+
+// The caller declares the expected cases before launch. Each occurs at most once per attempt.
+enum QualificationCase {
+  // Missing case is invalid.
+  QUALIFICATION_CASE_UNSPECIFIED = 0;
+
+  // Deterministic answer.
+  QUALIFICATION_CASE_ANSWER = 1;
+
+  // Answer without reasoning when thinking is disabled.
+  QUALIFICATION_CASE_THINKING_OFF = 2;
+
+  // Answer with separate reasoning when thinking is enabled.
+  QUALIFICATION_CASE_THINKING_ON = 3;
+
+  // One parsed call with exact arguments.
+  QUALIFICATION_CASE_TOOL = 4;
+
+  // Expected rejection of an invalid request.
+  QUALIFICATION_CASE_REFUSAL = 5;
+
+  // Initial stream, excluded from comparison.
+  QUALIFICATION_CASE_STREAM_WARMUP = 6;
+
+  // First measured stream.
+  QUALIFICATION_CASE_STREAM_ONE = 7;
+
+  // Second measured stream.
+  QUALIFICATION_CASE_STREAM_TWO = 8;
+
+  // Third measured stream.
+  QUALIFICATION_CASE_STREAM_THREE = 9;
+}
+
+// Caller judgment, separate from transport success and achieved load.
+enum CheckOutcome {
+  // This check does not apply to the case.
+  CHECK_OUTCOME_UNSPECIFIED = 0;
+
+  // The observed behavior matched.
+  CHECK_OUTCOME_PASS = 1;
+
+  // The observed behavior did not match.
+  CHECK_OUTCOME_FAIL = 2;
+
+  // The feature is unsupported.
+  CHECK_OUTCOME_UNSUPPORTED = 3;
+
+  // The caller could not establish the behavior.
+  CHECK_OUTCOME_UNOBSERVED = 4;
 }
 
 // Highest readings over a stretch of time: each value is its own maximum, and the total is the
