@@ -539,6 +539,9 @@ fn valid_image_capacity(capacity: Option<&LlamaCppImageInputCapacity>) -> bool {
             && capacity.maximum_width > 0
             && capacity.maximum_height > 0
             && capacity.maximum_pixels > 0
+            && capacity
+                .maximum_total_pixels
+                .is_none_or(|total| total >= capacity.maximum_pixels)
             && capacity.fixed_visual_tokens > 0
             && capacity.fixed_detail() == LlamaCppImageDetail::Auto
             && !capacity.supported_media_types.is_empty()
@@ -829,6 +832,14 @@ mod tests {
                 }
             })
             .expect("vision realization");
+        let capacity = vision
+            .image_input_capacity
+            .as_mut()
+            .expect("projector capacity");
+        capacity.maximum_total_pixels = Some(capacity.maximum_pixels - 1);
+        assert!(!super::valid_image_capacity(Some(capacity)));
+        capacity.maximum_total_pixels = Some(capacity.maximum_pixels);
+        assert!(super::valid_image_capacity(Some(capacity)));
         vision.enabled_parameter_id = "missing".to_owned();
         configuration.artifact_bindings[0]
             .auxiliary_artifact_ids

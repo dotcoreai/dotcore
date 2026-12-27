@@ -117,6 +117,7 @@ pub struct ResolvedModelImageInputCapacity {
     pub maximum_width: u32,
     pub maximum_height: u32,
     pub maximum_pixels: u64,
+    pub maximum_total_pixels: Option<u64>,
     pub fixed_visual_tokens: u32,
     pub fixed_detail: i32,
 }

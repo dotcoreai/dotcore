@@ -329,6 +329,7 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
                 maximum_width: 8192,
                 maximum_height: 8192,
                 maximum_pixels: 16_000_000,
+                maximum_total_pixels: None,
                 fixed_visual_tokens: 256,
                 fixed_detail: ModelImageDetail::Auto as i32,
             }),

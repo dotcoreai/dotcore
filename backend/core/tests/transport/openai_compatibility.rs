@@ -993,6 +993,10 @@ async fn image_order_and_count_span_turns_on_both_chat_surfaces() {
         for (later, error) in [
             (vec![picture(&second)], None),
             (
+                vec![picture(&png(3))],
+                Some("request exceeds 3 total image pixels"),
+            ),
+            (
                 vec![picture(&second), picture(&first)],
                 Some("request has 3 images; maximum is 2"),
             ),
@@ -2480,7 +2484,7 @@ fn enable_image_input(root: &std::path::Path, count: u32) {
         )
         .replace(
             "    inputCapabilities: { supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\"] }",
-            &format!("    inputCapabilities:\n      supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\", \"MODEL_INPUT_MODALITY_IMAGE\"]\n      imageInputCapacity:\n        maximumImageCount: {count}\n        supportedMediaTypes: [\"MODEL_IMAGE_MEDIA_TYPE_PNG\"]\n        maximumEncodedBytes: \"1024\"\n        maximumDecodedBytes: \"4096\"\n        maximumWidth: 8\n        maximumHeight: 8\n        maximumPixels: \"64\"\n        fixedVisualTokens: 1\n        fixedDetail: \"MODEL_IMAGE_DETAIL_AUTO\""),
+            &format!("    inputCapabilities:\n      supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\", \"MODEL_INPUT_MODALITY_IMAGE\"]\n      imageInputCapacity:\n        maximumImageCount: {count}\n        supportedMediaTypes: [\"MODEL_IMAGE_MEDIA_TYPE_PNG\"]\n        maximumEncodedBytes: \"1024\"\n        maximumDecodedBytes: \"4096\"\n        maximumWidth: 8\n        maximumHeight: 8\n        maximumPixels: \"3\"\n        maximumTotalPixels: \"3\"\n        fixedVisualTokens: 1\n        fixedDetail: \"MODEL_IMAGE_DETAIL_AUTO\""),
         );
     std::fs::write(path, model).expect("write image fixture model");
 }

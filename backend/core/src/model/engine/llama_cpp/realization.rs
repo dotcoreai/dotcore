@@ -160,6 +160,7 @@ fn public_image_capacity(
         maximum_width: capacity.maximum_width,
         maximum_height: capacity.maximum_height,
         maximum_pixels: capacity.maximum_pixels,
+        maximum_total_pixels: capacity.maximum_total_pixels,
         fixed_visual_tokens: capacity.fixed_visual_tokens,
         fixed_detail,
     })

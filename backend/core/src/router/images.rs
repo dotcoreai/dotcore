@@ -110,6 +110,7 @@ pub(crate) fn validate_image_input_capacity(
             format!("fixed detail is {fixed_detail:?}; expected Auto")
         ));
     }
+    let mut total_pixels = 0;
     for image in images {
         let media_type = ChatImageMediaType::try_from(image.media_type)?;
         let catalog_media_type = match media_type {
@@ -143,7 +144,8 @@ pub(crate) fn validate_image_input_capacity(
                 )
             ));
         }
-        let decoded_bytes = decode_image(&image.encoded_data, media_type, capacity)?;
+        let decoded_bytes =
+            decode_image(&image.encoded_data, media_type, capacity, &mut total_pixels)?;
         if decoded_bytes > capacity.maximum_decoded_bytes {
             return Err(image_error!(
                 CapacityExceeded,
@@ -211,6 +213,7 @@ fn upstream_image_input_capacity() -> ResolvedModelImageInputCapacity {
         maximum_width: 4096,
         maximum_height: 4096,
         maximum_pixels: 16_777_216,
+        maximum_total_pixels: None,
         fixed_visual_tokens: 1,
         fixed_detail: ModelImageDetail::Auto as i32,
     }
@@ -233,6 +236,7 @@ fn decode_image(
     bytes: &[u8],
     media_type: ChatImageMediaType,
     capacity: &ResolvedModelImageInputCapacity,
+    total_pixels: &mut u64,
 ) -> Result<u64, ImageValidationError> {
     if !has_terminal_marker(bytes, media_type) {
         return Err(image_error!(
@@ -278,6 +282,17 @@ fn decode_image(
                 capacity.maximum_pixels
             )
         ));
+    }
+    if let Some(maximum) = capacity.maximum_total_pixels {
+        *total_pixels = total_pixels
+            .checked_add(pixels)
+            .filter(|total| *total <= maximum)
+            .ok_or_else(|| {
+                image_error!(
+                    CapacityExceeded,
+                    format!("request exceeds {maximum} total image pixels")
+                )
+            })?;
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
@@ -631,6 +646,7 @@ pub(super) mod tests {
             maximum_width: 64,
             maximum_height: 64,
             maximum_pixels: 4096,
+            maximum_total_pixels: None,
             fixed_visual_tokens: 1,
             fixed_detail: ModelImageDetail::Auto as i32,
         }

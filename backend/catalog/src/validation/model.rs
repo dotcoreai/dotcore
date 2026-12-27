@@ -1232,6 +1232,14 @@ fn valid_input_capabilities(capabilities: Option<&ModelInputCapabilities>) -> bo
                 .supported_modalities
                 .contains(&(ModelInputModality::Image as i32))
                 == capabilities.image_input_capacity.is_some())
+            && capabilities
+                .image_input_capacity
+                .as_ref()
+                .is_none_or(|capacity| {
+                    capacity
+                        .maximum_total_pixels
+                        .is_none_or(|total| total > 0 && total >= capacity.maximum_pixels)
+                })
     })
 }
 
@@ -1342,6 +1350,33 @@ mod tests {
         validate_profiles, validate_thinking,
     };
     use crate::test_support::vendor_hardware_class;
+
+    #[test]
+    fn image_pixel_budget_must_allow_one_maximum_image() {
+        let mut capabilities = ModelInputCapabilities {
+            supported_modalities: vec![
+                ModelInputModality::Text as i32,
+                ModelInputModality::Image as i32,
+            ],
+            image_input_capacity: Some(ModelImageInputCapacity {
+                maximum_pixels: 4,
+                ..Default::default()
+            }),
+        };
+        for (budget, valid) in [
+            (None, true),
+            (Some(0), false),
+            (Some(3), false),
+            (Some(4), true),
+        ] {
+            capabilities
+                .image_input_capacity
+                .as_mut()
+                .expect("image capacity")
+                .maximum_total_pixels = budget;
+            assert_eq!(super::valid_input_capabilities(Some(&capabilities)), valid);
+        }
+    }
 
     #[test]
     fn engine_defaults_cover_every_parameter_declaring_one_booleans_included_but_not_the_context_per_request()
