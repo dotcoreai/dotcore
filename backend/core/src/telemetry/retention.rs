@@ -16,13 +16,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use dotcore_domain::{clock::Clock, timing::TelemetryTiming};
+use dotcore_domain::{clock::Clock, fs_sync, timing::TelemetryTiming};
 use dotcore_proto::dotcore::telemetry::record::v1::{LaunchSource, record_line::Line};
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime};
@@ -517,23 +518,21 @@ fn unix_seconds(at: SystemTime) -> i64 {
     }
 }
 
-/// Keeps `start` as given out in the deployment generation `key`, unless a higher number is
-/// already kept, replacing the start numbers file in one step.
-pub(super) fn raise_start_floor(
-    directory: &Path,
-    key: (String, u64),
-    start: u64,
-) -> io::Result<()> {
+/// Chooses and persists a fresh launch number under the same lock used by pruning.
+/// Re-read the floor here because another recorder may have advanced it since discovery.
+pub(super) fn reserve_start(directory: &Path, key: (String, u64), minimum: u64) -> io::Result<u64> {
     let _write = START_FLOORS_WRITE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut floors = checked_start_floors(directory)?;
     let floor = floors.entry(key).or_insert(0);
-    if *floor >= start {
-        return Ok(());
-    }
+    let start = floor
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("engine start numbers exhausted"))?
+        .max(minimum);
     *floor = start;
-    write_start_floors(directory, floors)
+    write_start_floors(directory, floors)?;
+    Ok(start)
 }
 
 /// Merges the highest start number of each launch in `doomed` into the start numbers file,
@@ -577,8 +576,15 @@ fn write_start_floors(directory: &Path, floors: BTreeMap<(String, u64), u64>) ->
     let target = directory.join(START_FLOORS_FILE);
     let staging = directory.join(format!("{START_FLOORS_FILE}.tmp"));
     fs::create_dir_all(directory)?;
-    fs::write(&staging, encoded)?;
-    fs::rename(&staging, &target)
+    let mut file = fs::File::create(&staging)?;
+    file.write_all(&encoded)?;
+    fs_sync::sync(&file)?;
+    fs::rename(&staging, &target)?;
+    fs_sync::sync_directory(directory)?;
+    if let Some(parent) = directory.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs_sync::sync_directory(parent)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -7,8 +7,10 @@ use std::{collections::BTreeSet, time::Duration};
 
 use dotcore_catalog::Catalog;
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    CheckOutcome, LaunchInputs, MeasurementOutcome, QualificationCase, QualificationSuite,
-    RecordLine, StartupOutcome, record_line::Line,
+    CheckOutcome, LaunchInputs, LaunchTimeSpan, MeasurementOutcome, QualificationCase,
+    QualificationSuite, RecordLine, Startup, StartupDiagnostics, StartupExtractionOutcome,
+    StartupObservationStatus, StartupOutcome, StartupStageKind, StartupTimingSource,
+    record_line::Line,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -224,6 +226,7 @@ fn assess_one(
     report["machine"] = json!(launch.machine);
     report["method"] = json!(launch.memory_method);
     report["startup"] = json!(launch.startup);
+    report["startup_diagnosis"] = json!(launch.startup.as_ref().map(startup_diagnosis));
     report["scenarios"] = json!(results);
     if let Some(i) = &launch.inputs {
         report["inputs"] = json!({
@@ -238,6 +241,154 @@ fn assess_one(
         report["sizing"] = sizing(catalog, i, &related);
     }
     report
+}
+
+// Assessment has no frozen demand or coverage policy. Only the strict comparison judges safety.
+fn startup_diagnosis(startup: &Startup) -> Value {
+    let diagnostics = startup
+        .evidence
+        .as_ref()
+        .and_then(|e| e.diagnostics.as_ref());
+    let peak = startup.start_peak.as_ref();
+    let mut report = json!({
+        "diagnostics_recorded": diagnostics.is_some(),
+        "longest_unexplained": null,
+        "readers": null,
+        "gaps": null,
+        "synchronization_limit_ms": null,
+        "observed_lower_bounds": peak.and_then(|p| p.highest.as_ref()),
+        "sampling_coverage": peak.and_then(|p| p.coverage.as_ref()),
+        "safety": "not_assessed",
+    });
+    let Some(diagnostics) = diagnostics else {
+        return report;
+    };
+
+    report["longest_unexplained"] = longest_unexplained(diagnostics, startup.duration_ms);
+    report["synchronization_limit_ms"] = json!(diagnostics.synchronization_limit_ms);
+    report["readers"] = reader_costs(diagnostics);
+    report["gaps"] = gap_summaries(diagnostics, startup.duration_ms);
+    report
+}
+
+// Subtract only the union of observed activities. A probe count cannot fill the waits
+// between probes, and a duration without aligned endpoints cannot locate an activity.
+fn longest_unexplained(diagnostics: &StartupDiagnostics, duration: u64) -> Value {
+    use StartupStageKind as Kind;
+
+    let mut activities = diagnostics
+        .stages
+        .iter()
+        .filter(|stage| {
+            stage.status() == StartupObservationStatus::Observed
+                && stage.count != Some(0)
+                && match stage.source() {
+                    StartupTimingSource::RecorderMonotonic
+                    | StartupTimingSource::RuntimeObservation => true,
+                    StartupTimingSource::AlignedEngineOutput => {
+                        diagnostics.extraction() == StartupExtractionOutcome::Complete
+                    }
+                    _ => false,
+                }
+                && matches!(
+                    stage.kind(),
+                    Kind::ReadinessProbe
+                        | Kind::ContextVerification
+                        | Kind::MainLoad
+                        | Kind::DraftLoad
+                        | Kind::ProjectorLoad
+                        | Kind::Allocation
+                        | Kind::Warmup
+                        | Kind::Compilation
+                )
+        })
+        .filter_map(|stage| {
+            // Reject invalid evidence before shrinking either edge. Only the interior
+            // is covered for every possible placement within the timing uncertainty.
+            let (start, end) = interval(stage.span?, duration)?;
+            let uncertainty = stage.timing_uncertainty_ms?;
+            let start = start.checked_add(uncertainty)?;
+            let end = end.checked_sub(uncertainty)?;
+            (start < end).then_some((start, end))
+        })
+        .collect::<Vec<_>>();
+    activities.sort_unstable();
+
+    let mut covered_until = 0;
+    let mut longest = 0..0;
+    for (start, end) in activities.into_iter().chain([(duration, duration)]) {
+        if start.saturating_sub(covered_until) > longest.end - longest.start {
+            longest = covered_until..start;
+        }
+        covered_until = covered_until.max(end);
+    }
+    json!({
+        "start_ms": longest.start,
+        "end_ms": longest.end,
+        "duration_ms": longest.end - longest.start,
+    })
+}
+
+fn reader_costs(diagnostics: &StartupDiagnostics) -> Value {
+    Value::Array(
+        diagnostics
+            .sources
+            .iter()
+            .map(|s| {
+                let unfinished = s
+                    .attempted_reads
+                    .zip(s.completed_reads)
+                    .and_then(|(started, completed)| started.checked_sub(completed));
+                json!({
+                    "source": s.source(),
+                    "gpu_index": s.gpu_index,
+                    "attempted_reads": s.attempted_reads,
+                    "completed_reads": s.completed_reads,
+                    "first_completion_ms": s.first_acquisition.and_then(|a| a.end_since_launch_ms),
+                    "unfinished_reads": unfinished,
+                    "skipped_slots": s.skipped_slots,
+                    "late_reads": s.late_reads,
+                    "max_acquisition_us": s.max_acquisition_us,
+                    "max_scheduling_lag_us": s.max_scheduling_lag_us,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn gap_summaries(diagnostics: &StartupDiagnostics, duration: u64) -> Value {
+    Value::Array(
+        diagnostics
+            .gaps
+            .iter()
+            .map(|group| {
+                let longest = group
+                    .spans
+                    .iter()
+                    .chain(&group.worst_omitted)
+                    .filter(|gap| gap.slots > 0)
+                    .filter_map(|gap| {
+                        let (start, end) = interval(gap.span?, duration)?;
+                        Some((end - start, gap.reason()))
+                    })
+                    .max_by_key(|(length, _)| *length);
+                json!({
+                    "source": group.source(),
+                    "quantity": group.quantity(),
+                    "gpu_index": group.gpu_index,
+                    "overflow_spans": group.overflow_spans,
+                    "longest_recorded_ms": longest.map(|(ms, _)| ms),
+                    "reason": longest.map(|(_, reason)| reason),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn interval(span: LaunchTimeSpan, duration: u64) -> Option<(u64, u64)> {
+    let start = span.start_since_launch_ms?;
+    let end = span.end_since_launch_ms?;
+    (start < end && end <= duration).then_some((start, end))
 }
 
 // Use actual admission, including ambiguity between multiple scenarios, not a second set of rules.
@@ -270,5 +421,161 @@ fn sizing(catalog: &Catalog, i: &LaunchInputs, lines: &[RecordLine]) -> Value {
             json!({"points":points.len(),"skipped":skipped})
         }
         Err(e) => json!({"points":0,"reason":e.to_string()}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        StartupEvidence, StartupGap, StartupGapReason, StartupGapSummary, StartupReadSource,
+        StartupSourceQuality, StartupStage,
+    };
+
+    use super::*;
+
+    #[test]
+    fn unexplained_time_uses_only_the_union_of_reliable_activity_spans() {
+        use StartupStageKind as Kind;
+
+        let activity = |kind: Kind, start, end| StartupStage {
+            kind: kind.into(),
+            source: StartupTimingSource::RecorderMonotonic.into(),
+            status: StartupObservationStatus::Observed.into(),
+            timing_uncertainty_ms: Some(0),
+            span: Some(span(start, end)),
+            ..Default::default()
+        };
+        let stages = vec![
+            activity(Kind::ContextVerification, 80, 90),
+            activity(Kind::MainLoad, 10, 30),
+            activity(Kind::ReadinessProbe, 15, 20),
+            activity(Kind::Allocation, 25, 40),
+            activity(Kind::IdentityVerified, 40, 80),
+            activity(Kind::EngineReady, 60, 60),
+            activity(Kind::Warmup, 40, 101),
+            activity(Kind::DraftLoad, 80, 40),
+            StartupStage {
+                source: StartupTimingSource::EngineReported.into(),
+                duration_ms: Some(40),
+                ..activity(Kind::Compilation, 40, 80)
+            },
+        ];
+        let diagnostics = StartupDiagnostics {
+            stages,
+            ..Default::default()
+        };
+        assert_eq!(
+            longest_unexplained(&diagnostics, 100),
+            json!({"start_ms":40,"end_ms":80,"duration_ms":40})
+        );
+
+        // A bounded projector load explains only its interior, not its rounded edges.
+        let projector = StartupDiagnostics {
+            stages: vec![StartupStage {
+                timing_uncertainty_ms: Some(1),
+                ..activity(Kind::ProjectorLoad, 40, 80)
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            longest_unexplained(&projector, 100),
+            json!({"start_ms":0,"end_ms":41,"duration_ms":41})
+        );
+
+        let mut unanchored = activity(Kind::Compilation, 0, 100);
+        unanchored.span = None;
+        unanchored.duration_ms = Some(100);
+        let unexplained = |stage| {
+            let diagnostics = StartupDiagnostics {
+                stages: vec![stage],
+                ..Default::default()
+            };
+            longest_unexplained(&diagnostics, 100)["duration_ms"].clone()
+        };
+        assert_eq!(unexplained(unanchored), 100);
+        let mut unknown = activity(Kind::MainLoad, 0, 100);
+        unknown.timing_uncertainty_ms = None;
+        assert_eq!(unexplained(unknown), 100);
+        let mut ambiguous = activity(Kind::Warmup, 0, 100);
+        ambiguous.set_source(StartupTimingSource::AlignedEngineOutput);
+        assert_eq!(unexplained(ambiguous), 100);
+
+        let mut aligned = StartupDiagnostics {
+            extraction: StartupExtractionOutcome::Ambiguous.into(),
+            stages: vec![ambiguous],
+            ..Default::default()
+        };
+        assert_eq!(longest_unexplained(&aligned, 100)["duration_ms"], 100);
+        aligned.set_extraction(StartupExtractionOutcome::Complete);
+        assert_eq!(longest_unexplained(&aligned, 100)["duration_ms"], 0);
+        let mut uncertain = activity(Kind::ReadinessProbe, 0, 100);
+        uncertain.set_status(StartupObservationStatus::Uncertain);
+        assert_eq!(unexplained(uncertain), 100);
+        uncertain.set_status(StartupObservationStatus::Unavailable);
+        assert_eq!(unexplained(uncertain), 100);
+        let invalid_spans = [(10, 12, 1), (1, 50, u64::MAX), (0, 5, 6), (0, 101, 2)];
+        for (start, end, uncertainty) in invalid_spans {
+            let mut invalid = activity(Kind::ContextVerification, start, end);
+            invalid.timing_uncertainty_ms = Some(uncertainty);
+            assert_eq!(unexplained(invalid), 100);
+        }
+    }
+
+    #[test]
+    fn reader_cost_and_gap_overflow_are_not_a_peak_verdict() {
+        let source = StartupReadSource::HardwareSnapshot;
+        let startup = Startup {
+            duration_ms: 100,
+            evidence: Some(StartupEvidence {
+                diagnostics: Some(StartupDiagnostics {
+                    synchronization_limit_ms: Some(5),
+                    sources: vec![StartupSourceQuality {
+                        source: source.into(),
+                        attempted_reads: Some(3),
+                        completed_reads: Some(2),
+                        skipped_slots: Some(1),
+                        max_acquisition_us: Some(26_000),
+                        max_scheduling_lag_us: Some(600),
+                        ..Default::default()
+                    }],
+                    gaps: vec![StartupGapSummary {
+                        source: source.into(),
+                        spans: vec![StartupGap {
+                            span: Some(span(0, 5)),
+                            reason: StartupGapReason::Late.into(),
+                            slots: 1,
+                        }],
+                        overflow_spans: Some(2),
+                        worst_omitted: Some(StartupGap {
+                            span: Some(span(75, 100)),
+                            reason: StartupGapReason::ReaderBusy.into(),
+                            slots: 1,
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let diagnosis = startup_diagnosis(&startup);
+        let reader = &diagnosis["readers"][0];
+        assert_eq!(reader["unfinished_reads"], 1);
+        assert_eq!(reader["skipped_slots"], 1);
+        assert_eq!(reader["max_acquisition_us"], 26_000);
+        assert_eq!(reader["max_scheduling_lag_us"], 600);
+        assert!(reader["late_reads"].is_null());
+        assert_eq!(diagnosis["synchronization_limit_ms"], 5);
+        assert_eq!(diagnosis["gaps"][0]["overflow_spans"], 2);
+        assert_eq!(diagnosis["gaps"][0]["longest_recorded_ms"], 25);
+        assert_eq!(diagnosis["safety"], "not_assessed");
+    }
+
+    fn span(start: u64, end: u64) -> LaunchTimeSpan {
+        LaunchTimeSpan {
+            start_since_launch_ms: Some(start),
+            end_since_launch_ms: Some(end),
+        }
     }
 }

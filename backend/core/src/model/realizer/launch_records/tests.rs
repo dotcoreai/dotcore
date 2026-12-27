@@ -451,7 +451,8 @@ async fn a_ready_start_keeps_its_start_peak_above_the_ready_reading() {
     node.set_engine((41, 700), 2_000, 150);
     node.advance(Duration::from_millis(100));
     records.ready("deployment", Some(context(32_768, 8_192)), no_figures);
-    let lines = node.lines(1).await;
+    let mut lines = node.lines(1).await;
+    check_diagnostics(&mut lines[0].0, 2, Extraction::Unsupported);
 
     let (record_id, day) = (lines[0].0.record_id.clone(), lines[0].1.clone());
     assert_eq!(day, "2026-12-16");
@@ -550,7 +551,8 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
         },
         None,
     );
-    let lines = node.lines(1).await;
+    let mut lines = node.lines(1).await;
+    check_diagnostics(&mut lines[0].0, 0, Extraction::Unsupported);
 
     let Some(Line::Launch(launch)) = &lines[0].0.line else {
         panic!("launch line expected");
@@ -578,6 +580,557 @@ async fn an_engine_that_ends_right_after_ready_is_recorded_ready() {
             ..Startup::default()
         })
     );
+}
+
+#[tokio::test]
+async fn native_settling_uses_only_the_returned_process_lifetime() {
+    use dotcore_proto::dotcore::site::v1::{
+        ModelRuntimeBinding, execution_target, model_runtime_binding,
+    };
+
+    for returned_token in [700, 701] {
+        let node = Node::new(None);
+        let records = node.records();
+        let target = ExecutionTarget {
+            runtime_binding: Some(execution_target::RuntimeBinding::ModelRuntime(
+                ModelRuntimeBinding {
+                    adapter: Some(model_runtime_binding::Adapter::NativeRuntime(
+                        Default::default(),
+                    )),
+                },
+            )),
+            platform: Some(OciPlatform {
+                operating_system: "darwin".to_owned(),
+                architecture: "arm64".to_owned(),
+                variant: None,
+            }),
+            ..target()
+        };
+        let mut observation = records.observe_start(node.collection(), &[], &target);
+        observation.before_start();
+        node.advance(Duration::from_millis(30));
+        node.set_engine((41, 700), 0, 0);
+        *node.port.footprint.lock().unwrap() = Some(3_000 * MIB);
+        observation.workload_registered(&engine(41, 700).workload_id);
+        real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+            .await
+            .expect("process tree sampled during port settling");
+        assert_eq!(node.port.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(records.identity("deployment", 3), None);
+
+        node.advance(Duration::from_millis(120));
+        node.set_engine((41, returned_token), 0, 0);
+        *node.port.footprint.lock().unwrap() = Some(1_000 * MIB);
+        records.started(
+            observation.into_mark().unwrap(),
+            &desired(),
+            &target,
+            &engine(41, returned_token),
+        );
+        records.ready("deployment", None, no_figures);
+
+        let lines = node.launches(1).await;
+        let Some(Line::Launch(line)) = &lines[0].0.line else {
+            panic!("launch line expected")
+        };
+        let startup = line.startup.as_ref().unwrap();
+        let peak = startup.start_peak.as_ref().unwrap();
+        assert_eq!(
+            startup.ready.as_ref().unwrap().total_bytes,
+            Some(1_000 * MIB)
+        );
+        assert_eq!(startup.evidence.as_ref().unwrap().non_execution, None);
+        if returned_token == 700 {
+            assert_eq!(
+                peak.highest.as_ref().unwrap().total_bytes,
+                Some(3_000 * MIB)
+            );
+            assert_eq!(peak.highest_total_offset_ms, 30);
+            assert_eq!(peak.reading_count, 1);
+            let diagnostics = startup
+                .evidence
+                .as_ref()
+                .unwrap()
+                .diagnostics
+                .as_ref()
+                .unwrap();
+            let [source] = diagnostics.sources.as_slice() else {
+                panic!("runtime reader only")
+            };
+            assert_eq!(
+                source.first_acquisition.unwrap().start_since_launch_ms,
+                Some(30)
+            );
+            let returned = diagnostics
+                .stages
+                .iter()
+                .find(|s| s.kind() == StartupStageKind::CreateReturned)
+                .unwrap();
+            assert_eq!(returned.span.unwrap().end_since_launch_ms, Some(150));
+            assert_eq!(source.attempted_reads, Some(1));
+            assert_eq!(source.completed_reads, Some(1));
+            assert_eq!(source.skipped_slots, Some(0));
+        } else {
+            assert_eq!(peak.highest, None);
+            assert_eq!(peak.reading_count, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_identity_pass_preserves_early_device_work_without_extra_slot_credit() {
+    use dotcore_proto::dotcore::telemetry::record::v1::StartupReadSource;
+
+    for (replacement, later, last, missed) in [
+        (Some(4_000 * MIB), None, 138, 1),
+        (None, Some(4_000 * MIB), 250, 0),
+        (None, None, 1, 1),
+    ] {
+        let node = Node::new(None);
+        let records = node.records();
+        let target = docker_target();
+        let mut observation = records.observe_start(node.collection(), &[], &target);
+        wait("pre-start reader released", || {
+            records.context.readers.hardware.available_permits() == 1
+        })
+        .await;
+        node.set_engine((41, 700), 3_000, 250);
+        node.memory.sample.lock().unwrap().accelerators[0].memory_used_bytes = Some(6_000 * MIB);
+        let gate = Arc::new(BlockedSink::default());
+        let release = ReleaseDisk(&gate);
+        *node.memory.block.lock().unwrap() = Some(Arc::clone(&gate));
+        observation.before_start();
+        gate.blocked().await;
+        node.advance(Duration::from_millis(1));
+        drop(release);
+        real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+            .await
+            .expect("provisional device read");
+
+        node.advance(Duration::from_millis(137));
+        node.set_engine((41, 700), 1_000, 100);
+        node.memory.sample.lock().unwrap().accelerators[0].memory_used_bytes = replacement;
+        records.started(
+            observation.into_mark().unwrap(),
+            &desired(),
+            &target,
+            &engine(41, 700),
+        );
+        node.reading(3).await;
+        real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+            .await
+            .expect("verified identity pass");
+
+        // Extra credit in slot zero must never hide a missing later slot.
+        node.set_engine((41, 700), 500, 50);
+        node.memory.sample.lock().unwrap().accelerators[0].memory_used_bytes = later;
+        node.advance(Duration::from_millis(112));
+        node.reading(4).await;
+        real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+            .await
+            .expect("next scheduled pass");
+        node.advance(Duration::from_millis(1));
+        records.ended("deployment", LaunchEnd::Stopped, None);
+        let lines = node.launches(1).await;
+        let Some(Line::Launch(launch)) = &lines[0].0.line else {
+            panic!("launch expected")
+        };
+        let startup = launch.startup.as_ref().unwrap();
+        let evidence = startup.evidence.as_ref().unwrap();
+        let [device] = evidence.bounds.as_slice() else {
+            panic!("one device bound")
+        };
+        assert_eq!(device.upper_bytes, Some(6_000 * MIB));
+        assert_eq!(
+            device.span,
+            Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(1),
+                end_since_launch_ms: Some(last)
+            })
+        );
+        assert_eq!(device.missed_sample_slots, Some(missed));
+        let sources = &evidence.diagnostics.as_ref().unwrap().sources;
+        let hardware = sources
+            .iter()
+            .find(|s| s.source() == StartupReadSource::HardwareSnapshot)
+            .unwrap();
+        assert_eq!(
+            hardware.first_acquisition,
+            Some(LaunchTimeSpan {
+                start_since_launch_ms: Some(0),
+                end_since_launch_ms: Some(1)
+            })
+        );
+        assert_eq!(hardware.attempted_reads, Some(3));
+        assert_eq!(hardware.completed_reads, Some(3));
+        assert_eq!(hardware.total_acquisition_us, Some(1_000));
+        assert_eq!(hardware.max_acquisition_us, Some(1_000));
+        assert_eq!(hardware.skipped_slots, Some(0));
+        let runtime = sources
+            .iter()
+            .find(|s| s.source() == StartupReadSource::RuntimeProcess)
+            .unwrap();
+        assert_eq!(runtime.attempted_reads, Some(2));
+        assert_eq!(runtime.skipped_slots, Some(0));
+        let peak = startup.start_peak.as_ref().unwrap();
+        assert_eq!(peak.reading_count, 2);
+        assert_eq!(
+            peak.highest.as_ref().unwrap().total_bytes,
+            Some(1_100 * MIB)
+        );
+        assert_eq!(peak.highest_total_offset_ms, 138);
+        let quality = peak.read_quality.as_ref().unwrap();
+        assert_eq!(quality.attempted_reads, Some(2));
+        for pool in &quality.pools {
+            assert_eq!(pool.usable_reads, Some(2));
+            assert_eq!(pool.missed_slots, Some(0));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_device_read_before_runtime_return_is_not_attributed_to_the_later_root() {
+    let node = Node::new(None);
+    let records = node.records();
+    let mut observation = records.observe_start(node.collection(), &[], &docker_target());
+    wait("pre-start reader released", || {
+        records.context.readers.hardware.available_permits() == 1
+    })
+    .await;
+    node.set_engine((41, 700), 3_000, 250);
+    node.memory.sample.lock().unwrap().accelerators[0].memory_used_bytes = Some(6_000 * MIB);
+    observation.before_start();
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("device pass before runtime return");
+
+    // The runtime only names the process when it returns. Its earlier row is not proof of ownership.
+    node.advance(Duration::from_millis(100));
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(
+        observation.into_mark().unwrap(),
+        &desired(),
+        &docker_target(),
+        &engine(41, 700),
+    );
+    records.ready("deployment", None, no_figures);
+    let lines = node.launches(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!("launch line expected")
+    };
+    let startup = line.startup.as_ref().unwrap();
+    assert_eq!(startup.start_peak.as_ref().unwrap().highest, None);
+    assert_eq!(startup.ready, Some(reading(1_000, 100)));
+    let [device] = startup.evidence.as_ref().unwrap().bounds.as_slice() else {
+        panic!("one device observation before runtime return")
+    };
+    assert_eq!(device.scope(), StartupBoundScope::DedicatedDevice);
+    assert_eq!(device.upper_bytes, Some(6_000 * MIB));
+}
+
+#[tokio::test]
+async fn a_failed_number_reservation_never_publishes_a_launch() {
+    let directory = crate::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("telemetry");
+    std::fs::write(&path, b"not a directory").unwrap();
+    let node = Node::new(Some(file_sink(&path)));
+    let records = node.records();
+    let announced = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&announced);
+    records.register_change_observer(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    records.ready("deployment", None, no_figures);
+    node.finished(&records, 1).await;
+    assert_eq!(records.identity("deployment", 3), None);
+    assert_eq!(announced.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ready_and_hourly_readings_survive_brief_hardware_contention() {
+    let node = Node::new(None);
+    let records = node.records();
+    let hardware = &records.context.readers.hardware;
+    node.set_engine((41, 700), 1_000, 100);
+
+    // Another deployment holds the node's reader when this one becomes ready.
+    let busy = hardware.try_acquire().unwrap();
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    records.ready("deployment", None, no_figures);
+    wait("ready host read", || {
+        node.port.reads.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(node.memory.reads.load(Ordering::SeqCst), 0);
+    drop(busy);
+
+    let lines = node.launches(1).await;
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch expected")
+    };
+    assert_eq!(
+        launch.startup.as_ref().unwrap().ready,
+        Some(reading(1_000, 100))
+    );
+
+    // The next scheduled reading competes for the same reader.
+    let busy = hardware.try_acquire().unwrap();
+    node.set_engine((41, 700), 2_000, 200);
+    node.advance(Duration::from_secs(1));
+    wait("hourly host read", || {
+        node.port.reads.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(node.memory.reads.load(Ordering::SeqCst), 1);
+    drop(busy);
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("next scheduled reading");
+    node.advance(Duration::from_millis(1));
+    records.ended("deployment", LaunchEnd::Stopped, None);
+    let lines = node.lines(2).await;
+    let hours = checked_hours(&lines, &[(2, 2, 0, false)]);
+    let peak = hours[0].1.peak.as_ref().unwrap();
+    assert_eq!(
+        peak.highest,
+        Some(MemoryReading {
+            others_host_bytes: reading(1_000, 100).others_host_bytes,
+            ..reading(2_000, 200)
+        })
+    );
+    assert_eq!(peak.highest_total_offset_ms, 1_000);
+}
+
+#[tokio::test]
+async fn a_device_read_crossing_stop_cannot_erase_an_earlier_host_read() {
+    let gate = Arc::new(BlockedSink::default());
+    let release = ReleaseDisk(&gate);
+    let node = Node::new(None);
+    let records = node.records();
+    let mark = node.mark();
+    node.set_engine((41, 700), 1_000, 300);
+    *node.memory.block.lock().unwrap() = Some(Arc::clone(&gate));
+    records.started(mark, &desired(), &docker_target(), &engine(41, 700));
+    gate.blocked().await;
+    wait("host read", || node.port.reads.load(Ordering::SeqCst) == 1).await;
+    node.advance(Duration::from_millis(50));
+    records.ended("deployment", LaunchEnd::Stopped, None);
+    node.advance(Duration::from_millis(25));
+    drop(release);
+
+    let lines = node.launches(1).await;
+    let Some(Line::Launch(launch)) = &lines[0].0.line else {
+        panic!("launch line expected")
+    };
+    let startup = launch.startup.as_ref().unwrap();
+    let high = startup
+        .start_peak
+        .as_ref()
+        .unwrap()
+        .highest
+        .as_ref()
+        .unwrap();
+    assert_eq!(high.host_bytes, Some(300 * MIB));
+    assert_eq!(high.total_bytes, None);
+    assert!(high.gpus.is_empty());
+    assert!(startup.evidence.as_ref().unwrap().bounds.is_empty());
+}
+
+#[tokio::test]
+async fn a_blocked_device_reader_stays_single_across_replacement_and_host_reads_continue() {
+    let gate = Arc::new(BlockedSink::default());
+    let release = ReleaseDisk(&gate);
+    let node = Node::new(None);
+    let records = node.records();
+    node.set_engine((41, 700), 1_000, 300);
+    let mark = node.mark();
+    *node.memory.block.lock().unwrap() = Some(Arc::clone(&gate));
+    records.started(mark, &desired(), &docker_target(), &engine(41, 700));
+    gate.blocked().await;
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("host pass despite a stalled device");
+
+    node.advance(Duration::from_millis(250));
+    node.set_engine((41, 701), 2_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 701));
+    wait("replacement host reading", || {
+        node.port.reads.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    node.advance(Duration::from_millis(10));
+    records.ended("deployment", LaunchEnd::Stopped, None);
+    node.finished(&records, 2).await;
+    assert_eq!(node.memory.reads.load(Ordering::SeqCst), 1);
+    drop(release);
+
+    let mut lines = node.launches(2).await;
+    lines.sort_by_key(|(record, _)| record.key.as_ref().unwrap().engine_start);
+    for ((record, _), bytes) in lines.iter().zip([300 * MIB, 100 * MIB]) {
+        let Some(Line::Launch(launch)) = &record.line else {
+            panic!("launch line expected")
+        };
+        let startup = launch.startup.as_ref().unwrap();
+        let peak = startup.start_peak.as_ref().unwrap();
+        let high = peak.highest.as_ref().unwrap();
+        assert_eq!(high.host_bytes, Some(bytes));
+        assert_eq!(high.total_bytes, None);
+        assert!(high.gpus.is_empty());
+        assert!(startup.evidence.as_ref().unwrap().bounds.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_runtime_cannot_hide_a_later_device_read_or_start_a_second_read() {
+    let node = Node::new(None);
+    let records = node.records();
+    let (release, gate) = oneshot::channel();
+    *node.port.block.lock().unwrap() = Some(gate);
+    node.set_engine((41, 700), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    node.reading(1).await;
+    node.memory.sample.lock().unwrap().accelerators[0].memory_used_bytes = Some(6_000 * MIB);
+    node.advance(Duration::from_millis(250));
+    node.reading(2).await;
+    assert_eq!(node.port.reads.load(Ordering::SeqCst), 1);
+    node.advance(Duration::from_millis(10));
+    records.ended("deployment", LaunchEnd::Stopped, None);
+    let lines = node.launches(1).await;
+    release
+        .send(())
+        .expect("physical reader still owns its permit");
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!("launch line expected")
+    };
+    let startup = line.startup.as_ref().unwrap();
+    let [device] = startup.evidence.as_ref().unwrap().bounds.as_slice() else {
+        panic!("device evidence during the stall")
+    };
+    assert_eq!(device.upper_bytes, Some(6_000 * MIB));
+    assert_eq!(device.missed_sample_slots, Some(0));
+    assert_eq!(startup.start_peak.as_ref().unwrap().reading_count, 0);
+}
+
+#[tokio::test]
+async fn a_stalled_disk_load_cannot_hide_a_peak_before_ready() {
+    let sink = Arc::new(BlockedSink::default());
+    let release = ReleaseDisk(&sink);
+    let node = Node::new(Some(Arc::clone(&sink) as Arc<dyn TelemetrySink>));
+    let records = node.records();
+    let mark = node.mark();
+    node.set_engine((41, 700), 3_000, 250);
+    records.started(mark, &desired(), &docker_target(), &engine(41, 700));
+    sink.blocked().await;
+
+    // Keep the spike until the first pass finishes. Inspect the saved peak even if no pass ran.
+    let sampled = real_time::bound(Duration::from_secs(4), node.clock.next_wake()).await;
+    node.advance(Duration::from_millis(100));
+    node.set_engine((41, 700), 1_000, 100);
+    records.ready("deployment", None, no_figures);
+    assert_eq!(records.identity("deployment", 3), None);
+    drop(release);
+
+    let lines = node.launches(1).await;
+    let Some(Line::Launch(line)) = &lines[0].0.line else {
+        panic!("launch line expected")
+    };
+    assert_eq!(lines[0].0.key, Some(key(1)));
+    assert_eq!(line.workload_instance_id, "workload-a#41-700");
+    let startup = line.startup.as_ref().unwrap();
+    assert_eq!(startup.duration_ms, 100);
+    assert_eq!(startup.ready, Some(reading(1_000, 100)));
+    let peak = startup.start_peak.as_ref().unwrap();
+    assert_eq!(peak.highest, Some(reading(3_000, 250)));
+    assert_eq!(peak.reading_count, 1);
+    sampled.expect("startup pass before disk load completed");
+}
+
+#[tokio::test]
+async fn replacement_while_saving_a_start_number_keeps_each_peak_with_its_process() {
+    let sink = Arc::new(BlockedSink {
+        allow_reads: true,
+        ..Default::default()
+    });
+    let release = ReleaseDisk(&sink);
+    let node = Node::new(Some(Arc::clone(&sink) as Arc<dyn TelemetrySink>));
+    let records = node.records();
+    node.set_engine((41, 700), 3_000, 250);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    sink.blocked().await;
+    assert_eq!(records.identity("deployment", 3), None);
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("first process sampled while saving its number");
+
+    // Replace at the first timer boundary without letting the old task run again.
+    node.advance(Duration::from_millis(250));
+    node.set_engine((41, 701), 1_000, 100);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 701));
+    real_time::bound(Duration::from_secs(4), node.clock.next_wake())
+        .await
+        .expect("replacement sampled before its numbering turn");
+    node.advance(Duration::from_millis(50));
+    assert_eq!(records.identity("deployment", 3), None);
+    records.ended("deployment", LaunchEnd::Stopped, None);
+    drop(release);
+
+    node.finished(&records, 2).await;
+    assert_eq!(records.identity("deployment", 3), None);
+    let mut lines = node.launches(2).await;
+    lines.sort_by_key(|(line, _)| line.key.as_ref().unwrap().engine_start);
+    let starts = lines
+        .iter()
+        .map(|(record, _)| {
+            let Some(Line::Launch(line)) = &record.line else {
+                panic!("launch line expected")
+            };
+            let startup = line.startup.as_ref().unwrap();
+            (
+                record.key.clone(),
+                line.workload_instance_id.as_str(),
+                startup.outcome(),
+                startup.start_peak.as_ref().unwrap().highest.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        starts,
+        [
+            (
+                Some(key(1)),
+                "workload-a#41-700",
+                StartupOutcome::Unknown,
+                Some(reading(3_000, 250)),
+            ),
+            (
+                Some(key(2)),
+                "workload-a#41-701",
+                StartupOutcome::Stopped,
+                Some(reading(1_000, 100)),
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_recorder_cancels_an_unnumbered_launch_without_a_line() {
+    let sink = Arc::new(BlockedSink::default());
+    let release = ReleaseDisk(&sink);
+    let node = Node::new(Some(Arc::clone(&sink) as Arc<dyn TelemetrySink>));
+    let records = node.records();
+    let context = Arc::clone(&records.context);
+    node.set_engine((41, 700), 3_000, 250);
+    records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+    sink.blocked().await;
+    records.ready("deployment", None, no_figures);
+    drop(records);
+    wait("cancellation before disk release", || {
+        context.finished.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    drop(release);
+    assert!(node.written().is_empty());
 }
 
 #[tokio::test]
@@ -653,7 +1206,12 @@ async fn readings_go_on_while_the_figures_are_read_and_an_end_waits_for_them() {
     node.completed_reading(1).await;
     node.set_engine((41, 700), 2_000, 150);
     records.ready("deployment", None, move || {
-        Box::pin(async move { read_figures.await.ok() })
+        Box::pin(async move {
+            EngineReport {
+                figures: read_figures.await.ok(),
+                ..EngineReport::unavailable(Extraction::Unsupported)
+            }
+        })
     });
     // The ready reading is taken at ready, before the figures arrive.
     node.completed_reading(2).await;
@@ -724,6 +1282,17 @@ async fn a_figures_read_that_never_answers_leaves_the_ready_line_without_figures
         panic!("launch line expected");
     };
     let startup = launch.startup.clone().expect("startup");
+    assert_eq!(
+        startup
+            .evidence
+            .as_ref()
+            .unwrap()
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .extraction(),
+        Extraction::Timeout
+    );
     assert_eq!(
         (startup.outcome(), startup.ready, startup.engine_figures),
         (StartupOutcome::Ready, Some(reading(1_000, 100)), None)
@@ -975,7 +1544,9 @@ async fn a_failed_start_keeps_its_typed_reason_and_figures() {
         },
         None,
     );
-    let lines = node.lines(1).await;
+    let mut lines = node.lines(1).await;
+    // The second pass and the exit share a clock tick; the diagnostic boundary is exclusive.
+    check_diagnostics(&mut lines[0].0, 1, Extraction::Unavailable);
 
     let Some(Line::Launch(launch)) = &lines[0].0.line else {
         panic!("launch line expected");
@@ -1073,6 +1644,7 @@ async fn a_start_freezes_memory_and_the_first_cache_evidence_at_its_cutoff() {
     ] {
         let (send, receive) = oneshot::channel();
         let mut start = EngineStartObservation {
+            arm: None,
             clock: Arc::new(node.clock.clone()),
             collection: node.collection(),
             memory: Some(receive),
@@ -2645,6 +3217,7 @@ impl Node {
         let before_start = self.memory.sample_memory();
         self.memory.reads.fetch_sub(1, Ordering::SeqCst);
         EngineStartMark {
+            early: None,
             instant: self.clock.now(),
             at: self.clock.wall_now(),
             collection: self.collection(),
@@ -2837,6 +3410,9 @@ struct MemorySink {
 }
 
 impl TelemetrySink for MemorySink {
+    fn reserve_start(&self, _: &str, _: u64, minimum: u64) -> Option<u64> {
+        Some(minimum)
+    }
     fn record_line(&self, line: &RecordLine, day: &str) {
         self.lines
             .lock()
@@ -2849,21 +3425,40 @@ impl TelemetrySink for MemorySink {
     }
 }
 
+/// Unblock the disk worker on assertion failure as well as on normal release.
+struct ReleaseDisk<'a>(&'a BlockedSink);
+
+impl Drop for ReleaseDisk<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 /// A sink whose reads and writes block until released, as a stalled disk does.
 #[derive(Default)]
 struct BlockedSink {
+    allow_reads: bool,
+    entered: AtomicBool,
     released: Mutex<bool>,
     changed: std::sync::Condvar,
     lines: MemorySink,
 }
 
 impl BlockedSink {
+    async fn blocked(&self) {
+        wait("blocked disk operation", || {
+            self.entered.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+
     fn release(&self) {
         *self.released.lock().expect("gate") = true;
         self.changed.notify_all();
     }
 
     fn wait(&self) {
+        self.entered.store(true, Ordering::SeqCst);
         let released = self.released.lock().expect("gate");
         let _released = self
             .changed
@@ -2873,13 +3468,20 @@ impl BlockedSink {
 }
 
 impl TelemetrySink for BlockedSink {
+    fn reserve_start(&self, _: &str, _: u64, minimum: u64) -> Option<u64> {
+        self.wait();
+        Some(minimum)
+    }
+
     fn record_line(&self, line: &RecordLine, day: &str) {
         self.wait();
         self.lines.record_line(line, day);
     }
 
     fn recorded_launches_and_memory(&self) -> ReadBackLines {
-        self.wait();
+        if !self.allow_reads {
+            self.wait();
+        }
         self.lines
             .lines
             .lock()
@@ -2896,6 +3498,7 @@ impl TelemetrySink for BlockedSink {
 
 /// The node's memory, counting each light read.
 struct FakeMemory {
+    block: Mutex<Option<Arc<BlockedSink>>>,
     sample: Mutex<MemorySample>,
     reads: AtomicUsize,
 }
@@ -2904,6 +3507,7 @@ impl Default for FakeMemory {
     fn default() -> Self {
         Self {
             sample: Mutex::new(sample((41, 700), None)),
+            block: Mutex::new(None),
             reads: AtomicUsize::new(0),
         }
     }
@@ -2921,6 +3525,10 @@ impl HardwareSnapshotSource for FakeMemory {
     fn sample_memory(&self) -> MemorySample {
         let sample = self.sample.lock().expect("sample").clone();
         self.reads.fetch_add(1, Ordering::SeqCst);
+        let block = self.block.lock().unwrap().take();
+        if let Some(gate) = block {
+            gate.wait();
+        }
         sample
     }
 }
@@ -2928,7 +3536,9 @@ impl HardwareSnapshotSource for FakeMemory {
 /// The runtime's host memory answer: a control group figure, or unavailable without one.
 #[derive(Default)]
 struct FakePort {
+    reads: AtomicUsize,
     process: Mutex<Option<HostProcessIdentity>>,
+    footprint: Mutex<Option<u64>>,
     block: Mutex<Option<oneshot::Receiver<()>>>,
     estimate: AtomicBool,
     host: Mutex<Option<u64>>,
@@ -2949,7 +3559,15 @@ impl ProcessMemoryPort for FakePort {
         _: &'a str,
         _: &'a WorkloadId,
     ) -> Pin<Box<dyn Future<Output = Option<ProcessMemoryObservation>> + Send + 'a>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         let process = self.process.lock().unwrap().clone();
+        let memory = self
+            .footprint
+            .lock()
+            .unwrap()
+            .map_or(ProcessMemory::NotReported, |bytes| {
+                ProcessMemory::Available { bytes }
+            });
         let block = self.block.lock().unwrap().take();
         let host = match *self.host.lock().expect("host") {
             Some(bytes) if self.estimate.load(Ordering::SeqCst) => HostMemory::Estimate { bytes },
@@ -2964,7 +3582,7 @@ impl ProcessMemoryPort for FakePort {
             }
             Some(ProcessMemoryObservation {
                 observed_at: UNIX_EPOCH,
-                memory: ProcessMemory::NotReported,
+                memory,
                 host,
                 process,
             })
@@ -3266,16 +3884,42 @@ fn context(total: u64, per_request: u64) -> DeploymentStartedContext {
     }
 }
 
+/// Check the extra diagnostics separately from the exact launch line comparison.
+fn check_diagnostics(line: &mut RecordLine, reads: u32, extraction: Extraction) {
+    let Some(Line::Launch(launch)) = &mut line.line else {
+        panic!("launch line expected")
+    };
+    let evidence = launch.startup.as_mut().unwrap().evidence.as_mut().unwrap();
+    let diagnostics = evidence.diagnostics.take().unwrap();
+    assert_eq!(diagnostics.extraction(), extraction);
+    assert_eq!(diagnostics.synchronization_limit_ms, Some(250));
+    assert_eq!(diagnostics.sources.len(), 2);
+    for source in &diagnostics.sources {
+        assert_eq!(source.attempted_reads, Some(reads));
+    }
+    let identity = diagnostics
+        .stages
+        .iter()
+        .find(|s| s.kind() == StartupStageKind::IdentityVerified)
+        .unwrap();
+    assert_eq!(identity.span.unwrap().end_since_launch_ms, Some(0));
+}
+
 fn no_figures() -> EngineFiguresFuture {
-    Box::pin(std::future::ready(None))
+    Box::pin(std::future::ready(EngineReport::unavailable(
+        Extraction::Unsupported,
+    )))
 }
 
 fn vllm_figures() -> EngineFiguresFuture {
-    Box::pin(std::future::ready(Some(EngineFigures::Vllm(VllmFigures {
-        extractor_version: 1,
-        kv_cache_token_capacity: Some(172_480),
-        ..VllmFigures::default()
-    }))))
+    Box::pin(std::future::ready(EngineReport {
+        figures: Some(EngineFigures::Vllm(VllmFigures {
+            extractor_version: 1,
+            kv_cache_token_capacity: Some(172_480),
+            ..VllmFigures::default()
+        })),
+        ..EngineReport::unavailable(Extraction::Unsupported)
+    }))
 }
 
 fn t0() -> SystemTime {

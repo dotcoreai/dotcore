@@ -282,6 +282,69 @@ fn record_lines_skip_fields_this_build_does_not_know() {
     assert_eq!(serde_json::to_string(&decoded).expect("encode"), known);
 }
 
+#[test]
+fn startup_diagnostics_preserve_timing_gaps_and_unknowns_without_raw_output() {
+    let diagnostics = serde_json::json!({
+        "stages": [
+            {"kind": "STARTUP_STAGE_KIND_CREATE_SUBMITTED",
+             "source": "STARTUP_TIMING_SOURCE_RECORDER_MONOTONIC",
+             "status": "STARTUP_OBSERVATION_STATUS_OBSERVED",
+             "span": {"startSinceLaunchMs": "0", "endSinceLaunchMs": "0"},
+             "timingUncertaintyMs": "0"},
+            {"kind": "STARTUP_STAGE_KIND_MAIN_LOAD",
+             "source": "STARTUP_TIMING_SOURCE_ENGINE_REPORTED",
+             "status": "STARTUP_OBSERVATION_STATUS_OBSERVED", "durationMs": "17"}
+        ],
+        "sources": [{
+            "source": "STARTUP_READ_SOURCE_HARDWARE_SNAPSHOT",
+            "attemptedReads": 2, "completedReads": 1, "skippedSlots": 1, "lateReads": 0,
+            "firstAcquisition": {"startSinceLaunchMs": "0", "endSinceLaunchMs": "2"},
+            "totalAcquisitionUs": "1510", "maxAcquisitionUs": "1510",
+            "maxSchedulingLagUs": "0"
+        }],
+        "gaps": [{
+            "quantity": "MEMORY_QUANTITY_GPU", "gpuIndex": 0,
+            "spans": [
+                {"span": {"startSinceLaunchMs": "0", "endSinceLaunchMs": "25"},
+                 "reason": "STARTUP_GAP_REASON_PROCESS_ROW_ABSENT", "slots": 1},
+                {"span": {"startSinceLaunchMs": "50", "endSinceLaunchMs": "53"},
+                 "reason": "STARTUP_GAP_REASON_CUTOFF", "slots": 1}
+            ],
+            "overflowSpans": 0
+        }],
+        "synchronizationLimitMs": "2", "extraction": "STARTUP_EXTRACTION_OUTCOME_TRUNCATED"
+    });
+    let mut line = serde_json::json!({"launch": {"startup": {
+        "outcome": "STARTUP_OUTCOME_STOPPED", "durationMs": "53",
+        "evidence": {"diagnostics": diagnostics}
+    }}});
+    let expected = line.clone();
+    let extra = &mut line["launch"]["startup"]["evidence"]["diagnostics"];
+    extra["stages"][0]["rawLog"] = Value::from("private-output");
+    extra["sources"][0]["processId"] = Value::from(987654);
+
+    let decoded: RecordLine = serde_json::from_value(line).expect("interrupted startup");
+    let binary = RecordLine::decode(decoded.encode_to_vec().as_slice()).expect("binary record");
+    assert_eq!(serde_json::to_value(binary).unwrap(), expected);
+}
+
+#[test]
+fn startup_extraction_failures_are_distinct_from_an_unrecorded_outcome() {
+    for outcome in [
+        "UNSUPPORTED",
+        "TRUNCATED",
+        "MISSING",
+        "TIMEOUT",
+        "IDENTITY_MISMATCH",
+    ] {
+        let expected = serde_json::json!({"launch": {"startup": {"evidence": {
+            "diagnostics": {"extraction": format!("STARTUP_EXTRACTION_OUTCOME_{outcome}")}
+        }}}});
+        let record: RecordLine = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(serde_json::to_value(record).unwrap(), expected);
+    }
+}
+
 fn fixture_kinds(name: &str) -> Vec<Line> {
     fixture(name)
         .lines()

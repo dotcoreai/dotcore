@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
     LaunchTimeSpan, MemoryPeak, MemoryQuantity, ReadGapReason, SamplingCoverage, StartupBound,
+    StartupDiagnostics, StartupGapReason,
 };
 
 use crate::hardware::memory_reading::{Acquisition, HostScope, ReadingGpu, ScheduledPeak};
@@ -16,6 +17,8 @@ pub(super) struct Window {
     start: u64,
     peak: ScheduledPeak,
     pending: Option<WindowReading>,
+    before_identity: Option<WindowReading>,
+    startup: bool,
     acquisitions: Option<(Duration, Duration)>,
 }
 
@@ -31,10 +34,18 @@ impl Window {
                 Duration::from_millis(interval),
             ),
             pending: None,
+            before_identity: None,
+            startup: false,
             acquisitions: None,
         }
     }
 
+    pub(super) fn startup(interval: u64, gpus: &[ReadingGpu], scope: HostScope) -> Self {
+        let mut window = Self::new(0, interval, gpus, scope);
+        window.peak.track_startup();
+        window.startup = true;
+        window
+    }
     pub(super) fn add(
         &mut self,
         scheduled: u64,
@@ -53,7 +64,15 @@ impl Window {
 
     pub(super) fn omit(&mut self, scheduled: u64, cutoff: Duration) {
         if scheduled >= self.start && Duration::from_millis(scheduled) < cutoff {
-            self.peak.omit_attempt();
+            if self.startup {
+                if let Some(previous) = self.pending.take() {
+                    self.record(previous);
+                }
+                self.peak
+                    .omit_startup(Duration::from_millis(scheduled), StartupGapReason::Cutoff);
+            } else {
+                self.peak.omit_attempt();
+            }
         }
     }
 
@@ -65,31 +84,60 @@ impl Window {
         if sample.scheduled < self.start {
             return;
         }
+        let slot = sample.scheduled;
         if let Some(previous) = self.pending.replace(sample) {
-            self.record(previous);
+            if self.startup && previous.scheduled == slot {
+                // Identity can arrive between ticks. Keep the earlier device counter,
+                // but never attribute it to the workload or use it in a total.
+                self.before_identity.get_or_insert(previous);
+            } else {
+                self.record(previous);
+            }
         }
     }
 
-    pub(super) fn seal(mut self, cutoff: Duration, normal: bool) -> WindowSummary {
+    pub(super) fn seal(self, cutoff: Duration, normal: bool) -> WindowSummary {
+        self.seal_with(cutoff, normal, &mut StartupDiagnostics::default())
+    }
+
+    pub(super) fn seal_with(
+        mut self,
+        cutoff: Duration,
+        normal: bool,
+        diagnostics: &mut StartupDiagnostics,
+    ) -> WindowSummary {
         // Only the latest publication can land on an immediate close's exact boundary.
         if let Some(mut pending) = self.pending.take() {
             if Duration::from_millis(pending.scheduled) < cutoff && pending.completed < cutoff {
                 self.record(pending);
-            } else if self.start == 0
-                && let Some(at) = pending.hardware.filter(|&at| at < cutoff)
+            } else if self.startup
+                && let Some(at) = pending.hardware.filter(|&at| {
+                    (Duration::from_millis(pending.scheduled)..cutoff).contains(&at)
+                        && at <= pending.completed
+                })
             {
-                // Hardware finished before Ready even though attribution did not.
+                // A verified workload pass can end at the cutoff even when its
+                // independent device counter was acquired strictly before it.
                 pending.reading.omit_workload(ReadGapReason::MissedOrLate);
                 pending.completed = at;
                 self.record(pending);
+            } else if let Some(before) = self
+                .before_identity
+                .take()
+                .filter(|before| before.completed < cutoff)
+            {
+                self.record(before);
             } else {
                 self.omit(pending.scheduled, cutoff);
             }
         }
         let end = ceil_millis(cutoff);
-        let (mut peak, bounds) = self
-            .peak
-            .finish(Duration::from_millis(end.saturating_sub(self.start)));
+        let duration = Duration::from_millis(end.saturating_sub(self.start));
+        let (mut peak, bounds) = if self.startup {
+            self.peak.finish_startup(duration, diagnostics)
+        } else {
+            self.peak.finish(duration)
+        };
         let total = peak
             .read_quality
             .as_ref()
@@ -121,7 +169,15 @@ impl Window {
         }
     }
 
-    fn record(&mut self, sample: WindowReading) {
+    fn record(&mut self, mut sample: WindowReading) {
+        if let Some(before) = self.before_identity.take()
+            && before.hardware.is_some()
+            && sample.hardware.is_none()
+            && sample.reading.reading.total_bytes.is_none()
+        {
+            sample.reading.retain_prior_counters(before.reading);
+            sample.hardware = before.hardware;
+        }
         if let Some(start) = sample.started {
             let (first, last) = self.acquisitions.get_or_insert((start, sample.completed));
             *first = (*first).min(start);
@@ -291,8 +347,7 @@ mod tests {
 
     #[test]
     fn hardware_before_ready_survives_attribution_completed_exactly_at_ready() {
-        let mut window = Window::new(
-            0,
+        let mut window = Window::startup(
             25,
             &[ReadingGpu {
                 device_id: "gpu".into(),
@@ -373,6 +428,16 @@ mod tests {
         assert_eq!(highest.total_bytes, Some(15));
         assert_eq!(peak.highest_total_offset_ms, 26);
         assert_eq!(peak.reading_count, 1);
+        let quality = peak.read_quality.unwrap();
+        assert_eq!(quality.attempted_reads, Some(3));
+        let total = quality
+            .pools
+            .iter()
+            .find(|pool| pool.quantity() == MemoryQuantity::Total)
+            .unwrap();
+        assert_eq!(total.missed_slots, Some(2));
+        assert_eq!(total.first_missed_offset_ms, Some(0));
+        assert_eq!(total.last_missed_end_offset_ms, Some(70));
         assert_eq!(
             peak.coverage,
             Some(SamplingCoverage {

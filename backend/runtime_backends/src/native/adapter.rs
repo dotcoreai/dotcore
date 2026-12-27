@@ -410,9 +410,9 @@ impl NativeRuntimeBackend {
         &self,
         id: &str,
         prepared: PreparedLaunch,
-        observer: Option<&mut dyn WorkloadStartObserver>,
+        mut observer: Option<&mut dyn WorkloadStartObserver>,
     ) -> Result<(), RuntimeBackendError> {
-        if let Some(observer) = observer {
+        if let Some(observer) = observer.as_mut() {
             observer.before_start();
         }
         self.supervisor
@@ -424,6 +424,9 @@ impl NativeRuntimeBackend {
             id.to_owned(),
             KnownWorkload::new(id, prepared.record, false),
         );
+        if let Some(observer) = observer {
+            observer.workload_registered(&WorkloadId(id.to_owned()));
+        }
         self.settle_ports(id, &ports).await
     }
 

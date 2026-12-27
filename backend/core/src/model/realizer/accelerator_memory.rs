@@ -131,10 +131,11 @@ impl AcceleratorAttribution {
     pub(super) fn observe_engine_start(
         &self,
         storage: &[dotcore_runtime::WorkloadStorageAttachment],
+        target: &ExecutionTarget,
     ) -> Option<super::launch_records::EngineStartObservation> {
         self.launches
             .as_ref()
-            .map(|launches| launches.observe_start(self.view.collection(), storage))
+            .map(|launches| launches.observe_start(self.view.collection(), storage, target))
     }
 
     /// Begins recording the launch of an engine the realizer just started, as `observation`

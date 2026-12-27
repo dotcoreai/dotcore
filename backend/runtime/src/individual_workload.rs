@@ -192,6 +192,10 @@ pub trait WorkloadStartObserver: Send {
     /// Marks the cutoff before a workload can begin running. Nothing observed afterward belongs
     /// to this start's pre-start evidence.
     fn before_start(&mut self);
+
+    /// The runtime can now look up the workload while creation finishes. Its name alone
+    /// is not a process identity; readers must verify the lifetime before attributing bytes.
+    fn workload_registered(&mut self, _id: &WorkloadId) {}
 }
 
 /// Memory one workload's processes used at one instant.

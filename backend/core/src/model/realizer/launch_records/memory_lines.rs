@@ -76,12 +76,12 @@ impl MemoryHours {
         if found {
             capture.absent = self
                 .gpus
-                .get_or_insert_with(|| AttributedGpus::new(&facts.gpus))
+                .get_or_insert_with(|| AttributedGpus::new(&facts.profile.gpus))
                 .absent_from(&capture.read, capture.stopping);
         }
         let interval = self.timing.ready_reading_interval;
         let open = self.open.get_or_insert_with(|| {
-            let mut peak = facts.peak(interval);
+            let mut peak = facts.profile.peak(interval);
             if std::mem::take(&mut self.resumed) {
                 peak.recorder_gap();
             }

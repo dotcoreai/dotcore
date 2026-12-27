@@ -18,8 +18,8 @@ use dotcore_proto::dotcore::{
         DevelopmentLoad, DevelopmentRun, DevelopmentScenario, EngineFactSource, LaunchKey,
         LaunchLine, LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak,
         QualificationCase, QualificationSuite, QualificationVerdict, RecordLine, RequestLoad,
-        ScenarioWork, Startup, StartupOutcome, TimingSource, record_line::Line,
-        startup::EngineFigures,
+        ScenarioWork, Startup, StartupExtractionOutcome as Extraction, StartupOutcome,
+        StartupStageKind, TimingSource, record_line::Line,
     },
 };
 use dotcore_runtime::{
@@ -46,7 +46,7 @@ use crate::{
             StartedContextRead, StartupOutput, check_started_context, merge_startup_figures,
             read_context_report_with_evidence,
         },
-        startup_facts::read_startup_facts,
+        startup_facts::{StartupFactsDiagnostics, read_startup_diagnostics},
     },
     sizing_fit::safe_custom_argument_tokens,
     telemetry::{FileTelemetrySink, new_record_id, record_day},
@@ -294,8 +294,8 @@ impl DirectWorkloadFacade {
             let startup_end = real_time::wall_now();
             session.close_open(sampler, cause.outcome());
             let memory_method = sampler.finish(&mut session.startup);
-            if session.ready_since.is_none() {
-                let _ = real_time::bound(
+            if session.ready_since.is_none()
+                && real_time::bound(
                     FACTS_TIMEOUT,
                     self.fill_failed_startup_facts(
                         handle.handle(),
@@ -303,7 +303,13 @@ impl DirectWorkloadFacade {
                         &mut session.startup,
                     ),
                 )
-                .await;
+                .await
+                .is_err()
+            {
+                apply_facts(
+                    &mut session.startup,
+                    StartupFactsDiagnostics::unavailable(Extraction::Timeout),
+                );
             }
             session.startup.outcome = session.startup_outcome(&cause).into();
             launch_record = Some(controlled_launch(
@@ -420,7 +426,13 @@ impl DirectWorkloadFacade {
             let workload = tokio::select! {
                 biased;
                 control = input.recv() => return before_ready(control),
-                attempt = real_time::bound(PROBE_TIMEOUT, self.check_ready(handle.handle(), &facts.workload_id)) => {
+                attempt = real_time::bound(
+                    PROBE_TIMEOUT,
+                    sampler.observe(
+                        StartupStageKind::ReadinessProbe,
+                        self.check_ready(handle.handle(), &facts.workload_id),
+                    ),
+                ) => {
                     match attempt {
                         Ok(Ok(workload)) => workload,
                         Ok(Err(end)) => return end,
@@ -443,7 +455,10 @@ impl DirectWorkloadFacade {
                 tokio::select! {
                     biased;
                     control = input.recv() => return before_ready(control),
-                    read = read_controlled_context(snapshot, &service.access, &output, &mut session.startup) => {
+                    read = sampler.observe(
+                        StartupStageKind::ContextVerification,
+                        read_controlled_context(snapshot, &service.access, &output, &mut session.startup),
+                    ) => {
                         match read {
                             Ok(true) => break workload,
                             Ok(false) => {}
@@ -722,6 +737,10 @@ impl DirectWorkloadFacade {
         startup: &mut Startup,
     ) {
         let Some(snapshot) = handle.launch_snapshot.as_ref() else {
+            apply_facts(
+                startup,
+                StartupFactsDiagnostics::unavailable(Extraction::Unavailable),
+            );
             return;
         };
         let registry = EngineIntegrationRegistry::local_engines();
@@ -731,43 +750,68 @@ impl DirectWorkloadFacade {
             .filter(|process| Some(process.process_id) == handle.process_id)
             .and_then(|_| engine::http_service(ready))
             .and_then(|service| registry.reported_figures(snapshot, &service.access));
-        let logs =
-            startup.engine_figures.is_none() && registry.startup_fact_extractor(snapshot).is_some();
+        let logs = registry
+            .startup_fact_extractor(snapshot)
+            .is_some_and(|extractor| {
+                startup.engine_figures.is_none() || extractor.requires_complete_history()
+            });
         if live.is_none() && !logs {
+            apply_facts(
+                startup,
+                StartupFactsDiagnostics::unavailable(Extraction::Unsupported),
+            );
             return;
         }
 
         let read = async {
-            if !self.is_ready_start(handle, ready).await {
-                return None;
-            }
-            let figures = if let Some(read) = live {
-                read.await?
+            self.verify_ready_start(handle, ready).await?;
+            let live = if let Some(read) = live {
+                read.await
             } else {
+                None
+            };
+            let facts = if logs {
                 let output = super::DevelopmentWorkloadOutput {
                     runtime: self.runtime.as_ref(),
                     workload_id: &ready.workload_id,
                 };
-                read_logged_figures(snapshot, &output, log_window).await?
+                read_logged_facts(snapshot, &output, log_window).await
+            } else {
+                StartupFactsDiagnostics::unavailable(Extraction::Unsupported)
             };
-            self.is_ready_start(handle, ready).await.then_some(figures)
+            self.verify_ready_start(handle, ready).await?;
+            Ok::<_, Extraction>((live, facts))
         };
-        if let Ok(Some(figures)) = real_time::bound(FACTS_TIMEOUT, read).await {
-            startup.engine_figures =
-                merge_startup_figures(startup.engine_figures.take(), Some(figures));
+        match real_time::bound(FACTS_TIMEOUT, read).await {
+            Ok(Ok((live, facts))) => {
+                startup.engine_figures = merge_startup_figures(startup.engine_figures.take(), live);
+                apply_facts(startup, facts);
+            }
+            Ok(Err(reason)) => apply_facts(startup, StartupFactsDiagnostics::unavailable(reason)),
+            Err(_) => apply_facts(
+                startup,
+                StartupFactsDiagnostics::unavailable(Extraction::Timeout),
+            ),
         }
     }
 
-    async fn is_ready_start(
+    async fn verify_ready_start(
         &self,
         handle: &super::DevelopmentOwnershipHandle,
         ready: &ObservedWorkload,
-    ) -> bool {
-        matches!(
-            self.prove_runtime_identity(handle).await,
-            Ok(Some((WorkloadObservation::Running(current), process)))
-                if current == *ready && process.process_id == handle.process_id
-        )
+    ) -> Result<(), Extraction> {
+        match self
+            .prove_runtime_identity(handle)
+            .await
+            .map_err(identity_error)?
+        {
+            Some((WorkloadObservation::Running(current), process))
+                if current == *ready && process.process_id == handle.process_id =>
+            {
+                Ok(())
+            }
+            _ => Err(Extraction::IdentityMismatch),
+        }
     }
 
     async fn fill_failed_startup_facts(
@@ -777,33 +821,53 @@ impl DirectWorkloadFacade {
         startup: &mut Startup,
     ) {
         let Some(snapshot) = handle.launch_snapshot.as_ref() else {
+            apply_facts(
+                startup,
+                StartupFactsDiagnostics::unavailable(Extraction::Unavailable),
+            );
             return;
         };
-        let Ok(Some((observation, process))) = self.prove_runtime_identity(handle).await else {
-            return;
+        let (observation, process) = match self.prove_runtime_identity(handle).await {
+            Ok(Some(proof)) => proof,
+            other => {
+                let reason = other.err().map_or(Extraction::Unavailable, identity_error);
+                apply_facts(startup, StartupFactsDiagnostics::unavailable(reason));
+                return;
+            }
         };
         if let WorkloadObservation::Stopped {
             exit_status,
             out_of_memory_killed,
             ..
-        } = observation
+        } = &observation
         {
             let refusal = self.startup_refusal(snapshot, &process.workload_id).await;
             startup.failure = Some(crate::model::realizer::startup_failure(
-                exit_status,
-                out_of_memory_killed,
+                *exit_status,
+                *out_of_memory_killed,
                 refusal.as_ref(),
             ));
         }
 
         // Dated startup output can be read after failure; a live metric then is not a Ready fact.
-        if startup.engine_figures.is_none() {
-            let output = super::DevelopmentWorkloadOutput {
-                runtime: self.runtime.as_ref(),
-                workload_id: &process.workload_id,
-            };
-            startup.engine_figures = read_logged_figures(snapshot, &output, log_window).await;
+        let output = super::DevelopmentWorkloadOutput {
+            runtime: self.runtime.as_ref(),
+            workload_id: &process.workload_id,
+        };
+        let facts = read_logged_facts(snapshot, &output, log_window).await;
+        if facts.read.is_some() || !facts.stages.is_empty() {
+            match self.prove_runtime_identity(handle).await {
+                Ok(Some((current, _))) if current == observation => {}
+                other => {
+                    let reason = other
+                        .err()
+                        .map_or(Extraction::IdentityMismatch, identity_error);
+                    apply_facts(startup, StartupFactsDiagnostics::unavailable(reason));
+                    return;
+                }
+            }
         }
+        apply_facts(startup, facts);
     }
 }
 
@@ -1225,14 +1289,42 @@ async fn read_controlled_context(
     Ok(true)
 }
 
-async fn read_logged_figures(
+fn identity_error(error: super::DirectWorkloadTeardownError) -> Extraction {
+    if matches!(error, super::DirectWorkloadTeardownError::Runtime(_)) {
+        Extraction::Unavailable
+    } else {
+        Extraction::IdentityMismatch
+    }
+}
+
+fn apply_facts(startup: &mut Startup, facts: StartupFactsDiagnostics) {
+    if let Some(read) = facts.read {
+        startup.engine_figures =
+            merge_startup_figures(startup.engine_figures.take(), Some(read.extracted.facts));
+    }
+    let diagnostics = startup
+        .evidence
+        .get_or_insert_default()
+        .diagnostics
+        .get_or_insert_default();
+    diagnostics.extraction = facts.extraction.into();
+    diagnostics.stages.extend(facts.stages);
+}
+
+async fn read_logged_facts(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     output: &dyn StartupOutput,
     window: Range<SystemTime>,
-) -> Option<EngineFigures> {
+) -> StartupFactsDiagnostics {
     let registry = EngineIntegrationRegistry::local_engines();
-    let extractor = registry.startup_fact_extractor(snapshot)?;
-    let read = read_startup_facts(extractor, |query| {
+    let Some(extractor) = registry.startup_fact_extractor(snapshot) else {
+        return StartupFactsDiagnostics::unavailable(Extraction::Unsupported);
+    };
+    let version = snapshot
+        .engine_artifact
+        .as_ref()
+        .map_or("", |engine| engine.engine_version.as_str());
+    read_startup_diagnostics(extractor, version, |query| {
         let window = &window;
         async move {
             let before = query
@@ -1242,19 +1334,20 @@ async fn read_logged_figures(
             let query = if extractor.requires_complete_history() {
                 RuntimeLogQuery::startup_before(before)
             } else {
-                RuntimeLogQuery::new(query.maximum_entries(), Some(before))?
+                RuntimeLogQuery::new(query.maximum_entries(), Some(before))
+                    .map_err(|_| Extraction::Unavailable)?
             };
-            let mut history = output.read_page(query).await?;
+            let mut history = output
+                .read_page(query)
+                .await
+                .map_err(|_| Extraction::Unavailable)?;
             history
                 .entries
                 .retain(|entry| window.contains(&entry.timestamp));
-            Ok::<_, anyhow::Error>(history)
+            Ok(history)
         }
     })
     .await
-    .ok()
-    .flatten()?;
-    Some(read.extracted.facts)
 }
 
 fn startup_log_window(started_at: u64, end: SystemTime) -> Range<SystemTime> {
@@ -1586,9 +1679,10 @@ mod tests {
             }
         }
 
-        let snapshot = local(dotcore_domain::test_support::model::local_model_snapshot(
+        let mut snapshot = local(dotcore_domain::test_support::model::local_model_snapshot(
             "fixture",
         ));
+        snapshot.engine_artifact.as_mut().unwrap().engine_version = "b12977".into();
         let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
         let window = at(10)..at(12) + Duration::from_millis(1);
         for (timestamp, expected) in [
@@ -1611,16 +1705,34 @@ mod tests {
             let mut output = Output(
                 RuntimeLogHistory {
                     entries: vec![
-                        entry("srv load_model: loading model 'model.gguf'"),
+                        entry("srv    load_model: loading model 'model.gguf'"),
                         entry("load_tensors: offloaded 49/49 layers to GPU"),
+                        entry("srv  server_run_i: model loaded"),
                     ],
                     has_older_output: false,
                     candidate_budget_truncated: false,
                 },
                 window.end,
             );
+            let facts = read_logged_facts(&snapshot, &output, window.clone()).await;
             assert_eq!(
-                read_logged_figures(&snapshot, &output, window.clone()).await,
+                facts.extraction,
+                if expected.is_some() {
+                    Extraction::Complete
+                } else {
+                    Extraction::Missing
+                }
+            );
+            assert_eq!(
+                facts.stages.iter().map(|s| s.kind()).collect::<Vec<_>>(),
+                if expected.is_some() {
+                    vec![StartupStageKind::MainLoad, StartupStageKind::EngineReady]
+                } else {
+                    Vec::new()
+                }
+            );
+            assert_eq!(
+                facts.read.map(|read| read.extracted.facts),
                 expected.map(|count| EngineFigures::LlamaCpp(LlamaCppFigures {
                     extractor_version: 2,
                     layers_on_gpu: Some(count),
@@ -1637,10 +1749,10 @@ mod tests {
                     output.0.has_older_output = older;
                     output.0.candidate_budget_truncated = budget;
                     output.0.entries[0].truncated = line;
-                    assert_eq!(
-                        read_logged_figures(&snapshot, &output, window.clone()).await,
-                        None
-                    );
+                    let facts = read_logged_facts(&snapshot, &output, window.clone()).await;
+                    assert_eq!(facts.extraction, Extraction::Truncated);
+                    assert!(facts.stages.is_empty());
+                    assert_eq!(facts.read, None);
                 }
             }
         }

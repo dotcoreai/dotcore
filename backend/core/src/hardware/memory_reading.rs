@@ -23,12 +23,14 @@ use dotcore_node_hardware::cgroup_memory::ContainerChargePeak;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     AttributedScope, GpuMemorySource, GpuReading, HostMemoryMethod, LaunchTimeSpan, MemoryMethod,
     MemoryPeak, MemoryQuantity, MemoryReadQuality, MemoryReading, PoolReadQuality, ReadGapReason,
-    StartupBound, StartupBoundMethod, StartupBoundScope, StartupSamples,
+    StartupBound, StartupBoundMethod, StartupBoundScope, StartupDiagnostics, StartupGapReason,
+    StartupReadSource, StartupSamples,
 };
 use dotcore_runtime::{HostMemory, ProcessMemory, ProcessMemoryObservation};
 use tokio::time::Instant;
 
 use super::attribution::AttributionSource;
+use super::startup_diagnostics::Gaps;
 
 /// One GPU a workload runs on, in the order its readings list them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,11 +271,45 @@ impl Acquisition {
         self.gap = Some(reason);
     }
 
+    /// Keeps an earlier hardware-only pass in the same slot as an identity wake.
+    /// Its counters never enter the attributed readings or their synchronized total.
+    pub(crate) fn retain_prior_counters(&mut self, earlier: Self) {
+        self.device_used = earlier.device_used;
+        self.host_growth = earlier.host_growth;
+    }
+
     /// Whether a complete process listing showed the workload on the GPU at `index`.
     pub(crate) fn shows_workload_on(&self, index: usize) -> bool {
         self.listings[index]
             .as_ref()
             .is_some_and(|listing| listing.workload)
+    }
+
+    fn startup_gap(&self, pool: &PoolReadQuality) -> StartupGapReason {
+        match self.gap {
+            Some(ReadGapReason::PreCreate) => return StartupGapReason::PreCreate,
+            Some(ReadGapReason::IdentityPending) => return StartupGapReason::IdentityPending,
+            Some(ReadGapReason::OwnershipLost) => return StartupGapReason::OwnershipLost,
+            Some(ReadGapReason::Skew) => return StartupGapReason::Skew,
+            Some(ReadGapReason::MissedOrLate) => return StartupGapReason::Cutoff,
+            _ => {}
+        }
+        let device = match pool.quantity() {
+            MemoryQuantity::Gpu => pool.gpu_index.map(|index| index as usize),
+            MemoryQuantity::Total => self.devices.iter().position(Option::is_none),
+            _ => None,
+        };
+        if let Some(index) = device
+            && self.method.gpu_scope() == AttributedScope::Accelerator
+            && self.method.gpu_source() == GpuMemorySource::ProcessObservations
+        {
+            return match &self.listings[index] {
+                None => StartupGapReason::ListingUnavailable,
+                Some(listing) if !listing.workload => StartupGapReason::ProcessRowAbsent,
+                Some(_) => StartupGapReason::BytesUnavailable,
+            };
+        }
+        StartupGapReason::BytesUnavailable
     }
 
     /// The workload's memory in this pass, had it none on the GPUs marked in `released`: every
@@ -582,9 +618,43 @@ pub(crate) struct ScheduledPeak {
     bounds: Vec<StartupBound>,
     next: Duration,
     interval: Duration,
+    startup: Option<Box<Gaps>>,
 }
 
 impl ScheduledPeak {
+    /// Enables bounded quantity diagnostics only for the launch window.
+    pub(crate) fn track_startup(&mut self) {
+        self.startup.get_or_insert_with(Box::default);
+    }
+
+    /// Counts one attempted startup slot that supplied no reading. Earlier acquisitions
+    /// must have been submitted before this slot is closed.
+    pub(crate) fn omit_startup(&mut self, scheduled: Duration, reason: StartupGapReason) {
+        if scheduled < self.next
+            || !(scheduled - self.next)
+                .as_nanos()
+                .is_multiple_of(self.interval.as_nanos())
+        {
+            return;
+        }
+        self.skip_to(scheduled);
+        self.omit_attempt();
+        self.miss_until(scheduled + self.interval, reason);
+    }
+
+    /// Appends the quantity gaps to the launch's source and timing evidence.
+    pub(crate) fn finish_startup(
+        mut self,
+        end: Duration,
+        diagnostics: &mut StartupDiagnostics,
+    ) -> (MemoryPeak, Vec<StartupBound>) {
+        self.skip_to(end);
+        if let Some(gaps) = self.startup.take() {
+            gaps.finish(end, diagnostics);
+        }
+        self.finish(end)
+    }
+
     pub(crate) fn new(
         gpus: &[ReadingGpu],
         scope: HostScope,
@@ -649,6 +719,7 @@ impl ScheduledPeak {
             devices: vec![None; gpus.len()],
             bounds,
             next: first_slot,
+            startup: None,
             interval,
         }
     }
@@ -756,6 +827,21 @@ impl ScheduledPeak {
             }
             if late || !usable {
                 missed(pool, scheduled, self.next, 1);
+                if let Some(gaps) = &mut self.startup {
+                    let reason = if usable {
+                        StartupGapReason::Late
+                    } else {
+                        read.startup_gap(pool)
+                    };
+                    gaps.record(
+                        pool.quantity(),
+                        StartupReadSource::Unspecified,
+                        pool.gpu_index,
+                        scheduled..self.next,
+                        1,
+                        reason,
+                    );
+                }
             }
             if late {
                 note_gap(pool, ReadGapReason::MissedOrLate);
@@ -765,7 +851,11 @@ impl ScheduledPeak {
             let (bytes, attributed) = match bound.gpu_index {
                 Some(index) => {
                     let index = index as usize;
-                    let own = read.devices[index].map(|gpu| gpu.bytes);
+                    // A runtime-only identity wake can share a slot with an earlier
+                    // counter. Only compare values collected in the same pass.
+                    let own = read.devices[index]
+                        .filter(|gpu| gpu.device_used_bytes.is_some())
+                        .map(|gpu| gpu.bytes);
                     let used = read.device_used[index]
                         .filter(|device| bound.samples.is_some() || device.consistent)
                         .map(|device| device.bytes);
@@ -795,6 +885,21 @@ impl ScheduledPeak {
             }
             if observation.is_none_or(|(time, _)| time >= self.next) {
                 increment(&mut bound.missed_sample_slots, 1);
+                // Snapshot timing already accounts for skipped, unfinished and late reads.
+                // A completed snapshot can still lack a valid counter for just this device.
+                if bound.gpu_index.is_some()
+                    && hardware_completed.is_some_and(|at| (scheduled..self.next).contains(&at))
+                    && let Some(gaps) = &mut self.startup
+                {
+                    gaps.record(
+                        MemoryQuantity::Unspecified,
+                        StartupReadSource::DeviceUsed,
+                        bound.gpu_index,
+                        scheduled..self.next,
+                        1,
+                        StartupGapReason::BytesUnavailable,
+                    );
+                }
             }
         }
         for (highest, gpu) in self.devices.iter_mut().zip(&read.devices) {
@@ -858,6 +963,10 @@ impl ScheduledPeak {
     }
 
     fn skip_to(&mut self, end: Duration) {
+        self.miss_until(end, StartupGapReason::SchedulerSkipped);
+    }
+
+    fn miss_until(&mut self, end: Duration, reason: StartupGapReason) {
         if end <= self.next {
             return;
         }
@@ -867,11 +976,22 @@ impl ScheduledPeak {
         let count = u32::try_from(slots).unwrap_or(u32::MAX);
         for pool in &mut self.quality.pools {
             missed(pool, self.next, end, count);
+            if let Some(gaps) = &mut self.startup {
+                gaps.record(
+                    pool.quantity(),
+                    StartupReadSource::Unspecified,
+                    pool.gpu_index,
+                    self.next..end,
+                    count,
+                    reason,
+                );
+            }
             note_gap(pool, ReadGapReason::MissedOrLate);
         }
         for bound in &mut self.bounds {
             increment(&mut bound.missed_sample_slots, count);
         }
+        self.next = end;
     }
 }
 
@@ -1378,6 +1498,116 @@ mod tests {
             total.gaps().collect::<Vec<_>>(),
             [ReadGapReason::OwnershipLost]
         );
+    }
+
+    #[test]
+    fn completed_snapshots_distinguish_rejected_device_counters_from_unread_slots() {
+        let ms = Duration::from_millis;
+        let gpus = [gpu(false)];
+        let host = HostMemory::ControlGroup { bytes: 5 };
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, true, ms(0), ms(20));
+        peak.track_startup();
+        // A low counter is measured disagreement; only a value beyond capacity is invalid.
+        for (slot, counter) in [
+            (0, Some(19)),
+            (20, None),
+            (40, Some(33 * GIB)),
+            (80, Some(90)),
+        ] {
+            let hardware = sample(vec![row(41, 700, &[], Some(20))], counter, false);
+            let pass = pass(
+                AttributionSource::ProcessObservations,
+                &gpus,
+                &hardware,
+                &host,
+            );
+            let read = Acquisition::capture(&pass, Ok(()), Some(ms(1)), ms(2));
+            peak.add(ms(slot), ms(slot + 2), Some(ms(slot + 1)), &read);
+        }
+        let mut diagnostics = StartupDiagnostics::default();
+        let (peak, bounds) = peak.finish_startup(ms(90), &mut diagnostics);
+        assert_eq!(peak.reading_count, 4);
+        assert_eq!(bounds[0].missed_sample_slots, Some(3));
+        assert_eq!(bounds[0].upper_bytes, Some(90));
+        let samples = bounds[0].samples.unwrap();
+        assert_eq!(samples.usable_reads, Some(2));
+        assert_eq!(samples.overlap_reads, Some(2));
+        assert_eq!(samples.below_attributed_reads, Some(1));
+        let device = diagnostics
+            .gaps
+            .iter()
+            .find(|gap| gap.source() == StartupReadSource::DeviceUsed)
+            .unwrap();
+        assert_eq!(device.gpu_index, Some(0));
+        assert_eq!(device.quantity(), MemoryQuantity::Unspecified);
+        let [gap] = device.spans.as_slice() else {
+            panic!("one rejected run")
+        };
+        assert_eq!(
+            (gap.reason(), gap.slots),
+            (StartupGapReason::BytesUnavailable, 2)
+        );
+        let span = gap.span.unwrap();
+        assert_eq!(
+            (span.start_since_launch_ms, span.end_since_launch_ms),
+            (Some(20), Some(60))
+        );
+    }
+
+    #[test]
+    fn startup_distinguishes_missing_rows_bytes_skips_and_an_interrupted_slot() {
+        use dotcore_proto::dotcore::telemetry::record::v1::{StartupDiagnostics, StartupGapReason};
+
+        let ms = Duration::from_millis;
+        let gpus = [gpu(false)];
+        let mut peak = ScheduledPeak::new(&gpus, HostScope::Separate, false, ms(0), ms(25));
+        peak.track_startup();
+        let host = HostMemory::ControlGroup { bytes: 5 };
+        for (slot, rows) in [
+            (0, vec![]),
+            (25, vec![row(41, 700, &[], None)]),
+            (75, vec![]),
+        ] {
+            let mut hardware = sample(rows, Some(80), false);
+            if slot == 75 {
+                hardware.accelerator_processes =
+                    AcceleratorProcessObservation::Unavailable(Default::default());
+            }
+            let pass = pass(
+                AttributionSource::ProcessObservations,
+                &gpus,
+                &hardware,
+                &host,
+            );
+            let read = Acquisition::capture(&pass, Ok(()), Some(ms(1)), ms(2));
+            peak.add(ms(slot), ms(slot + 2), Some(ms(slot + 1)), &read);
+        }
+        peak.omit_startup(ms(100), StartupGapReason::Cutoff);
+        let mut diagnostics = StartupDiagnostics::default();
+        let (peak, bounds) = peak.finish_startup(ms(103), &mut diagnostics);
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(4));
+        assert_eq!(bounds[0].missed_sample_slots, Some(2));
+        for quantity in [MemoryQuantity::Gpu, MemoryQuantity::Total] {
+            let gaps = diagnostics
+                .gaps
+                .iter()
+                .find(|g| g.quantity() == quantity)
+                .unwrap();
+            assert_eq!(gaps.overflow_spans, Some(0));
+            assert_eq!(
+                gaps.spans
+                    .iter()
+                    .map(|g| (g.reason(), g.span.unwrap().end_since_launch_ms))
+                    .collect::<Vec<_>>(),
+                [
+                    (StartupGapReason::ProcessRowAbsent, Some(25)),
+                    (StartupGapReason::BytesUnavailable, Some(50)),
+                    (StartupGapReason::SchedulerSkipped, Some(75)),
+                    (StartupGapReason::ListingUnavailable, Some(100)),
+                    (StartupGapReason::Cutoff, Some(103)),
+                ]
+            );
+        }
     }
 
     #[test]

@@ -443,7 +443,8 @@ mod controlled_measurement {
         CapacityPoolKind, ConcurrentRequest, DevelopmentLoad, DraftCounts, EngineFactSource,
         GpuMemorySource, LaunchTimeSpan, MeasurementOutcome, MemoryQuantity, ReadGapReason,
         RecordLine, RequestLoad, SamplingCoverage, ScenarioWork, StartupBoundMethod,
-        StartupOutcome, TimingSource, parameter_value, record_line::Line,
+        StartupExtractionOutcome, StartupGapReason, StartupOutcome, StartupReadSource,
+        StartupStageKind, TimingSource, parameter_value, record_line::Line,
     };
     use tokio::sync::{mpsc, oneshot};
 
@@ -581,6 +582,21 @@ mod controlled_measurement {
             })
             .await
             .expect("bounded readiness read");
+            let diagnostics = startup
+                .evidence
+                .as_ref()
+                .unwrap()
+                .diagnostics
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                diagnostics.extraction(),
+                match disruption {
+                    "restart" => StartupExtractionOutcome::IdentityMismatch,
+                    "timeout" => StartupExtractionOutcome::Timeout,
+                    _ => StartupExtractionOutcome::Unsupported,
+                }
+            );
             assert_eq!(
                 startup.engine_figures,
                 Some(EngineFigures::Basalt(BasaltFigures {
@@ -1108,21 +1124,21 @@ mod controlled_measurement {
         let driver = async {
             real_time::bound(Duration::from_secs(4), async {
                 create.entered.notified().await;
-                // The clock passes its first two slots before a container can be attributed.
-                facade.startup_published.notified().await;
+                // Keep both initial slots fully before the identity wake.
+                facade.readers.startup_published.notified().await;
                 assert_eq!(
                     clock.advance_to_next_wake().await - origin,
                     Duration::from_millis(25)
                 );
-                facade.startup_published.notified().await;
+                facade.readers.startup_published.notified().await;
+                clock.advance_to_next_wake().await;
                 hardware.samples.lock().unwrap()[0].accelerators[0].memory_used_bytes =
                     Some(19 * GIB);
                 create.release.notify_one();
-                clock.advance_to_next_wake().await;
                 wait_for_process_sample(&facade, &runtime, &clock).await;
                 hardware.samples.lock().expect("hardware samples")[0] = attributed;
                 clock.advance_to_next_wake().await;
-                facade.startup_published.notified().await;
+                facade.readers.startup_published.notified().await;
                 clock.advance(Duration::from_millis(1));
                 readiness.notify_one();
             })
@@ -1550,7 +1566,7 @@ mod controlled_measurement {
                     hardware.samples.lock().unwrap()[0] =
                         memory_sample(32 * GIB, None, &[(42, 1, 12 * GIB), (77, 3, 4 * GIB)]);
                     clock.advance_to_next_wake().await;
-                    facade.startup_published.notified().await;
+                    facade.readers.startup_published.notified().await;
                 }
                 clock.advance(Duration::from_millis(1));
                 readiness.notify_one();
@@ -1709,7 +1725,7 @@ mod controlled_measurement {
                 listings: AtomicUsize::new(0),
             });
             let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
-            let published = Arc::new(Notify::new());
+            let readers = Arc::new(sampler::Readers::default());
             let sampler = sampler::Sampler::arm(
                 runtime.clone(),
                 hardware.clone(),
@@ -1717,7 +1733,7 @@ mod controlled_measurement {
                 &handle,
                 25,
                 Arc::new(clock.clone()),
-                published.clone(),
+                readers.clone(),
             )
             .expect("arm");
             real_time::bound(Duration::from_secs(4), async {
@@ -1744,7 +1760,7 @@ mod controlled_measurement {
                         };
                         clock.advance(Duration::from_millis(delay));
                         release.send(()).unwrap();
-                        published.notified().await;
+                        readers.startup_published.notified().await;
                         clock.advance(Duration::from_millis(1));
                         sampler.note_ready();
                     }
@@ -1752,7 +1768,7 @@ mod controlled_measurement {
                         clock.advance(Duration::from_millis(1));
                         sampler.note_ready();
                         release.send(()).unwrap();
-                        published.notified().await;
+                        readers.startup_published.notified().await;
                     }
                 }
             })
@@ -1825,7 +1841,7 @@ mod controlled_measurement {
             &handle,
             25,
             Arc::new(clock.clone()),
-            Default::default(),
+            facade.readers.clone(),
         )
         .expect("arm");
         runtime.wait_for_measurement_reads(1).await;
@@ -1847,6 +1863,9 @@ mod controlled_measurement {
         clock.advance(Duration::from_millis(10));
         assert_eq!(sampler.note_ready(), 60);
         release.send(()).unwrap();
+        real_time::bound(Duration::from_secs(4), facade.readers.process_idle())
+            .await
+            .expect("blocked read relinquished its permit");
         clock.advance(Duration::from_millis(15));
         runtime.wait_for_measurement_reads(2).await;
         sampler.sample_ready().await;
@@ -1867,6 +1886,138 @@ mod controlled_measurement {
         assert_eq!(startup.ready.unwrap().total_bytes, Some(13 * GIB));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    #[tokio::test]
+    async fn verified_identity_wakes_the_sampler_without_shifting_the_launch_grid() {
+        let (sampler, clock, runtime, facts) =
+            docker_sampler("delayed-identity", controlled_hardware()).await;
+        let epoch = sampler.epoch();
+        let next = real_time::bound(Duration::from_secs(4), clock.next_wake())
+            .await
+            .expect("pre-create pass finished");
+        assert_eq!(next, epoch + Duration::from_millis(25));
+
+        clock.advance(Duration::from_millis(7));
+        sampler.note_running(
+            &facts.workload_id,
+            &facts.runtime_process_id,
+            facts.process_id,
+            None,
+        );
+        runtime.wait_for_measurement_reads(1).await;
+        let next = real_time::bound(Duration::from_secs(4), clock.next_wake())
+            .await
+            .expect("identity read finished");
+        assert_eq!(next, epoch + Duration::from_millis(25));
+        clock.advance(Duration::from_millis(18));
+        runtime.wait_for_measurement_reads(2).await;
+        let next = real_time::bound(Duration::from_secs(4), clock.advance_to_next_wake())
+            .await
+            .expect("second pass finished");
+        assert_eq!(next, epoch + Duration::from_millis(50));
+        runtime.wait_for_measurement_reads(3).await;
+
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        let host = peak
+            .read_quality
+            .as_ref()
+            .unwrap()
+            .pools
+            .iter()
+            .find(|pool| pool.quantity() == MemoryQuantity::Host)
+            .unwrap();
+        assert_eq!(host.usable_reads, Some(2));
+        assert_eq!(host.first_usable_offset_ms, Some(7));
+        assert_eq!(host.last_usable_offset_ms, Some(25));
+
+        let evidence = startup.evidence.unwrap();
+        let [device] = evidence.bounds.as_slice() else {
+            panic!("one device bound")
+        };
+        assert_eq!(device.span.unwrap().start_since_launch_ms, Some(0));
+        assert_eq!(device.missed_sample_slots, Some(0));
+        let diagnostics = evidence.diagnostics.unwrap();
+        let verified = diagnostics
+            .stages
+            .iter()
+            .find(|stage| stage.kind() == StartupStageKind::IdentityVerified)
+            .unwrap();
+        assert_eq!(verified.span.unwrap().start_since_launch_ms, Some(7));
+        let hardware = diagnostics
+            .sources
+            .iter()
+            .find(|reader| reader.source() == StartupReadSource::HardwareSnapshot)
+            .unwrap();
+        assert_eq!(
+            (hardware.attempted_reads, hardware.completed_reads),
+            (Some(2), Some(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_hardware_keeps_one_read_in_flight_and_does_not_erase_host_samples() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let hardware = Arc::new(StalledHardware {
+            entered: Arc::new(Notify::new()),
+            calls: AtomicUsize::new(0),
+            blocked: Mutex::new(blocked),
+        });
+        let (sampler, clock, runtime, facts) =
+            docker_sampler("stalled-hardware", hardware.clone()).await;
+        real_time::bound(Duration::from_secs(4), hardware.entered.notified())
+            .await
+            .expect("hardware read started before identity");
+        sampler.note_running(
+            &facts.workload_id,
+            &facts.runtime_process_id,
+            facts.process_id,
+            None,
+        );
+
+        real_time::bound(Duration::from_secs(4), async {
+            for slot in 1..=4_u32 {
+                let due = sampler.epoch() + Duration::from_millis(25 * u64::from(slot));
+                while clock.now() < due {
+                    assert!(clock.advance_to_next_wake().await <= due);
+                }
+                runtime.wait_for_measurement_reads(slot as usize).await;
+            }
+        })
+        .await
+        .expect("sampling continues while hardware is blocked");
+        let mut startup = Default::default();
+        sampler.finish(&mut startup);
+        release.send(()).expect("release hardware after finish");
+        assert_eq!(hardware.calls.load(Ordering::SeqCst), 1);
+        let peak = startup.start_peak.unwrap();
+        let highest = peak.highest.expect("independent host reading");
+        assert_eq!(highest.host_bytes, Some(3 * GIB));
+        assert_eq!(highest.total_bytes, None);
+        assert!(highest.gpus.is_empty());
+        assert_eq!(peak.coverage.unwrap().missing_samples, 4);
+
+        let diagnostics = startup.evidence.unwrap().diagnostics.expect("reader state");
+        let source = diagnostics
+            .sources
+            .iter()
+            .find(|source| source.source() == StartupReadSource::HardwareSnapshot)
+            .unwrap();
+        assert_eq!(source.attempted_reads, Some(1));
+        assert_eq!(source.completed_reads, Some(0));
+        assert_eq!(source.skipped_slots, Some(3));
+        let gaps = diagnostics
+            .gaps
+            .iter()
+            .find(|gap| gap.source() == StartupReadSource::HardwareSnapshot)
+            .unwrap();
+        assert!(
+            gaps.spans
+                .iter()
+                .any(|gap| gap.reason() == StartupGapReason::ReaderBusy)
+        );
+    }
+
     #[tokio::test]
     async fn native_apple_sampler_counts_the_footprint_without_a_separate_host_charge() {
         let runtime = Arc::new(RecordingDevelopmentRuntime {
@@ -1901,25 +2052,61 @@ mod controlled_measurement {
             ("darwin", "arm64")
         );
         handle.machine = Some(machine);
-        let sampler = sampler::Sampler::arm(
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        *runtime.running.lock().unwrap() = false;
+        let mut sampler = sampler::Sampler::arm(
             runtime.clone(),
             facade.hardware.clone(),
             &launch,
             &handle,
             25,
-            facade.sample_clock.clone(),
-            Default::default(),
+            Arc::new(clock.clone()),
+            facade.readers.clone(),
         )
         .expect("arm");
-        runtime.wait_for_measurement_reads(2).await;
+        real_time::bound(Duration::from_secs(4), async {
+            clock.next_wake().await;
+            clock.advance(Duration::from_millis(8));
+            *runtime.running.lock().unwrap() = true;
+            let id = runtime.observed(&launch).workload_id;
+            dotcore_runtime::WorkloadStartObserver::workload_registered(&mut sampler, &id);
+            runtime.wait_for_measurement_reads(1).await;
+            assert_eq!(
+                clock.advance_to_next_wake().await - sampler.epoch(),
+                Duration::from_millis(25)
+            );
+            runtime.wait_for_measurement_reads(2).await;
+            clock.next_wake().await;
+            clock.advance(Duration::from_millis(1));
+        })
+        .await
+        .expect("registration and next scheduled footprint");
         let mut startup = Default::default();
         sampler.finish(&mut startup);
+        let diagnostics = startup.evidence.unwrap().diagnostics.unwrap();
+        let process = diagnostics
+            .sources
+            .iter()
+            .find(|reader| reader.source() == StartupReadSource::RuntimeProcess)
+            .unwrap();
+        // The initial probe and registration read share a slot, but both consumed time.
+        assert_eq!(
+            (
+                process.attempted_reads,
+                process.completed_reads,
+                process.skipped_slots
+            ),
+            (Some(3), Some(3), Some(0))
+        );
         let peak = startup.start_peak.unwrap();
         let quality = peak.read_quality.unwrap();
         let [total] = quality.pools.as_slice() else {
             panic!("one footprint")
         };
         assert_eq!(total.quantity(), MemoryQuantity::Total);
+        assert_eq!(total.usable_reads, Some(2));
+        assert_eq!(total.first_usable_offset_ms, Some(8));
+        assert_eq!(total.last_usable_offset_ms, Some(25));
         assert_eq!(
             total.method.unwrap().gpu_source(),
             GpuMemorySource::RuntimeReported
@@ -1939,6 +2126,7 @@ mod controlled_measurement {
             measurement_bytes: Some((Some(3 * GIB), 12 * GIB)),
             starts_on_create: true,
             reuse_measurement_pid_once: true,
+            native_launch_gates: Some(Default::default()),
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::with_create_gate()
         });
@@ -1947,6 +2135,8 @@ mod controlled_measurement {
         facade.namespace = DevelopmentRuntimeNamespace::derive("controlled-eof").expect("scope");
         facade.hardware = controlled_hardware();
         request.configuration.custom_argument_tokens.clear();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        facade.sample_clock = Arc::new(clock.clone());
         let gate = runtime.create_gate();
         let ControlFixture {
             control,
@@ -1954,6 +2144,19 @@ mod controlled_measurement {
             mut events,
         } = ControlFixture::new(root.join("records"));
         let driver = async {
+            let (prepare, launch) = runtime.native_launch_gates.as_ref().unwrap();
+            let origin = clock.now();
+            real_time::bound(Duration::from_secs(4), async {
+                prepare.entered.notified().await;
+                assert_eq!(clock.next_wake().await - origin, Duration::from_millis(25));
+                clock.advance(Duration::from_millis(3));
+                prepare.release.notify_one();
+                launch.entered.notified().await;
+                clock.advance(Duration::from_millis(5));
+                launch.release.notify_one();
+            })
+            .await
+            .expect("native preparation and execution permission");
             real_time::bound(Duration::from_secs(4), gate.entered.notified())
                 .await
                 .expect("runtime create entered");
@@ -1967,10 +2170,28 @@ mod controlled_measurement {
                 events.try_recv(),
                 Err(mpsc::error::TryRecvError::Empty)
             ));
-            runtime.wait_for_measurement_reads(4).await;
+            real_time::bound(Duration::from_secs(4), async {
+                // Registration must wake the first read before port settling or the next tick.
+                runtime.wait_for_measurement_reads(1).await;
+                for slot in 1..=3 {
+                    assert_eq!(
+                        clock.advance_to_next_wake().await - origin,
+                        Duration::from_millis(25 * slot)
+                    );
+                    runtime.wait_for_measurement_reads(slot as usize + 1).await;
+                }
+                clock.next_wake().await;
+                assert_eq!(runtime.measurement_reads.load(Ordering::SeqCst), 4);
+            })
+            .await
+            .expect("native samples before create returns");
+            clock.advance(Duration::from_millis(1));
             gate.release.notify_one();
+            real_time::bound(Duration::from_secs(4), gate.returning.notified())
+                .await
+                .expect("create returned before advancing to readiness");
             assert!(matches!(
-                event(&mut events).await,
+                clocked_event(&mut events, &clock).await,
                 MeasurementEvent::Ready(_)
             ));
             commands.send(Some(begin(1))).await.expect("begin");
@@ -2006,6 +2227,51 @@ mod controlled_measurement {
                             .pools
                             .iter()
                             .all(|pool| pool.gaps().any(|g| g == ReadGapReason::OwnershipLost))
+                    );
+                    let diagnostics = startup
+                        .evidence
+                        .as_ref()
+                        .unwrap()
+                        .diagnostics
+                        .as_ref()
+                        .unwrap();
+                    for (kind, at) in [
+                        (StartupStageKind::CreateSubmitted, 0),
+                        (StartupStageKind::ExecutionPermitted, 3),
+                        (StartupStageKind::IdentityVerified, 8),
+                        (StartupStageKind::CreateReturned, 76),
+                    ] {
+                        let stage = diagnostics
+                            .stages
+                            .iter()
+                            .find(|s| s.kind() == kind)
+                            .unwrap();
+                        assert_eq!(stage.count, Some(1), "{kind:?}");
+                        assert_eq!(
+                            stage.span.unwrap().start_since_launch_ms,
+                            Some(at),
+                            "{kind:?}"
+                        );
+                    }
+                    let host = quality
+                        .pools
+                        .iter()
+                        .find(|p| p.quantity() == MemoryQuantity::Host)
+                        .unwrap();
+                    assert_eq!(host.first_usable_offset_ms, Some(8));
+                    let gaps = &diagnostics.gaps;
+                    let total = gaps
+                        .iter()
+                        .find(|gap| gap.quantity() == MemoryQuantity::Total)
+                        .expect("total gaps");
+                    assert_eq!(
+                        total
+                            .spans
+                            .iter()
+                            .filter(|gap| gap.reason() == StartupGapReason::OwnershipLost)
+                            .map(|gap| gap.slots)
+                            .sum::<u32>(),
+                        1
                     );
                     assert!(
                         startup
@@ -2624,6 +2890,7 @@ mod controlled_measurement {
         let sample_entered = Arc::new(Notify::new());
         let (release, blocked) = std::sync::mpsc::channel();
         facade.hardware = Arc::new(StalledHardware {
+            calls: AtomicUsize::new(0),
             entered: sample_entered.clone(),
             blocked: Mutex::new(blocked),
         });
@@ -2646,9 +2913,15 @@ mod controlled_measurement {
             (commands, events, ack)
         };
         let (result, pipes) = tokio::join!(facade.measure(request, control), keep_output_blocked);
+        let idle = facade.readers.hardware_idle();
+        tokio::pin!(idle);
+        assert!(futures_util::poll!(&mut idle).is_pending());
         release
             .send(())
             .expect("release sampler only after cleanup returned");
+        real_time::bound(Duration::from_secs(4), idle)
+            .await
+            .expect("the next launch can use the reader once its physical call exits");
         drop(pipes);
         server.abort();
         assert_eq!(
@@ -2725,14 +2998,14 @@ mod controlled_measurement {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
-    // A clock wake can now be the attribution deadline. Advance only after publication.
+    // Only a published tick can authorize the driver to advance to the next one.
     async fn wait_for_process_sample(
         facade: &DirectWorkloadFacade,
         runtime: &RecordingDevelopmentRuntime,
         clock: &VirtualClock,
     ) {
         loop {
-            facade.startup_published.notified().await;
+            facade.readers.startup_published.notified().await;
             if runtime.measurement_reads.load(Ordering::SeqCst) != 0 {
                 return;
             }
@@ -2881,7 +3154,49 @@ mod controlled_measurement {
         }
     }
 
+    async fn docker_sampler(
+        case: &str,
+        hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
+    ) -> (
+        sampler::Sampler,
+        VirtualClock,
+        Arc<RecordingDevelopmentRuntime>,
+        DevelopmentLaunchFacts,
+    ) {
+        let runtime = Arc::new(RecordingDevelopmentRuntime {
+            measurement_bytes: Some((Some(3 * GIB), 0)),
+            ..Default::default()
+        });
+        let (mut facade, request, root, path) = direct_fixture(runtime.clone(), case, true);
+        facade.namespace = DevelopmentRuntimeNamespace::derive(case).unwrap();
+        facade.hardware = controlled_hardware();
+        let facts = facade
+            .launch(
+                request,
+                CancellationToken::new(),
+                DevelopmentLaunchProgress::default(),
+            )
+            .await
+            .expect("fixture launch");
+        let handle = facade.inspect_handle(&path).await.unwrap().handle;
+        let launch = runtime.launches().pop().unwrap();
+        let clock = VirtualClock::starting_at(std::time::UNIX_EPOCH);
+        let sampler = sampler::Sampler::arm(
+            runtime.clone(),
+            hardware,
+            &launch,
+            &handle,
+            25,
+            Arc::new(clock.clone()),
+            facade.readers.clone(),
+        )
+        .expect("arm");
+        std::fs::remove_dir_all(root).expect("cleanup");
+        (sampler, clock, runtime, facts)
+    }
+
     struct StalledHardware {
+        calls: AtomicUsize,
         entered: Arc<Notify>,
         blocked: Mutex<std::sync::mpsc::Receiver<()>>,
     }
@@ -2896,12 +3211,14 @@ mod controlled_measurement {
         }
 
         fn sample_memory(&self) -> MemorySample {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_one();
-            self.blocked
+            // Dropping the sender also releases the reader if a test assertion fails.
+            let _ = self
+                .blocked
                 .lock()
                 .expect("blocked sampler receiver")
-                .recv()
-                .expect("release sample");
+                .recv();
             memory_sample(32 * GIB, None, &[])
         }
     }
@@ -5286,6 +5603,7 @@ impl dotcore_artifact::LocalImageIdentityResolver for RecordingOciPreparer {
 struct CreateGate {
     entered: Notify,
     release: Notify,
+    returning: Notify,
 }
 
 #[derive(Default)]
@@ -5298,6 +5616,7 @@ struct RecordingDevelopmentRuntime {
     additional_observations: Mutex<Vec<WorkloadObservation>>,
     process_override: Mutex<Option<DevelopmentProcessFacts>>,
     create_gate: Mutex<Option<Arc<CreateGate>>>,
+    native_launch_gates: Option<(CreateGate, CreateGate)>,
     namespace_checks: AtomicUsize,
     measurement_reads: AtomicUsize,
     reuse_measurement_pid_once: bool,
@@ -5635,6 +5954,7 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
     fn create<'a>(
         &'a self,
         workload: &'a WorkloadLaunch,
+        mut observer: Option<&'a mut dyn dotcore_runtime::WorkloadStartObserver>,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(async move {
             self.mutations.lock().expect("mutations").push("create");
@@ -5644,15 +5964,30 @@ impl DevelopmentRuntime for RecordingDevelopmentRuntime {
                 gate.entered.notify_one();
                 gate.release.notified().await;
             }
+            if let Some((prepare, _)) = &self.native_launch_gates {
+                prepare.entered.notify_one();
+                prepare.release.notified().await;
+            }
+            if let Some(observer) = observer.as_mut() {
+                observer.before_start();
+            }
+            if let Some((_, launch)) = &self.native_launch_gates {
+                launch.entered.notify_one();
+                launch.release.notified().await;
+            }
             self.launches
                 .lock()
                 .expect("Runtime launches")
                 .push(workload.clone());
             *self.running.lock().expect("running") = self.starts_on_create;
             *self.present.lock().expect("present") = true;
+            if let Some(observer) = observer {
+                observer.workload_registered(&self.observed(workload).workload_id);
+            }
             if hold_running_create && let Some(gate) = &gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
+                gate.returning.notify_one();
             }
             if let Some(error) = self.injected_failure("create") {
                 return Err(error);

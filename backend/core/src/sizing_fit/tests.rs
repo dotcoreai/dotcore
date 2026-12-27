@@ -4485,6 +4485,76 @@ fn planned_assessment_keeps_missing_launches_and_separates_checks_from_fit() {
     let report = assessment::assess(&catalog, &expected, &lines).unwrap();
     assert_eq!(report[0]["status"], "passed");
     assert_eq!(report[1]["status"], "missing_launch");
+    let legacy = &report[0]["startup_diagnosis"];
+    assert_eq!(legacy["diagnostics_recorded"], false);
+    assert!(legacy["longest_unexplained"].is_null());
+    assert!(legacy["readers"].is_null());
+    assert_eq!(legacy["safety"], "not_assessed");
+    assert_eq!(
+        legacy["observed_lower_bounds"],
+        report[0]["startup"]["startPeak"]["highest"]
+    );
+
+    // Both launch paths supply millisecond offsets from the recorder's monotonic clock.
+    let mut trace = crate::hardware::StartupTrace::default();
+    for (kind, start, end) in [
+        (record::StartupStageKind::ReadinessProbe, 0, 30),
+        (record::StartupStageKind::ContextVerification, 70, 100),
+    ] {
+        trace.stage(record::StartupStage {
+            kind: kind.into(),
+            status: record::StartupObservationStatus::Observed.into(),
+            source: record::StartupTimingSource::RecorderMonotonic.into(),
+            span: Some(record::LaunchTimeSpan {
+                start_since_launch_ms: Some(start),
+                end_since_launch_ms: Some(end),
+            }),
+            ..Default::default()
+        });
+    }
+    let mut timed = lines.clone();
+    let startup = launch_mut(&mut timed[0]).startup.as_mut().unwrap();
+    startup.evidence = Some(record::StartupEvidence {
+        diagnostics: Some(trace.finish(std::time::Duration::from_millis(startup.duration_ms))),
+        ..Default::default()
+    });
+    let timed_report = assessment::assess(&catalog, &expected, &timed).unwrap();
+    let stages = &timed_report[0]["startup"]["evidence"]["diagnostics"]["stages"];
+    assert_eq!(stages[0]["timingUncertaintyMs"], "1");
+    assert_eq!(stages[1]["timingUncertaintyMs"], "1");
+    assert_eq!(
+        timed_report[0]["startup_diagnosis"]["longest_unexplained"],
+        serde_json::json!({"start_ms":29,"end_ms":71,"duration_ms":42})
+    );
+    assert_eq!(timed_report[0]["sizing"], report[0]["sizing"]);
+    assert_eq!(timed_report[0]["status"], "passed");
+
+    let mut stopped = lines.clone();
+    let startup = launch_mut(&mut stopped[0]).startup.as_mut().unwrap();
+    startup.set_outcome(StartupOutcome::Stopped);
+    startup.start_peak = None;
+    startup.evidence = Some(record::StartupEvidence {
+        diagnostics: Some(record::StartupDiagnostics {
+            stages: vec![record::StartupStage {
+                kind: record::StartupStageKind::MainLoad.into(),
+                status: record::StartupObservationStatus::Interrupted.into(),
+                source: record::StartupTimingSource::RecorderMonotonic.into(),
+                timing_uncertainty_ms: Some(0),
+                span: Some(record::LaunchTimeSpan {
+                    start_since_launch_ms: Some(5),
+                    end_since_launch_ms: Some(100),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let interrupted = assessment::assess(&catalog, &expected, &stopped).unwrap();
+    assert_eq!(interrupted[0]["status"], "incomplete");
+    let diagnosis = &interrupted[0]["startup_diagnosis"];
+    assert!(diagnosis["observed_lower_bounds"].is_null());
+    assert_eq!(diagnosis["longest_unexplained"]["duration_ms"], 100);
 
     // Each memory method must reach the same placement gate.
     let mut process_tree = lines.clone();
