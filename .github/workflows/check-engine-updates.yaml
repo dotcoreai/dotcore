@@ -1,5 +1,7 @@
-# Preview engine release recommendations on manual runs from main.
-name: Engine releases
+# Investigate upstream engine releases, relevant changes and known issues.
+# Draft a GitHub issue per engine explaining whether to upgrade, why, and what it takes.
+# Show the drafts in the Actions run summary without publishing them.
+name: Check for engine updates
 
 on:
   workflow_dispatch:
@@ -70,9 +72,14 @@ jobs:
 
             ## What deserves an update
 
-            Check open and closed issues and pull requests. Aim for one living thread per engine. Respect
-            closed decisions, preserve human notes and avoid duplicating work underway. A new blocker can
-            change the recommendation even without a new release. Leave unchanged threads alone.
+            Check open and closed Dotcore issues and pull requests with the `engine-bump` label.
+            Search by engine name too, so you find unlabeled work. Aim for one living thread per
+            engine. Respect closed decisions, preserve human notes and avoid duplicating work
+            underway. A new blocker can change the recommendation even without a new release.
+            Leave unchanged threads alone.
+
+            In the summary, suggest `engine-bump` for new tracking issues and existing ones
+            missing the label, whoever opened them. Don't apply labels in this preview.
 
             For each worthwhile update, draft a title and body for a new issue or link the existing thread
             and draft the revised bot text. On a human-owned issue, propose a single bot comment instead.
