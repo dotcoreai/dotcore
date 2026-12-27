@@ -15,9 +15,10 @@ use dotcore_proto::dotcore::{
     model::v1::ResolvedLocalModelDeploymentSnapshot,
     telemetry::record::v1::{
         ActiveLoadEvidence, CapacityPolicy, ConcurrentRequest, ControlledDevelopmentRun,
-        DevelopmentLoad, DevelopmentRun, DevelopmentScenario, EngineFactSource, LaunchLine,
-        LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak, RecordLine,
-        RequestLoad, ScenarioWork, Startup, StartupOutcome, TimingSource, record_line::Line,
+        DevelopmentLoad, DevelopmentRun, DevelopmentScenario, EngineFactSource, LaunchKey,
+        LaunchLine, LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak,
+        QualificationCase, QualificationSuite, QualificationVerdict, RecordLine, RequestLoad,
+        ScenarioWork, Startup, StartupOutcome, TimingSource, record_line::Line,
         startup::EngineFigures,
     },
 };
@@ -33,6 +34,7 @@ use super::{
     OwnershipHandleFile,
     coverage::ceil_millis,
     development_endpoints, matches_handle_identity, note_ready,
+    qualification::{QualificationAttempt, valid_verdict},
     sampler::{Sampler, ScenarioClose},
     telemetry,
 };
@@ -100,6 +102,15 @@ pub enum MeasurementControl {
         active_proof: Option<AfterActivity>,
     },
 
+    /// Ends a single-request qualification window with the caller's typed checks.
+    EndCase {
+        number: u32,
+        observed: RequestLoad,
+        outcome: MeasurementOutcome,
+        work: Option<ScenarioWork>,
+        verdict: QualificationVerdict,
+    },
+
     Finish,
 }
 
@@ -160,9 +171,28 @@ pub struct MeasurementResult {
     pub outcome: MeasurementOutcome,
     pub reason: &'static str,
     pub record_path: Option<PathBuf>,
+    pub startup_outcome: Option<StartupOutcome>,
+    pub session_outcome: MeasurementOutcome,
+    pub session_reason: &'static str,
     pub launch_record_id: Option<String>,
+    pub launch_key: Option<LaunchKey>,
+    pub scenario_records: Vec<ScenarioReceipt>,
     pub scenarios: usize,
     pub cleanup_confirmed: bool,
+}
+
+/// One scenario in a confirmed publication. Its outcome is independent of the session outcome.
+pub struct ScenarioReceipt {
+    pub number: u32,
+    pub record_id: String,
+    pub outcome: MeasurementOutcome,
+}
+
+struct Publication {
+    path: PathBuf,
+    id: String,
+    key: LaunchKey,
+    scenarios: Vec<ScenarioReceipt>,
 }
 
 impl DirectWorkloadFacade {
@@ -171,6 +201,16 @@ impl DirectWorkloadFacade {
         &self,
         request: DirectWorkloadLaunchRequest,
         control: ControlledMeasurement,
+    ) -> MeasurementResult {
+        self.measure_with_attempt(request, control, None).await
+    }
+
+    /// Records a controlled launch, optionally bound to a predeclared qualification attempt.
+    pub async fn measure_with_attempt(
+        &self,
+        request: DirectWorkloadLaunchRequest,
+        control: ControlledMeasurement,
+        attempt: Option<QualificationAttempt>,
     ) -> MeasurementResult {
         let ControlledMeasurement {
             capacity_comparison,
@@ -182,7 +222,10 @@ impl DirectWorkloadFacade {
             cancellation,
         } = control;
         let mut custody = LaunchCustody::default();
-        let mut session = Session::default();
+        let mut session = Session {
+            attempt,
+            ..Default::default()
+        };
         let mut cause = if !(20..=50).contains(&interval_ms) {
             End::Failed("invalid_interval")
         } else if capacity_comparison == Some(CapacityPolicy::Unspecified) {
@@ -270,6 +313,12 @@ impl DirectWorkloadFacade {
                 &mut session.startup,
             ));
         }
+        let session_outcome = cause.outcome();
+        let session_reason = cause.reason();
+        let startup_outcome = launch_record
+            .as_ref()
+            .and_then(|launch| launch.startup.as_ref())
+            .map(Startup::outcome);
         let cleanup_confirmed = if let Some(handle) = custody.handle.as_mut() {
             match real_time::bound(
                 CLEANUP_TIMEOUT,
@@ -294,6 +343,8 @@ impl DirectWorkloadFacade {
         let scenarios = session.scenarios.len();
         let mut record_path = None;
         let mut launch_record_id = None;
+        let mut launch_key = None;
+        let mut scenario_records = Vec::new();
         if let (Some(mut launch), Some(sampler), Some(handle)) =
             (launch_record, &custody.sampler, &custody.handle)
         {
@@ -302,6 +353,15 @@ impl DirectWorkloadFacade {
                     outcome: cause.outcome().into(),
                     end_since_launch_ms: cleanup_confirmed.then(|| sampler.elapsed()),
                     capacity_decision: custody.capacity_decision.take(),
+                    session_outcome: session_outcome.into(),
+                    cleanup_confirmed: Some(cleanup_confirmed),
+                    suite: if session.attempt.is_some() {
+                        QualificationSuite::ChatV1
+                    } else {
+                        QualificationSuite::Unspecified
+                    }
+                    .into(),
+                    attempt_id: session.attempt.map(QualificationAttempt::into_id),
                 }),
                 ..DevelopmentRun::default()
             });
@@ -313,19 +373,18 @@ impl DirectWorkloadFacade {
                 .spawn(move || {
                     // Keep scope and handle custody through publication, without reacquiring either.
                     let _custody = custody;
-                    let _ = sent.send(write_records(
-                        directory,
-                        &day,
-                        key,
-                        launch,
-                        session.scenarios,
-                    ));
+                    let sink = FileTelemetrySink::new(directory);
+                    let _ = sent.send(write_records(key, launch, session.scenarios, |line| {
+                        Ok(sink.append(line, &day)?)
+                    }));
                 });
             if writer.is_ok()
-                && let Ok(Ok(Ok((path, id)))) = real_time::bound(RECORD_TIMEOUT, saved).await
+                && let Ok(Ok(Ok(publication))) = real_time::bound(RECORD_TIMEOUT, saved).await
             {
-                record_path = Some(path);
-                launch_record_id = Some(id);
+                record_path = Some(publication.path);
+                launch_record_id = Some(publication.id);
+                launch_key = Some(publication.key);
+                scenario_records = publication.scenarios;
             } else {
                 cause = End::Failed("recording_unconfirmed");
             }
@@ -334,7 +393,12 @@ impl DirectWorkloadFacade {
             outcome: cause.outcome(),
             reason: cause.reason(),
             record_path,
+            startup_outcome,
+            session_outcome,
+            session_reason,
             launch_record_id,
+            launch_key,
+            scenario_records,
             scenarios,
             cleanup_confirmed,
         }
@@ -466,24 +530,43 @@ impl DirectWorkloadFacade {
                     };
                     MeasurementEvent::ActivityClosed(number, ceil_millis(mark))
                 }
-                Some(Some(MeasurementControl::End {
-                    number,
-                    observed,
-                    outcome,
-                    work,
-                    active_proof,
-                })) => {
-                    if !session.matches_open(number) {
-                        return End::Failed("invalid_end");
-                    }
-                    let (drain, verified) = match session.accept_end(
-                        sampler,
-                        deadline,
-                        work,
-                        observed,
-                        outcome,
-                        active_proof,
-                    ) {
+                Some(Some(
+                    end @ (MeasurementControl::End { .. } | MeasurementControl::EndCase { .. }),
+                )) => {
+                    let report = match end {
+                        MeasurementControl::End {
+                            number,
+                            observed,
+                            outcome,
+                            work,
+                            active_proof,
+                        } => EndReport {
+                            number,
+                            observed,
+                            outcome,
+                            work,
+                            proof: active_proof,
+                            verdict: None,
+                        },
+                        MeasurementControl::EndCase {
+                            number,
+                            observed,
+                            outcome,
+                            work,
+                            verdict,
+                        } => EndReport {
+                            number,
+                            observed,
+                            outcome,
+                            work,
+                            proof: None,
+                            verdict: Some(verdict),
+                        },
+                        _ => unreachable!(),
+                    };
+                    let number = report.number;
+                    let outcome = report.outcome;
+                    let (drain, verified) = match session.accept_end(sampler, deadline, report) {
                         Ok(accepted) => accepted,
                         Err(end) => return end,
                     };
@@ -724,8 +807,18 @@ impl DirectWorkloadFacade {
     }
 }
 
+struct EndReport {
+    number: u32,
+    observed: RequestLoad,
+    outcome: MeasurementOutcome,
+    work: Option<ScenarioWork>,
+    proof: Option<AfterActivity>,
+    verdict: Option<QualificationVerdict>,
+}
+
 #[derive(Default)]
 struct Session {
+    attempt: Option<QualificationAttempt>,
     ready_since: Option<u64>,
     startup: Startup,
     open: Option<DevelopmentScenario>,
@@ -805,11 +898,18 @@ impl Session {
         &mut self,
         sampler: &'a Sampler,
         deadline: Instant,
-        work: Option<ScenarioWork>,
-        observed: RequestLoad,
-        outcome: MeasurementOutcome,
-        proof: Option<AfterActivity>,
+        EndReport {
+            number,
+            work,
+            observed,
+            outcome,
+            proof,
+            verdict,
+        }: EndReport,
     ) -> Result<(Option<ScenarioClose<'a>>, Option<ActiveLoadEvidence>), End> {
+        if !self.matches_open(number) {
+            return Err(End::Failed("invalid_end"));
+        }
         let finished = outcome == MeasurementOutcome::Finished;
         if !matches!(
             outcome,
@@ -852,6 +952,15 @@ impl Session {
             return Err(End::Failed("invalid_scenario_work"));
         }
 
+        if self.attempt.is_some() != verdict.is_some()
+            || verdict.as_ref().is_some_and(|value| {
+                !self.accepts_case(value.case())
+                    || !valid_verdict(value, &observed, received.saturating_sub(self.began_at))
+            })
+        {
+            return Err(End::Failed("invalid_verdict"));
+        }
+
         let verified = if let Some(proof) = proof {
             let activity = self
                 .activity
@@ -870,7 +979,26 @@ impl Session {
                 .map_or_else(|| ceil_millis(received), ScenarioClose::received_ms),
         );
         scenario.work = work;
+        scenario.verdict = verdict;
         Ok((drain, verified))
+    }
+
+    fn accepts_case(&self, case: QualificationCase) -> bool {
+        use QualificationCase::*;
+
+        let mut previous = self
+            .scenarios
+            .iter()
+            .filter_map(|memory| Some(memory.scenario.as_ref()?.verdict.as_ref()?.case()));
+        if previous.clone().any(|seen| seen == case) {
+            return false;
+        }
+        match case {
+            StreamOne => previous.next_back() == Some(StreamWarmup),
+            StreamTwo => previous.next_back() == Some(StreamOne),
+            StreamThree => previous.next_back() == Some(StreamTwo),
+            _ => true,
+        }
     }
 
     fn close_open(&mut self, sampler: &Sampler, outcome: MeasurementOutcome) {
@@ -1255,13 +1383,12 @@ fn controlled_launch(
 }
 
 fn write_records(
-    directory: PathBuf,
-    day: &str,
-    key: dotcore_proto::dotcore::telemetry::record::v1::LaunchKey,
+    key: LaunchKey,
     launch: LaunchLine,
     scenarios: Vec<MemoryLine>,
-) -> anyhow::Result<(PathBuf, String)> {
-    let sink = FileTelemetrySink::new(directory);
+    mut append: impl FnMut(&RecordLine) -> anyhow::Result<PathBuf>,
+) -> anyhow::Result<Publication> {
+    let mut receipts = Vec::with_capacity(scenarios.len());
     let line = |line| RecordLine {
         record_id: new_record_id(),
         key: Some(key.clone()),
@@ -1269,15 +1396,29 @@ fn write_records(
     };
     // Commit completion last. If a scenario append fails, its predecessors remain readable but
     // cannot be admitted as sizing evidence without their controlled launch line.
-    for scenario in scenarios {
-        sink.append(&line(Line::Memory(scenario)), day)
-            .context("append controlled scenario record")?;
+    for memory in scenarios {
+        let scenario = memory
+            .scenario
+            .as_ref()
+            .context("missing controlled scenario")?;
+        let number = scenario.number;
+        let outcome = scenario.outcome();
+        let record = line(Line::Memory(memory));
+        append(&record).context("append controlled scenario record")?;
+        receipts.push(ScenarioReceipt {
+            number,
+            outcome,
+            record_id: record.record_id,
+        });
     }
     let launch = line(Line::Launch(launch));
-    let path = sink
-        .append(&launch, day)
-        .context("append controlled launch record")?;
-    Ok((path, launch.record_id))
+    let path = append(&launch).context("append controlled launch record")?;
+    Ok(Publication {
+        path,
+        id: launch.record_id,
+        key,
+        scenarios: receipts,
+    })
 }
 
 #[cfg(test)]
@@ -1299,6 +1440,65 @@ mod tests {
             basalt, http::read_request, loopback_endpoint, strata, unsigned_parameter_values,
         },
     };
+
+    #[test]
+    fn qualification_rejects_duplicate_cases_and_skipped_stream_boundaries() {
+        use QualificationCase::*;
+
+        let mut session = Session::default();
+        assert!(!session.accepts_case(StreamOne));
+        for case in [Answer, StreamWarmup, StreamOne, StreamTwo, StreamThree] {
+            assert!(session.accepts_case(case));
+            if case == StreamWarmup {
+                assert!(!session.accepts_case(StreamThree));
+            }
+            session.scenarios.push(MemoryLine {
+                scenario: Some(DevelopmentScenario {
+                    verdict: Some(QualificationVerdict {
+                        case: case.into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            assert!(!session.accepts_case(case));
+        }
+    }
+
+    #[test]
+    fn partial_scenario_or_launch_append_never_yields_a_receipt() {
+        for fail_at in 0..3 {
+            let mut written = Vec::new();
+            let result = write_records(
+                LaunchKey::default(),
+                LaunchLine::default(),
+                (1..=2)
+                    .map(|number| MemoryLine {
+                        scenario: Some(DevelopmentScenario {
+                            number,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .collect(),
+                |line| {
+                    if written.len() == fail_at {
+                        anyhow::bail!("injected failure");
+                    }
+                    written.push(line.clone());
+                    Ok(PathBuf::new())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(written.len(), fail_at);
+            assert!(
+                written
+                    .iter()
+                    .all(|line| matches!(line.line, Some(Line::Memory(_))))
+            );
+        }
+    }
 
     #[test]
     fn controlled_records_keep_only_comparable_logging_arguments() {

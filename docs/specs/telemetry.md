@@ -109,6 +109,14 @@ sequenceDiagram
 - Attempt bounded cleanup even on failure or cancellation. Report unconfirmed cleanup. After an
   abrupt exit, the ownership handle allows recovery of that workload only. An interrupted session
   cannot count as a success.
+- For qualification, the caller identifies each planned attempt before starting it. It reports
+  which checks from a known test version passed, failed or could not be judged, separately from
+  whether the requests succeeded. These are the caller's verdicts, not a replay of the answers.
+  Timing results distinguish warmups from measured repetitions and identify the measurement
+  boundaries and token counts. Neither the test content nor hashes of that content are recorded.
+- After writing the records, the session identifies the launch and each scenario by their record
+  identities. Recording, cleanup and individual test results are separate outcomes. A finished
+  session alone proves none of them.
 
 ### Reading the records
 
@@ -121,6 +129,9 @@ flowchart LR
 
 - Join records by launch and count identical copies once. Conflicting copies cannot establish a
   match. Read intact files even if another file is unreadable. Count orphaned batches as unmatched.
+- For a planned set of measurements, the sizing tools compare the caller's expected attempts and
+  checks with the records. They report missing or conflicting evidence, not just the surviving
+  results. Whether a check passed is separate from whether the measurement can support a fit.
 - A strict comparison accounts for every expected launch and scenario, including missing attempts.
   Match artifact binding, builds, machine, settings, measurement method and source. Unknown build
   or catalog revisions cannot establish a match. Keep requested, derived and reported values distinct.

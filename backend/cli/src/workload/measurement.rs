@@ -14,11 +14,13 @@ use anyhow::{Context, Result};
 use clap::Args;
 use dotcore::development::{
     ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
+    QualificationAttempt,
 };
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::telemetry::record::v1::{
-    CapacityPolicy, ConcurrentRequest, DevelopmentLoad, EngineFactSource, LaunchTimeSpan,
-    MeasurementOutcome, RequestLoad, ScenarioWork,
+    CapacityPolicy, CheckOutcome, ConcurrentRequest, DevelopmentLoad, EngineFactSource,
+    LaunchTimeSpan, MeasurementOutcome, QualificationCase, QualificationVerdict, RequestLoad,
+    ScenarioWork,
 };
 use serde::{
     Deserialize,
@@ -60,11 +62,23 @@ After activity_closed is received, take a fresh scoped engine observation and th
   {"baselineSinceLaunchMs":200,"observedSinceLaunchMs":250,"heldSinceLaunchMs":80,"requests":[{"requestIndex":1,"progressAfterTokens":3,"contextTokens":4096}]}
 Use ordered, one-based local request indices. Omit the activity controls if you cannot establish these facts. The full window still records closing samples separately.
 
-Finish emits a terminal result after cleanup and recording."#
+For chat-v1, predeclare a fresh random attempt ID and the expected cases before launch. End each single-request case with a verdict, for example "verdict":{"case":"QUALIFICATION_CASE_ANSWER","answerMatch":"CHECK_OUTCOME_PASS"}. Use CHECK_OUTCOME_PASS, FAIL, UNSUPPORTED or UNOBSERVED with the same prefix. Report actual request counts even on a failed check. Without a request, send an empty observed object and only unsupported or unobserved checks.
+Cases (QUALIFICATION_CASE_ prefix): ANSWER needs answerMatch; THINKING_OFF also needs thinkingControl; THINKING_ON needs both plus reasoningSeparated; TOOL needs toolParsed and argumentsMatch; REFUSAL needs expectedRefusal for an invalid request.
+For STREAM_WARMUP then STREAM_ONE, STREAM_TWO and STREAM_THREE, use "timing":{"source":"TIMING_SOURCE_DIRECT_CALLER","firstContentUs":"90000","finishUs":"585000","remainingTokens":99} inside verdict on success. Measure from send to first nonempty answer content and to stream completion. Use the reported completion count less one (100-token limit).
+
+Finish emits a terminal result after cleanup and recording. Check session, cleanup and publication separately. Only a confirmed publication identifies the launch key and scenario records. A finished session does not imply passing checks."#
 )]
 pub(super) struct MeasureArgs {
     #[command(flatten)]
     launch: LaunchArgs,
+
+    /// Versioned qualification fixtures. Requires a fresh predeclared attempt ID.
+    #[arg(long, requires = "attempt_id", value_parser = ["chat-v1"])]
+    suite: Option<String>,
+
+    /// Random nonzero 128-bit qualification identifier in 32 lowercase hex digits.
+    #[arg(long, requires = "suite", value_parser = parse_attempt)]
+    attempt_id: Option<QualificationAttempt>,
 
     /// Deadline for launch and load, excluding bounded cleanup and record publication.
     #[arg(long, default_value_t = 300_000, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
@@ -81,6 +95,11 @@ pub(super) struct MeasureArgs {
     capacity_comparison: Option<CapacityPolicy>,
 }
 
+fn parse_attempt(value: &str) -> Result<QualificationAttempt, &'static str> {
+    QualificationAttempt::chat_v1(value)
+        .ok_or("expected a nonzero random ID in 32 lowercase hex digits")
+}
+
 fn parse_capacity_policy(value: &str) -> Result<CapacityPolicy, &'static str> {
     match value {
         "free-now" => Ok(CapacityPolicy::FreeNow),
@@ -88,6 +107,7 @@ fn parse_capacity_policy(value: &str) -> Result<CapacityPolicy, &'static str> {
         _ => Err("use free-now or total"),
     }
 }
+
 pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<()> {
     let deadline = Instant::now() + Duration::from_millis(args.duration_ms);
     let cancellation = CancellationToken::new();
@@ -152,7 +172,7 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
             Ok((directory, facade, request)) => {
                 recovery_handle = Some(request.handle_path.clone());
                 facade
-                    .measure(
+                    .measure_with_attempt(
                         request,
                         ControlledMeasurement {
                             interval_ms: args.interval_ms,
@@ -163,6 +183,7 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
                             output: events,
                             cancellation,
                         },
+                        args.attempt_id,
                     )
                     .await
             }
@@ -172,25 +193,8 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
     // Stop forwarding new boundaries before sending the terminal result to the same writer.
     forwarding.abort();
     let _ = forwarding.await;
-    let outcome = match result.outcome {
-        MeasurementOutcome::Finished => "finished",
-        MeasurementOutcome::Interrupted => "interrupted",
-        MeasurementOutcome::Failed => "failed",
-        _ => "unknown",
-    };
     let (flushed, ack) = oneshot::channel();
-    let terminal = envelope(
-        "terminal",
-        json!({
-            "outcome": outcome,
-            "reason": result.reason,
-            "record_path": result.record_path,
-            "launch_record_id": result.launch_record_id,
-            "scenarios": result.scenarios,
-            "cleanup_confirmed": result.cleanup_confirmed,
-            "handle": recovery_handle,
-        }),
-    );
+    let terminal = terminal_event(&result, recovery_handle.as_deref());
     let wrote = matches!(
         real_time::bound(TERMINAL_WRITE_TIMEOUT, async {
             writer.send((terminal, flushed)).await.ok()?;
@@ -211,6 +215,37 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
         }
         .into()),
     }
+}
+
+fn terminal_event(result: &MeasurementResult, recovery_handle: Option<&std::path::Path>) -> Value {
+    let outcome = |value| match value {
+        MeasurementOutcome::Finished => "finished",
+        MeasurementOutcome::Interrupted => "interrupted",
+        MeasurementOutcome::Failed => "failed",
+        _ => "unknown",
+    };
+    envelope(
+        "terminal",
+        json!({
+            "outcome": outcome(result.outcome),
+            "reason": result.reason,
+            "startup_outcome": result.startup_outcome,
+            "session_outcome": outcome(result.session_outcome),
+            "session_reason": result.session_reason,
+            "publication_confirmed": result.launch_key.is_some(),
+            "launch_key": result.launch_key,
+            "scenario_records": result.scenario_records.iter().map(|receipt| json!({
+                "number": receipt.number,
+                "record_id": receipt.record_id,
+                "outcome": outcome(receipt.outcome),
+            })).collect::<Vec<_>>(),
+            "record_path": result.record_path,
+            "launch_record_id": result.launch_record_id,
+            "scenarios": result.scenarios,
+            "cleanup_confirmed": result.cleanup_confirmed,
+            "handle": recovery_handle,
+        }),
+    )
 }
 
 fn register_signals(cancellation: CancellationToken) -> io::Result<tokio::task::JoinHandle<()>> {
@@ -268,7 +303,12 @@ fn early(outcome: MeasurementOutcome, reason: &'static str) -> MeasurementResult
         outcome,
         reason,
         record_path: None,
+        startup_outcome: None,
+        session_outcome: outcome,
+        session_reason: reason,
         launch_record_id: None,
+        launch_key: None,
+        scenario_records: Vec::new(),
         scenarios: 0,
         cleanup_confirmed: true,
     }
@@ -407,6 +447,8 @@ enum Wire {
         work: Option<ControlFields>,
         #[serde(default, deserialize_with = "present")]
         activity: Option<WireActivityProof>,
+        #[serde(default, deserialize_with = "present")]
+        verdict: Option<ControlFields>,
     },
 
     Finish {},
@@ -519,6 +561,7 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
             outcome,
             work,
             activity,
+            verdict,
         } => {
             let observed = numeric_fields::<RequestLoad>(
                 observed,
@@ -546,7 +589,18 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                 Some(raw) => Some(work_fields(raw)?),
                 None => None,
             };
-            if let Some(activity) = activity {
+            if let Some(raw) = verdict {
+                if activity.is_some() {
+                    return None;
+                }
+                Some(MeasurementControl::EndCase {
+                    number,
+                    observed,
+                    outcome,
+                    work,
+                    verdict: verdict_fields(raw)?,
+                })
+            } else if let Some(activity) = activity {
                 bounded_requests(activity.requests.len())?;
                 Some(MeasurementControl::end_with_activity(
                     number,
@@ -599,6 +653,29 @@ fn numeric_fields<T: DeserializeOwned>(
         } else {
             allowed.contains(&key) && control_unsigned(field)
         }
+    })
+}
+
+fn verdict_fields(fields: ControlFields) -> Option<QualificationVerdict> {
+    control_fields(fields, |key, field| match key {
+        "case" => field
+            .as_str()
+            .and_then(QualificationCase::from_str_name)
+            .is_some_and(|case| case != QualificationCase::Unspecified),
+        "answerMatch" | "reasoningSeparated" | "thinkingControl" | "toolParsed"
+        | "argumentsMatch" | "expectedRefusal" => field
+            .as_str()
+            .and_then(CheckOutcome::from_str_name)
+            .is_some_and(|outcome| outcome != CheckOutcome::Unspecified),
+        "timing" => field.as_object().is_some_and(|timing| {
+            timing.len() == 4
+                && timing.get("source").and_then(Value::as_str)
+                    == Some("TIMING_SOURCE_DIRECT_CALLER")
+                && ["firstContentUs", "finishUs", "remainingTokens"]
+                    .iter()
+                    .all(|key| timing.get(*key).is_some_and(control_unsigned))
+        }),
+        _ => false,
     })
 }
 
@@ -696,6 +773,108 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn terminal_preserves_exact_ids_and_never_infers_publication_from_a_path() {
+        use dotcore::development::ScenarioReceipt;
+        use dotcore_proto::dotcore::telemetry::record::v1::{LaunchKey, StartupOutcome};
+
+        let mut result = early(MeasurementOutcome::Failed, "recording_unconfirmed");
+        result.record_path = Some("day.jsonl".into());
+        let payload = &terminal_event(&result, None)["payload"];
+        assert_eq!(payload["publication_confirmed"], false);
+        assert_eq!(payload["launch_key"], Value::Null);
+        assert_eq!(payload["scenario_records"], json!([]));
+
+        result.launch_key = Some(LaunchKey {
+            deployment_id: "workload".to_owned(),
+            lifecycle_generation: u64::MAX,
+            engine_start: 1,
+        });
+        result.launch_record_id = Some("launch".to_owned());
+        result.startup_outcome = Some(StartupOutcome::Ready);
+        result.session_outcome = MeasurementOutcome::Interrupted;
+        result.session_reason = "cancelled";
+        result.cleanup_confirmed = false;
+        result.reason = "cleanup_unconfirmed";
+        result.scenarios = 1;
+        result.scenario_records.push(ScenarioReceipt {
+            number: 1,
+            record_id: "scenario".to_owned(),
+            outcome: MeasurementOutcome::Failed,
+        });
+        let payload = &terminal_event(&result, None)["payload"];
+        assert_eq!(
+            payload["launch_key"],
+            json!({
+                "deploymentId": "workload", "lifecycleGeneration": u64::MAX.to_string(), "engineStart": "1",
+            })
+        );
+        assert_eq!(payload["publication_confirmed"], true);
+        assert_eq!(payload["launch_record_id"], "launch");
+        assert_eq!(
+            payload["scenario_records"],
+            json!([{"number": 1, "record_id": "scenario", "outcome": "failed"}])
+        );
+        assert_eq!(payload["startup_outcome"], "STARTUP_OUTCOME_READY");
+        assert_eq!(payload["session_outcome"], "interrupted");
+        assert_eq!(payload["cleanup_confirmed"], false);
+    }
+
+    #[test]
+    fn qualification_controls_reject_unknown_fields_values_and_private_payloads() {
+        let control = |verdict: &str| {
+            let line = format!(
+                r#"{{"command":"end","number":1,"outcome":"finished","observed":{{"started":1,"succeeded":1,"mostAtOnce":1}},"verdict":{verdict}}}"#
+            );
+            parse_control(line.as_bytes())
+        };
+        let valid = r#"{"case":"QUALIFICATION_CASE_ANSWER","answerMatch":"CHECK_OUTCOME_PASS"}"#;
+        assert!(matches!(
+            control(valid),
+            Some(MeasurementControl::EndCase { .. })
+        ));
+        for invalid in [
+            valid.replace("ANSWER", "PRIVATE_SENTINEL"),
+            valid.replace("CHECK_OUTCOME_PASS", "PRIVATE_SENTINEL"),
+            valid.replace("\"CHECK_OUTCOME_PASS\"", "1"),
+            valid.replace('}', r#","prompt":"PRIVATE_SENTINEL"}"#),
+            valid.replace('}', r#","answerMatch":"CHECK_OUTCOME_FAIL"}"#),
+            valid.replace('}', r#","timing":{"content":"PRIVATE_SENTINEL"}}"#),
+            String::from("null"),
+        ] {
+            assert!(control(&invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn qualification_requires_known_suite_and_predeclared_attempt_together() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct MeasureCommand {
+            #[command(flatten)]
+            measure: MeasureArgs,
+        }
+
+        let parse = |options: &[&str]| {
+            let mut args = vec![
+                "measure",
+                "--model-id",
+                "fixture",
+                "--profile-id",
+                "default",
+            ];
+            args.extend_from_slice(options);
+            MeasureCommand::try_parse_from(args).map(|command| command.measure)
+        };
+        let id = "210708ff7faa41b5be15e282f2094f4e";
+        assert!(parse(&["--suite", "chat-v1", "--attempt-id", id]).is_ok());
+        assert!(parse(&["--suite", "chat-v2", "--attempt-id", id]).is_err());
+        assert!(parse(&["--suite", "chat-v1", "--attempt-id", "PRIVATE_SENTINEL"]).is_err());
+        assert!(parse(&["--suite", "chat-v1"]).is_err());
+        assert!(parse(&["--attempt-id", id]).is_err());
+    }
 
     #[test]
     fn capacity_comparison_requires_an_explicit_supported_policy() {

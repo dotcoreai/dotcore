@@ -1263,6 +1263,19 @@ mod controlled_measurement {
             result.launch_record_id.as_deref(),
             Some(launch.record_id.as_str())
         );
+        assert_eq!(result.launch_key, launch.key);
+        assert_eq!(result.scenario_records.len(), 3);
+        for (index, (receipt, line)) in result
+            .scenario_records
+            .iter()
+            .zip([first, second, idle])
+            .enumerate()
+        {
+            assert_eq!(receipt.number as usize, index + 1);
+            assert_eq!(receipt.record_id, line.record_id);
+            assert_eq!(receipt.outcome, MeasurementOutcome::Finished);
+            assert_eq!(line.key, launch.key);
+        }
         let Some(Line::Launch(facts)) = &launch.line else {
             panic!("launch completion must follow both scenario records");
         };
@@ -2398,6 +2411,9 @@ mod controlled_measurement {
             );
             assert_eq!(scenario.work, None);
             assert_eq!(scenario.outcome(), outcome);
+            assert_eq!(result.scenario_records[0].outcome, outcome);
+            assert_eq!(result.scenario_records[0].record_id, lines[0].record_id);
+            assert_eq!(result.session_outcome, outcome);
             assert_eq!(scenario.active, None);
             assert!(
                 !memory
@@ -2409,6 +2425,186 @@ mod controlled_measurement {
                     .unwrap()
                     .complete
             );
+            std::fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn controlled_qualification_links_failed_checks_to_the_attempt_without_payloads() {
+        use dotcore_proto::dotcore::telemetry::record::v1::{
+            CheckOutcome, QualificationCase, QualificationSuite, QualificationVerdict,
+        };
+
+        let (port, server) = engine_server(true, 90_112).await;
+        let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+        let (mut facade, mut request, root, _) =
+            direct_fixture(runtime, "controlled-qualification", true);
+        facade.hardware = controlled_hardware();
+        request.configuration.custom_argument_tokens =
+            vec!["--private".into(), "PRIVATE_SENTINEL".into()];
+        let directory = root.join("records");
+        let ControlFixture {
+            control,
+            commands,
+            mut events,
+        } = ControlFixture::new(directory.clone());
+        let id = "637cddd60ae54df3b2daadd8b29703d4";
+        let attempt = QualificationAttempt::chat_v1(id).unwrap();
+        let verdict = QualificationVerdict {
+            case: QualificationCase::Answer.into(),
+            answer_match: CheckOutcome::Fail.into(),
+            ..Default::default()
+        };
+        let driver = async {
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ready(_)
+            ));
+            commands
+                .send(Some(MeasurementControl::Begin {
+                    number: 1,
+                    requested: DevelopmentLoad {
+                        context_tokens: 12,
+                        parallel_requests: 1,
+                    },
+                }))
+                .await
+                .unwrap();
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Began(1, _)
+            ));
+            commands
+                .send(Some(MeasurementControl::EndCase {
+                    number: 1,
+                    observed: RequestLoad {
+                        started: 1,
+                        succeeded: 1,
+                        most_at_once: 1,
+                        prompt_tokens: 10,
+                        completion_tokens: 2,
+                        largest_context_tokens: 12,
+                        ..Default::default()
+                    },
+                    outcome: MeasurementOutcome::Failed,
+                    work: None,
+                    verdict,
+                }))
+                .await
+                .unwrap();
+            assert!(matches!(
+                event(&mut events).await,
+                MeasurementEvent::Ended(1)
+            ));
+            commands
+                .send(Some(MeasurementControl::Finish))
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            facade.measure_with_attempt(request, control, Some(attempt)),
+            driver
+        );
+        server.abort();
+        assert_eq!(result.session_outcome, MeasurementOutcome::Finished);
+        assert_eq!(result.startup_outcome, Some(StartupOutcome::Ready));
+        assert_eq!(
+            result.scenario_records[0].outcome,
+            MeasurementOutcome::Failed
+        );
+        let bytes = std::fs::read_to_string(result.record_path.unwrap()).unwrap();
+        assert!(!bytes.contains("PRIVATE_SENTINEL"));
+        let lines = read_measurement(directory);
+        let [scenario, launch] = lines.as_slice() else {
+            panic!("only one scenario and launch")
+        };
+        assert_eq!(scenario.key, launch.key);
+        assert_eq!(scenario.record_id, result.scenario_records[0].record_id);
+        let Some(Line::Launch(launch)) = &launch.line else {
+            panic!("launch")
+        };
+        let run = launch
+            .development
+            .as_ref()
+            .unwrap()
+            .controlled
+            .as_ref()
+            .unwrap();
+        assert_eq!(run.attempt_id.as_deref(), Some(id));
+        assert_eq!(run.suite(), QualificationSuite::ChatV1);
+        assert_eq!(run.cleanup_confirmed, Some(true));
+        let Some(Line::Memory(memory)) = &scenario.line else {
+            panic!("memory")
+        };
+        let scenario = memory.scenario.as_ref().unwrap();
+        assert_eq!(scenario.verdict, Some(verdict));
+        assert_eq!(scenario.observed.unwrap().succeeded, 1);
+        assert_eq!(scenario.outcome(), MeasurementOutcome::Failed);
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn controlled_publication_and_cleanup_are_independent_without_scenarios() {
+        for write_fails in [false, true] {
+            let (port, server) = engine_server(true, 90_112).await;
+            let runtime = Arc::new(RecordingDevelopmentRuntime::listening_on(port));
+            let (mut facade, request, root, handle) =
+                direct_fixture(runtime.clone(), "independent-outcomes", true);
+            facade.hardware = controlled_hardware();
+            let directory = root.join("records");
+            if write_fails {
+                std::fs::write(&directory, b"not a directory").unwrap();
+            }
+            let ControlFixture {
+                control,
+                commands,
+                mut events,
+            } = ControlFixture::new(directory.clone());
+            let driver = async {
+                assert!(matches!(
+                    event(&mut events).await,
+                    MeasurementEvent::Ready(_)
+                ));
+                *runtime.failure.lock().unwrap() = Some("remove");
+                commands
+                    .send(Some(MeasurementControl::Finish))
+                    .await
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(facade.measure(request, control), driver);
+            server.abort();
+            assert_eq!(result.session_outcome, MeasurementOutcome::Finished);
+            assert_eq!(result.outcome, MeasurementOutcome::Failed);
+            assert!(!result.cleanup_confirmed);
+            assert!(result.scenario_records.is_empty());
+            if write_fails {
+                assert_eq!(result.launch_key, None);
+                assert_eq!(result.launch_record_id, None);
+                assert_eq!(result.record_path, None);
+            } else {
+                let lines = read_measurement(directory);
+                assert_eq!(lines.len(), 1);
+                assert_eq!(result.launch_key, lines[0].key);
+                assert_eq!(result.launch_record_id.as_ref(), Some(&lines[0].record_id));
+                let Some(Line::Launch(launch)) = &lines[0].line else {
+                    panic!("launch")
+                };
+                let run = launch
+                    .development
+                    .as_ref()
+                    .unwrap()
+                    .controlled
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(run.session_outcome(), MeasurementOutcome::Finished);
+                assert_eq!(run.outcome(), MeasurementOutcome::Failed);
+                assert_eq!(run.cleanup_confirmed, Some(false));
+            }
+            runtime.clear_failure();
+            facade
+                .teardown(&handle)
+                .await
+                .expect("recover exact workload");
             std::fs::remove_dir_all(root).expect("cleanup");
         }
     }

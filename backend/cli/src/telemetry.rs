@@ -36,6 +36,17 @@ pub(crate) struct TelemetryCommand {
 
 #[derive(Debug, Subcommand)]
 enum TelemetryAction {
+    /// Assess planned measurements and explain which results can support sizing
+    ///
+    /// Supply the chat-v1 plan saved before launch and the directories containing its records.
+    Assess {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long = "telemetry-dir", required = true)]
+        directories: Vec<PathBuf>,
+        #[arg(long, env = "DOTCORE_DEV_CATALOG_DIR")]
+        development_catalog: Option<PathBuf>,
+    },
     /// Fit a model binding's sizing constants from recorded launch and memory lines
     ///
     /// Fit controlled scenarios separately from readings at ready. A controlled launch needs one
@@ -134,6 +145,41 @@ impl TelemetryCommand {
         match self.command {
             Some(TelemetryAction::Fit(args)) => fit_command(paths, args),
             Some(TelemetryAction::Check(args)) => check_command(paths, args),
+            Some(TelemetryAction::Assess {
+                plan,
+                directories,
+                development_catalog,
+            }) => {
+                use dotcore::sizing_fit::assessment::{Attempt, assess};
+                let attempts: Vec<Attempt> = read_json(&plan)?;
+                let catalog = dotcore::composition::load_catalog(
+                    &paths.master_catalog()?,
+                    development_catalog.as_deref(),
+                    OciArtifactPolicy::Development,
+                )
+                .context("load catalog for measurement assessment")?;
+                let read =
+                    RecordLines::read_evidence(&directories).context("read controlled evidence")?;
+                let records = ReadLines {
+                    lines: read.lines.into_iter().map(|r| r.line).collect(),
+                    malformed: read.malformed,
+                };
+                let report =
+                    assess(&catalog, &attempts, &records.lines).map_err(anyhow::Error::msg)?;
+                let passed = records.malformed.is_empty()
+                    && memory_lines_without_launch(&records.lines) == 0
+                    && report.iter().all(|r| r["status"] == "passed");
+                print_envelope(
+                    "assess",
+                    if passed { "passed" } else { "not_passed" },
+                    &records,
+                    json!(report),
+                );
+                if !passed {
+                    bail!("planned measurements failed or evidence is incomplete");
+                }
+                Ok(())
+            }
             None => bail!("telemetry command requires an action"),
         }
     }
@@ -452,7 +498,9 @@ mod tests {
             match parsed.command.command {
                 Some(TelemetryAction::Fit(args)) => args.selection,
                 Some(TelemetryAction::Check(args)) => args.selection,
-                None => panic!("expected a telemetry action"),
+                None | Some(TelemetryAction::Assess { .. }) => {
+                    panic!("expected a telemetry action")
+                }
             }
         };
 

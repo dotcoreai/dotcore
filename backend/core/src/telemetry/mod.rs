@@ -22,6 +22,7 @@ use dotcore_domain::{real_time, timing::TelemetryTiming};
 use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use tracing::{debug, warn};
 
+pub(crate) mod qualification;
 mod reader;
 mod records;
 mod requests;

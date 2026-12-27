@@ -10,6 +10,7 @@
 mod coverage;
 mod handle;
 mod measurement;
+mod qualification;
 mod readings;
 mod sampler;
 mod telemetry;
@@ -92,8 +93,9 @@ use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
 pub use measurement::{
-    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
+    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult, ScenarioReceipt,
 };
+pub use qualification::QualificationAttempt;
 pub use readings::MeasurementReadings;
 pub use telemetry::{Measurement, append_development_telemetry, launch_key, measurement_line};
 

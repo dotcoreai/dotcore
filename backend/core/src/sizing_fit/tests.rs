@@ -4440,6 +4440,109 @@ fn record(
     }
 }
 
+#[test]
+fn planned_assessment_keeps_missing_launches_and_separates_checks_from_fit() {
+    use record::{
+        CheckOutcome, MeasurementOutcome, QualificationCase, QualificationSuite,
+        QualificationVerdict,
+    };
+    let catalog = unified_catalog(HOST_BASE);
+    let mut lines = controlled_trial("first", 8192, BASE + PER_TOKEN * 8192);
+    let launch = launch_mut(&mut lines[0]);
+    let input = launch.inputs.as_mut().unwrap();
+    input.model_artifact_binding_id = Some("sized".into());
+    input.profile_id = "test".into();
+    let id = "a".repeat(32);
+    let plan = |id: String| assessment::Attempt {
+        attempt_id: id,
+        suite: QualificationSuite::ChatV1,
+        model_id: input.model_id.clone(),
+        profile_id: "test".into(),
+        cases: vec![QualificationCase::Answer],
+    };
+    let expected = [plan(id.clone()), plan("b".repeat(32))];
+    let run = launch
+        .development
+        .as_mut()
+        .unwrap()
+        .controlled
+        .as_mut()
+        .unwrap();
+    run.attempt_id = Some(id);
+    run.set_suite(QualificationSuite::ChatV1);
+    run.set_session_outcome(MeasurementOutcome::Finished);
+    run.cleanup_confirmed = Some(true);
+    let scenario = scenario_line_mut(&mut lines[1]).scenario.as_mut().unwrap();
+    let load = scenario.observed.as_mut().unwrap();
+    load.started = 1;
+    load.succeeded = 1;
+    load.prompt_tokens = 4100;
+    scenario.verdict = Some(QualificationVerdict {
+        case: QualificationCase::Answer.into(),
+        answer_match: CheckOutcome::Pass.into(),
+        ..Default::default()
+    });
+    let report = assessment::assess(&catalog, &expected, &lines).unwrap();
+    assert_eq!(report[0]["status"], "passed");
+    assert_eq!(report[1]["status"], "missing_launch");
+    assert_eq!(report[0]["sizing"]["points"], 1, "{}", report[0]["sizing"]);
+
+    // An excluded Apple launch still has a behavioral verdict and sourced context.
+    let mut apple = lines.clone();
+    let launch = launch_mut(&mut apple[0]);
+    launch.inputs.as_mut().unwrap().hardware_class_id = "apple".into();
+    let machine = launch.machine.as_mut().unwrap();
+    machine.os = "darwin".into();
+    machine.architecture = "arm64".into();
+    let startup = launch.startup.as_mut().unwrap();
+    startup.started_context = Some(StartedContext {
+        total_context_tokens: Some(131072),
+        context_tokens_per_request: Some(32768),
+        total_source: record::ContextValueSource::Derived.into(),
+        per_request_source: record::ContextValueSource::EngineReported.into(),
+    });
+    startup.start_peak.as_mut().unwrap().highest = Some(MemoryReading {
+        total_bytes: Some(12 << 30),
+        ..Default::default()
+    });
+    let apple_report = assessment::assess(&catalog, &expected, &apple).unwrap();
+    let result = &apple_report[0];
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["sizing"]["points"], 0);
+    assert_eq!(
+        result["startup"]["startedContext"],
+        serde_json::json!({
+            "totalContextTokens":"131072", "contextTokensPerRequest":"32768",
+            "totalSource":"CONTEXT_VALUE_SOURCE_DERIVED", "perRequestSource":"CONTEXT_VALUE_SOURCE_ENGINE_REPORTED"
+        })
+    );
+    assert_eq!(
+        result["startup"]["startPeak"]["highest"],
+        serde_json::json!({"totalBytes":"12884901888"})
+    );
+    scenario_line_mut(&mut apple[1])
+        .scenario
+        .as_mut()
+        .unwrap()
+        .verdict
+        .as_mut()
+        .unwrap()
+        .set_answer_match(CheckOutcome::Fail);
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &apple).unwrap()[0]["status"],
+        "failed"
+    );
+    lines.pop();
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &lines).unwrap()[0]["status"],
+        "incomplete"
+    );
+    lines.push(lines[0].clone());
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &lines).unwrap()[0]["status"],
+        "ambiguous_launch"
+    );
+}
 fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
     use record::{
         AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentScenario,
