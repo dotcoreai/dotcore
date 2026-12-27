@@ -122,7 +122,7 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-17" }
         # Admits the model at its defaults, with the host estimate, in the one shared pool.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "19830000000"
@@ -194,7 +194,7 @@ configurations:
       llamaCpp:
         fixedSettings:
           jinja: true
-          gpuLayers: 40
+          gpuLayers: 99
           flashAttention: true
         optionRealizations:
           - optionId: "vision"
