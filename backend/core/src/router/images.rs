@@ -307,7 +307,7 @@ fn has_terminal_marker(bytes: &[u8], media_type: ChatImageMediaType) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::error::Error as _;
 
     use dotcore_proto::dotcore::inference::v1::{ChatContentPart, ChatMessage};
@@ -619,7 +619,7 @@ mod tests {
         );
     }
 
-    fn capacity() -> ResolvedModelImageInputCapacity {
+    pub(in crate::router) fn capacity() -> ResolvedModelImageInputCapacity {
         ResolvedModelImageInputCapacity {
             maximum_image_count: 1,
             supported_media_types: vec![
@@ -659,7 +659,7 @@ mod tests {
         }
     }
 
-    fn image(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+    pub(in crate::router) fn image(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
         let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([0, 0, 0])));
         let mut encoded = Vec::new();
         image

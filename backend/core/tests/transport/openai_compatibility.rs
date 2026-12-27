@@ -953,6 +953,107 @@ async fn responses_reject_deferred_capabilities_with_safe_public_errors() {
 }
 
 #[tokio::test]
+async fn image_order_and_count_span_turns_on_both_chat_surfaces() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use dotcore_proto::dotcore::inference::v1::{
+        ChatImageContent, ChatImageMediaType, chat_content_part::Content,
+    };
+
+    let root = support::temporary_fast_fixture();
+    enable_image_input(&root, 2);
+    let inference = SimulatedInferenceTestSupport::default();
+    let overrides = BackendTestOverrides {
+        simulated_inference: Some(inference.clone()),
+        ..BackendTestOverrides::test()
+    };
+    let router = serve_fixture_router(root, Some("pictures"), overrides).await;
+    let png = |width| {
+        let mut bytes = Vec::new();
+        image::RgbImage::new(width, 1)
+            .write_to(&mut io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("encode PNG");
+        bytes
+    };
+    let first = png(1);
+    let second = png(2);
+    let url = |bytes: &[u8]| format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+
+    for (path, key, image_kind, text_kind) in [
+        ("/v1/chat/completions", "messages", "image_url", "text"),
+        ("/v1/responses", "input", "input_image", "input_text"),
+    ] {
+        let picture = |bytes: &[u8]| {
+            let source = if key == "input" {
+                serde_json::json!(url(bytes))
+            } else {
+                serde_json::json!({"url": url(bytes)})
+            };
+            serde_json::json!({"type": image_kind, "image_url": source})
+        };
+        for (later, error) in [
+            (vec![picture(&second)], None),
+            (
+                vec![picture(&second), picture(&first)],
+                Some("request has 3 images; maximum is 2"),
+            ),
+            (vec![picture(&png(9))], Some("9x1")),
+        ] {
+            let mut content = vec![serde_json::json!({"type": text_kind, "text": "Compare"})];
+            content.extend(later);
+            let mut body = serde_json::json!({"model": "pictures", key: [
+                {"role": "user", "content": [picture(&first)]},
+                {"role": "user", "content": content}
+            ]});
+            if key == "input" {
+                body["store"] = false.into();
+                for message in body[key].as_array_mut().expect("input") {
+                    message["type"] = "message".into();
+                }
+            }
+            let response = router
+                .request("POST", path, &serde_json::to_vec(&body).expect("request"))
+                .await
+                .expect("response");
+            if let Some(cause) = error {
+                assert_eq!(response.status, 400);
+                assert_image_error_names(&response, cause);
+            } else {
+                assert_eq!(response.status, 200, "{path}: {:?}", response.body);
+            }
+        }
+    }
+
+    let received = inference.received_chat_requests();
+    assert_eq!(received.len(), 2, "only valid requests reach the engine");
+    let image = |bytes: &[u8]| {
+        Content::ImageContent(ChatImageContent {
+            media_type: ChatImageMediaType::Png as i32,
+            encoded_data: bytes.to_vec(),
+        })
+    };
+    for request in received {
+        let turns: Vec<Vec<_>> = request
+            .messages
+            .into_iter()
+            .map(|m| {
+                m.content_parts
+                    .into_iter()
+                    .map(|p| p.content.expect("part"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                vec![image(&first)],
+                vec![Content::TextContent("Compare".into()), image(&second)]
+            ]
+        );
+    }
+    router.stop().await;
+}
+
+#[tokio::test]
 async fn image_content_routes_only_to_a_ready_image_capable_snapshot() {
     let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AAAAAAAEAAFlScNgAAAAAElFTkSuQmCC";
     let router = image_fixture_router().await;
@@ -2356,28 +2457,32 @@ async fn fixture_router_with(
         std::fs::write(path, decision).expect("write decision fixture model");
     }
     if image_capable {
-        let path = root.join("catalog/models/fixture-model.yaml");
-        let model = std::fs::read_to_string(&path).expect("image fixture model");
-        let model = model
-            .replace(
-                "configurations:",
-                "auxiliaryArtifacts:\n  - auxiliaryArtifactId: \"fixture-projector\"\n    source:\n      repository: \"dotcore/fixture\"\n      revision: \"0123456789abcdef0123456789abcdef01234567\"\n      file:\n        path: \"projector.gguf\"\n        provenanceDigest: \"0000000000000000000000000000000000000000000000000000000000000000\"\nconfigurations:",
-            )
-            .replace(
-                "    artifactBindings: [{ bindingId: \"fixture-artifact\", modelArtifactId: \"fixture-artifact\" }]",
-                "    artifactBindings: [{ bindingId: \"fixture-artifact\", modelArtifactId: \"fixture-artifact\", auxiliaryArtifactIds: [\"fixture-projector\"] }]",
-            )
-            .replace(
-                "      llamaCpp: { fixedSettings: { gpuLayers: 0 } }",
-                "      llamaCpp: { fixedSettings: { gpuLayers: 0, visionProjector: { auxiliaryArtifactId: \"fixture-projector\" } } }",
-            )
-            .replace(
-                "    inputCapabilities: { supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\"] }",
-                "    inputCapabilities:\n      supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\", \"MODEL_INPUT_MODALITY_IMAGE\"]\n      imageInputCapacity:\n        maximumImageCount: 1\n        supportedMediaTypes: [\"MODEL_IMAGE_MEDIA_TYPE_PNG\"]\n        maximumEncodedBytes: \"1024\"\n        maximumDecodedBytes: \"4096\"\n        maximumWidth: 8\n        maximumHeight: 8\n        maximumPixels: \"64\"\n        fixedVisualTokens: 1\n        fixedDetail: \"MODEL_IMAGE_DETAIL_AUTO\"",
-            );
-        std::fs::write(path, model).expect("write image fixture model");
+        enable_image_input(&root, 1);
     }
     serve_fixture_router(root, direct_route_name, BackendTestOverrides::test()).await
+}
+
+fn enable_image_input(root: &std::path::Path, count: u32) {
+    let path = root.join("catalog/models/fixture-model.yaml");
+    let model = std::fs::read_to_string(&path).expect("image fixture model");
+    let model = model
+        .replace(
+            "configurations:",
+            "auxiliaryArtifacts:\n  - auxiliaryArtifactId: \"fixture-projector\"\n    source:\n      repository: \"dotcore/fixture\"\n      revision: \"0123456789abcdef0123456789abcdef01234567\"\n      file:\n        path: \"projector.gguf\"\n        provenanceDigest: \"0000000000000000000000000000000000000000000000000000000000000000\"\nconfigurations:",
+        )
+        .replace(
+            "    artifactBindings: [{ bindingId: \"fixture-artifact\", modelArtifactId: \"fixture-artifact\" }]",
+            "    artifactBindings: [{ bindingId: \"fixture-artifact\", modelArtifactId: \"fixture-artifact\", auxiliaryArtifactIds: [\"fixture-projector\"] }]",
+        )
+        .replace(
+            "      llamaCpp: { fixedSettings: { gpuLayers: 0 } }",
+            "      llamaCpp: { fixedSettings: { gpuLayers: 0, visionProjector: { auxiliaryArtifactId: \"fixture-projector\" } } }",
+        )
+        .replace(
+            "    inputCapabilities: { supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\"] }",
+            &format!("    inputCapabilities:\n      supportedModalities: [\"MODEL_INPUT_MODALITY_TEXT\", \"MODEL_INPUT_MODALITY_IMAGE\"]\n      imageInputCapacity:\n        maximumImageCount: {count}\n        supportedMediaTypes: [\"MODEL_IMAGE_MEDIA_TYPE_PNG\"]\n        maximumEncodedBytes: \"1024\"\n        maximumDecodedBytes: \"4096\"\n        maximumWidth: 8\n        maximumHeight: 8\n        maximumPixels: \"64\"\n        fixedVisualTokens: 1\n        fixedDetail: \"MODEL_IMAGE_DETAIL_AUTO\""),
+        );
+    std::fs::write(path, model).expect("write image fixture model");
 }
 
 /// A router whose only route, `route_name`, is served by a simulated deployment whose
