@@ -2288,6 +2288,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_history_keeps_a_crowded_second_but_not_the_ready_boundary() {
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_millis(10_250);
+        let ready = timestamp + std::time::Duration::from_nanos(1);
+        let mut logs = (0..496)
+            .map(|n| {
+                Ok(DockerLogOutput::stderr(
+                    timestamp,
+                    format!("{n}\n").into_bytes(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        logs.push(Ok(DockerLogOutput::stderr(ready, b"late\n".to_vec())));
+        let (adapter, workload_id) = adapter_with_known_workload(TestDockerClient::with_logs(logs));
+        let query = RuntimeWorkloadLogQuery::new(
+            RuntimeLogSource {
+                name: "workload".into(),
+                label: "workload".into(),
+            },
+            RuntimeLogQuery::startup_before(ready),
+        );
+
+        let history = adapter
+            .read_workload_logs(&workload_id, &query)
+            .await
+            .expect("startup history");
+        assert!(!history.has_older_output);
+        assert_eq!(history.entries.len(), 496);
+        assert_eq!(history.entries[0].content, b"0");
+        assert_eq!(history.entries[495].content, b"495");
+    }
+
+    #[tokio::test]
     async fn reads_exact_owned_docker_source_with_public_descriptor_and_bounded_history() {
         let workload_id = WorkloadId("dotcore_site-one_deployment-one_1".to_owned());
         let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_704_067_200);

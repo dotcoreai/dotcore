@@ -4485,7 +4485,47 @@ fn planned_assessment_keeps_missing_launches_and_separates_checks_from_fit() {
     let report = assessment::assess(&catalog, &expected, &lines).unwrap();
     assert_eq!(report[0]["status"], "passed");
     assert_eq!(report[1]["status"], "missing_launch");
-    assert_eq!(report[0]["sizing"]["points"], 1, "{}", report[0]["sizing"]);
+
+    // Each memory method must reach the same placement gate.
+    let mut process_tree = lines.clone();
+    let launch = launch_mut(&mut process_tree[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    let method = launch.memory_method.as_mut().unwrap();
+    method.set_gpu_scope(record::AttributedScope::ProcessTree);
+    method.set_host(record::HostMemoryMethod::NotApplicable);
+
+    let mut unified = process_tree.clone();
+    let (first, scenarios) = unified.split_first_mut().unwrap();
+    let launch = launch_mut(first);
+    let method = launch.memory_method.as_mut().unwrap();
+    method.set_gpu_scope(record::AttributedScope::Accelerator);
+    method.set_host(record::HostMemoryMethod::CgroupChargedLessPageCache);
+    let startup = launch.startup.as_mut().unwrap();
+    let peak = startup.start_peak.as_mut().unwrap();
+    for reading in [
+        startup.ready.as_mut().unwrap(),
+        peak.highest.as_mut().unwrap(),
+        reading_mut(&mut scenarios[0]),
+    ] {
+        reading.host_bytes = Some(HOST_BASE);
+        reading.total_bytes = Some(reading.gpus[0].bytes + HOST_BASE);
+    }
+
+    for mut trial in [lines.clone(), unified, process_tree] {
+        let report = assessment::assess(&catalog, &expected, &trial).unwrap();
+        assert_eq!(report[0]["sizing"]["points"], 1, "{}", report[0]["sizing"]);
+
+        let launch = launch_mut(&mut trial[0]);
+        launch.startup.as_mut().unwrap().engine_figures = None;
+        let report = assessment::assess(&catalog, &expected, &trial).unwrap();
+        assert_eq!(report[0]["status"], "passed");
+        assert_eq!(report[0]["sizing"]["points"], 0);
+        let skipped = report[0]["sizing"]["skipped"].as_array().unwrap();
+        assert!(skipped.iter().any(|skip| {
+            skip["record_id"] == "first-scenario-1"
+                && skip["reason"] == "llama.cpp start has no verified full GPU layer placement"
+        }));
+    }
 
     // An excluded Apple launch still has a behavioral verdict and sourced context.
     let mut apple = lines.clone();

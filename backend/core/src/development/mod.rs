@@ -607,7 +607,8 @@ impl DirectWorkloadFacade {
             )
             .await
             .map_err(DirectWorkloadLaunchError::engine_artifact)?;
-        let spec = EngineIntegrationRegistry::production()
+        let registry = EngineIntegrationRegistry::production();
+        let mut spec = registry
             .materialize_workload(
                 &resolved,
                 &request.execution_target,
@@ -615,6 +616,9 @@ impl DirectWorkloadFacade {
                 &runtime_owner_id,
             )
             .map_err(DirectWorkloadLaunchError::materialization)?;
+        if measurement_interval_ms.is_some() {
+            registry.configure_measurement(&resolved, &mut spec);
+        }
         let starts_on_create = self.runtime.starts_on_create();
         // A container command is known before creation; a runtime that starts on create reports
         // the command it resolved with its own host ports.

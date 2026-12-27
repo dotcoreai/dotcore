@@ -1239,7 +1239,11 @@ async fn read_logged_figures(
                 .before_timestamp()
                 .unwrap_or(window.end)
                 .min(window.end);
-            let query = RuntimeLogQuery::new(query.maximum_entries(), Some(before))?;
+            let query = if extractor.requires_complete_history() {
+                RuntimeLogQuery::startup_before(before)
+            } else {
+                RuntimeLogQuery::new(query.maximum_entries(), Some(before))?
+            };
             let mut history = output.read_page(query).await?;
             history
                 .entries
@@ -1570,19 +1574,15 @@ mod tests {
         use dotcore_proto::dotcore::telemetry::record::v1::LlamaCppFigures;
         use dotcore_runtime::{RuntimeLogEntry, RuntimeLogSource, RuntimeLogStreamKind};
 
-        struct Output(RuntimeLogEntry, SystemTime);
+        struct Output(RuntimeLogHistory, SystemTime);
 
         impl StartupOutput for Output {
             fn read_page(
                 &self,
                 query: RuntimeLogQuery,
             ) -> InferenceFuture<'_, anyhow::Result<RuntimeLogHistory>> {
-                assert_eq!(query.before_timestamp(), Some(self.1));
-                Box::pin(std::future::ready(Ok(RuntimeLogHistory {
-                    entries: vec![self.0.clone()],
-                    has_older_output: false,
-                    candidate_budget_truncated: false,
-                })))
+                assert_eq!(query, RuntimeLogQuery::startup_before(self.1));
+                Box::pin(std::future::ready(Ok(self.0.clone())))
             }
         }
 
@@ -1590,34 +1590,59 @@ mod tests {
             "fixture",
         ));
         let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
-        let window = at(10)..at(12);
+        let window = at(10)..at(12) + Duration::from_millis(1);
         for (timestamp, expected) in [
             (at(9), None),
             (at(11), Some(49)),
-            (at(12), None),
+            (at(12), Some(49)),
+            (window.end, None),
             (at(13), None),
         ] {
-            let output = Output(
-                RuntimeLogEntry {
-                    source: RuntimeLogSource {
-                        name: "fixture".to_owned(),
-                        label: "fixture".to_owned(),
-                    },
-                    timestamp,
-                    stream: RuntimeLogStreamKind::Stderr,
-                    content: b"load_tensors: offloaded 49/49 layers to GPU".to_vec(),
-                    truncated: false,
+            let entry = |line: &str| RuntimeLogEntry {
+                source: RuntimeLogSource {
+                    name: "fixture".to_owned(),
+                    label: "fixture".to_owned(),
+                },
+                timestamp,
+                stream: RuntimeLogStreamKind::Stderr,
+                content: line.as_bytes().to_vec(),
+                truncated: false,
+            };
+            let mut output = Output(
+                RuntimeLogHistory {
+                    entries: vec![
+                        entry("srv load_model: loading model 'model.gguf'"),
+                        entry("load_tensors: offloaded 49/49 layers to GPU"),
+                    ],
+                    has_older_output: false,
+                    candidate_budget_truncated: false,
                 },
                 window.end,
             );
             assert_eq!(
                 read_logged_figures(&snapshot, &output, window.clone()).await,
                 expected.map(|count| EngineFigures::LlamaCpp(LlamaCppFigures {
-                    extractor_version: 1,
+                    extractor_version: 2,
                     layers_on_gpu: Some(count),
                     layer_count: Some(count),
                 })),
             );
+
+            if expected.is_some() {
+                for (older, budget, line) in [
+                    (true, false, false),
+                    (false, true, false),
+                    (false, false, true),
+                ] {
+                    output.0.has_older_output = older;
+                    output.0.candidate_budget_truncated = budget;
+                    output.0.entries[0].truncated = line;
+                    assert_eq!(
+                        read_logged_figures(&snapshot, &output, window.clone()).await,
+                        None
+                    );
+                }
+            }
         }
     }
 

@@ -14,12 +14,22 @@ use dotcore_proto::dotcore::telemetry::record::v1::startup::EngineFigures;
 use dotcore_runtime::{MAX_RUNTIME_LOG_ENTRIES, RuntimeLogHistory, RuntimeLogQuery};
 
 /// Maximum history pages read per extraction, bounding the cost of long-running workloads.
-pub(crate) const MAX_STARTUP_LOG_PAGES: usize = 20;
+const MAX_STARTUP_LOG_PAGES: usize = RuntimeLogQuery::MAX_STARTUP_PAGES as usize;
 
 /// Parses one engine's startup output into typed facts.
 pub(crate) trait StartupFactExtractor: Send + Sync {
     /// Extracts facts from startup output in chronological order, one entry per line.
     fn extract(&self, output: &str) -> ExtractedStartupFacts;
+
+    /// Extra engine logging needed only during a controlled measurement.
+    fn measurement_arguments(&self, _version: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether missing lines can change which model a reported figure belongs to.
+    fn requires_complete_history(&self) -> bool {
+        false
+    }
 }
 
 /// Figures found so far, and the names of the figures the extractor needs but did not find.
@@ -55,7 +65,7 @@ pub(crate) enum StartupFactsReadEnd {
 }
 
 /// Reads log history backwards through `read_page` until the extractor reports complete facts.
-/// Returns none when the workload has no output.
+/// Returns none when there is no output or the engine requires an unbroken history we lack.
 pub(crate) async fn read_startup_facts<F, Fut, E>(
     extractor: &dyn StartupFactExtractor,
     mut read_page: F,
@@ -73,6 +83,15 @@ where
         let query =
             RuntimeLogQuery::new(page_size, before).expect("page size is within the runtime limit");
         let history = read_page(query).await?;
+        // A gap could hide the boundary between a main model and its draft. Overlapping
+        // time pages cannot prove continuity when one second holds more than a page.
+        if extractor.requires_complete_history()
+            && (history.has_older_output
+                || history.candidate_budget_truncated
+                || history.entries.iter().any(|entry| entry.truncated))
+        {
+            return Ok(None);
+        }
         let Some(oldest) = history.entries.first().map(|entry| entry.timestamp) else {
             if let Some(read) = read.as_mut() {
                 read.end = StartupFactsReadEnd::FirstOutputReached;

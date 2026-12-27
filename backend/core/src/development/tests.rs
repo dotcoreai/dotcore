@@ -856,7 +856,9 @@ mod controlled_measurement {
         ] {
             let runtime = Arc::new(RecordingDevelopmentRuntime {
                 measurement_bytes: Some((Some(3 * GIB), 0)),
-                startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
+                startup_log: Some(
+                    "srv load_model: loading model 'model.gguf'\nload_tensors: offloaded 49/49 layers to GPU",
+                ),
                 ..RecordingDevelopmentRuntime::listening_on(port)
             });
             let (fixture, mut request, fixture_root, _) =
@@ -1064,7 +1066,9 @@ mod controlled_measurement {
         let runtime = Arc::new(RecordingDevelopmentRuntime {
             measurement_bytes: Some((Some(3 * GIB), 0)),
             first_measurement_host_bytes: Some(20 * GIB),
-            startup_log: Some("load_tensors: offloaded 49/49 layers to GPU"),
+            startup_log: Some(
+                "srv load_model: loading model 'model.gguf'\nload_tensors: offloaded 49/49 layers to GPU",
+            ),
             loopback_port: Some(port),
             ..RecordingDevelopmentRuntime::with_create_gate()
         });

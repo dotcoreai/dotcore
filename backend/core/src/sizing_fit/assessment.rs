@@ -245,6 +245,7 @@ fn sizing(catalog: &Catalog, i: &LaunchInputs, lines: &[RecordLine]) -> Value {
     let Some(binding) = &i.model_artifact_binding_id else {
         return json!({"points":0,"reason":"missing binding"});
     };
+    let (readings, unpaired) = launch_readings(lines);
     let request = FitRequest {
         model_id: i.model_id.clone(),
         configuration_id: i.configuration_id.clone(),
@@ -252,12 +253,15 @@ fn sizing(catalog: &Catalog, i: &LaunchInputs, lines: &[RecordLine]) -> Value {
         binding_id: binding.clone(),
         equation: FitEquation::Estimate("acceleratorMemory".into()),
         parameters: vec![],
-        observed: ObservedQuantity::AttributedBytes,
+        observed: if readings.iter().any(|reading| reading.unified()) {
+            ObservedQuantity::TotalMemoryUse
+        } else {
+            ObservedQuantity::AttributedBytes
+        },
         series: SeriesSelection::AllRealizable,
         include_custom_argument_records: false,
         include_simulated_records: false,
     };
-    let (readings, unpaired) = launch_readings(lines);
     let equation = dotcore_catalog::SizingFitEquation::Estimate("acceleratorMemory");
     match select(catalog, &request, equation, &[], &readings, unpaired) {
         Ok(selection) => {
