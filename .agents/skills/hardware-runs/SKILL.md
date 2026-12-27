@@ -25,7 +25,7 @@ The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what
 1. Check the local machine and `just dev::remote::list`. Split independent rows across available hosts of the right class. Keep rows sharing weights together to download once. Don't repeat a row just because a host is free.
 2. Preflight hosts together: memory including OS headroom, disk, other sites' workloads, cached weights and images. Follow the development rules above. Use dev-release for model downloads and launches. If a debug suite needs uncached weights, use a planned release-build launch to cache them first.
 3. Load required images before measuring. Run builds, image checks and catalog tests in parallel where they won't interfere. Recheck free memory before each launch.
-4. Keep plans, scripts, logs and records under `.scratch/hardware-runs/<run>/` in each workspace. For a batch, share one plan with hosts, launch values, estimated finishes and result paths. Try the common procedure on the first useful short row. Share fixes before continuing.
+4. Keep plans, scripts, logs and selected evidence copies under `.scratch/hardware-runs/<run>/` in each workspace. For a batch, share one plan with hosts, launch values, estimated finishes and result paths. Try the common procedure on the first useful short row. Share fixes before continuing.
 
 ### Dispatch and watch
 
@@ -41,7 +41,16 @@ The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what
 
 ### One launch
 
-Use the same runtime, scope and handle throughout. The examples use NVIDIA on Linux. On a Mac use `--runtime native` instead of the NVIDIA device and skip the NVIDIA recorder.
+Use controlled measurement for qualification and sizing on both Apple and NVIDIA. The external caller drives requests on the recording host because remote recipes don't forward stdin.
+
+1. Check free memory. Pick a fresh absolute result directory under the recording workspace's `.scratch/hardware-runs/`. For a remote workspace, sync first and get its root with `just dev::remote::exec <host> pwd`.
+2. For OpenAI chat, run `just dev::qualify <model> <profile> <cases> <directory> ...` on that host, or `just dev::remote::run <host> dev::qualify <model> <profile> <cases> <directory> ...`. Select the checks the calling skill requires. Pass binding, release, settings and device or native runtime as launch options. See [controlled measurements](../../../docs/development/README.md#controlled-development-measurements).
+3. For other fixtures or verified concurrent load, drive `dotc dev workload measure` on that host using its control protocol. Record actual load, not intended depth. Keep checks the recipe cannot perform and report evidence gaps.
+4. Check startup, each result, cleanup and publication separately. A finished session alone isn't a pass. On unconfirmed cleanup, inspect and recover only the owned workload. Collect the plan and selected records before removing the workspace. Use `dotc dev telemetry assess --plan <directory>/plan.json --telemetry-dir <directory>` for the chat recipe. Verify the configuration, binding, artifact, settings, release and context sources.
+
+### Exploratory launch
+
+Standalone launch and inspect do not record successful measurements. Use them only for diagnostics. The examples use NVIDIA on Linux. On a Mac use `--runtime native` instead of the NVIDIA device and skip the NVIDIA recorder.
 
 1. Keep handles, markers and logs in a run directory under the workspace's `.scratch/hardware-runs/`. Remotely, run `just dev::remote::sync <host>` first, then `just dev::remote::exec <host> pwd` for the remote root. Pick a fresh scope and unused absolute handle and marker paths. Check free memory before launch.
 2. Run `dotc dev workload launch --model-id <model> --profile-id <profile> --device nvidia.com/gpu=0 --runtime-scope <scope> --handle <path>`. The calling skill supplies binding, release, memory mode and settings. On a remote host use `just dev::remote::run <host> dev::workload-launch <model> <profile> ...` with the same remaining flags.

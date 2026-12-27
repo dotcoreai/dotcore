@@ -40,6 +40,23 @@ Models and apps are added with the `add-model` and `add-app` skills in `.agents/
 
 ## Controlled development measurements
 
+For a chat smoke test, check free memory and disk on the recording host. Run
+`just dev::qualify <model> <profile> answer,tool <directory>` there. Use a new absolute directory
+under the workspace's `.scratch/hardware-runs/`. Append the model's launch options. For a remote
+host use `just dev::remote::run <host> dev::qualify ...` with paths on that host.
+
+- Choose supported checks from `just --list dev`. The thinking checks use the template's boolean
+  switch. The stream check runs one warmup and three measured requests. Compare like settings:
+  the rate counts completion tokens less one from first nonempty content to stream end.
+- The recipe saves the expected run in `plan.json` before starting and verifies the selected
+  original lines in `records/` after recording. Keep both privately before workspace cleanup.
+  If cleanup is unconfirmed, use the `handle` in that directory and the runtime scope `q-` followed
+  by the attempt ID to inspect and tear down only that workload.
+- Run `dotc dev telemetry assess --plan <directory>/plan.json --telemetry-dir <directory>`.
+  Check each caller verdict and the measured load. A passing check can still be excluded from
+  sizing. Use one scenario per independent fit launch. The sizing assessment uses the selected
+  catalog; it does not certify comparability between separate experiments.
+
 Use `dotc dev workload measure` to measure startup and memory under load without creating a deployment. Check free memory first and leave room for the OS. Your caller supplies the traffic. Keep both control streams open and follow the acknowledgements in `dotc dev workload measure --help`.
 
 Keep the ownership handle until cleanup is confirmed. If the session stops unexpectedly, use `dotc dev workload inspect` and `dotc dev workload teardown` with the same handle and runtime scope.

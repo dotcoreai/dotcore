@@ -10,7 +10,7 @@ help:
 
 # Test development-owned workspace, process, backend, and site recipe behavior.
 test:
-  node --test workspace-environment.test.mjs process-compose.test.mjs site-recipes.test.mjs clean-recipe.test.mjs ensure-bootstrap.test.mjs publish-recipe.test.mjs cluster/cluster.test.mjs remote/remote-exec.test.mjs
+  node --test qualification.test.mjs workspace-environment.test.mjs process-compose.test.mjs site-recipes.test.mjs clean-recipe.test.mjs ensure-bootstrap.test.mjs publish-recipe.test.mjs cluster/cluster.test.mjs remote/remote-exec.test.mjs
 
 # Run all validation operations (format, clippy, test).
 check:
@@ -35,6 +35,10 @@ docker-images-samples:
 # Materialize the master catalog for a committed git revision (default: HEAD, the working copy's parent commit), rewriting `self` Nix artifacts to that revision, and print its folder; point a site at it with DOTCORE_CATALOG_DIR.
 catalog-materialize rev="HEAD":
   cd .. && nix build --no-link --print-out-paths "git+file://$PWD?rev=$(git rev-parse {{quote(rev)}})#dotcore.catalog"
+
+# Run controlled chat checks in a fresh absolute directory. Cases: answer,thinking_off,thinking_on,tool,refusal,stream (comma-separated).
+qualify model profile cases directory *args:
+  node qualification.mjs "$@"
 
 # Launch one model workload outside any site, for engine development and model sizing; other `dotc dev workload launch` options pass through, such as `--full-gpu` to let the engine size itself to the whole memory pool, `--device nvidia.com/gpu=0` for an NVIDIA GPU or `--runtime native` on a Mac.
 workload-launch model profile *args:
