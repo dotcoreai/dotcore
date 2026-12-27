@@ -32,6 +32,24 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   [catalog spec](../docs/specs/catalog.md#engine-line) says what a pinned deprecated
   configuration validates and deploys on.
 
+## Vision
+
+* Set `maximumImageCount` as high as the model and engine safely support across the profile's
+  hardware and selectable releases. Count the whole conversation sent in one request. A neighbor's
+  limit or a successful single picture isn't evidence. Explain the limiting factor beside the
+  declaration. Keep one only for a verified restriction.
+* Check the pinned processor, template and engine first. For a hard one-image limit, verify
+  one works and two fail for that reason. Otherwise enable vision, compare two distinct
+  pictures across turns and reverse them. Check the answer follows the order. Increase the count
+  with distinct small images, aiming past 32 where practical. Verify the proposed count through
+  Dotcore on a fresh deployment as well as testing the engine. Don't mistake a full context or
+  request body for an image-count limit.
+* Check decoding work, latency and peak memory with realistic sizes and parallel requests before
+  raising the count. Bound the cost before running a larger probe. Stop at a proven engine limit
+  or a defensible resource or quality limit, not at the first success. If evidence is missing,
+  report the gap instead of guessing. Record the release, hardware, counts and sizes tested,
+  result, memory impact and reason to stop in the change description.
+
 ## Sizing
 
 - Every sized hardware class or binding carries an `evidence` mark; the
