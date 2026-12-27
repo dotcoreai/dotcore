@@ -56,7 +56,7 @@ Check full parallel capacity only if the pool layout or reported capacity change
    cannot launch it (that needs `libcuda.so.1` from a GPU host).
 2. Bump: Run `ldd` on `ninfer-serve` inside the image: `libcuda.so.1` is the only library allowed to be
    missing.
-3. Promotion: Launch the profile with `just dev::workload-launch` and the custom argument token
+3. Promotion: Launch the profile with `just dev::workload::launch` and the custom argument token
    `--log-level=debug`, and read its startup `context` lines with `dotc dev workload logs`: the
    block size must equal the configuration's state record size, and the device pool size must
    equal the context capacity the adapter passes. The `KV ~` token count is ninfer's own estimate

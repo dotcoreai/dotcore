@@ -517,7 +517,7 @@ test("cluster worker cleanup keeps pre-initialization telemetry and the site loc
   assert.deepEqual([after.dev, after.ino], [before.dev, before.ino]);
   assert.equal(await readFile(day, "utf8"), "measurement\n");
 });
-// A fake repository holding the real root, dev, remote and cluster Justfiles, with recording stubs for dotc,
+// A fake repository holding the real root and dev module Justfiles, with recording stubs for dotc,
 // nix, Process Compose and the remote tool. The remote tool runs as `node dev/remote/remote-exec.mjs`, so a
 // `node` stub on PATH stands in for it and hands every other use to the real node.
 async function fixture(t) {
@@ -525,7 +525,7 @@ async function fixture(t) {
   t.after(() => rm(root, { force: true, recursive: true }));
   const bin = path.join(root, "bin");
   await mkdir(bin);
-  for (const file of ["Justfile", "dev/Justfile", "dev/pc-endpoint.sh", "dev/confirm.sh", "dev/site-choices.sh", "dev/remote/Justfile", "dev/cluster/Justfile", "dev/cluster/targets.sh", "dev/cluster/process-compose-worker.yaml"]) {
+  for (const file of ["Justfile", "dev/Justfile", "dev/pc-endpoint.sh", "dev/confirm.sh", "dev/site-choices.sh", "dev/remote/Justfile", "dev/workload/Justfile", "dev/cluster/Justfile", "dev/cluster/targets.sh", "dev/cluster/process-compose-worker.yaml"]) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await copyFile(path.join(repositoryRoot, file), path.join(root, file));
   }

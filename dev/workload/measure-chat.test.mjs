@@ -7,32 +7,55 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
+const cwd = resolve(import.meta.dirname, "../..");
+const value = "relative path/'$HOME; $(false) *";
+const measureArgs = ["--full-gpu", "--device", value];
 const revision = "a".repeat(40);
 const pinnedModes = ["pinned", "missing-build", "wrong-node", "wrong-catalog"];
 
 function fakeNix(dir) {
-  const source = `git+${pathToFileURL(resolve(import.meta.dirname, ".."))}?rev=${revision}#dotcore`;
+  const source = `git+${pathToFileURL(cwd)}?rev=${revision}#dotcore`;
   return `#!/usr/bin/env node
 require("node:assert/strict").deepEqual(process.argv.slice(2),
   ["build", "--no-link", "--print-out-paths", "--no-write-lock-file", ${JSON.stringify(source)}]);
 console.log(${JSON.stringify(join(dir, "package"))});`;
 }
 
-test("pinned preparation and rejected overrides never launch a workload", (t) => {
-  const cwd = resolve(import.meta.dirname, "..");
+function fixture(t) {
   mkdirSync(join(cwd, ".scratch"), { recursive: true });
-  const dir = mkdtempSync(join(cwd, ".scratch/qualification-"));
+  const dir = mkdtempSync(join(cwd, ".scratch/workload-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "nix"), fakeNix(dir), { mode: 0o700 });
   const run = (...args) =>
     spawnSync("just", args, { cwd, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8" });
+  return { dir, run };
+}
 
-  const prepared = run("dev::qualify-package", revision);
+test("workload recipes preserve relative paths and literal arguments", (t) => {
+  const { dir, run } = fixture(t);
+  writeFileSync(join(dir, "dotc"), `#!/usr/bin/env node
+console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)]));`, { mode: 0o700 });
+
+  for (const action of ["launch", "inspect", "vram", "teardown"]) {
+    const ids = action === "launch" ? ["model name", "profile $1"] : [];
+    const flags = action === "launch" ? ["--model-id", ids[0], "--profile-id", ids[1]] : [];
+    const result = run(`dev::workload::${action}`, ...ids, "--handle", value);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [
+      join(cwd, "dev"), "dev", "workload", action, ...flags, "--handle", value,
+    ]);
+  }
+});
+
+test("pinned preparation and rejected overrides never launch a workload", (t) => {
+  const { dir, run } = fixture(t);
+  writeFileSync(join(dir, "nix"), fakeNix(dir), { mode: 0o700 });
+
+  const prepared = run("dev::workload::package", revision);
   assert.equal(prepared.status, 0, prepared.stderr);
   assert.equal(prepared.stdout.trim(), join(dir, "package"));
-  assert.match(run("dev::qualify-package", "HEAD").stderr, /full revision/);
+  assert.match(run("dev::workload::package", "HEAD").stderr, /full revision/);
   for (const flag of ["--catalog-dir=/other", "--development-catalog"]) {
-    const result = run("dev::qualify-pinned", revision, "model", "profile", "answer", join(dir, "out"), flag);
+    const result = run("dev::workload::measure-chat-pinned", revision, "model", "profile", "answer", join(dir, "out"), flag);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /catalog override/);
   }
@@ -41,10 +64,7 @@ test("pinned preparation and rejected overrides never launch a workload", (t) =>
 // Exercise the recipe with no inherited stdin, as on the remote executor.
 for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "suite", ...pinnedModes]) {
   test(`controlled qualification: ${mode}`, { timeout: 15000 }, async (t) => {
-    const scratch = resolve(import.meta.dirname, "../.scratch");
-    mkdirSync(scratch, { recursive: true });
-    const dir = mkdtempSync(join(scratch, "qualification-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { dir } = fixture(t);
     const server = createServer((req, res) => {
       let raw = "";
       req.on("data", (data) => {
@@ -84,9 +104,9 @@ for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "s
     }
     writeFileSync(join(bin, "dotc"), fake(), { mode: 0o700 });
     const cases = mode === "suite" ? "thinking_on,thinking_off,tool,refusal,stream" : "answer";
-    const recipe = pinned ? ["dev::qualify-pinned", revision] : ["dev::qualify"];
-    const child = spawn("just", [...recipe, "model", "profile", cases, join(dir, "out"), "--full-gpu"], {
-      cwd: resolve(import.meta.dirname, ".."),
+    const recipe = pinned ? ["dev::workload::measure-chat-pinned", revision] : ["dev::workload::measure-chat"];
+    const child = spawn("just", [...recipe, "model", "profile", cases, join(dir, "out"), ...measureArgs], {
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -151,6 +171,9 @@ for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "s
 function fake() {
   return `#!/usr/bin/env node
 const fs = require('node:fs');
+const assert = require('node:assert/strict');
+assert.equal(process.cwd(), ${JSON.stringify(join(cwd, "dev"))});
+assert.deepEqual(process.argv.slice(-3), ${JSON.stringify(measureArgs)});
 const {MODE,PORT,DOTCORE_TELEMETRY_DIR:root}=process.env;
 if (${JSON.stringify(pinnedModes)}.includes(MODE)) {
   const env=process.env;

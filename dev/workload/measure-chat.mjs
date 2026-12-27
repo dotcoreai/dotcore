@@ -219,7 +219,7 @@ async function preserve(receipt) {
 
 function preparePackage(revision) {
   if (!/^[a-f0-9]{40}$/.test(revision)) throw Error("Expected a full revision (40 lowercase hex digits)");
-  const source = `git+${pathToFileURL(join(import.meta.dirname, ".."))}?rev=${revision}#dotcore`;
+  const source = `git+${pathToFileURL(join(import.meta.dirname, "../.."))}?rev=${revision}#dotcore`;
   const path = execFileSync("nix", ["build", "--no-link", "--print-out-paths", "--no-write-lock-file", source], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],

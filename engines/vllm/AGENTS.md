@@ -59,7 +59,7 @@
 ## Validate
 
 1. Bump: On an NVIDIA host: `just image-load <key>`, then from the root
-   `just dev::workload-launch <model> <profile> --device nvidia.com/gpu=0 --engine-release-id <release>`
+   `just dev::workload::launch <model> <profile> --device nvidia.com/gpu=0 --engine-release-id <release>`
    with a small model; the workload answers a request.
 2. Promotion: From the root, run the gated suites of each platform the release declares. They deploy the
    engine from the workspace's development source through its loader, as a node does:

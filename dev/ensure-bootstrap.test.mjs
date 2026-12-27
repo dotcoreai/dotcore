@@ -23,7 +23,7 @@ async function fixture(t) {
     await copyFile(path.join(repositoryRoot, "dev", script), path.join(root, "dev", script));
   }
   // The dev module declares these submodules; empty ones are enough to load it.
-  for (const submodule of ["remote", "cluster"]) {
+  for (const submodule of ["remote", "cluster", "workload"]) {
     await mkdir(path.join(root, "dev", submodule));
     await writeFile(path.join(root, "dev", submodule, "Justfile"), "");
   }

@@ -1,0 +1,34 @@
+set positional-arguments
+set working-directory := '..'
+
+# List workload recipes.
+help:
+  @just --list workload
+
+# Launch a model outside a site with the selected profile.
+launch model profile *args:
+  model="$1"; profile="$2"; shift 2; exec dotc dev workload launch --model-id "$model" --profile-id "$profile" "$@"
+
+# Show the workload's memory claim and started context.
+inspect *args:
+  dotc dev workload inspect "$@"
+
+# Record memory use for the workload's processes.
+vram *args:
+  dotc dev workload vram "$@"
+
+# Stop and remove the workload.
+teardown *args:
+  dotc dev workload teardown "$@"
+
+# Measure comma-separated cases: answer, thinking_off, thinking_on, tool, refusal, stream.
+measure-chat model profile cases directory *args:
+  node workload/measure-chat.mjs "$@"
+
+# Measure chat with one commit's packaged CLI and catalog.
+measure-chat-pinned revision model profile cases directory *args:
+  node workload/measure-chat.mjs --pinned "$@"
+
+# Build the package for a full commit ID and print its path.
+package revision:
+  @node workload/measure-chat.mjs --prepare "$@"
