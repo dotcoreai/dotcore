@@ -73,6 +73,9 @@ message LlamaCppImageInputCapacity {
   // Maximum image pixels.
   uint64 maximum_pixels = 7;
 
+  // Maximum source pixels across all images in a request, when limited separately.
+  optional uint64 maximum_total_pixels = 10;
+
   // Fixed visual-token count for each accepted image.
   uint32 fixed_visual_tokens = 8;
 
