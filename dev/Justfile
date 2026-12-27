@@ -40,6 +40,14 @@ catalog-materialize rev="HEAD":
 qualify model profile cases directory *args:
   node qualification.mjs "$@"
 
+# Build the package for a full commit ID and print its path without starting a workload.
+qualify-package revision:
+  @node qualification.mjs --prepare "$@"
+
+# Run controlled chat checks for sizing with one revision's packaged CLI and master catalog.
+qualify-pinned revision model profile cases directory *args:
+  node qualification.mjs --pinned "$@"
+
 # Launch one model workload outside any site, for engine development and model sizing; other `dotc dev workload launch` options pass through, such as `--full-gpu` to let the engine size itself to the whole memory pool, `--device nvidia.com/gpu=0` for an NVIDIA GPU or `--runtime native` on a Mac.
 workload-launch model profile *args:
   dotc dev workload launch --model-id {{quote(model)}} --profile-id {{quote(profile)}} {{args}}

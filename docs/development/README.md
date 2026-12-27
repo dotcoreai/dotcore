@@ -45,6 +45,12 @@ For a chat smoke test, check free memory and disk on the recording host. Run
 under the workspace's `.scratch/hardware-runs/`. Append the model's launch options. For a remote
 host use `just dev::remote::run <host> dev::qualify ...` with paths on that host.
 
+For sizing, use `just dev::qualify-pinned <full-revision> <model> <profile> answer <directory>`
+with the same launch options. Use the same full Git commit ID on every host, including remote
+workspaces. Run `just dev::qualify-package <full-revision>` first to build that commit's CLI and
+master catalog without launching a model. The pinned recipe rejects catalog overrides and keeps
+the original records even if their build or catalog revision does not match.
+
 - Choose supported checks from `just --list dev`. The thinking checks use the template's boolean
   switch. The stream check runs one warmup and three measured requests. Compare like settings:
   the rate counts completion tokens less one from first nonempty content to stream end.

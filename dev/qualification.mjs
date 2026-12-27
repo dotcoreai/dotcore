@@ -1,14 +1,31 @@
 // The caller owns all inference traffic. Only closed verdicts and usage enter controls.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { once } from "node:events";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-const [model, profile, requested, directory, ...args] = process.argv.slice(2);
+if (process.argv[2] === "--prepare") {
+  console.log(preparePackage(process.argv[3]));
+  process.exit(0);
+}
+
+const pinned = process.argv[2] === "--pinned";
+const revision = pinned ? process.argv[3] : undefined;
+const [model, profile, requested, directory, ...args] = process.argv.slice(pinned ? 4 : 2);
+let dotc = "dotc";
+if (pinned) {
+  if (args.some((arg) => /^--(catalog-dir|development-catalog)(=|$)/.test(arg)))
+    throw Error("Pinned qualification does not accept a catalog override");
+  dotc = join(preparePackage(revision), "bin/dotc");
+  // Let the package wrapper select its own unlayered catalog.
+  delete process.env.DOTCORE_CATALOG_DIR;
+  delete process.env.DOTCORE_DEV_CATALOG_DIR;
+}
 const streamCases = ["stream_warmup", "stream_one", "stream_two", "stream_three"];
 const cases = requested.split(",").flatMap((c) => (c === "stream" ? streamCases : [c]));
 const caseId = (c) => "QUALIFICATION_CASE_" + c.toUpperCase();
@@ -50,7 +67,7 @@ writeFileSync(
 );
 
 const child = spawn(
-  "dotc",
+  dotc,
   [
     "dev",
     "workload",
@@ -189,6 +206,26 @@ async function preserve(receipt) {
     flag: "wx",
     mode: 0o600,
   });
+
+  // Preserve the original lines even when the launch cannot be used for sizing.
+  if (pinned) {
+    const { build } = JSON.parse(selected.get(receipt.launch_record_id)).launch;
+    if (build?.nodeRevision !== revision || build.catalogRevision !== revision || build.developmentBuild) {
+      console.error("Launch revision mismatch: expected", revision, "but recorded", build);
+      process.exitCode = 1;
+    }
+  }
+}
+
+function preparePackage(revision) {
+  if (!/^[a-f0-9]{40}$/.test(revision)) throw Error("Expected a full revision (40 lowercase hex digits)");
+  const source = `git+${pathToFileURL(join(import.meta.dirname, ".."))}?rev=${revision}#dotcore`;
+  const path = execFileSync("nix", ["build", "--no-link", "--print-out-paths", "--no-write-lock-file", source], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  }).trim();
+  if (!isAbsolute(path) || path.includes("\n")) throw Error("Expected one absolute Dotcore package path");
+  return path;
 }
 
 async function check(url, name) {

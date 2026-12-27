@@ -1,13 +1,45 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+const revision = "a".repeat(40);
+const pinnedModes = ["pinned", "missing-build", "wrong-node", "wrong-catalog"];
+
+function fakeNix(dir) {
+  const source = `git+${pathToFileURL(resolve(import.meta.dirname, ".."))}?rev=${revision}#dotcore`;
+  return `#!/usr/bin/env node
+require("node:assert/strict").deepEqual(process.argv.slice(2),
+  ["build", "--no-link", "--print-out-paths", "--no-write-lock-file", ${JSON.stringify(source)}]);
+console.log(${JSON.stringify(join(dir, "package"))});`;
+}
+
+test("pinned preparation and rejected overrides never launch a workload", (t) => {
+  const cwd = resolve(import.meta.dirname, "..");
+  mkdirSync(join(cwd, ".scratch"), { recursive: true });
+  const dir = mkdtempSync(join(cwd, ".scratch/qualification-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "nix"), fakeNix(dir), { mode: 0o700 });
+  const run = (...args) =>
+    spawnSync("just", args, { cwd, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8" });
+
+  const prepared = run("dev::qualify-package", revision);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.equal(prepared.stdout.trim(), join(dir, "package"));
+  assert.match(run("dev::qualify-package", "HEAD").stderr, /full revision/);
+  for (const flag of ["--catalog-dir=/other", "--development-catalog"]) {
+    const result = run("dev::qualify-pinned", revision, "model", "profile", "answer", join(dir, "out"), flag);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /catalog override/);
+  }
+});
 
 // Exercise the recipe with no inherited stdin, as on the remote executor.
-for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "suite"]) {
+for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "suite", ...pinnedModes]) {
   test(`controlled qualification: ${mode}`, { timeout: 15000 }, async (t) => {
     const scratch = resolve(import.meta.dirname, "../.scratch");
     mkdirSync(scratch, { recursive: true });
@@ -43,15 +75,28 @@ for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "s
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     t.after(() => server.close());
-    writeFileSync(join(dir, "dotc"), fake(), { mode: 0o700 });
+    const pinned = pinnedModes.includes(mode);
+    const bin = pinned ? join(dir, "package/bin") : dir;
+    if (pinned) {
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(dir, "nix"), fakeNix(dir), { mode: 0o700 });
+      writeFileSync(join(dir, "dotc"), "#!/bin/sh\nexit 3\n", { mode: 0o700 });
+    }
+    writeFileSync(join(bin, "dotc"), fake(), { mode: 0o700 });
     const cases = mode === "suite" ? "thinking_on,thinking_off,tool,refusal,stream" : "answer";
-    const child = spawn("just", ["dev::qualify", "model", "profile", cases, join(dir, "out"), "--full-gpu"], {
+    const recipe = pinned ? ["dev::qualify-pinned", revision] : ["dev::qualify"];
+    const child = spawn("just", [...recipe, "model", "profile", cases, join(dir, "out"), "--full-gpu"], {
       cwd: resolve(import.meta.dirname, ".."),
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         MODE: mode,
+        DOTCORE_CATALOG_DIR: "/override",
+        DOTCORE_DEV_CATALOG_DIR: "/overlay",
+        DOTCORE_SITE_DIR: join(dir, "site"),
+        DOTCORE_CACHE_DIR: join(dir, "cache"),
+        DOTCORE_DEV_SOURCE_FLAKE: "git+file:///workspace",
         PORT: server.address().port,
         DOTCORE_TELEMETRY_DIR: dir,
       },
@@ -62,7 +107,8 @@ for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "s
         output += chunk;
       });
     const [code] = await once(child, "close");
-    assert.equal(code === 0, mode === "pass" || mode === "suite", output);
+    assert.equal(code === 0, ["pass", "suite", "pinned"].includes(mode), output);
+    if (pinned && mode !== "pinned") assert.match(output, /revision mismatch/);
     assert.doesNotMatch(output, /PRIVATE_SENTINEL/);
     const plan = JSON.parse(readFileSync(join(dir, "out/plan.json")));
     if (mode === "suite") {
@@ -85,11 +131,11 @@ for (const mode of ["pass", "wrong", "eof", "deadline", "cleanup", "partial", "s
       return;
     }
     assert.deepEqual(plan[0].cases, ["QUALIFICATION_CASE_ANSWER"]);
-    if (["pass", "wrong", "cleanup"].includes(mode)) {
-      const lines = readFileSync(join(dir, "out/records/2026-12-01.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .map(JSON.parse);
+    if (pinned || ["pass", "wrong", "cleanup"].includes(mode)) {
+      const records = readFileSync(join(dir, "out/records/2026-12-01.jsonl"), "utf8");
+      const original = readFileSync(join(dir, "2026-12-01.jsonl"), "utf8");
+      assert.equal(records, original.slice(original.indexOf("\n") + 1));
+      const lines = records.trim().split("\n").map(JSON.parse);
       assert.deepEqual(
         lines.map((line) => line.recordId),
         ["s1", "l"],
@@ -106,6 +152,12 @@ function fake() {
   return `#!/usr/bin/env node
 const fs = require('node:fs');
 const {MODE,PORT,DOTCORE_TELEMETRY_DIR:root}=process.env;
+if (${JSON.stringify(pinnedModes)}.includes(MODE)) {
+  const env=process.env;
+  if(env.DOTCORE_CATALOG_DIR || env.DOTCORE_DEV_CATALOG_DIR ||
+    env.DOTCORE_SITE_DIR!==root+'/site' || env.DOTCORE_CACHE_DIR!==root+'/cache' ||
+    env.DOTCORE_DEV_SOURCE_FLAKE!=='git+file:///workspace' || !process.argv.includes('--full-gpu'))process.exit(4);
+}
 const arg = flag => process.argv[process.argv.indexOf(flag)+1];
 const send = (event,payload) => console.log(JSON.stringify({format_version:2,operation:'measure',event,payload}));
 if(MODE==='eof')process.exit(2);
@@ -123,7 +175,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
    send('ended',{number});
  }
  if(command==='finish'){
-   lines.push({recordId:'l',key,launch:{development:{controlled:{attemptId}}}});
+   const build=MODE==='missing-build'?undefined:{
+     nodeRevision:MODE==='wrong-node'?'other':'${revision}',catalogRevision:MODE==='wrong-catalog'?'other':'${revision}'
+   };
+   lines.push({recordId:'l',key,launch:{build,development:{controlled:{attemptId}}}});
    fs.writeFileSync(record_path,lines.map(l=>JSON.stringify(l)).join('\\n')+'\\n');
    const scenarios = MODE==='suite'?8:1;
    send('terminal',{outcome:'finished',startup_outcome:'STARTUP_OUTCOME_READY',session_outcome:'finished',cleanup_confirmed:MODE!=='cleanup',publication_confirmed:true,launch_key:key,launch_record_id:'l',record_path,scenarios,scenario_records:Array.from({length:scenarios},(_,i)=>({number:i+1,record_id:'s'+(i+1),outcome:MODE==='wrong'?'failed':'finished'}))});
