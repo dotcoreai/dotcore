@@ -876,6 +876,129 @@ message StartupEvidence {
 
   // Separately observed enclosing memory, at most one bound per quantity and device index.
   repeated StartupBound bounds = 3;
+
+  // Bounded launch-clock observations, absent on records without startup diagnostics.
+  StartupDiagnostics diagnostics = 4;
+}
+
+// Why startup took time and where observation was interrupted. These facts do not establish peak coverage.
+message StartupDiagnostics {
+  // One summary per stage kind, never a stream of individual probes.
+  repeated StartupStage stages = 1;
+
+  // One summary per physical source and applicable device, even when it supplied no usable bytes.
+  repeated StartupSourceQuality sources = 2;
+
+  // One summary per affected quantity or source and applicable device.
+  repeated StartupGapSummary gaps = 3;
+
+  // Maximum accepted physical acquisition skew, independent of the sampling interval.
+  optional uint64 synchronization_limit_ms = 4;
+
+  // Preparation time before the launch clock started, excluded from startup duration.
+  optional uint64 preparation_ms = 5;
+
+  // Outcome of extracting engine activities, independent of the engine's startup outcome.
+  StartupExtractionOutcome extraction = 6;
+}
+
+// One milestone or activity. For repeated operations the span describes the slowest, not intervening waits.
+message StartupStage {
+  // Which part of startup this describes.
+  StartupStageKind kind = 1;
+
+  // Provenance of the timing, independent of whether the activity occurred.
+  StartupTimingSource source = 2;
+
+  // What the recorder established about this stage.
+  StartupObservationStatus status = 3;
+
+  // Aligned launch-clock interval only; a milestone has equal endpoints.
+  LaunchTimeSpan span = 4;
+
+  // Upper bound on timing uncertainty including clock alignment and buffering, absent when unknown.
+  optional uint64 timing_uncertainty_ms = 5;
+
+  // Number of observed occurrences, including repeated readiness checks.
+  optional uint32 count = 6;
+
+  // Engine-reported elapsed time, even when the activity cannot be placed on the launch clock.
+  optional uint64 duration_ms = 7;
+
+  // From first recognized log marker to first of this kind by runtime capture clock; unknown buffering, not engine or launch time.
+  optional uint64 runtime_log_offset_ms = 8;
+}
+
+// Physical reader work during startup. Cost excludes time waiting for dispatch and unrelated operations.
+message StartupSourceQuality {
+  // Which physical operation was measured.
+  StartupReadSource source = 1;
+
+  // Zero-based machine GPU index for an operation scoped to one device.
+  optional uint32 gpu_index = 2;
+
+  // Operations started, including failed and unfinished reads.
+  optional uint32 attempted_reads = 3;
+
+  // Operations that returned before cutoff, even if they supplied no usable value.
+  optional uint32 completed_reads = 4;
+
+  // Due slots without a started operation.
+  optional uint32 skipped_slots = 5;
+
+  // Completed operations that reached or passed the end of their scheduled interval.
+  optional uint32 late_reads = 6;
+
+  // First completed physical read, whether or not it supplied usable bytes.
+  LaunchTimeSpan first_acquisition = 7;
+
+  // Sum of completed physical acquisition durations in microseconds.
+  optional uint64 total_acquisition_us = 8;
+
+  // Longest completed physical acquisition in microseconds.
+  optional uint64 max_acquisition_us = 9;
+
+  // Launch-clock interval of the longest completed acquisition.
+  LaunchTimeSpan worst_acquisition = 10;
+
+  // Largest delay from the scheduled slot to physical read start in microseconds.
+  optional uint64 max_scheduling_lag_us = 11;
+
+  // Launch-clock interval from the scheduled slot to the most delayed start.
+  LaunchTimeSpan worst_scheduling_lag = 12;
+}
+
+// Missed slots grouped by exactly one quantity or physical source. Omitted spans remain unknown.
+message StartupGapSummary {
+  // Affected workload quantity, unset for a physical source.
+  MemoryQuantity quantity = 1;
+
+  // Affected physical source, unset for a workload quantity.
+  StartupReadSource source = 2;
+
+  // Zero-based machine GPU index for a device-specific quantity or source.
+  optional uint32 gpu_index = 3;
+
+  // First 16 runs in time order, coalescing consecutive slots with the same reason.
+  repeated StartupGap spans = 4;
+
+  // Number of additional runs omitted from spans, not the number of slots.
+  optional uint32 overflow_spans = 5;
+
+  // Longest run if omitted from spans; ties favor the earliest.
+  StartupGap worst_omitted = 6;
+}
+
+// One run of affected slots, not a statement about memory between readings.
+message StartupGap {
+  // Start inclusive and end exclusive, clipped to the startup cutoff.
+  LaunchTimeSpan span = 1;
+
+  // Why these slots lacked an on-time observation.
+  StartupGapReason reason = 2;
+
+  // Number of affected slots, including a partial final slot.
+  uint32 slots = 3;
 }
 
 // Independent startup samples or an enclosing counter, never an attributed workload peak.
@@ -1455,6 +1578,189 @@ enum StartupBoundMethod {
 
   // Highest increase in unified host use from the isolated pre-launch baseline; never an enclosure.
   STARTUP_BOUND_METHOD_SAMPLED_HOST_USED_INCREASE = 5;
+}
+
+// A startup milestone or activity, separate from launch outcome and memory readings.
+enum StartupStageKind {
+  // No information was recorded.
+  STARTUP_STAGE_KIND_UNSPECIFIED = 0;
+
+  // The controller submitted creation to the runtime.
+  STARTUP_STAGE_KIND_CREATE_SUBMITTED = 1;
+
+  // The runtime returned from creation.
+  STARTUP_STAGE_KIND_CREATE_RETURNED = 2;
+
+  // The workload was allowed to execute; not proof that it ran.
+  STARTUP_STAGE_KIND_EXECUTION_PERMITTED = 3;
+
+  // The launch owner verified the exact process lifetime.
+  STARTUP_STAGE_KIND_IDENTITY_VERIFIED = 4;
+
+  // A check of the engine's readiness.
+  STARTUP_STAGE_KIND_READINESS_PROBE = 5;
+
+  // Verification of the context the engine started with.
+  STARTUP_STAGE_KIND_CONTEXT_VERIFICATION = 6;
+
+  // Loading the main model.
+  STARTUP_STAGE_KIND_MAIN_LOAD = 7;
+
+  // Loading a draft model.
+  STARTUP_STAGE_KIND_DRAFT_LOAD = 8;
+
+  // Loading a projector.
+  STARTUP_STAGE_KIND_PROJECTOR_LOAD = 9;
+
+  // Allocating memory for the engine.
+  STARTUP_STAGE_KIND_ALLOCATION = 10;
+
+  // Preparing the engine with warmup work.
+  STARTUP_STAGE_KIND_WARMUP = 11;
+
+  // Compiling engine code, not merely finding a cache.
+  STARTUP_STAGE_KIND_COMPILATION = 12;
+
+  // Readiness reported by the engine itself.
+  STARTUP_STAGE_KIND_ENGINE_READY = 13;
+}
+
+// Where the recorded time of a startup stage came from.
+enum StartupTimingSource {
+  // No information was recorded.
+  STARTUP_TIMING_SOURCE_UNSPECIFIED = 0;
+
+  // The recorder's monotonic launch clock.
+  STARTUP_TIMING_SOURCE_RECORDER_MONOTONIC = 1;
+
+  // A runtime observation aligned to the launch clock.
+  STARTUP_TIMING_SOURCE_RUNTIME_OBSERVATION = 2;
+
+  // Timestamped engine output with bounded clock and buffering uncertainty.
+  STARTUP_TIMING_SOURCE_ALIGNED_ENGINE_OUTPUT = 3;
+
+  // An engine-reported duration, not a position on the launch clock.
+  STARTUP_TIMING_SOURCE_ENGINE_REPORTED = 4;
+}
+
+// What the recorder could establish about a startup stage.
+enum StartupObservationStatus {
+  // No information was recorded.
+  STARTUP_OBSERVATION_STATUS_UNSPECIFIED = 0;
+
+  // The stage was observed.
+  STARTUP_OBSERVATION_STATUS_OBSERVED = 1;
+
+  // The observation is not supported for this launch.
+  STARTUP_OBSERVATION_STATUS_UNSUPPORTED = 2;
+
+  // The observation was unavailable.
+  STARTUP_OBSERVATION_STATUS_UNAVAILABLE = 3;
+
+  // The evidence could not be timed or ordered reliably.
+  STARTUP_OBSERVATION_STATUS_UNCERTAIN = 4;
+
+  // The observation ended before the stage completed.
+  STARTUP_OBSERVATION_STATUS_INTERRUPTED = 5;
+
+  // The engine confirmed that the activity did not run.
+  STARTUP_OBSERVATION_STATUS_NOT_RUN = 6;
+
+  // The engine confirmed it reused prior work.
+  STARTUP_OBSERVATION_STATUS_REUSED = 7;
+}
+
+// How the attempt to extract startup activities from the engine ended.
+enum StartupExtractionOutcome {
+  // No information was recorded.
+  STARTUP_EXTRACTION_OUTCOME_UNSPECIFIED = 0;
+
+  // The extractor obtained the supported evidence.
+  STARTUP_EXTRACTION_OUTCOME_COMPLETE = 1;
+
+  // The engine or release has no supported extraction.
+  STARTUP_EXTRACTION_OUTCOME_UNSUPPORTED = 2;
+
+  // History was clipped or incomplete.
+  STARTUP_EXTRACTION_OUTCOME_TRUNCATED = 3;
+
+  // Expected output or required markers were absent.
+  STARTUP_EXTRACTION_OUTCOME_MISSING = 4;
+
+  // The history read exceeded its deadline.
+  STARTUP_EXTRACTION_OUTCOME_TIMEOUT = 5;
+
+  // The history did not belong to the verified launch.
+  STARTUP_EXTRACTION_OUTCOME_IDENTITY_MISMATCH = 6;
+
+  // The engine output could not be read.
+  STARTUP_EXTRACTION_OUTCOME_UNAVAILABLE = 7;
+
+  // The markers could not be attributed or ordered reliably.
+  STARTUP_EXTRACTION_OUTCOME_AMBIGUOUS = 8;
+}
+
+// An operation whose startup cost is measured separately from the values it supplies.
+enum StartupReadSource {
+  // No information was recorded.
+  STARTUP_READ_SOURCE_UNSPECIFIED = 0;
+
+  // Runtime process memory, including any host charge obtained in the same read.
+  STARTUP_READ_SOURCE_RUNTIME_PROCESS = 1;
+
+  // A hardware sample, including counters collected together.
+  STARTUP_READ_SOURCE_HARDWARE_SNAPSHOT = 2;
+
+  // Verification of the process lifetime or device process membership.
+  STARTUP_READ_SOURCE_OWNERSHIP_VERIFICATION = 3;
+
+  // An independent device-wide memory read.
+  STARTUP_READ_SOURCE_DEVICE_USED = 4;
+
+  // A host charge high-water counter read.
+  STARTUP_READ_SOURCE_HOST_CHARGE_PEAK = 5;
+}
+
+// Why an interval lacks an on-time observation, independent of the peak's summary reasons.
+enum StartupGapReason {
+  // No information was recorded.
+  STARTUP_GAP_REASON_UNSPECIFIED = 0;
+
+  // The workload did not yet exist.
+  STARTUP_GAP_REASON_PRE_CREATE = 1;
+
+  // The workload lifetime was not yet verified.
+  STARTUP_GAP_REASON_IDENTITY_PENDING = 2;
+
+  // A complete device process listing lacked a matching process.
+  STARTUP_GAP_REASON_PROCESS_ROW_ABSENT = 3;
+
+  // The source could not supply a byte count.
+  STARTUP_GAP_REASON_BYTES_UNAVAILABLE = 4;
+
+  // The reader could no longer verify the same lifetime.
+  STARTUP_GAP_REASON_OWNERSHIP_LOST = 5;
+
+  // The scheduled time elapsed without dispatch.
+  STARTUP_GAP_REASON_SCHEDULER_SKIPPED = 6;
+
+  // The previous physical operation was still outstanding.
+  STARTUP_GAP_REASON_READER_BUSY = 7;
+
+  // The attempted operation exceeded its deadline.
+  STARTUP_GAP_REASON_TIMEOUT = 8;
+
+  // Physical acquisition times did not establish a synchronized total.
+  STARTUP_GAP_REASON_SKEW = 9;
+
+  // The window closed before an admissible result was available.
+  STARTUP_GAP_REASON_CUTOFF = 10;
+
+  // The read completed after its scheduled interval but inside the window.
+  STARTUP_GAP_REASON_LATE = 11;
+
+  // The process listing was unavailable or incomplete.
+  STARTUP_GAP_REASON_LISTING_UNAVAILABLE = 12;
 }
 
 // Source an adapter used for an applied engine fact or engine-backed progress observation.

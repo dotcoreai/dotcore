@@ -173,6 +173,19 @@ owns where records live and how long they survive.
   for each controlled scenario. Host memory follows the [runtime](runtime.md) contract.
 - **Request batch:** load summary, sampled attempts and continuity for one engine start.
 
+- For ordinary and controlled launches, a bounded startup summary identifies the stages observed,
+  where their times came from and how certain they are. It keeps the cost of reading each source
+  and distinguishes skipped readings from attempts that returned no usable value. It notes when
+  gaps outnumber the details retained. It never includes engine log text.
+- For one verified engine start, the summary can show how far apart the runtime captured startup
+  messages. Each stage uses its first recognized message, relative to the first recognized message
+  of any stage, even if another occurrence took longer. It keeps no raw capture timestamps.
+  - The native launcher timestamps a read; Docker timestamps a log record. Several messages can
+    share a timestamp. Missing or unreliable timestamps and ambiguous ordering leave distances unknown.
+  - Buffering and wall-clock changes can distort these distances. They do not locate work on the
+    launch clock, measure engine activity or explain a delay. They never reduce unexplained time
+    or count toward memory coverage or safety.
+
 ## Components
 
 ### Observability
