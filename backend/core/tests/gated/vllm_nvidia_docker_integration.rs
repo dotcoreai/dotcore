@@ -61,7 +61,9 @@ use tokio::{
 use tonic::{Request, transport::Channel};
 
 use crate::{
-    nvidia_docker_integration::{BLUE_PNG, MANY_IMAGE_COUNT, many_image_chat_request},
+    nvidia_docker_integration::{
+        BLUE_PNG, MANY_IMAGE_COUNT, many_image_chat_request, names_image_endpoints,
+    },
     nvidia_qualification::{self, EnginePin, GpuObservation, GpuWorkload, QualificationSite},
     support,
     telemetry_assertions::{assert_docker_memory, wait_for_ready_launch},
@@ -875,10 +877,10 @@ async fn assert_image_input(
     Ok(())
 }
 
-/// Sends one conversation with `MANY_IMAGE_COUNT` small images and checks the answer names their
-/// shared color, so the engine accepted the whole count and read the images.
+/// Checks the first and last pictures reach the model in order.
+/// Use the same distinct pictures as the other vision engines.
 async fn assert_many_images(address: std::net::SocketAddr, route_name: &str) -> anyhow::Result<()> {
-    let request = many_image_chat_request(route_name);
+    let request = many_image_chat_request(route_name, MANY_IMAGE_COUNT);
     let response = post_json(address, "/v1/chat/completions", request)
         .await
         .with_context(|| format!("many-image request with {MANY_IMAGE_COUNT} images"))?;
@@ -888,8 +890,8 @@ async fn assert_many_images(address: std::net::SocketAddr, route_name: &str) -> 
     )
     .with_context(|| format!("many-image response: {response}"))?;
     anyhow::ensure!(
-        content.to_ascii_lowercase().contains("red"),
-        "many-image response did not identify the shared color: {content:?}"
+        names_image_endpoints(content),
+        "expected red then blue: {content:?}"
     );
     Ok(())
 }

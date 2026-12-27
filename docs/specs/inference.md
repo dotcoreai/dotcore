@@ -97,6 +97,10 @@ The router resolves the route, admits the request to an eligible member, and inv
   ([models](models.md#adding-a-friends-model)). With no ready member, the route is unavailable unless
   it can [wake a sleeping member](#waking-a-sleeping-route) or
   [check an unreachable friend's model](#refreshing-a-friends-model).
+- The router checks each picture and the whole request against the selected local deployment's
+  limits. Each occurrence counts, including pictures in earlier turns. The total pixel budget uses
+  the original dimensions, before any engine resizing. The router rejects an over-limit request
+  rather than dropping pictures or trying another member.
 - Decision requests are non-streaming and text-only. Upstream models serve chat only.
 - The model list shows each route's context per request: the smallest among its serving targets,
   each counting the context it started with ([models](models.md#running-a-local-deployment)), else

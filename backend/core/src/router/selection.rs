@@ -2030,6 +2030,68 @@ mod tests {
     }
 
     #[test]
+    fn image_count_is_checked_on_the_selected_member_without_fallback() {
+        use crate::router::images::tests::{capacity, image};
+
+        let local = |id, limit, pixels| {
+            let mut node = node_target_for_test(id, &"b".repeat(64));
+            node.image_capacity = Some(ResolvedModelImageInputCapacity {
+                maximum_image_count: limit,
+                maximum_pixels: 2,
+                maximum_total_pixels: pixels,
+                ..capacity()
+            });
+            router_target(ServingTarget::Node(node))
+        };
+        let mut upstream = upstream_target_for_test("external");
+        upstream.supports_image = true;
+        let targets = [
+            local("one", 1, None),
+            router_target(ServingTarget::Upstream(upstream)),
+            local("three-pixels", 2, Some(3)),
+            local("two", 2, Some(4)),
+        ];
+        let route = route(
+            "route",
+            targets
+                .iter()
+                .map(|member| group(FallbackGroupSelection::Single, &[&member.deployment_id.0]))
+                .collect(),
+        );
+        let request = image_request_with_bytes("route", 2, image(2, 1, image::ImageFormat::Png));
+        let select = |start| {
+            select_route_target(
+                &route,
+                &targets,
+                &request,
+                &mut BTreeMap::new(),
+                start,
+                None,
+                &BTreeSet::new(),
+            )
+            .map(|(target, _)| target.deployment_id.0)
+        };
+
+        for start in [0, 1] {
+            let Err(TargetSelectionError::InvalidImage(error)) = select(start) else {
+                panic!("group {start} must reject two images");
+            };
+            assert_eq!(
+                error.to_string(),
+                "Image exceeds selected model capacity: request has 2 images; maximum is 1"
+            );
+        }
+        let Err(TargetSelectionError::InvalidImage(error)) = select(2) else {
+            panic!("both occurrences must count against the selected pixel budget");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Image exceeds selected model capacity: request exceeds 3 total image pixels"
+        );
+        assert_eq!(select(3).expect("two-image member"), "two");
+    }
+
+    #[test]
     fn missing_duplicate_or_stale_route_members_fail_closed() {
         let route = route(
             "route",
@@ -2178,6 +2240,10 @@ mod tests {
     }
 
     fn image_request(model_id: &str, count: usize) -> InferenceRequest {
+        image_request_with_bytes(model_id, count, Vec::new())
+    }
+
+    fn image_request_with_bytes(model_id: &str, count: usize, bytes: Vec<u8>) -> InferenceRequest {
         InferenceRequest::Chat(ChatRequest {
             model_id: model_id.to_owned(),
             messages: vec![ChatMessage {
@@ -2186,7 +2252,7 @@ mod tests {
                     .map(|_| ChatContentPart {
                         content: Some(chat_content_part::Content::ImageContent(ChatImageContent {
                             media_type: ChatImageMediaType::Png as i32,
-                            encoded_data: Vec::new(),
+                            encoded_data: bytes.clone(),
                         })),
                     })
                     .collect(),

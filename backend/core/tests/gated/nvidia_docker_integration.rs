@@ -105,12 +105,12 @@ const PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const ROUTER_FAILURE_DIAGNOSTIC_MAX_CHARS: usize = 256;
 const IMAGE_PROMPT: &str = "Identify the dominant color of this image. Reply with one color word.";
 const IMAGE_MAX_COMPLETION_TOKENS: u32 = 256;
-/// Images in the many-image request: Inkling's per-request image cap.
+/// Number of pictures exercised by the Inkling qualification cases.
 pub(crate) const MANY_IMAGE_COUNT: usize = 32;
 /// Side of each many-image picture, in pixels. Small, so the 32 MiB router body limit never binds.
 const MANY_IMAGE_SIDE: u32 = 64;
 const MANY_IMAGE_PROMPT: &str =
-    "All of these images show the same color. Identify it. Reply with one color word.";
+    "Name the colors of the first and last images, in that order. Reply with only two color words.";
 /// The router's request body limit that the many-image request must stay under.
 const ROUTER_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 /// Prompt that makes a drafter's guesses easy to accept: a long, regular answer.
@@ -141,7 +141,7 @@ const STRATA_RTX_5090_QWEN3_8_IQ2_XS: PackEngineCase = PackEngineCase {
     ready_timeout: STRATA_QWEN3_8_READY_TIMEOUT,
     built_pack_path: Some("pack"),
     vision: false,
-    many_images: false,
+    many_images: None,
     drafter: None,
 };
 const STRATA_RTX_5090_INKLING_SQ_20: PackEngineCase = PackEngineCase {
@@ -152,7 +152,7 @@ const STRATA_RTX_5090_INKLING_SQ_20: PackEngineCase = PackEngineCase {
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    many_images: false,
+    many_images: None,
     drafter: Some(Drafter::Dflash2),
 };
 /// Runs with the vision option on and sends images, which catches the upstream server silently
@@ -165,7 +165,7 @@ const STRATA_RTX_5090_INKLING_SQ_10_VISION: PackEngineCase = PackEngineCase {
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: true,
-    many_images: true,
+    many_images: Some(MANY_IMAGE_COUNT),
     drafter: Some(Drafter::Dflash2),
 };
 const STRATA_GB10_INKLING_SQ_10: PackEngineCase = PackEngineCase {
@@ -176,7 +176,7 @@ const STRATA_GB10_INKLING_SQ_10: PackEngineCase = PackEngineCase {
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    many_images: false,
+    many_images: None,
     drafter: Some(Drafter::Dflash2),
 };
 const BASALT_RTX_5090_QWEN4: PackEngineCase = PackEngineCase {
@@ -187,7 +187,7 @@ const BASALT_RTX_5090_QWEN4: PackEngineCase = PackEngineCase {
     ready_timeout: DEPLOYMENT_TIMEOUT,
     built_pack_path: None,
     vision: false,
-    many_images: false,
+    many_images: None,
     drafter: None,
 };
 /// The configuration accepts one image per request, so it sends no many-image request.
@@ -1980,8 +1980,8 @@ async fn qualify_pack_engine(
         // Runs before the router stops; it panics on any answer that ignores the image.
         assert_router_image_inputs(router.inference_address, model_id).await;
     }
-    if case.many_images {
-        assert_router_many_images(router.inference_address, model_id).await;
+    if let Some(count) = case.many_images {
+        assert_router_many_images(router.inference_address, model_id, count).await;
     }
     router.stop().await;
     anyhow::ensure!(
@@ -2048,8 +2048,8 @@ struct PackEngineCase {
     built_pack_path: Option<&'static str>,
     /// Turns the vision option on and sends one-image requests.
     vision: bool,
-    /// Sends one request with the per-request cap of small images.
-    many_images: bool,
+    /// Number of small pictures to compare in one additional request.
+    many_images: Option<usize>,
     /// The drafter whose accepted drafts the engine must report. Strata profiles run DFlash 2 by
     /// default; Basalt cases turn their drafter's option on, and only one drafter may be on.
     drafter: Option<Drafter>,
@@ -2388,17 +2388,18 @@ async fn assert_router_image_inputs(address: std::net::SocketAddr, model_id: &st
     }
 }
 
-/// Sends one conversation with `MANY_IMAGE_COUNT` small images through the router and checks the
-/// answer names their shared color, so the engine read the images and the count passed the router.
-async fn assert_router_many_images(address: std::net::SocketAddr, model_id: &str) {
-    let chat = serde_json::to_vec(&many_image_chat_request(model_id)).expect("many-image payload");
+/// Checks that the engine sees both ends of a long sequence of pictures.
+/// Distinct pictures keep the image cache from reducing the workload to one item.
+async fn assert_router_many_images(address: std::net::SocketAddr, model_id: &str, count: usize) {
+    let chat =
+        serde_json::to_vec(&many_image_chat_request(model_id, count)).expect("many-image payload");
     assert!(
         chat.len() < ROUTER_BODY_LIMIT_BYTES,
         "many-image request is {} bytes, over the router's {ROUTER_BODY_LIMIT_BYTES} byte body limit",
         chat.len()
     );
     eprintln!(
-        "[nvidia-docker] Model={model_id} operation=many images phase=before images={MANY_IMAGE_COUNT} body_bytes={}",
+        "[nvidia-docker] Model={model_id} operation=many images phase=before images={count} body_bytes={}",
         chat.len()
     );
     let started = Instant::now();
@@ -2412,21 +2413,40 @@ async fn assert_router_many_images(address: std::net::SocketAddr, model_id: &str
         "[nvidia-docker] Model={model_id} operation=many images phase=after state=complete elapsed_ms={}",
         started.elapsed().as_millis()
     );
+    let body = http_response_json(&response);
     assert_image_color(
-        &http_response_json(&response),
+        &body,
         "/choices/0/message/content",
         model_id,
-        &format!("PNG x{MANY_IMAGE_COUNT}"),
+        &format!("PNG x{count}"),
         "red",
         "Chat",
         &response,
     );
+    let answer = body["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("answer");
+    assert!(
+        names_image_endpoints(answer),
+        "expected red then blue: {answer:?}"
+    );
 }
 
-/// Builds one Chat request whose single user turn holds `MANY_IMAGE_COUNT` distinct red images.
-pub(crate) fn many_image_chat_request(model_id: &str) -> Value {
+/// Checks the visible answer against the first and last picture in order.
+/// Ignore punctuation and casing in the model's reply.
+pub(crate) fn names_image_endpoints(answer: &str) -> bool {
+    answer
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|s| !s.is_empty())
+        .eq(["red", "blue"])
+}
+
+/// Builds one turn with red and blue endpoints. Green pictures separate the two.
+pub(crate) fn many_image_chat_request(model_id: &str, count: usize) -> Value {
+    assert!(count >= 2);
     let mut content = vec![serde_json::json!({"type": "text", "text": MANY_IMAGE_PROMPT})];
-    content.extend(many_red_image_urls(MANY_IMAGE_COUNT).into_iter().map(
+    content.extend(many_image_urls(count).into_iter().map(
         |url| serde_json::json!({"type": "image_url", "image_url": {"url": url, "detail": "auto"}}),
     ));
     serde_json::json!({
@@ -2437,17 +2457,21 @@ pub(crate) fn many_image_chat_request(model_id: &str) -> Value {
     })
 }
 
-/// Solid PNG data URLs that all read as red but differ byte for byte, so an engine's image cache
-/// can't collapse them into one picture.
-fn many_red_image_urls(count: usize) -> Vec<String> {
+fn many_image_urls(count: usize) -> Vec<String> {
     (0..count)
         .map(|index| {
-            let shade = u8::try_from(index).expect("image index fits a byte");
-            let picture = image::RgbImage::from_pixel(
-                MANY_IMAGE_SIDE,
-                MANY_IMAGE_SIDE,
-                image::Rgb([255 - shade, 0, shade]),
-            );
+            let color = if index == 0 {
+                [255, 0, 0]
+            } else if index == count - 1 {
+                [0, 0, 255]
+            } else {
+                [0, 255, 0]
+            };
+            let mut picture =
+                image::RgbImage::from_pixel(MANY_IMAGE_SIDE, MANY_IMAGE_SIDE, image::Rgb(color));
+            // A corner identifies each picture without changing its dominant color.
+            let [r, g, b, _] = u32::try_from(index).expect("image index").to_le_bytes();
+            picture.put_pixel(0, 0, image::Rgb([r, g, b]));
             let mut bytes = Vec::new();
             image::DynamicImage::ImageRgb8(picture)
                 .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
@@ -2618,8 +2642,11 @@ async fn assert_basalt_drafts_accepted(port: u16, model_id: &str) {
 }
 
 #[test]
-fn many_image_request_holds_distinct_small_red_images_under_the_body_limit() {
-    let request = many_image_chat_request("model");
+fn many_image_request_holds_distinct_ordered_images_under_the_body_limit() {
+    assert!(names_image_endpoints("Red, blue."));
+    assert!(!names_image_endpoints("Blue red"));
+    assert!(!names_image_endpoints("Red"));
+    let request = many_image_chat_request("model", MANY_IMAGE_COUNT);
     let parts = request
         .pointer("/messages/0/content")
         .and_then(Value::as_array)
@@ -2647,8 +2674,12 @@ fn many_image_request_holds_distinct_small_red_images_under_the_body_limit() {
         .expect("valid PNG")
         .to_rgb8();
         assert_eq!(picture.dimensions(), (MANY_IMAGE_SIDE, MANY_IMAGE_SIDE));
-        let shade = u8::try_from(index).expect("byte");
-        assert_eq!(picture.get_pixel(0, 0).0, [255 - shade, 0, shade]);
+        let expected = match index {
+            0 => [255, 0, 0],
+            n if n == MANY_IMAGE_COUNT - 1 => [0, 0, 255],
+            _ => [0, 255, 0],
+        };
+        assert_eq!(picture.get_pixel(1, 1).0, expected);
     }
     assert!(serde_json::to_vec(&request).expect("request bytes").len() < ROUTER_BODY_LIMIT_BYTES);
 }

@@ -24,6 +24,8 @@ Before validating a new configuration or a behavior-changing update:
 
 ## Updates
 
+* When an update affects image handling, repeat the [vision checks](../../../catalog/AGENTS.md#vision) on the affected paths.
+
 * Compare revisions, file digests, templates, parsers, defaults and engine bindings. Apply only the relevant declaration steps below. Preserve unaffected sizing and recommendations. Reassess changed memory assumptions before carrying evidence forward.
 * Metadata only: validate and stop. For a new quantization test that tier, not its siblings. For changed weights or runtime behavior test only affected engine and class combinations with requests that exercise the change. Do not start a sizing pass.
 
@@ -37,6 +39,7 @@ Before validating a new configuration or a behavior-changing update:
    * Pin every file to a full repository revision and a SHA-256 digest. HF reports digests only for LFS files, so hash the small files yourself; launches verify downloads against them.
 
 3. Write the model file from the closest existing one by engine, weight format and features (vision, MTP, mixture of experts), following `catalog/AGENTS.md`.
+   * For vision, establish the image count independently under [Vision](../../../catalog/AGENTS.md#vision).
    * Declare the model's `license` as `catalog/AGENTS.md` describes.
    * Give every option a `summary` as `catalog/AGENTS.md` describes.
    * Prefer the engine-embedded chat template; add a template artifact only when the smoke test shows the embedded one fails.
@@ -50,6 +53,7 @@ Before validating a new configuration or a behavior-changing update:
 6. Smoke-test one representative tier per declared engine and class. Follow `hardware-runs` **One launch** with `--full-gpu --model-artifact-binding-id <binding>`. For a new tier, explicitly select its binding and verify the returned artifact, configuration and release. Don't accidentally retest the profile's default weights.
    * Leave both contexts unset. ninfer, oMLX and Basalt then use the release's default context per request. Check the started context where reported.
    * For a chat model, check a short plain reply, a reasoning request and a tool call where supported. Verify parsing and the tool name and arguments, not just HTTP success. For a decision model exercise its typed request instead.
+   * For image input, run the [vision checks](../../../catalog/AGENTS.md#vision) with vision enabled even if it defaults off. Include their evidence in step 7.
    * On NVIDIA record the short load and keep the record ID and directory as the first sizing point. Stop at smoke: one full GPU point alone doesn't establish a fitted estimate.
    * The record holds the device's and the host's free memory before the launch. Where the model keeps data in host memory (a lookup table, a prompt cache), also note the host's available memory after Ready: the record doesn't show it.
    * A started total equal to the model's maximum context stopped at the maximum, not at memory: say so next to that start.

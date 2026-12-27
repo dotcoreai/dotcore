@@ -32,6 +32,28 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   [catalog spec](../docs/specs/catalog.md#engine-line) says what a pinned deprecated
   configuration validates and deploys on.
 
+## Vision
+
+1. Set `maximumImageCount` for the whole request, including chat history. Aim for the highest
+   safe count across the profile's hardware, bindings and supported releases. Check the actual
+   processor, template and engine. Never copy a neighbor's limit. To claim a one-image restriction,
+   show that one works and two fail because of the count, not the context or request body.
+2. Enable vision for the test. Unless restricted to one, compare two pictures across turns.
+   Reverse them and check the answer follows the order. Try longer lists of distinct small
+   pictures, past 32 when safe. Stop at a proven engine limit or a measured memory, latency
+   or quality constraint.
+3. If full-size pictures cost too much together, use `maximumTotalPixels` to bound decoding
+   without excluding long lists of thumbnails. Preserve the old count times `maximumPixels`.
+   Test each limit and their combination, including a large picture mixed with thumbnails:
+   some processors spend a minimum number of tokens on every picture.
+4. Compare peak memory with the estimates under parallel requests. If a load exceeds the estimate,
+   isolate count from size and startup costs. Don't raise a shared limit while evidence is missing
+   or a shortfall is unexplained. Report the gap, not an assumed engine restriction.
+5. Verify the chosen count directly on the engine and through a fresh Dotcore deployment.
+   Check that Dotcore rejects one more without dropping pictures. Explain the bound beside the
+   declaration. Record releases, hardware, counts, sizes, results and memory impact in the change
+   description.
+
 ## Sizing
 
 - Every sized hardware class or binding carries an `evidence` mark; the
