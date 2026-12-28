@@ -17,12 +17,13 @@ mod wire;
 
 pub use plan::{
     Attempt, Bound, Bytes, Check, Claim, Expected, Fixture, Limits, MAX_PLAN_BYTES, Path, Phase,
-    Plan, Platform, Pool, Purpose, Quantity, Runtime, Scenario, Scope, Strict, Subset, Thinking,
-    Wave,
+    Plan, Platform, Pool, Purpose, Quantity, Runtime, Scenario, Scope, Strict, Thinking, Wave,
 };
+pub(crate) use receipt::ReceiptParser;
 pub use receipt::{
     Actual, Disposition, MAX_RECEIPT_BYTES, Original, Reason, Receipt, ScenarioRecord, Terminal,
 };
+pub(crate) use report::peak_concurrency;
 pub use report::{MAX_END_BYTES, parse_report};
 
 /// Projects a planned run for historical readers without changing counters or cleanup facts.
@@ -435,6 +436,30 @@ mod tests {
     }
 
     #[test]
+    fn receipts_must_match_the_whole_plan_and_name_a_known_attempt() {
+        let plan = Plan::parse(&serde_json::to_vec(&plan()).unwrap()).unwrap();
+        let mut value = json!({
+            "campaignId":plan.campaign_id, "planDigest":plan.digest().unwrap(),
+            "attemptId":plan.attempts[0].attempt_id, "disposition":"interrupted", "reason":"missing_terminal"
+        });
+        let parser = ReceiptParser::new(&plan).unwrap();
+        assert!(parser.parse(&serde_json::to_vec(&value).unwrap()).is_ok());
+        for (field, wrong) in [
+            ("campaignId", "a".repeat(32)),
+            ("planDigest", "b".repeat(64)),
+            ("attemptId", "c".repeat(32)),
+        ] {
+            let original = value[field].take();
+            value[field] = json!(wrong);
+            assert!(
+                parser.parse(&serde_json::to_vec(&value).unwrap()).is_err(),
+                "{field}"
+            );
+            value[field] = original;
+        }
+    }
+
+    #[test]
     fn receipt_never_recovers_a_lost_acknowledgement_from_originals() {
         let plan = Plan::parse(&serde_json::to_vec(&plan()).unwrap()).unwrap();
         let mut value = json!({
@@ -443,7 +468,8 @@ mod tests {
             "records":[{"recordId":"3".repeat(32),"sha256":"4".repeat(64)}], "copyVerified":true,
             "postflight":{"ageMs":0,"hostAvailableBytes":"0","pressure":"normal"}
         });
-        let parse = |v: &Value| Receipt::parse(&serde_json::to_vec(v).unwrap(), &plan);
+        let parser = ReceiptParser::new(&plan).unwrap();
+        let parse = |v: &Value| parser.parse(&serde_json::to_vec(v).unwrap());
         let receipt = parse(&value).unwrap();
         assert!(receipt.terminal.is_none());
         assert_eq!(serde_json::to_value(receipt).unwrap(), value);

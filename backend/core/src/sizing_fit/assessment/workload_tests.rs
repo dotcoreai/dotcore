@@ -47,13 +47,9 @@ fn a_window_is_not_activity_and_a_lost_ack_is_not_success() {
 fn a_partial_overrun_survives_wrong_answers_and_missing_placement_but_not_wrong_identity() {
     let mut trial = Trial::new();
     trial.plan.attempts[0].bounds.as_mut().unwrap()[0].bytes.0 = 1;
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch.startup.as_mut().unwrap().engine_figures = None;
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     memory
         .peak
         .as_mut()
@@ -77,9 +73,7 @@ fn a_partial_overrun_survives_wrong_answers_and_missing_placement_but_not_wrong_
     assert_eq!(claims["behavior"]["result"], "contradicted");
     assert_eq!(claims["transport"]["result"], "supported");
     assert_eq!(report["passed"], false);
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch
         .inputs
         .as_mut()
@@ -138,9 +132,7 @@ fn a_workload_cannot_enter_legacy_strict_selection_using_forged_outcomes() {
         1,
     ));
     manifest.phase = crate::sizing_fit::strict::EvidencePhase::Scenario;
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch
         .development
         .as_mut()
@@ -149,9 +141,7 @@ fn a_workload_cannot_enter_legacy_strict_selection_using_forged_outcomes() {
         .as_mut()
         .unwrap()
         .set_outcome(r::MeasurementOutcome::Finished);
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     memory
         .scenario
         .as_mut()
@@ -175,9 +165,7 @@ fn strict_selection_binds_only_a_verified_attempt_and_keeps_the_frozen_digest() 
     let strict = &report["attempts"][0]["strict"];
     assert_eq!(strict["manifestDigest"], digest);
     assert_ne!(strict["boundManifestDigest"], digest);
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch.startup.as_mut().unwrap().engine_figures = None;
     let report = trial.run();
     assert_eq!(report["passed"], false);
@@ -270,9 +258,7 @@ fn a_dedicated_host_equation_needs_whole_charge_scope() {
         .as_mut()
         .unwrap()
         .dedicated_host_scope = Some(workload::Scope::Cache);
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     memory.peak.as_mut().unwrap().highest.as_mut().unwrap().gpus[0].bytes = 23_000_000_000;
     let gpu = trial.run();
     assert_eq!(gpu["attempts"][0]["forecastExceeded"], true);
@@ -324,18 +310,14 @@ fn dedicated_startup_is_scored_before_fit_and_does_not_assume_host_scope() {
     reference.manifest_digest = manifest.digest().unwrap();
     reference.dedicated_host_scope = Some(workload::Scope::Cache);
 
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     let mut peak = memory.peak.clone().unwrap();
     let coverage = peak.coverage.as_mut().unwrap();
     coverage.start_since_launch_ms = 0;
     coverage.end_since_launch_ms = 25;
     coverage.first_sample_since_launch_ms = Some(2);
     coverage.last_sample_since_launch_ms = Some(2);
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     let startup = launch.startup.as_mut().unwrap();
     startup.duration_ms = 25;
     startup.start_peak = Some(peak);
@@ -403,12 +385,11 @@ fn four_completed_streams_keep_the_failed_answer_and_the_unrun_repeat() {
     repeat.number = 2;
     repeat.relation = r::WorkloadRelation::Repeat;
     plan.waves.push(repeat);
+    let requested = plan.requested;
 
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     let scenario = memory.scenario.as_mut().unwrap();
-    scenario.requested = Some(plan.requested);
+    scenario.requested = Some(requested);
     let observed = scenario.observed.as_mut().unwrap();
     observed.started = 4;
     observed.succeeded = 4;
@@ -470,9 +451,7 @@ fn a_forecast_miss_blocks_dispatch_even_below_the_emergency_ceiling() {
     let mut trial = Trial::new();
     let forecast = 9_626_731_008u64;
     let observed = 12_202_730_736u64;
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     let reading = memory.peak.as_mut().unwrap().highest.as_mut().unwrap();
     reading.gpus[0].bytes = 10_000_000_000;
     reading.host_bytes = Some(observed - reading.gpus[0].bytes);
@@ -509,9 +488,7 @@ fn full_gpu_has_no_implicit_forecast_and_simulation_cannot_disprove_one() {
         .expected
         .inputs
         .set_memory_mode(r::MemoryMode::FullGpu);
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch
         .inputs
         .as_mut()
@@ -528,9 +505,7 @@ fn full_gpu_has_no_implicit_forecast_and_simulation_cannot_disprove_one() {
     );
     trial.plan.attempts[0].bounds = bounds;
     trial.plan.attempts[0].bounds.as_mut().unwrap()[0].bytes.0 = 1;
-    let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let launch = trial.launch_mut();
     launch.eligibility.as_mut().unwrap().simulated = true;
     let report = trial.run();
     assert_eq!(report["passed"], false);
@@ -566,9 +541,7 @@ fn missing_startup_does_not_borrow_the_successful_load_window() {
 #[test]
 fn missed_slot_below_bound_and_changed_frozen_settings_are_not_successes() {
     let mut trial = Trial::new();
-    let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-        unreachable!()
-    };
+    let memory = trial.memory_mut();
     let coverage = memory.peak.as_mut().unwrap().coverage.as_mut().unwrap();
     coverage.end_since_launch_ms = 51;
     coverage.complete = false;
@@ -746,9 +719,7 @@ impl Trial {
         let mut trial = Trial::new();
         let (mut manifest, candidate, _) = unified_case();
         manifest.cells[0].attempt = None;
-        let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-            unreachable!()
-        };
+        let memory = trial.memory_mut();
         let peak = memory.peak.as_mut().unwrap();
         peak.highest.as_mut().unwrap().host_used_increase_bytes = Some(21_000_000_000);
         let scenario = memory.scenario.as_mut().unwrap();
@@ -792,9 +763,7 @@ impl Trial {
         for field in ["preflight", "postflight"] {
             trial.receipt[field]["deviceFreeBytes"] = json!("100");
         }
-        let Line::Launch(launch) = trial.lines[0].line.as_mut().unwrap() else {
-            unreachable!()
-        };
+        let launch = trial.launch_mut();
         let machine = launch.machine.as_mut().unwrap();
         machine.architecture = "amd64".into();
         machine.gpus[0].set_memory_architecture(r::MemoryArchitecture::Dedicated);
@@ -812,9 +781,7 @@ impl Trial {
             .as_mut()
             .unwrap()
             .device_free_bytes = Some(100);
-        let Line::Memory(memory) = trial.lines[1].line.as_mut().unwrap() else {
-            unreachable!()
-        };
+        let memory = trial.memory_mut();
         let peak = memory.peak.as_mut().unwrap();
         let reading = peak.highest.as_mut().unwrap();
         reading.host_bytes = Some(3 << 30);
@@ -836,12 +803,26 @@ impl Trial {
         let (manifest, candidate) = trial.references.as_mut().unwrap();
         candidate.sizing.host_memory.as_mut().unwrap().equation = (2u64 << 30).to_string();
         manifest.candidate_digest = Some(candidate.digest().unwrap());
-        let reference = attempt.strict.as_mut().unwrap();
+        let reference = trial.plan.attempts[0].strict.as_mut().unwrap();
         reference
             .candidate_digest
             .clone_from(&manifest.candidate_digest);
         reference.manifest_digest = manifest.digest().unwrap();
         trial
+    }
+
+    fn launch_mut(&mut self) -> &mut r::LaunchLine {
+        let Line::Launch(launch) = self.lines[0].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        launch
+    }
+
+    fn memory_mut(&mut self) -> &mut r::MemoryLine {
+        let Line::Memory(memory) = self.lines[1].line.as_mut().unwrap() else {
+            unreachable!()
+        };
+        memory
     }
 
     fn run(&self) -> Value {
@@ -869,11 +850,12 @@ impl Trial {
             }
         }
         let mut receipt = self.receipt.clone();
-        receipt["planDigest"] = json!(self.plan.digest().unwrap());
+        let identity = self.plan.identity(ID).unwrap();
+        receipt["planDigest"] = json!(identity.plan_digest);
         let mut originals = Vec::new();
         let mut data = Vec::new();
         for mut line in self.lines.clone() {
-            let identity = Some(self.plan.identity(ID).unwrap());
+            let identity = Some(identity.clone());
             match line.line.as_mut().unwrap() {
                 Line::Launch(launch) => {
                     launch

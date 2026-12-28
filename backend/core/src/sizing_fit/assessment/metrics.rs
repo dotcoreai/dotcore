@@ -8,7 +8,7 @@ use dotcore_proto::dotcore::telemetry::record::v1::{
 };
 use serde_json::{Value, json};
 
-use crate::telemetry::workload::{Fixture, Scenario};
+use crate::telemetry::workload::{Fixture, Scenario, peak_concurrency};
 
 #[derive(Default)]
 pub(super) struct Metrics {
@@ -130,16 +130,7 @@ fn overlap(rows: &[&WorkloadRequest], content: bool) -> u32 {
             }
         })
         .collect::<Vec<_>>();
-    intervals
-        .iter()
-        .map(|(t, _)| {
-            intervals
-                .iter()
-                .filter(|(start, end)| start <= t && t < end)
-                .count() as u32
-        })
-        .max()
-        .unwrap_or(0)
+    peak_concurrency(&intervals)
 }
 
 pub(super) fn comparisons(rows: &[super::campaign::Row<'_>]) -> Vec<Value> {

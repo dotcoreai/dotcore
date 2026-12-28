@@ -116,34 +116,6 @@ impl Plan {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Subset {
-    pub campaign_id: String,
-    pub plan_digest: String,
-    pub host: u32,
-    pub attempt_ids: Vec<String>,
-}
-
-impl Subset {
-    pub fn parse(bytes: &[u8], plan: &Plan) -> Result<Self, &'static str> {
-        let subset: Self = wire::parse(bytes, MAX_PLAN_BYTES)?;
-        if subset.campaign_id != plan.campaign_id
-            || subset.plan_digest != plan.digest()?
-            || subset.attempt_ids.is_empty()
-            || !plan
-                .attempts
-                .iter()
-                .filter(|a| a.host == subset.host)
-                .map(|a| &a.attempt_id)
-                .eq(&subset.attempt_ids)
-        {
-            return Err("host inventory does not match plan");
-        }
-        Ok(subset)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attempt {
     pub attempt_id: String,
     pub host: u32,

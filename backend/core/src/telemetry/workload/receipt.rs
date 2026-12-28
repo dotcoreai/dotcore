@@ -37,23 +37,42 @@ pub struct Receipt {
     pub records: Option<Vec<Original>>,
 }
 
-impl Receipt {
-    pub fn parse(bytes: &[u8], plan: &Plan) -> Result<Self, &'static str> {
-        let receipt: Self = wire::parse(bytes, MAX_RECEIPT_BYTES)?;
-        receipt.validate(plan)?;
-        Ok(receipt)
+/// Checks a batch of receipts against one immutable plan. Its digest covers every attempt.
+pub(crate) struct ReceiptParser<'a> {
+    plan: &'a Plan,
+    digest: String,
+}
+
+impl<'a> ReceiptParser<'a> {
+    pub(crate) fn new(plan: &'a Plan) -> Result<Self, &'static str> {
+        Ok(Self {
+            plan,
+            digest: plan.digest()?,
+        })
     }
 
-    pub fn validate(&self, plan: &Plan) -> Result<(), &'static str> {
-        let identity = plan.identity(&self.attempt_id)?;
-        if self.campaign_id != identity.campaign_id || self.plan_digest != identity.plan_digest {
-            return Err("receipt has different campaign or plan");
-        }
-        let attempt = plan
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub(crate) fn parse(&self, bytes: &[u8]) -> Result<Receipt, &'static str> {
+        let receipt: Receipt = wire::parse(bytes, MAX_RECEIPT_BYTES)?;
+        let attempt = self
+            .plan
             .attempts
             .iter()
-            .find(|a| a.attempt_id == self.attempt_id)
+            .find(|a| a.attempt_id == receipt.attempt_id)
             .ok_or("unknown attempt")?;
+        if receipt.campaign_id != self.plan.campaign_id || receipt.plan_digest != self.digest {
+            return Err("receipt has different campaign or plan");
+        }
+        receipt.validate(attempt.scenarios.len())?;
+        Ok(receipt)
+    }
+}
+
+impl Receipt {
+    fn validate(&self, scenario_count: usize) -> Result<(), &'static str> {
         if self.actual.as_ref().is_some_and(|actual| {
             !hex_id(&actual.generator_digest, 64) || !identifier(&actual.node_version)
         }) {
@@ -63,7 +82,7 @@ impl Receipt {
             return Err("completion without terminal acknowledgement");
         }
         let originals = self.records.as_deref().unwrap_or_default();
-        if originals.len() > attempt.scenarios.len() + 1
+        if originals.len() > scenario_count + 1
             || !unique(originals.iter().map(|r| &r.record_id))
             || originals
                 .iter()
@@ -80,7 +99,7 @@ impl Receipt {
             return Err("undispatched attempt has launch evidence");
         }
         if let Some(terminal) = &self.terminal {
-            terminal.validate(attempt.scenarios.len())?;
+            terminal.validate(scenario_count)?;
             if self.copy_verified == Some(true) && terminal.publication_confirmed {
                 let mut published = terminal
                     .launch_record_id

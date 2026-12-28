@@ -103,13 +103,7 @@ impl Scenario {
                 accumulate(&mut aggregate, row)?;
             }
             previous_end = wave_end;
-            for &(send, _) in &intervals {
-                let overlap = intervals
-                    .iter()
-                    .filter(|&&(start, end)| start <= send && send < end)
-                    .count();
-                aggregate.most_at_once = aggregate.most_at_once.max(overlap as u32);
-            }
+            aggregate.most_at_once = aggregate.most_at_once.max(peak_concurrency(&intervals));
         }
         if aggregate != *observed {
             return Err("aggregate does not match observations");
@@ -205,6 +199,20 @@ impl Scenario {
         }
         Ok(())
     }
+}
+
+/// Counts concurrent requests on half-open intervals. A finish and a start at the same time do not overlap.
+pub(crate) fn peak_concurrency(intervals: &[(u32, u32)]) -> u32 {
+    intervals
+        .iter()
+        .map(|(t, _)| {
+            intervals
+                .iter()
+                .filter(|(start, end)| start <= t && t < end)
+                .count() as u32
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 #[derive(Default)]

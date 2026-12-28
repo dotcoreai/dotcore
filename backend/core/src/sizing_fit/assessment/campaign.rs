@@ -22,7 +22,9 @@ use super::{
 };
 use crate::{
     model::engine::EngineContext,
-    telemetry::workload::{Attempt, Claim, Disposition, Plan, Platform, Reason, Receipt},
+    telemetry::workload::{
+        Attempt, Claim, Disposition, Plan, Platform, Reason, Receipt, ReceiptParser,
+    },
 };
 
 /// Checks a package or validates a frozen plan without reading its attempts.
@@ -36,7 +38,7 @@ pub fn assess_workload(
     validate_only: bool,
 ) -> Value {
     let fail = |reason: &str| json!({"suite":"workload-v1","passed":false,"reason":reason});
-    let Ok(digest) = plan.digest() else {
+    let Ok(parser) = ReceiptParser::new(plan) else {
         return fail("invalid_plan");
     };
     if plan.assessment_revision != revision
@@ -47,7 +49,7 @@ pub fn assess_workload(
     let Ok(mut frozen) = Frozen::load(plan, root) else {
         return fail("invalid_strict_reference");
     };
-    let mut report = json!({"suite":plan.suite,"planDigest":digest});
+    let mut report = json!({"suite":plan.suite,"planDigest":parser.digest()});
     if validate_only {
         report["valid"] = json!(before.is_none());
         return report;
@@ -62,7 +64,7 @@ pub fn assess_workload(
     match package::receipts(root) {
         Ok(files) => {
             for (id, bytes) in files {
-                let Ok(receipt) = Receipt::parse(&bytes, plan) else {
+                let Ok(receipt) = parser.parse(&bytes) else {
                     issues.insert(package::Issue::Malformed);
                     continue;
                 };
@@ -125,7 +127,7 @@ pub fn assess_workload(
         let identity = r::WorkloadIdentity {
             suite: r::WorkloadSuite::WorkloadV1.into(),
             campaign_id: plan.campaign_id.clone(),
-            plan_digest: digest.clone(),
+            plan_digest: parser.digest().to_owned(),
             attempt_id: attempt.attempt_id.clone(),
         };
         let mut row = Row::new(attempt, receipt, &records);
