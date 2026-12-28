@@ -184,7 +184,12 @@ configurations:
     # The main file's MTP block (blk.64, 351,008,768 B) is identical in every tier (GGUF metadata at the
     # pinned revision), so all tiers share the q3 breakdown.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      classParameters:
+        - promptCacheOnAccelerator
+        - baseOffsetBytes
+        - hostBytesPerContextToken
+        - checkpointBytesPerSlot
+        - checkpointBytesPerPendingToken
       bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes", "baseHostBytes"]
       parameters:
         # Plus 88 MiB of draft compute that b12774 adds, measured on the RTX 5090 at the q3-q5 defaults.
@@ -218,6 +223,9 @@ configurations:
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
+            + ${parallel-requests} * ${checkpointBytesPerSlot}
+            + if(${options.mtp.token-count} > 0, 1, 0) * ${parallel-requests} * ${checkpointBytesPerPendingToken}
+            + ${options.mtp.token-count} * ${parallel-requests} * ${checkpointBytesPerPendingToken}
         # The engine's own host memory, where it shares the pool with the GPU, and the prompt cache, a
         # budget the engine fills later.
         hostMemory:
@@ -245,6 +253,8 @@ configurations:
         # embeddings.
         parameters:
           promptCacheOnAccelerator: 0
+          checkpointBytesPerSlot: 0
+          checkpointBytesPerPendingToken: 0
           hostBytesPerContextToken: 1536
           baseOffsetBytes: 0
         # Measured on an NVIDIA GB10 host (linux/arm64): f16 KV with llama.cpp b11429, q8_0 KV with
@@ -284,6 +294,8 @@ configurations:
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
+          checkpointBytesPerSlot: 0
+          checkpointBytesPerPendingToken: 0
           # The engine's own host memory is outside the GPU's memory, so it is not estimated.
           hostBytesPerContextToken: 0
           # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
@@ -316,12 +328,17 @@ configurations:
               marginBytes: 37748736
               baseHostBytes: 0
       - hardwareClassId: "apple"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
+        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-28" }
         # The smallest profile uses q3-xl with an 8-bit KV cache.
         hardwareRequirements:
-          minimumSystemMemoryBytes: "22180000000"
+          minimumSystemMemoryBytes: "23586938122"
         parameters:
           promptCacheOnAccelerator: 1
+          # Each of two checkpoints per slot can copy the recurrent state and, with MTP,
+          # replay data for the draft tokens plus one. Round up to 152 MiB per state and
+          # 4 MiB per pending token. Both allowances include the two copies.
+          checkpointBytesPerSlot: 318767104
+          checkpointBytesPerPendingToken: 8388608
           # The measured footprint already holds the engine's host memory.
           hostBytesPerContextToken: 0
           baseOffsetBytes: 0
@@ -329,7 +346,7 @@ configurations:
         # NVIDIA to the Metal process footprint. Only f16 was measured for q5-xl.
         bindingSizing:
           - bindingId: "q3-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-28" }
             parameters:
               baseAccelBytes: 13400000000
               accelBytesPerContextToken: 65750
@@ -344,7 +361,7 @@ configurations:
               marginBytes: 0
               baseHostBytes: 0
           - bindingId: "q5-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-28" }
             parameters:
               baseAccelBytes: 21270000000
               accelBytesPerContextToken: 65750
@@ -357,6 +374,8 @@ configurations:
         fixedSettings:
           gpuLayers: 99
           flashAttention: true
+          # Keep two restore points per slot on Metal to bound copies of the recurrent state.
+          metalContextCheckpoints: 2
         optionRealizations:
           - optionId: "mtp"
             mtp: { draft: { embedded: {} } }
