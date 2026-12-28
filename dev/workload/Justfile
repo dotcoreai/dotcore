@@ -29,6 +29,10 @@ measure-chat model profile cases directory *args:
 measure-chat-pinned revision model profile cases directory *args:
   node workload/measure-chat.mjs --pinned "$@"
 
+# Run the approved host's ordered subset of a frozen experiment and preserve its evidence.
+experiment root subset approval:
+  @node workload/experiment.mjs "$@"
+
 # Build the package for a full commit ID and print its path.
 package revision:
   @node workload/measure-chat.mjs --prepare "$@"

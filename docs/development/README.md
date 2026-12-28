@@ -68,9 +68,43 @@ records even if their build or catalog revision does not match.
   sizing. Use one scenario per independent fit launch. The sizing assessment uses the selected
   catalog; it does not certify comparability between separate experiments.
 
+### Planned experiments
+
+Use `just dev::workload::experiment <directory> <assignment> <approval>` on the recording host
+for controlled prompt lengths, concurrent clients, prefix changes and conversation edits. Use
+absolute paths. The caller sends synthetic messages directly to the verified engine endpoint.
+
+Start from the [plan types](../../backend/core/src/telemetry/workload/plan.rs). Use the same full
+commit ID for the node, catalog and assessment. Pin the Node version including `v` and the SHA-256
+of [generator.mjs](../../dev/workload/generator.mjs). The assignment is a JSON object with
+`campaignId`, `planDigest`, `host` (a number) and `attemptIds` in plan order. The approval repeats
+those fields and adds `exclusive`, `weightsReady` and `expiresAtMs` (Unix milliseconds). Set the
+two flags only after verifying those conditions on the host.
+
+1. Prepare a private directory under `.scratch/hardware-runs/`. Freeze the complete `plan.json`
+   before dispatch. Pin the build, catalog and caller, the settings, expected traffic and checks.
+   Use separate launches if the next workload depends on the first one's memory result.
+   On dedicated GPUs, specify whether the host forecast covers the whole workload or only its
+   cache. A measurement of the whole process can't establish how much its cache used.
+2. Validate the plan with the pinned `dotc dev telemetry assess --plan <directory>/plan.json
+   --validate-only`. Bind each host's ordered assignment to the returned plan digest. Check the
+   cached artifacts and that the host is free for the run. Keep the time-limited local approval
+   in one private owner directory shared by all runs on that host, outside the evidence package.
+3. Run the recipe. If interrupted, keep the directory. Check the owned workload with its handle
+   under `local/<attempt-id>/` and scope `q-<attempt-id>`. Recover only that workload. Never
+   clear the host lock on the assumption that a missing receipt means nothing started.
+4. Before removing a workspace, verify private copies of `plan.json`, `records/`, `receipts/`
+   and any referenced sizing inputs. Do not transfer the approval, handles or owner directory.
+   Assess the combined package with the same pinned CLI, passing `--plan`, `--telemetry-dir`
+   (the parent of `records/`) and `--receipts` to `dotc dev telemetry assess`.
+
+Check each result separately. A correct answer doesn't establish that a memory window was complete.
+Overlapping streams show what the clients saw, not which requests the engine executed together.
+The timings include measurement overhead. They are not production benchmarks.
+
 ### Custom traffic
 
-For longer prompts, concurrent requests or your own checks, use `dotc dev workload measure`.
+For traffic outside the supported fixtures, use `dotc dev workload measure` for exploration.
 It measures startup and the traffic your caller sends without creating a deployment. Keep both
 control streams open and follow the acknowledgements in `dotc dev workload measure --help`.
 Report actual load, not just the configured context and parallelism.
