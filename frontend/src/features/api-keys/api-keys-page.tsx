@@ -5,12 +5,7 @@ import { useClients } from "@/api/clients";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
-import {
-  PageActions,
-  PageHeader,
-  PageHeaderDescription,
-  PageHeaderHeading,
-} from "@/components/ui/page-header";
+import { PageActions, PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { ApiKeysSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
 import type { ApiKey } from "@/gen/dotcore/access/v1/api_keys_pb";
@@ -73,9 +68,6 @@ export function ApiKeysPage() {
           </Button>
         </PageActions>
       </PageHeader>
-      <PageHeaderDescription>
-        Use API keys to call models from scripts and apps.
-      </PageHeaderDescription>
       {list.kind === "failed" ? (
         <Notice role="alert" tone="destructive">
           Could not load API keys.{" "}

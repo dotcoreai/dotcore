@@ -67,11 +67,14 @@ describe("API keys page", () => {
     expect(row(active.name).getByText("No expiry")).toBeVisible();
     expect(row(expired.name).getByText("Expired")).toBeVisible();
     expect(row(revoked.name).getByText("Revoked")).toBeVisible();
-    expect(row(expired.name).getByRole("button", { name: `Revoke ${expired.name}` })).toBeEnabled();
+    expect(
+      row(expired.name).getByRole("button", { name: "Actions for Old evaluation" }),
+    ).toBeEnabled();
     expect(row(revoked.name).queryByRole("button")).not.toBeInTheDocument();
 
-    const opener = row(active.name).getByRole("button", { name: `Revoke ${active.name}` });
+    const opener = row(active.name).getByRole("button", { name: "Actions for Notebook" });
     await user.click(opener);
+    await user.click(await screen.findByRole("menuitem", { name: "Revoke…" }));
     const confirmation = within(screen.getByRole("dialog", { name: /revoke.*notebook/i }));
     const cancel = confirmation.getByRole("button", { name: "Cancel" });
     await waitFor(() => expect(cancel).toHaveFocus());
@@ -86,6 +89,7 @@ describe("API keys page", () => {
       create(RevokeApiKeyResponseSchema, { key: { ...active, revokedAt: stamp("2020-01-02") } }),
     );
     await user.click(opener);
+    await user.click(await screen.findByRole("menuitem", { name: "Revoke…" }));
     const retryDialog = within(await screen.findByRole("dialog", { name: /revoke.*notebook/i }));
     await user.click(retryDialog.getByRole("button", { name: "Revoke key" }));
     expect(await retryDialog.findByRole("alert")).toHaveTextContent("Could not confirm revocation");
@@ -103,14 +107,24 @@ describe("API keys page", () => {
     );
   });
 
-  it("refreshes expiry at the deadline and on tab return without blocking revocation", () => {
+  it("still offers revocation for an expired key", async () => {
+    const user = setupUser();
+    const onRevoke = vi.fn();
+    render(<ApiKeysTable keys={[expired]} onRevoke={onRevoke} />);
+
+    const button = row(expired.name).getByRole("button", { name: "Actions for Old evaluation" });
+    await user.click(button);
+    await user.click(await screen.findByRole("menuitem", { name: "Revoke…" }));
+    expect(onRevoke).toHaveBeenCalledExactlyOnceWith(expired, button);
+  });
+
+  it("refreshes expiry at the deadline and on tab return", () => {
     setTiming(productionTiming);
     useFakeTimersWithWaits();
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const soon = key("soon", "Trial", { expiresAt: timestampFromDate(new Date(Date.now() + 500)) });
     const later = key("later", "Backup", { expiresAt: stamp("2091-07-16") });
-    const onRevoke = vi.fn();
-    const { unmount } = render(<ApiKeysTable keys={[soon, later, revoked]} onRevoke={onRevoke} />);
+    const { unmount } = render(<ApiKeysTable keys={[soon, later, revoked]} onRevoke={vi.fn()} />);
 
     act(() => {
       vi.advanceTimersByTime(499);
@@ -130,10 +144,8 @@ describe("API keys page", () => {
     visibility.mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
     expect(row(later.name).getByText("Expired")).toBeVisible();
-    const button = row(later.name).getByRole("button", { name: "Revoke Backup" });
-    fireEvent.click(button);
-    expect(onRevoke).toHaveBeenCalledExactlyOnceWith(later, button);
     expect(vi.getTimerCount()).toBe(0);
+    expect(row(later.name).getByRole("button", { name: "Actions for Backup" })).toBeEnabled();
 
     vi.setSystemTime(new Date("2091-01-01"));
     fireEvent(document, new Event("visibilitychange"));

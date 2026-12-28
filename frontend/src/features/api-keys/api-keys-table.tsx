@@ -1,7 +1,8 @@
 import { type Timestamp, timestampDate, timestampMs } from "@bufbuild/protobuf/wkt";
-import { type ReactNode, useEffect, useState } from "react";
+import { Ban } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { ActionsMenu } from "@/components/inspector-actions/inspector-actions";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Table,
@@ -65,10 +66,11 @@ function ApiKeyRow({
   onRevoke: (key: ApiKey, opener: HTMLButtonElement) => void;
 }) {
   const state = keyState(item, now);
+  const opener = useRef<HTMLButtonElement>(null);
 
   return (
     <TableRow
-      className="@max-[42rem]:grid @max-[42rem]:grid-cols-[repeat(2,minmax(0,1fr))_minmax(4.75rem,1fr)_5rem] @max-[42rem]:items-center @max-[42rem]:gap-2 @max-[42rem]:p-3 @max-[20rem]:gap-x-1.5 @max-[20rem]:px-2 motion-reduce:transition-none"
+      className="@max-[42rem]:grid @max-[42rem]:grid-cols-[repeat(2,minmax(0,1fr))_minmax(4.75rem,1fr)_auto] @max-[42rem]:items-center @max-[42rem]:gap-2 @max-[42rem]:p-3 @max-[20rem]:gap-x-1.5 @max-[20rem]:px-2 motion-reduce:transition-none"
       role="row"
     >
       <TableHead
@@ -90,20 +92,25 @@ function ApiKeyRow({
         {formatDate(item.expiresAt, "No expiry")}
       </DateCell>
       <TableCell
-        className="px-3 text-right @max-[42rem]:col-start-4 @max-[42rem]:row-start-1 @max-[42rem]:p-0"
+        className="px-3 text-right @max-[42rem]:col-start-4 @max-[42rem]:row-start-1 @max-[42rem]:w-control-sm @max-[42rem]:p-0"
         role="cell"
       >
         {!item.revokedAt ? (
-          <Button
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive @max-[42rem]:px-2 motion-reduce:transition-none"
-            aria-label={`Revoke ${item.name}`}
-            onClick={(event) => onRevoke(item, event.currentTarget)}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            Revoke…
-          </Button>
+          <ActionsMenu
+            actions={[
+              {
+                destructive: true,
+                focusRef: opener,
+                icon: Ban,
+                label: "Revoke",
+                onSelect: () => {
+                  if (opener.current) onRevoke(item, opener.current);
+                },
+              },
+            ]}
+            label={`Actions for ${item.name}`}
+            row
+          />
         ) : null}
       </TableCell>
     </TableRow>
