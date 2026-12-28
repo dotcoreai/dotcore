@@ -263,6 +263,7 @@ async fn create_deployment(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: ROUTE_NAME.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),

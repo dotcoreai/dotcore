@@ -788,6 +788,7 @@ async fn a_full_gpu_deployment_lists_the_context_per_request_its_engine_started_
             kind: Some(model_deployment_exposure::Kind::Direct(
                 DirectRouteExposure {
                     route_name: "unsized-model".to_owned(),
+                    ..Default::default()
                 },
             )),
         },
@@ -1349,6 +1350,7 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
             kind: Some(model_deployment_exposure::Kind::Direct(
                 DirectRouteExposure {
                     route_name: "unsized-model".to_owned(),
+                    ..Default::default()
                 },
             )),
         },

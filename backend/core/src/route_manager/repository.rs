@@ -25,12 +25,21 @@ use super::CompiledRouteSnapshot;
 #[derive(Clone)]
 pub(crate) struct RouteDeclarationRepository {
     site: SiteRepository,
+    open_site: bool,
 }
 
 impl RouteDeclarationRepository {
     /// Creates the scoped repository over the shared authoritative site.
     pub(crate) fn new(site: SiteRepository) -> Self {
-        Self { site }
+        Self {
+            site,
+            open_site: false,
+        }
+    }
+
+    pub(crate) fn with_site_access(mut self, open_site: bool) -> Self {
+        self.open_site = open_site;
+        self
     }
 
     /// Reads a compiled route snapshot without interleaving an accepted site change.
@@ -77,8 +86,16 @@ impl RouteDeclarationRepository {
                     fallback_groups: request.fallback_groups,
                     sleeping_member_policy: request.sleeping_member_policy,
                     generation: 1,
+                    allow_anonymous: request.allow_anonymous,
                 };
                 validate_new_route(transaction, &route)?;
+                validate_exposure(
+                    transaction,
+                    &route,
+                    None,
+                    self.open_site,
+                    &request.confirmed_upstreams,
+                )?;
                 transaction.routes.push(route.clone());
                 Ok(route)
             })
@@ -97,6 +114,8 @@ impl RouteDeclarationRepository {
             enabled,
             fallback_groups,
             sleeping_member_policy,
+            allow_anonymous,
+            confirmed_upstreams,
         } = request;
         if expected_generation == 0 {
             return Err(RouteRepositoryError::InvalidArgument(
@@ -122,6 +141,7 @@ impl RouteDeclarationRepository {
                     enabled,
                     fallback_groups,
                     sleeping_member_policy,
+                    allow_anonymous,
                     generation: existing.generation.checked_add(1).ok_or_else(|| {
                         RouteRepositoryError::FailedPrecondition(
                             "route generation cannot be incremented".to_owned(),
@@ -129,6 +149,13 @@ impl RouteDeclarationRepository {
                     })?,
                 };
                 validate_replacement_route(transaction, index, &route)?;
+                validate_exposure(
+                    transaction,
+                    &route,
+                    Some(existing),
+                    self.open_site,
+                    &confirmed_upstreams,
+                )?;
                 transaction.routes[index] = route.clone();
                 Ok(route)
             })
@@ -183,6 +210,9 @@ pub(crate) fn expose_deployment(
     transaction: &mut RouteSiteTransaction<'_>,
     name: String,
     model_deployment_id: String,
+    open_site: bool,
+    allow_anonymous: bool,
+    confirmed: bool,
 ) -> Result<(), RouteRepositoryError> {
     let route = InferenceRoute {
         inference_route_id: allocate_route_id(transaction)?,
@@ -193,9 +223,22 @@ pub(crate) fn expose_deployment(
             model_deployment_ids: vec![model_deployment_id],
         }],
         generation: 1,
+        allow_anonymous,
         ..Default::default()
     };
     validate_new_route(transaction, &route)?;
+    if open_site && allow_anonymous {
+        return invalid("open sites cannot save an anonymous route exception");
+    }
+    if (open_site || allow_anonymous)
+        && !confirmed
+        && transaction.deployments.iter().any(|deployment| {
+            deployment.model_deployment_id == route.fallback_groups[0].model_deployment_ids[0]
+                && deployment.upstream_desired_configuration.is_some()
+        })
+    {
+        return Err(confirmation_required());
+    }
     transaction.routes.push(route);
     Ok(())
 }
@@ -229,6 +272,9 @@ pub enum RouteRepositoryError {
     #[error("Inference route precondition failed: {0}")]
     FailedPrecondition(String),
 
+    #[error("Confirm anonymous use of the upstream or friend's model on every affected route")]
+    AnonymousConfirmationRequired,
+
     #[error("Inference route was accepted but site persistence failed: {0}")]
     Persistence(#[source] SiteRepositoryError),
 
@@ -237,6 +283,40 @@ pub enum RouteRepositoryError {
 
     #[error("Inference route site repository failed")]
     Repository(#[source] SiteRepositoryError),
+}
+
+fn validate_exposure(
+    transaction: &RouteSiteTransaction<'_>,
+    route: &InferenceRoute,
+    previous: Option<&InferenceRoute>,
+    open_site: bool,
+    confirmed: &std::collections::HashMap<String, u64>,
+) -> Result<(), RouteRepositoryError> {
+    if open_site && route.allow_anonymous {
+        return invalid("open sites cannot save an anonymous route exception");
+    }
+    let exposed = |r: &InferenceRoute, id: &String| {
+        r.enabled
+            && (open_site || r.allow_anonymous)
+            && r.fallback_groups
+                .iter()
+                .any(|g| g.model_deployment_ids.contains(id))
+    };
+    for deployment in transaction.deployments {
+        let id = &deployment.model_deployment_id;
+        if deployment.upstream_desired_configuration.is_some()
+            && exposed(route, id)
+            && !previous.is_some_and(|old| exposed(old, id))
+            && confirmed.get(id) != Some(&deployment.lifecycle_generation)
+        {
+            return Err(confirmation_required());
+        }
+    }
+    Ok(())
+}
+
+fn confirmation_required() -> RouteRepositoryError {
+    RouteRepositoryError::AnonymousConfirmationRequired
 }
 
 fn validate_new_route(
@@ -564,6 +644,39 @@ mod tests {
         drop(routes);
 
         assert_eq!(create_route(&load_routes(&path), "code"), "route-4");
+    }
+
+    #[test]
+    fn anonymous_access_is_opt_in_and_follows_route_identity() {
+        let dir = crate::test_support::canonical_tempdir().unwrap();
+        let path = dir.path().join("site.yaml");
+        write_site(&path, &routed_site());
+        let routes = load_routes(&path);
+        let request = route_request("private");
+        let route = routes.create(request.clone()).unwrap();
+        assert!(!route.allow_anonymous);
+        let opened = routes
+            .replace(super::ReplaceRouteRequest {
+                inference_route_id: route.inference_route_id.clone(),
+                expected_generation: route.generation,
+                name: "open".into(),
+                enabled: true,
+                fallback_groups: request.fallback_groups,
+                allow_anonymous: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(opened.allow_anonymous);
+        let routes = load_routes(&path);
+        routes
+            .delete(&route.inference_route_id, opened.generation)
+            .unwrap();
+        assert!(
+            !routes
+                .create(route_request("open"))
+                .unwrap()
+                .allow_anonymous
+        );
     }
 
     fn write_site(path: &std::path::Path, site: &Site) {

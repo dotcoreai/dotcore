@@ -48,6 +48,8 @@ pub(super) struct ModelPayload {
     /// Name of the route created with the deployment; none keeps it hidden.
     pub(super) route: Option<String>,
 
+    pub(super) allow_anonymous: bool,
+
     /// Engine parameter values by parameter ID.
     pub(super) parameters: BTreeMap<String, PlainValue>,
 
@@ -139,6 +141,8 @@ impl ModelPayload {
             kind: Some(match &self.route {
                 Some(route_name) => model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                     route_name: route_name.clone(),
+                    allow_anonymous: self.allow_anonymous,
+                    ..Default::default()
                 }),
                 None => model_deployment_exposure::Kind::Hidden(HiddenDeploymentExposure {}),
             }),
@@ -322,6 +326,7 @@ mod tests {
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "qwen".into(),
+                        ..Default::default()
                     }
                 )),
             }

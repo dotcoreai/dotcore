@@ -84,6 +84,7 @@ struct InferenceEntry {
     timing: InferenceEntryTiming,
     unproven: UnprovenCallers,
     slots: ServingSlots,
+    anonymous_slots: ServingSlots,
 }
 
 impl InferenceEntry {
@@ -98,6 +99,10 @@ impl InferenceEntry {
             timing,
             unproven: UnprovenCallers::new(timing.unproven_connections),
             slots: ServingSlots::new(&timing),
+            anonymous_slots: ServingSlots::new(&InferenceEntryTiming {
+                serving_slots: (timing.serving_slots / 4).max(1),
+                ..timing
+            }),
         }
     }
 
@@ -148,7 +153,7 @@ impl InferenceEntry {
             self.timing
                 .header_deadline
                 .saturating_add(TIMEOUT_ANSWER_GRACE),
-            admit_inference_connection(reader, writer, self.policy.as_ref()),
+            admit_inference_connection(reader, writer, self.policy.as_ref(), &self.router),
         );
         let admitted = tokio::select! {
             // A request that arrived goes first, even if its place was just taken.
@@ -171,12 +176,17 @@ impl InferenceEntry {
         };
         drop(place);
 
-        let result = match self.slots.take().await {
+        let slots = if admitted.anonymous() {
+            &self.anonymous_slots
+        } else {
+            &self.slots
+        };
+        let result = match slots.take().await {
             Some(_slot) => {
                 real_time::bound(SERVING_BOUND, admitted.serve(&self.router, REQUEST_TIMEOUT)).await
             }
             None => {
-                let Ok(_reply) = self.slots.busy_replies.try_acquire() else {
+                let Ok(_reply) = slots.busy_replies.try_acquire() else {
                     debug!("inference connection closed: busy reply limit reached");
                     return;
                 };

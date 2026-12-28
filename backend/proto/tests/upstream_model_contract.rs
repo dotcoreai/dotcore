@@ -224,6 +224,7 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
             ("engine_ready_at", 13, ".google.protobuf.Timestamp"),
             ("set_secrets", 14, ".dotcore.model.v1.ModelDeploymentSecret",),
             ("friend_model", 15, "TYPE_BOOL"),
+            ("lifecycle_generation", 16, "TYPE_UINT64"),
         ]
     );
     assert_service_methods(

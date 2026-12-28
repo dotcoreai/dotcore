@@ -66,6 +66,10 @@ pub(super) struct WizardDefaults {
     /// Name of the route created with the deployment.
     pub(super) route: Option<String>,
 
+    pub(super) protected_site: bool,
+
+    pub(super) allow_anonymous: bool,
+
     /// Parameter and option overrides, each answering its field.
     pub(super) settings: Vec<Setting>,
 

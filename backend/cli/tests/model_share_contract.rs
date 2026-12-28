@@ -269,6 +269,7 @@ fn add_sends_the_share_string_from_its_file_and_waits_until_the_model_is_ready()
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "friend-gemma".to_owned(),
+                        ..Default::default()
                     }
                 )),
             }),
@@ -310,6 +311,37 @@ fn add_reports_a_share_already_added_on_no_route_by_its_deployment() {
         "✔ Already added as Friend Gemma (created-1), which no route serves\n"
     );
     assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
+fn adding_a_friend_on_an_open_site_requires_explicit_consent() {
+    let manager = FakeManager::start(FakeState {
+        authentication_disabled: true,
+        ..Default::default()
+    });
+    let output = run(&manager, &["add", &friend_share_string()]);
+    assert!(!output.status.success());
+    assert!(
+        text(&output.stderr).contains("--confirm-anonymous"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(manager.state().catalog.create_requests.is_empty());
+
+    let watch = manager.script_watch();
+    let child = spawn_add(&manager, &[&friend_share_string(), "--confirm-anonymous"]);
+    watch.wait_subscribed();
+    watch.push_models(vec![with_status(&manager, ModelDeploymentStatus::Ready)]);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let state = manager.state();
+    let exposure = state.catalog.create_requests[0].exposure.as_ref().unwrap();
+    let Some(model_deployment_exposure::Kind::Direct(route)) = &exposure.kind else {
+        panic!("expected a direct route")
+    };
+    assert_eq!(route.route_name, "suggested");
+    assert!(route.confirm_anonymous_upstream);
+    assert!(!route.allow_anonymous);
 }
 
 #[test]

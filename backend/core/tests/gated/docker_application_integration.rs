@@ -426,6 +426,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                 exposure: Some(ModelDeploymentExposure {
                     kind: Some(model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                         route_name: "fixture-route".to_owned(),
+                        ..Default::default()
                     })),
                 }),
                 model_deployment_name: None,

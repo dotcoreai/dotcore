@@ -2339,6 +2339,7 @@ fn direct_exposure(route_name: &str) -> ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Direct(
             DirectRouteExposure {
                 route_name: route_name.to_owned(),
+                ..Default::default()
             },
         )),
     }

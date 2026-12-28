@@ -167,6 +167,7 @@ impl SiteRepository {
         let mut candidate = current.site.clone();
         let mut transaction = ModelSiteTransaction {
             deployments: &mut candidate.model_deployments,
+            routes: &candidate.inference_routes,
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
@@ -189,6 +190,7 @@ impl SiteRepository {
         self.mutate_without_reconciliation(|candidate| {
             let mut transaction = ModelSiteTransaction {
                 deployments: &mut candidate.model_deployments,
+                routes: &candidate.inference_routes,
             };
             operation(&mut transaction)
         })
@@ -903,6 +905,7 @@ pub struct ApplicationRouteReference {
 /// Mutable inference-controller-owned deployment section.
 pub struct ModelSiteTransaction<'a> {
     pub deployments: &'a mut Vec<ModelDeploymentDeclaration>,
+    pub routes: &'a [InferenceRoute],
 }
 
 /// Exact teardown that authorizes removal of one owner's deployment declaration: its owner,

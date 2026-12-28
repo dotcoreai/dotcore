@@ -37,7 +37,11 @@ pub(crate) trait RequestHeadPolicy: Send + Sync {
     }
 
     /// Allows the request with what it may reach, or returns the response that refuses it.
-    fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse>;
+    fn check(
+        &self,
+        head: &OpenAiRequestHead,
+        open_routes: bool,
+    ) -> Result<RequestAccess, OpenAiResponse>;
 
     /// Answers malformed authorization. Existing listeners retain their request error.
     fn malformed_authorization(&self, message: &'static str) -> OpenAiResponse {
@@ -50,6 +54,9 @@ pub(crate) enum RequestAccess {
     /// Every public endpoint and every enabled route, by its name.
     AnyRoute(Option<CredentialEnded>),
 
+    /// Only routes open to callers without credentials on a protected site.
+    Anonymous,
+
     /// Model discovery and chat for the one route a model share allows.
     SharedRoute(SharedRouteAccess),
 }
@@ -58,25 +65,30 @@ impl RequestAccess {
     pub(super) fn take_credential_end(&mut self) -> Option<CredentialEnded> {
         match self {
             Self::AnyRoute(ended) => ended.take(),
-            Self::SharedRoute(_) => None,
+            Self::Anonymous | Self::SharedRoute(_) => None,
         }
     }
     /// Model discovery as this access shows it.
     pub(super) fn models(&self, router: &InferenceRouter) -> OpenAiResponse {
         match self {
             Self::AnyRoute(_) => openai::models(router.available_models()),
+            Self::Anonymous => openai::models(router.discover_models(true)),
             Self::SharedRoute(shared) => shared.models(router),
         }
     }
 
     /// The routes a `request` arriving on `route` may reach, or the answer refusing it.
-    pub(super) fn scope(
-        &self,
+    pub(super) fn scope<'a>(
+        &'a self,
+        token: Option<&'a std::sync::Arc<()>>,
         route: OpenAiRoute<'_>,
         request: &InferenceRequest,
-    ) -> Result<RouteScope<'_>, OpenAiResponse> {
+    ) -> Result<RouteScope<'a>, OpenAiResponse> {
         match self {
             Self::AnyRoute(_) => Ok(RouteScope::Any),
+            Self::Anonymous => token
+                .map(RouteScope::Anonymous)
+                .ok_or_else(super::response::authentication_required),
             Self::SharedRoute(shared) => match route {
                 OpenAiRoute::Chat(ChatRoute::Completions) => shared
                     .admit_chat(request.model_id())
@@ -98,6 +110,9 @@ pub(super) enum RouteScope<'a> {
     /// Every enabled route, by its name.
     Any,
 
+    /// A route that has continuously allowed this anonymous request.
+    Anonymous(&'a std::sync::Arc<()>),
+
     /// The one route a model share allows, by its identity, answered under its shared name.
     Shared(SharedRoute<'a>),
 }
@@ -107,6 +122,7 @@ impl<'a> RouteScope<'a> {
     pub(super) fn selector(self) -> RouteSelector<'a> {
         match self {
             Self::Any => RouteSelector::Named,
+            Self::Anonymous(token) => RouteSelector::Anonymous(token),
             Self::Shared(shared) => shared.selector(),
         }
     }
@@ -114,7 +130,7 @@ impl<'a> RouteScope<'a> {
     /// Whether `lease` may serve the request.
     pub(super) fn admits(self, lease: &InferenceTargetLease, span: &Span) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any | Self::Anonymous(_) => true,
             Self::Shared(shared) => shared.admits(lease, span),
         }
     }
@@ -124,6 +140,9 @@ impl<'a> RouteScope<'a> {
     pub(super) fn refusal(self, error: TargetSelectionError) -> OpenAiResponse {
         match (self, error) {
             (Self::Shared(_), TargetSelectionError::NotFound) => not_found(),
+            (Self::Anonymous(_), TargetSelectionError::NotFound) => {
+                super::response::authentication_required()
+            }
             (_, error) => selection_response(error),
         }
     }
@@ -134,7 +153,7 @@ impl<'a> RouteScope<'a> {
         'a: 'b,
     {
         match self {
-            Self::Any => route_name,
+            Self::Any | Self::Anonymous(_) => route_name,
             Self::Shared(shared) => shared.name(),
         }
     }
@@ -142,7 +161,9 @@ impl<'a> RouteScope<'a> {
     /// The answer to an engine's unsuccessful response.
     pub(super) fn engine_refusal(self, response: InferencePassthroughResponse) -> OpenAiResponse {
         match self {
-            Self::Any => openai::upstream(response.status, response.headers, response.body),
+            Self::Any | Self::Anonymous(_) => {
+                openai::upstream(response.status, response.headers, response.body)
+            }
             Self::Shared(shared) => shared.engine_refusal(response),
         }
     }

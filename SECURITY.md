@@ -20,6 +20,7 @@ Include what you found, how to reproduce it, and the Dotcore revision you tested
 These are planned work, not vulnerabilities to report:
 
 - **New and reset sites are open by default.** Anyone who can reach an open site can manage it, reveal saved deployment secrets and use its models. Choose a trusted network and [enable authentication](docs/install.md#security) before exposing the site to others.
+- **Open routes allow anonymous inference.** On a protected site, keep **Require API key** on unless you trust everyone who can reach the route. This includes access to fallback models, which can incur charges or use a friend's grant.
 - **Connections may be unencrypted.** HTTP does not protect passwords, sessions or other traffic from someone on the network. Use a trusted network or provide HTTPS through a trusted proxy.
 - **Open ports.** Console, management and inference addresses may be reachable by others on the network. Sharing a model with a friend opens no inbound port: a site that shares a model or uses a friend's model keeps an outgoing encrypted connection, direct or through public relays. A share reaches only its one model, and you can revoke it at any time.
 - **Programs on the same machine can call engines.** Engines answer only on the machine they run on, but ask for no key. Any program running there, whichever user started it, can use the loaded models without signing in. On Linux, containers on Docker's default network and other engines can't reach an engine that runs in Docker.

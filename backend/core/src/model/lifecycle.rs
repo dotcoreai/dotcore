@@ -81,6 +81,7 @@ pub trait ModelLifecycleController: Send + Sync {
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
         remove_api_key: bool,
+        confirmed_open_routes: std::collections::HashMap<String, u64>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>>;
 
     fn unload_model(
@@ -285,6 +286,9 @@ pub enum ModelLifecycleError {
     #[error("A friend's model never reveals its share token or address")]
     FriendsSecret,
 
+    #[error("Confirm anonymous use of the upstream or friend's model on every affected route")]
+    AnonymousConfirmationRequired,
+
     #[error("model lifecycle operation is not valid for the current state")]
     FailedPrecondition,
 
@@ -398,6 +402,7 @@ impl ModelLifecycleError {
             Self::FailedPrecondition
             | Self::UpstreamUpdateRefused(_)
             | Self::FriendsSecret
+            | Self::AnonymousConfirmationRequired
             | Self::TargetIncompatible(_)
             | Self::TargetCapability(_)
             | Self::SharedRouteReferences(_)
@@ -435,6 +440,9 @@ impl ModelLifecycleError {
             ModelDeclarationError::ExposureRoute(
                 crate::route_manager::RouteRepositoryError::NameAlreadyExists(name),
             ) => Self::RouteNameTaken(name),
+            ModelDeclarationError::ExposureRoute(
+                crate::route_manager::RouteRepositoryError::AnonymousConfirmationRequired,
+            ) => Self::AnonymousConfirmationRequired,
             ModelDeclarationError::Site(SiteRepositoryError::ModelShareConflict(conflict)) => {
                 Self::ModelShareConflict(conflict)
             }

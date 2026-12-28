@@ -348,6 +348,7 @@ where
         // writes launch and memory lines to.
         let routing = routing_for(
             &foundation.inputs.site_repository,
+            sign_in.authentication_disabled(),
             serving_targets,
             Arc::clone(&foundation.clock),
             &timing,
@@ -650,7 +651,8 @@ fn owners_for(
         },
         log_admission.clone(),
     )?;
-    let model_projection = model_projection_for(inputs, foundation.node_control.clone());
+    let model_projection =
+        model_projection_for(inputs, foundation.node_control.clone(), routing.open_site);
     let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
         controllers::ControllerWorkloads::new(model_projection.clone(), {
             let applications = application_controller.clone();
@@ -946,6 +948,7 @@ struct CompleteCompositionInputs {
 }
 
 struct ManagerRoutingComposition {
+    open_site: bool,
     /// Serving targets the model owner publishes, which routing and the scheduler read.
     serving_targets: ServingTargetsSource,
     route_manager: RouteManager,
@@ -1029,13 +1032,15 @@ fn model_owner_for(
 fn model_projection_for(
     inputs: &CompleteCompositionInputs,
     node_status: ManagerNodeControlCoordinator,
+    open_site: bool,
 ) -> DeploymentProjection {
     DeploymentProjection::new(
         Arc::new(
             crate::model::repository::SiteModelDeclarationRepository::new(
                 inputs.site_repository.clone(),
                 inputs.current.clone(),
-            ),
+            )
+            .with_site_access(open_site),
         ),
         Arc::new(inputs.current.clone()),
         node_status,
@@ -1059,6 +1064,7 @@ fn manager_node_targets(
 /// publishes. Request batches go to `request_sink` when telemetry records are kept.
 fn routing_for(
     site_repository: &SiteRepository,
+    open_site: bool,
     serving_targets: ServingTargetsSource,
     clock: Arc<dyn Clock>,
     timing: &Timing,
@@ -1066,7 +1072,7 @@ fn routing_for(
 ) -> CompositionResult<ManagerRoutingComposition> {
     let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing.scheduling);
     let route_manager = RouteManager::new(
-        RouteDeclarationRepository::new(site_repository.clone()),
+        RouteDeclarationRepository::new(site_repository.clone()).with_site_access(open_site),
         RouteAvailabilityTargetsSource::new(serving_targets.clone())
             .with_sleeping_members(wake_signals.wakeable()),
     )
@@ -1084,6 +1090,7 @@ fn routing_for(
     activity.follow_serving_targets(&serving_targets);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
+        open_site,
         serving_targets,
         route_manager,
         route_service,

@@ -84,6 +84,7 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
         &self,
         deployment_id: &str,
         configuration: &UpstreamModelDesiredConfiguration,
+        confirmed_open_routes: &std::collections::HashMap<String, u64>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
 
     fn unload_model(
@@ -118,6 +119,7 @@ pub(crate) type DeclaredDeploymentIds<'a> =
 #[derive(Clone)]
 pub struct SiteModelDeclarationRepository {
     site: SiteRepository,
+    open_site: bool,
     lifecycle: FileCurrentState,
 }
 
@@ -125,7 +127,16 @@ impl SiteModelDeclarationRepository {
     /// Creates the repository over the site, reserving lifecycle generations in the owner's
     /// current state.
     pub(crate) fn new(site: SiteRepository, lifecycle: FileCurrentState) -> Self {
-        Self { site, lifecycle }
+        Self {
+            site,
+            lifecycle,
+            open_site: false,
+        }
+    }
+
+    pub(crate) fn with_site_access(mut self, open_site: bool) -> Self {
+        self.open_site = open_site;
+        self
     }
 
     pub(crate) fn snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
@@ -203,10 +214,17 @@ impl SiteModelDeclarationRepository {
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.site
             .accept_model_deployment_exposure(deployment.clone(), |transaction| match exposure {
-                ModelDeploymentExposureIntent::Direct { route_name } => expose_deployment(
+                ModelDeploymentExposureIntent::Direct {
+                    route_name,
+                    allow_anonymous,
+                    confirm_anonymous_upstream,
+                } => expose_deployment(
                     transaction,
                     route_name.clone(),
                     deployment.model_deployment_id.clone(),
+                    self.open_site,
+                    *allow_anonymous,
+                    *confirm_anonymous_upstream,
                 ),
                 ModelDeploymentExposureIntent::Hidden => Ok(()),
             })
@@ -311,7 +329,10 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
         &self,
         deployment_id: &str,
         configuration: &UpstreamModelDesiredConfiguration,
+        confirmed_open_routes: &std::collections::HashMap<String, u64>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let current = self.declared_deployment(deployment_id)?;
+        let generation = self.reserve_next_generation(&current)?;
         self.site
             .mutate_model_deployments(|transaction| {
                 let deployment = transaction
@@ -332,6 +353,24 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
                         deployment_id.to_owned(),
                     ));
                 }
+                for route in transaction.routes {
+                    if route.enabled
+                        && (self.open_site || route.allow_anonymous)
+                        && route.fallback_groups.iter().any(|group| {
+                            group
+                                .model_deployment_ids
+                                .iter()
+                                .any(|id| id == deployment_id)
+                        })
+                        && confirmed_open_routes.get(&route.inference_route_id)
+                            != Some(&route.generation)
+                    {
+                        return Err(ModelDeclarationError::ExposureRoute(
+                            RouteRepositoryError::AnonymousConfirmationRequired,
+                        ));
+                    }
+                }
+                deployment.lifecycle_generation = generation;
                 deployment.upstream_desired_configuration = Some(configuration.clone());
                 Ok(deployment.clone())
             })
@@ -939,6 +978,8 @@ mod tests {
                     &upstream_request("endpoint.example"),
                     &ModelDeploymentExposureIntent::Direct {
                         route_name: "sole-route".to_owned(),
+                        allow_anonymous: false,
+                        confirm_anonymous_upstream: false,
                     },
                     None,
                 )

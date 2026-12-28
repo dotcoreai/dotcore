@@ -2404,7 +2404,11 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
     );
     assert_eq!(
         field_numbers(service, "DirectRouteExposure"),
-        [("route_name", 1)]
+        [
+            ("route_name", 1),
+            ("allow_anonymous", 2),
+            ("confirm_anonymous_upstream", 3)
+        ]
     );
     assert_eq!(field_numbers(service, "HiddenDeploymentExposure"), []);
     assert_eq!(
@@ -2413,6 +2417,7 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("model_deployment_id", 1),
             ("upstream_desired_configuration", 2),
             ("remove_api_key", 3),
+            ("confirmed_open_routes", 4),
         ]
     );
     assert_eq!(
@@ -2528,6 +2533,7 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("engine_ready_at", 13),
             ("set_secrets", 14),
             ("friend_model", 15),
+            ("lifecycle_generation", 16),
         ]
     );
     assert_eq!(

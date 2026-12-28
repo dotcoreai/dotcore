@@ -23,11 +23,14 @@ use std::{
 use dotcore_proto::dotcore::{
     access::v1::{
         ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, CreateModelShareRequest,
-        CreateModelShareResponse, ListApiKeysRequest, ListApiKeysResponse, ListModelSharesRequest,
-        ListModelSharesResponse, ModelShare, ModelShareUsage, ModelShareView, RevokeApiKeyRequest,
-        RevokeApiKeyResponse, RevokeModelShareRequest, RevokeModelShareResponse,
+        CreateModelShareResponse, GetSignInStatusRequest, GetSignInStatusResponse,
+        ListApiKeysRequest, ListApiKeysResponse, ListModelSharesRequest, ListModelSharesResponse,
+        ModelShare, ModelShareUsage, ModelShareView, RevokeApiKeyRequest, RevokeApiKeyResponse,
+        RevokeModelShareRequest, RevokeModelShareResponse, SignInRequest, SignInResponse,
+        SignOutRequest, SignOutResponse,
         api_key_service_server::{ApiKeyService, ApiKeyServiceServer},
         model_share_service_server::{ModelShareService, ModelShareServiceServer},
+        session_service_server::{SessionService, SessionServiceServer},
     },
     application::v1::{
         self as application, ApplicationDeployment, ApplicationDeploymentDesiredState,
@@ -142,6 +145,7 @@ pub struct FakeManager {
 impl FakeManager {
     /// Starts serving `state` on a free loopback port.
     pub fn start(state: FakeState) -> Self {
+        let open_site = state.authentication_disabled;
         let state = Arc::new(Mutex::new(state));
         let (bound, address) = mpsc::channel();
         let (shutdown, stop) = oneshot::channel::<()>();
@@ -175,6 +179,7 @@ impl FakeManager {
                     .add_service(ModelShareServiceServer::new(FakeShares {
                         state: Arc::clone(&served),
                     }))
+                    .add_service(SessionServiceServer::new(FakeSessions(open_site)))
                     .add_service(ApiKeyServiceServer::new(FakeKeys {
                         state: Arc::clone(&served),
                     }))
@@ -277,6 +282,7 @@ impl Drop for FakeManager {
 /// What the fake serves and what it has received.
 #[derive(Debug, Default)]
 pub struct FakeState {
+    pub authentication_disabled: bool,
     /// Model deployments in list order.
     pub model_deployments: Vec<ModelDeployment>,
 
@@ -1013,7 +1019,12 @@ impl ModelDeploymentService for FakeModels {
         &self,
         _request: Request<CheckSharedModelRequest>,
     ) -> Result<Response<CheckSharedModelResponse>, Status> {
-        Err(not_faked())
+        Ok(Response::new(CheckSharedModelResponse {
+            shared_name: "Shared".into(),
+            shared_by: "Friend".into(),
+            proposed_route_name: Some("suggested".into()),
+            ..Default::default()
+        }))
     }
 
     async fn reveal_model_deployment_secret(
@@ -1134,6 +1145,32 @@ impl FakeScheduling {
             )));
         }
         Ok(view)
+    }
+}
+
+struct FakeSessions(bool);
+
+#[tonic::async_trait]
+impl SessionService for FakeSessions {
+    async fn get_sign_in_status(
+        &self,
+        _: Request<GetSignInStatusRequest>,
+    ) -> Result<Response<GetSignInStatusResponse>, Status> {
+        Ok(Response::new(GetSignInStatusResponse {
+            signed_in: false,
+            authentication_disabled: self.0,
+        }))
+    }
+
+    async fn sign_in(&self, _: Request<SignInRequest>) -> Result<Response<SignInResponse>, Status> {
+        Err(Status::unimplemented("sign in"))
+    }
+
+    async fn sign_out(
+        &self,
+        _: Request<SignOutRequest>,
+    ) -> Result<Response<SignOutResponse>, Status> {
+        Err(Status::unimplemented("sign out"))
     }
 }
 

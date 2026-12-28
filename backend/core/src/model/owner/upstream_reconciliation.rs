@@ -1304,7 +1304,11 @@ mod tests {
             ..Default::default()
         };
         desired
-            .update_upstream_model(&deployment.model_deployment_id, &replacement)
+            .update_upstream_model(
+                &deployment.model_deployment_id,
+                &replacement,
+                &Default::default(),
+            )
             .expect("replace upstream declaration");
         assert!(
             !inner
@@ -1367,7 +1371,7 @@ mod tests {
         replacement.upstream_model_id = "replacement-model".to_owned();
         replacement.api_key = "replacement-key".to_owned();
         desired
-            .update_upstream_model("upstream-deployment", &replacement)
+            .update_upstream_model("upstream-deployment", &replacement, &Default::default())
             .expect("replacement desired configuration");
         controller
             .inner
@@ -1396,7 +1400,7 @@ mod tests {
         unavailable.upstream_model_id = "unavailable-model".to_owned();
         unavailable.api_key = "unavailable-key".to_owned();
         desired
-            .update_upstream_model("upstream-deployment", &unavailable)
+            .update_upstream_model("upstream-deployment", &unavailable, &Default::default())
             .expect("unavailable desired configuration");
         controller
             .inner
@@ -1471,6 +1475,7 @@ mod tests {
                 ModelDeploymentId(deployment.model_deployment_id.clone()),
                 replacement,
                 false,
+                Default::default(),
             )
             .await
             .expect("update upstream deployment");

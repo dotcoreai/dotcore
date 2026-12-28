@@ -502,6 +502,7 @@ async fn simulated_model_withdrawal_preserves_unrelated_model_discovery_and_infe
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "fixture-model".to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -531,6 +532,7 @@ async fn simulated_model_withdrawal_preserves_unrelated_model_discovery_and_infe
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "fixture-model-b".to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -2987,6 +2989,7 @@ async fn create_inference_route(backend: &support::RunningBackend) -> InferenceR
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "fixture-route".to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),

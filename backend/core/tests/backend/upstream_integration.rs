@@ -462,6 +462,7 @@ async fn simulated_and_upstream_routes_coexist_through_independent_lifecycles() 
                 "upstream-private-model-v2",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream model")
@@ -841,6 +842,7 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
         .create_route(CreateRouteRequest {
             name: "replace-mixed-route".to_owned(),
             enabled: true,
+            allow_anonymous: true,
             fallback_groups: custom_groups(&simulated.model_deployment_id),
             ..Default::default()
         })
@@ -855,15 +857,27 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
         &simulated.model_deployment_id,
         &upstream_deployment.model_deployment_id,
     );
+    let mut replacement = ReplaceRouteRequest {
+        inference_route_id: created.inference_route_id.clone(),
+        expected_generation: created.generation,
+        name: created.name.clone(),
+        enabled: created.enabled,
+        fallback_groups: fallback_groups.clone(),
+        allow_anonymous: true,
+        ..Default::default()
+    };
+    let id = &upstream_deployment.model_deployment_id;
+    let revision = upstream_deployment.lifecycle_generation;
+    assert_ne!(revision, 0);
+    for confirmations in [Default::default(), [(id.clone(), revision + 1)].into()] {
+        replacement.confirmed_upstreams = confirmations;
+        let refusal = routes.replace_route(replacement.clone()).await.unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+        assert!(refusal.message().contains("Confirm anonymous"));
+    }
+    replacement.confirmed_upstreams = [(id.clone(), revision)].into();
     let replaced = routes
-        .replace_route(ReplaceRouteRequest {
-            inference_route_id: created.inference_route_id.clone(),
-            expected_generation: created.generation,
-            name: created.name.clone(),
-            enabled: created.enabled,
-            fallback_groups: fallback_groups.clone(),
-            ..Default::default()
-        })
+        .replace_route(replacement)
         .await
         .expect("replace route with mixed members")
         .into_inner()
@@ -874,6 +888,37 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
     assert_eq!(replaced.inference_route_id, created.inference_route_id);
     assert_eq!(replaced.fallback_groups, fallback_groups);
     assert_eq!(replaced.generation, created.generation + 1);
+
+    let mut edit = UpdateModelDeploymentRequest {
+        model_deployment_id: id.clone(),
+        upstream_desired_configuration: Some(endpoint_configuration_for_model(
+            &upstream,
+            "new-model",
+        )),
+        ..Default::default()
+    };
+    let route_id = &created.inference_route_id;
+    for confirmations in [
+        Default::default(),
+        [(route_id.clone(), created.generation)].into(),
+    ] {
+        edit.confirmed_open_routes = confirmations;
+        let refusal = models
+            .update_model_deployment(edit.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+        assert!(refusal.message().contains("Confirm anonymous"));
+    }
+    edit.confirmed_open_routes = [(route_id.clone(), replaced.generation)].into();
+    let edited = models
+        .update_model_deployment(edit)
+        .await
+        .unwrap()
+        .into_inner()
+        .deployment
+        .unwrap();
+    assert!(edited.lifecycle_generation > revision);
 
     backend.stop().await;
     upstream.stop().await;
@@ -945,6 +990,7 @@ async fn upstream_health_churn_preserves_simulated_route_and_lifecycle() {
                 "upstream-private-model-v2",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("accept edit before its recurring health failure")
@@ -970,6 +1016,7 @@ async fn upstream_health_churn_preserves_simulated_route_and_lifecycle() {
                 "upstream-private-model-v3",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("accept recovery edit")
@@ -1199,6 +1246,7 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
             model_deployment_id: loaded.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement.clone()),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream model")
@@ -1233,6 +1281,7 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
                 "upstream-private-model-v3",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect_err("outage must reject an unverified replacement");
@@ -1651,6 +1700,7 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
                 "upstream-private-model-v2",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("generic endpoint edit")
@@ -1668,6 +1718,7 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
                 "upstream-private-model-v3",
             )),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect_err("outage must reject an unverified replacement");
@@ -2835,6 +2886,57 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
 /// the route it already has, a different share under a taken shared name gets a suffixed route, and
 /// an explicit route name that is taken is refused.
 #[tokio::test]
+async fn an_open_site_requires_consent_only_for_the_first_add_of_a_friends_model() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
+    let fixture = upstream_fixture();
+    support::management::opt_out_site(&fixture);
+    let receiving = RelaySite::start(&relay, fixture, ManualClock::new(), false, |_| {}).await;
+    let mut local = owner.backend.model_client();
+    create_ready_local_model(
+        &mut local,
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let share = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let mut models = receiving.backend.model_client();
+    let refusal = create_friends_model(&mut models, &share.share_string, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+    assert!(refusal.message().contains("Confirm anonymous"));
+    assert!(deployment_ids(&mut models).await.is_empty());
+    assert!(route_names(&receiving).await.is_empty());
+
+    let mut exposure = direct_exposure("shared");
+    let Some(model_deployment_exposure::Kind::Direct(direct)) = &mut exposure.kind else {
+        unreachable!()
+    };
+    direct.confirm_anonymous_upstream = true;
+    let added = create_friends_model(&mut models, &share.share_string, Some(exposure))
+        .await
+        .unwrap()
+        .into_inner()
+        .deployment
+        .unwrap();
+    let repeated = create_friends_model(&mut models, &share.share_string, None)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        repeated.already_added,
+        Some(already_added(&added, Some("shared")))
+    );
+    assert_eq!(
+        deployment_ids(&mut models).await,
+        [added.model_deployment_id]
+    );
+    receiving.backend.stop().await;
+    owner.backend.stop().await;
+}
+
+#[tokio::test]
 async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_route() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
@@ -3321,6 +3423,7 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
             model_deployment_id: created.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream endpoint configuration")
@@ -3448,6 +3551,7 @@ fn direct_exposure(route_name: impl Into<String>) -> ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Direct(
             DirectRouteExposure {
                 route_name: route_name.into(),
+                ..Default::default()
             },
         )),
     }
@@ -3636,6 +3740,7 @@ async fn a_saved_key_never_reaches_an_address_it_was_not_saved_for() {
                 model_deployment_id: created.model_deployment_id.clone(),
                 upstream_desired_configuration: Some(replacement),
                 remove_api_key: false,
+                ..Default::default()
             })
             .await
             .expect_err(changed);
@@ -3686,6 +3791,7 @@ async fn a_saved_key_never_reaches_an_address_it_was_not_saved_for() {
             model_deployment_id: created.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit with a key for the new address")
@@ -3723,6 +3829,7 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
             model_deployment_id: created.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement.clone()),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("path edit without a key")
@@ -3745,6 +3852,7 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
         model_deployment_id: created.model_deployment_id.clone(),
         upstream_desired_configuration: Some(replacement.clone()),
         remove_api_key: true,
+        ..Default::default()
     };
     let refused = model
         .update_model_deployment(removal.clone())
@@ -3805,6 +3913,7 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
             model_deployment_id: created.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement),
             remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("move a deployment without a key")

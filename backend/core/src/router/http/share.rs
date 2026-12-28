@@ -194,7 +194,11 @@ impl RequestHeadPolicy for ShareConnectionPolicy {
         head.validate_body_framing()
     }
 
-    fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
+    fn check(
+        &self,
+        head: &OpenAiRequestHead,
+        _open_routes: bool,
+    ) -> Result<RequestAccess, OpenAiResponse> {
         let (places, result) = match self.policy.check(head, self.peer) {
             Ok((access, places)) => (
                 ConnectionPlaces::Checked { _places: places },

@@ -527,6 +527,7 @@ pub(super) fn desired_deployment(
         engine_ready_at: None,
         set_secrets: Vec::new(),
         friend_model: false,
+        lifecycle_generation: desired.lifecycle_generation,
     };
     withhold(&mut deployment);
     Ok(deployment)

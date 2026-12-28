@@ -59,7 +59,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
-    match admit_inference_connection(reader, writer, policy).await? {
+    match admit_inference_connection(reader, writer, policy, &router).await? {
         Some(admitted) => admitted.serve(&router, timeout).await,
         None => Ok(()),
     }
@@ -72,6 +72,7 @@ pub(crate) async fn admit_inference_connection<R, W>(
     mut reader: R,
     mut writer: W,
     policy: &dyn RequestHeadPolicy,
+    router: &InferenceRouter,
 ) -> Result<Option<AdmittedConnection<R, W>>, ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -94,7 +95,7 @@ where
     } else if let Err(error) = policy.check_body_framing(&head) {
         return answer_read_failure(&mut writer, error).await.map(|()| None);
     } else {
-        match policy.check(&head) {
+        match policy.check(&head, router.has_open_routes()) {
             Ok(access) => {
                 head.discard_authorization();
                 return Ok(Some(AdmittedConnection {
@@ -102,6 +103,7 @@ where
                     writer,
                     head,
                     access,
+                    upload_deadline: policy.header_deadline(),
                 }));
             }
             Err(response) => response,
@@ -118,6 +120,7 @@ pub(crate) struct AdmittedConnection<R, W> {
     writer: W,
     head: OpenAiRequestHead,
     access: RequestAccess,
+    upload_deadline: Duration,
 }
 
 impl<R, W> AdmittedConnection<R, W>
@@ -125,6 +128,10 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
+    pub(crate) fn anonymous(&self) -> bool {
+        matches!(self.access, RequestAccess::Anonymous)
+    }
+
     /// Reads the request's body, routes the request and writes the answer, each phase bounded by
     /// `timeout`. The request reaches only what the policy allowed, while its credential lasts.
     pub(crate) async fn serve(
@@ -137,11 +144,20 @@ where
             writer,
             head,
             mut access,
+            upload_deadline,
         } = self;
         let mut watchers = RequestWatchers::new();
         watchers.start_timeout(timeout);
         let ended = watchers.watch_credential(access.take_credential_end());
-        let request = handle_admitted_request(reader, writer, router, head, access, watchers);
+        let request = handle_admitted_request(
+            reader,
+            writer,
+            router,
+            head,
+            access,
+            upload_deadline,
+            watchers,
+        );
         tokio::pin!(request);
         if let Some(ended) = ended {
             // Observe the credential in the same task, before polling the request again. A
@@ -187,6 +203,7 @@ async fn handle_admitted_request<R, W>(
     router: &InferenceRouter,
     mut head: OpenAiRequestHead,
     access: RequestAccess,
+    upload_deadline: Duration,
     mut watchers: RequestWatchers,
 ) -> Result<(), ConnectionError>
 where
@@ -194,7 +211,17 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut cancellation = watchers.subscribe();
-    let body = match read_openai_request_body(&mut reader, &mut head, &mut cancellation).await {
+    let upload = read_openai_request_body(&mut reader, &mut head, &mut cancellation);
+    let result = if matches!(access, RequestAccess::Anonymous) {
+        real_time::bound(upload_deadline, upload)
+            .await
+            .unwrap_or(Err(OpenAiBodyReadError::Cancelled(
+                RequestCancellationReason::RequestTimedOut,
+            )))
+    } else {
+        upload.await
+    };
+    let body = match result {
         Ok(body) => body,
         Err(error) => return answer_read_failure(&mut writer, error).await,
     };
@@ -230,14 +257,24 @@ where
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
     };
-    let scope = match access.scope(route, &request) {
+    let token = if matches!(access, RequestAccess::Anonymous) {
+        router.anonymous_access(request.model_id())
+    } else {
+        None
+    };
+    let scope = match access.scope(token.as_ref(), route, &request) {
         Ok(scope) => scope,
         Err(response) => {
             log_request_rejected(&span, &response);
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
     };
-    serve_route(
+    let ended = token.as_ref().and_then(|token| {
+        watchers.watch_credential(Some(Box::pin(
+            router.anonymous_end(request.model_id().to_owned(), token.clone()),
+        )))
+    });
+    let serving = serve_route(
         RoutedRequest {
             route,
             request,
@@ -248,8 +285,16 @@ where
         cancellation,
         &span,
         &mut watchers,
-    )
-    .await
+    );
+    tokio::pin!(serving);
+    if let Some(ended) = ended {
+        tokio::select! {
+            biased;
+            () = ended => {}
+            result = &mut serving => return result,
+        }
+    }
+    serving.await
 }
 
 /// Answers a request with `response` before any route was involved.

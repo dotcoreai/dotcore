@@ -718,6 +718,9 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
             Step::Send(b"\n"),
             Step::Wait("Route name (follows the name) [qwen-3.8-27b]:"),
             Step::Send(b"\n"),
+            Step::Wait("Require API key"),
+            Step::Wait("Choice [1]:"),
+            Step::Send(b"\n"),
             Step::Wait("Deploy?"),
             Step::Wait("Choice [1]:"),
             Step::Send(b"\n"),
@@ -771,6 +774,7 @@ fn deploy_on_a_line_terminal_asks_each_field_and_creates_what_was_reviewed() {
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "qwen-3.8-27b".to_owned(),
+                        ..Default::default()
                     }
                 )),
             }),
@@ -1729,6 +1733,7 @@ fn create_request(
             kind: Some(match route {
                 Some(route) => model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                     route_name: route.to_owned(),
+                    ..Default::default()
                 }),
                 None => model_deployment_exposure::Kind::Hidden(HiddenDeploymentExposure {}),
             }),

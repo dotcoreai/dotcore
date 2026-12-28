@@ -359,6 +359,7 @@ async fn qualify_inkling_images(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: INKLING_ROUTE_NAME.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -1332,6 +1333,7 @@ async fn create_deployment(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: ROUTE_NAME.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),

@@ -335,6 +335,18 @@ impl InferenceRouter {
     /// a member a request wakes, with each route's context per request: the smallest one its
     /// eligible targets started with, else the one its members declare.
     pub(crate) fn available_models(&self) -> AvailableModels {
+        self.discover_models(false)
+    }
+
+    pub(super) fn has_open_routes(&self) -> bool {
+        self.routes
+            .snapshot()
+            .routes()
+            .iter()
+            .any(|route| route.enabled && route.allow_anonymous)
+    }
+
+    pub(super) fn discover_models(&self, anonymous: bool) -> AvailableModels {
         let span = debug_span!(
             "inference_list_models",
             operation = "inference_list_models",
@@ -351,6 +363,7 @@ impl InferenceRouter {
             .routes()
             .iter()
             .filter(|route| route.enabled)
+            .filter(|route| !anonymous || route.allow_anonymous)
             .filter(|route| {
                 route_has_eligible_text_target(route, &targets)
                     || route_has_wakeable_chat_member(&snapshot, route, &wakeable)
@@ -458,7 +471,7 @@ impl InferenceRouter {
         let route = routes
             .routes()
             .iter()
-            .find(|route| selector.picks(route, request) && route.enabled)
+            .find(|route| selector.picks(&routes, route, request) && route.enabled)
             .cloned()
             .ok_or(TargetSelectionError::NotFound)?;
         if let Some((previous, original)) = origin
@@ -562,11 +575,24 @@ impl InferenceRouter {
         // Lock order: the serving targets, then the activity tracker, then the route counters.
         // Holding the tracker from the close check to the claim means a close is set either
         // before this admission sees the deployment or after it counts in flight.
+        if matches!(selector, RouteSelector::Anonymous(_)) && !self.is_current_snapshot(&routes) {
+            return Err(TargetSelectionError::Unavailable);
+        }
         let admitted = self.source.admit(|targets| {
             let activity = self.activity.admission();
             let targets = targets
                 .iter()
                 .filter(|target| !selector.local_only() || matches!(target, ServingTarget::Node(_)))
+                .filter(|target| match target {
+                    ServingTarget::Upstream(upstream) => {
+                        !matches!(selector, RouteSelector::Anonymous(_))
+                            || routes.matches_upstream(
+                                &upstream.deployment_id.0,
+                                upstream.lifecycle_generation,
+                            )
+                    }
+                    ServingTarget::Node(_) => true,
+                })
                 .filter(|target| activity.admits(target.deployment_id()))
                 .cloned()
                 .map(router_target)
@@ -837,6 +863,31 @@ impl InferenceRouter {
         self.routes.changes()
     }
 
+    pub(super) fn anonymous_access(&self, name: &str) -> Option<Arc<()>> {
+        let routes = self.routes.snapshot();
+        let route = routes.routes().iter().find(|route| route.name == name)?;
+        routes.anonymous_access(&route.inference_route_id).cloned()
+    }
+
+    pub(super) fn anonymous_end(
+        &self,
+        name: String,
+        token: Arc<()>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let router = self.clone();
+        let mut changes = self.route_changes();
+        async move {
+            while router
+                .anonymous_access(&name)
+                .is_some_and(|now| Arc::ptr_eq(&now, &token))
+            {
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
     fn router_targets(&self) -> Vec<RouterTarget> {
         self.source
             .snapshot()
@@ -897,6 +948,9 @@ pub(crate) enum RouteSelector<'a> {
     /// The route the request's model names.
     Named,
 
+    /// A named route that explicitly accepts anonymous calls.
+    Anonymous(&'a Arc<()>),
+
     /// The route with this identity, whatever the request's model names, so a rename or a reused
     /// name never moves the request to another route.
     Identity(&'a str),
@@ -907,9 +961,20 @@ impl RouteSelector<'_> {
     fn local_only(self) -> bool {
         matches!(self, Self::Identity(_))
     }
-    fn picks(self, route: &InferenceRoute, request: &InferenceRequest) -> bool {
+    fn picks(
+        self,
+        routes: &CompiledRouteSnapshot,
+        route: &InferenceRoute,
+        request: &InferenceRequest,
+    ) -> bool {
         match self {
             Self::Named => route.name == request.model_id(),
+            Self::Anonymous(token) => {
+                route.name == request.model_id()
+                    && routes
+                        .anonymous_access(&route.inference_route_id)
+                        .is_some_and(|now| Arc::ptr_eq(now, token))
+            }
             Self::Identity(inference_route_id) => route.inference_route_id == inference_route_id,
         }
     }
@@ -1668,6 +1733,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn anonymous_fallback_waits_for_the_confirmed_upstream_revision() {
+        use dotcore_proto::dotcore::{
+            inference::v1::CreateRouteRequest, model::v1::ModelDeploymentLifecycleTransition,
+        };
+
+        let mut site = crate::test_support::routed_site(&["local"]);
+        let mut upstream = crate::model::test_support::valid_upstream_desired_deployment();
+        let id = upstream.model_deployment_id.clone();
+        upstream.lifecycle_generation = 2;
+        upstream.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;
+        site.model_deployments.push(upstream);
+        let fixture = RoutingFixture::over(&site, []);
+        fixture
+            .routes
+            .create(CreateRouteRequest {
+                name: "mixed".into(),
+                enabled: true,
+                allow_anonymous: true,
+                fallback_groups: vec![
+                    group(FallbackGroupSelection::Single, &["local"]),
+                    group(FallbackGroupSelection::Single, &[&id]),
+                ],
+                confirmed_upstreams: [(id.clone(), 2)].into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let router = &fixture.router;
+        let token = router.anonymous_access("mixed").unwrap();
+        let selector = RouteSelector::Anonymous(&token);
+        let request = request("mixed");
+        let fallback = || {
+            let (routes, route) = router.resolve_route(&request, selector).unwrap();
+            router.admit_fallback(routes, route, &request, 1, &BTreeSet::new(), selector)
+        };
+        let mut target = upstream_target_for_test(&id);
+        fixture
+            .publisher
+            .publish(vec![ServingTarget::Upstream(target.clone())]);
+        assert!(matches!(fallback(), Err(TargetSelectionError::Unavailable)));
+        target.lifecycle_generation = 2;
+        fixture
+            .publisher
+            .publish(vec![ServingTarget::Upstream(target)]);
+        assert_eq!(fallback().unwrap().deployment_id(), id);
+    }
+
+    #[tokio::test]
     async fn upstream_targets_are_never_admitted_for_decisions() {
         let routing = RoutingFixture::kinds();
         // The decision member is served by an upstream target, which serves chat only.
@@ -2392,6 +2504,7 @@ pub(crate) mod test_support {
                         enabled: true,
                         fallback_groups,
                         sleeping_member_policy: policy as i32,
+                        ..Default::default()
                     })
                     .expect("created route");
             }

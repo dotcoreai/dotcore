@@ -39,6 +39,145 @@ use crate::support::{
 };
 
 #[tokio::test]
+async fn anonymous_access_is_scoped_to_the_open_route_not_its_deployment() {
+    use dotcore_proto::dotcore::inference::v1::{
+        CreateRouteRequest, FallbackGroup, FallbackGroupSelection,
+    };
+    let route = SleepingRoute::start(1, |_| {}, false).await;
+    let deployment = route.deployment_id(0);
+    route.declare_route(SLEEPING_ROUTE, &[deployment]).await;
+    route
+        .backend
+        .route_client()
+        .create_route(CreateRouteRequest {
+            name: "public".into(),
+            enabled: true,
+            allow_anonymous: true,
+            fallback_groups: vec![FallbackGroup {
+                selection: FallbackGroupSelection::Single as i32,
+                model_deployment_ids: vec![deployment.to_owned()],
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let _rule = route.rule(&[deployment], true).await;
+    route.sleep(deployment).await;
+    let generation = route.lifecycle_generation(deployment);
+    let address = route.backend.inference_address();
+    let host = address.to_string();
+    let models =
+        SleepingRoute::answer(send(address, "GET", "/v1/models", &host, "", 0, b"").await).await;
+    assert_eq!(models.status, 200);
+    assert_eq!(models.body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(models.body["data"][0]["id"], "public");
+    assert_eq!(
+        models_at(address, &host, "Origin: http://foreign.test\r\n")
+            .await
+            .status,
+        403
+    );
+    assert_eq!(models_at(address, "foreign.test", "").await.status, 403);
+    let session = sign_in(&route.backend).await;
+    let authenticated = models_at(address, &host, &bearer(&session)).await;
+    assert_eq!(authenticated.body["data"].as_array().unwrap().len(), 2);
+    let unknown = chat_on("missing", false);
+    assert_unauthorized(
+        SleepingRoute::answer(
+            send(
+                address,
+                "POST",
+                "/v1/chat/completions",
+                &host,
+                "",
+                unknown.len(),
+                unknown.as_bytes(),
+            )
+            .await,
+        )
+        .await,
+    );
+    let path = "/v1/chat/completions";
+    let body = chat(false);
+    assert_unauthorized(
+        SleepingRoute::answer(
+            send(
+                address,
+                "POST",
+                path,
+                &host,
+                "",
+                body.len(),
+                body.as_bytes(),
+            )
+            .await,
+        )
+        .await,
+    );
+    let body = body.replace(SLEEPING_ROUTE, "public");
+    assert_unauthorized(
+        SleepingRoute::answer(
+            send(
+                address,
+                "POST",
+                path,
+                &host,
+                &bearer("invalid"),
+                body.len(),
+                body.as_bytes(),
+            )
+            .await,
+        )
+        .await,
+    );
+    for (endpoint, payload) in [
+        (
+            "/v1/responses",
+            serde_json::json!({"model": SLEEPING_ROUTE, "input": "hello", "store": false}),
+        ),
+        (
+            "/v1/systemone",
+            serde_json::json!({
+                "model": SLEEPING_ROUTE,
+                "state": {"ticket": "Refund"},
+                "questions": {"urgent": {"type": "noul", "instructions": "Is it urgent?"}}
+            }),
+        ),
+    ] {
+        let bytes = payload.to_string();
+        let stream = send(
+            address,
+            "POST",
+            endpoint,
+            &host,
+            "",
+            bytes.len(),
+            bytes.as_bytes(),
+        )
+        .await;
+        assert_unauthorized(SleepingRoute::answer(stream).await);
+    }
+    assert_eq!(route.lifecycle_generation(deployment), generation);
+    route.runtime.release_readiness_gate();
+    let response = SleepingRoute::answer(
+        send(
+            address,
+            "POST",
+            path,
+            &host,
+            "",
+            body.len(),
+            body.as_bytes(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(response.status, 200, "{:?}", response.body);
+    assert_eq!(response.body["model"], "public");
+    route.backend.stop().await;
+}
+
+#[tokio::test]
 async fn a_protected_listener_refuses_every_head_without_reading_the_body_or_waking_a_model() {
     let route = SleepingRoute::start(1, |_| {}, false).await;
     let deployment = route.deployment_id(0);
@@ -108,6 +247,90 @@ async fn a_protected_listener_refuses_every_head_without_reading_the_body_or_wak
     assert_eq!(answer.status, 200, "{:?}", answer.body);
     assert_eq!(answer.body["model"], SLEEPING_ROUTE);
     assert!(route.lifecycle_generation(deployment) > paused_generation);
+    route.backend.stop().await;
+}
+
+#[tokio::test]
+async fn reopening_does_not_restore_anonymous_streams_or_interrupt_authenticated_ones() {
+    use dotcore_proto::dotcore::inference::v1::ReplaceRouteRequest;
+
+    let inference = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
+    let route = SleepingRoute::start_on_gpu(
+        &[1024],
+        |timing| {
+            crowd(timing);
+            timing.inference_entry.header_deadline = CONVERGENCE_DEADLINE * 2;
+            timing.inference_entry.waiting_for_slot = 1;
+            timing.inference_entry.slot_wait = CONVERGENCE_DEADLINE * 2;
+        },
+        false,
+        Some(inference),
+    )
+    .await;
+    route
+        .declare_route(SLEEPING_ROUTE, &[route.deployment_id(0)])
+        .await;
+    let mut routes = route.backend.route_client();
+    let current = routes
+        .list_routes(ListRoutesRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .routes
+        .remove(0)
+        .route
+        .unwrap();
+    let change = |expected_generation, allow_anonymous| ReplaceRouteRequest {
+        inference_route_id: current.inference_route_id.clone(),
+        expected_generation,
+        name: current.name.clone(),
+        enabled: true,
+        fallback_groups: current.fallback_groups.clone(),
+        allow_anonymous,
+        ..Default::default()
+    };
+    routes.replace_route(change(1, true)).await.unwrap();
+    let address = route.backend.inference_address();
+    let session = sign_in(&route.backend).await;
+    // Stall the only anonymous body slot. Both authenticated slots must remain usable.
+    let host = address.to_string();
+    let upload = || {
+        send(
+            address,
+            "POST",
+            "/v1/chat/completions",
+            &host,
+            "",
+            128,
+            b"{",
+        )
+    };
+    let (mut a, mut b, mut c) = tokio::join!(upload(), upload(), upload());
+    let busy = tokio::time::timeout(CONVERGENCE_DEADLINE, async {
+        tokio::select! {
+            result = a.readable() => { result.unwrap(); &mut a }
+            result = b.readable() => { result.unwrap(); &mut b }
+            result = c.readable() => { result.unwrap(); &mut c }
+        }
+    })
+    .await
+    .expect("one upload exceeds the waiting bound");
+    let mut status = [0; 12];
+    tokio::time::timeout(CONVERGENCE_DEADLINE, busy.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 503");
+    let first = start_stream(address, &session).await;
+    let second = start_stream(address, &session).await;
+    drop((first, second, a, b, c));
+    let anonymous = stream_with_headers(address, "", SLEEPING_ROUTE).await;
+    let authenticated = start_stream(address, &session).await;
+    routes.replace_route(change(2, false)).await.unwrap();
+    routes.replace_route(change(3, true)).await.unwrap();
+    assert_stream_ends(anonymous).await;
+    SleepingRoute::assert_unanswered(authenticated.get_ref());
+    drop(authenticated);
     route.backend.stop().await;
 }
 
@@ -734,6 +957,14 @@ async fn start_stream(address: SocketAddr, key: &str) -> BufReader<TcpStream> {
 }
 
 async fn start_stream_on(address: SocketAddr, key: &str, route: &str) -> BufReader<TcpStream> {
+    stream_with_headers(address, &bearer(key), route).await
+}
+
+async fn stream_with_headers(
+    address: SocketAddr,
+    headers: &str,
+    route: &str,
+) -> BufReader<TcpStream> {
     let body = chat_on(route, true);
     let mut request = BufReader::new(
         send(
@@ -741,7 +972,7 @@ async fn start_stream_on(address: SocketAddr, key: &str, route: &str) -> BufRead
             "POST",
             "/v1/chat/completions",
             &address.to_string(),
-            &bearer(key),
+            headers,
             body.len(),
             body.as_bytes(),
         )

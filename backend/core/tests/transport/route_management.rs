@@ -45,6 +45,7 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
             enabled: true,
             fallback_groups: single_groups(&deployment_id),
             sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
+            ..Default::default()
         })
         .await
         .expect("create alpha route")
@@ -96,6 +97,7 @@ async fn route_crud_sorts_by_name_replaces_generations_and_publishes_immutable_s
             enabled: false,
             fallback_groups: single_groups(&deployment_id),
             sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
+            ..Default::default()
         })
         .await
         .expect("replace alpha route")
@@ -637,6 +639,10 @@ async fn accepted_route_persistence_failures_are_unavailable_and_retain_inspecta
     .expect_err("accepted route persistence failure");
     assert_eq!(error.code(), tonic::Code::Unavailable);
     assert!(error.message().contains("inspect current state"));
+    assert_eq!(
+        error.metadata().get("dotcore-persistence").unwrap(),
+        "unsaved"
+    );
 
     fs::remove_dir(&site_path).expect("remove injected persistence failure");
     fs::rename(&interrupted_site_path, &site_path).expect("restore persisted site file");
@@ -649,6 +655,81 @@ async fn accepted_route_persistence_failures_are_unavailable_and_retain_inspecta
     assert_eq!(route_names(&routes), ["persistence-failure"]);
 
     backend.stop().await;
+}
+
+#[tokio::test]
+async fn unsaved_openings_and_closures_take_effect_only_until_restart() {
+    for saved in [false, true] {
+        let root = support::temporary_fast_fixture();
+        let backend = support::RunningBackend::start(support::configuration(&root)).await;
+        let deployment_id = ready_deployment(&backend).await;
+        let mut routes = backend.route_client();
+        let current = routes
+            .create_route(CreateRouteRequest {
+                name: "chat".into(),
+                enabled: true,
+                allow_anonymous: saved,
+                fallback_groups: single_groups(&deployment_id),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .route
+            .unwrap()
+            .route
+            .unwrap();
+        let path = root.join("site.yaml");
+        let hidden = root.join("site.yaml.interrupted");
+        fs::rename(&path, &hidden).unwrap();
+        fs::create_dir(&path).unwrap();
+        let failure = routes
+            .replace_route(ReplaceRouteRequest {
+                inference_route_id: current.inference_route_id,
+                expected_generation: current.generation,
+                name: current.name,
+                enabled: true,
+                allow_anonymous: !saved,
+                fallback_groups: current.fallback_groups,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), tonic::Code::Unavailable);
+        assert!(failure.message().contains("active but was not saved"));
+        assert_eq!(
+            routes
+                .list_routes(ListRoutesRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .routes[0]
+                .route
+                .as_ref()
+                .unwrap()
+                .allow_anonymous,
+            !saved
+        );
+        backend.stop().await;
+        fs::remove_dir(&path).unwrap();
+        fs::rename(hidden, path).unwrap();
+        let restarted = support::RunningBackend::start(support::configuration(&root)).await;
+        assert_eq!(
+            restarted
+                .route_client()
+                .list_routes(ListRoutesRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .routes[0]
+                .route
+                .as_ref()
+                .unwrap()
+                .allow_anonymous,
+            saved
+        );
+        restarted.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -789,6 +870,7 @@ fn direct_exposure(route_name: &str) -> ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Direct(
             DirectRouteExposure {
                 route_name: route_name.to_owned(),
+                ..Default::default()
             },
         )),
     }

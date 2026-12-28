@@ -774,6 +774,7 @@ impl LocalNodeHarness {
         let kind = match route {
             Some(route_name) => model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                 route_name: route_name.to_owned(),
+                ..Default::default()
             }),
             None => model_deployment_exposure::Kind::Hidden(Default::default()),
         };

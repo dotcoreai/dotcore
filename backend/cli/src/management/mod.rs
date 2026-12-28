@@ -28,9 +28,11 @@ use dotcore::{
 use dotcore_domain::{deployment::secret::SecretValue, real_time};
 use dotcore_proto::dotcore::{
     access::v1::{
-        IssueCodingAgentCredentialRequest, api_key_service_client::ApiKeyServiceClient,
+        GetSignInStatusRequest, IssueCodingAgentCredentialRequest,
+        api_key_service_client::ApiKeyServiceClient,
         coding_agent_credential_service_client::CodingAgentCredentialServiceClient,
         model_share_service_client::ModelShareServiceClient,
+        session_service_client::SessionServiceClient,
     },
     application::v1::application_deployment_service_client::ApplicationDeploymentServiceClient,
     catalog::v1::catalog_service_client::CatalogServiceClient,
@@ -403,6 +405,14 @@ impl Manager {
     /// Returns a client of the model share service, which lists, creates and revokes shares.
     pub(crate) fn shares(&self) -> ModelShareServiceClient<ManagerChannel> {
         ModelShareServiceClient::new(self.channel.clone())
+    }
+
+    pub(crate) async fn protected_site(&self) -> Result<bool, Status> {
+        let status = SessionServiceClient::new(self.channel.clone())
+            .get_sign_in_status(GetSignInStatusRequest {})
+            .await?
+            .into_inner();
+        Ok(!status.authentication_disabled)
     }
 
     /// Returns a client that creates, lists and revokes inference API keys.

@@ -541,6 +541,7 @@ impl SleepingRoute {
                     })
                     .collect(),
                 sleeping_member_policy: policy as i32,
+                ..Default::default()
             })
             .await
             .expect("create route");

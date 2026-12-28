@@ -88,7 +88,7 @@ impl PublicInferencePolicy {
         {
             return Err(foreign_address());
         }
-        if self.open
+        if (self.open || head.authorization().is_none())
             && let Some(origin) = one_header(&head.addresses, header::ORIGIN)?
             && !self
                 .origins
@@ -106,15 +106,23 @@ impl RequestHeadPolicy for PublicInferencePolicy {
         self.header_deadline
     }
 
-    fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
+    fn check(
+        &self,
+        head: &OpenAiRequestHead,
+        open_routes: bool,
+    ) -> Result<RequestAccess, OpenAiResponse> {
         if head.malformed_authorization().is_some()
-            || (!self.open && head.authorization().is_none())
+            || (!self.open && !open_routes && head.authorization().is_none())
         {
             return Err(authentication_required());
         }
         self.check_addresses(head)?;
         let Some(value) = head.authorization() else {
-            return Ok(RequestAccess::AnyRoute(None));
+            return Ok(if self.open {
+                RequestAccess::AnyRoute(None)
+            } else {
+                RequestAccess::Anonymous
+            });
         };
         let ended = bearer_token(value.expose())
             .filter(|token| {

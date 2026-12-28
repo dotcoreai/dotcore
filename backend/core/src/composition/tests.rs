@@ -474,6 +474,7 @@ async fn supplied_input_model_owner_composition_does_not_reload_site() {
         ManagerNodeControlCoordinator::on_system_clock(
             ManagerSession::generate().expect("manager session"),
         ),
+        false,
     );
     let composed = model_owner_for(
         projection.clone(),

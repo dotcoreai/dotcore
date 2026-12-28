@@ -124,9 +124,13 @@ impl ModelDeploymentService {
             return Status::failed_precondition(message);
         }
         if matches!(error, ModelLifecycleError::DesiredPersistence(_)) {
-            return Status::unavailable(
+            let mut status = Status::unavailable(
                 "Upstream model replacement persistence failed. The replacement remains active in memory but will be lost after restart unless persistence is repaired.",
             );
+            status
+                .metadata_mut()
+                .insert("dotcore-persistence", "unsaved".parse().unwrap());
+            return status;
         }
         match error.category() {
             ModelLifecycleErrorCategory::Configuration => {
@@ -156,6 +160,9 @@ impl ModelDeploymentService {
                 }
                 ModelLifecycleError::UpstreamUpdateRefused(refusal) => {
                     Status::failed_precondition(refusal.to_string())
+                }
+                ModelLifecycleError::AnonymousConfirmationRequired => {
+                    Status::failed_precondition(error.to_string())
                 }
                 ModelLifecycleError::FriendsSecret => {
                     Status::failed_precondition(error.to_string())
@@ -604,6 +611,7 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                 ModelDeploymentId(request.model_deployment_id),
                 configuration,
                 request.remove_api_key,
+                request.confirmed_open_routes,
             )
             .await
             .map(|deployment| {
@@ -1199,6 +1207,8 @@ fn parse_exposure(
         {
             Ok(ModelDeploymentExposureIntent::Direct {
                 route_name: direct.route_name,
+                allow_anonymous: direct.allow_anonymous,
+                confirm_anonymous_upstream: direct.confirm_anonymous_upstream,
             })
         }
         Some(ModelDeploymentExposureKind::Direct(_)) => Err(Status::invalid_argument(
@@ -1319,6 +1329,7 @@ mod tests {
         let exposure = parse_exposure(Some(ModelDeploymentExposure {
             kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                 route_name: "claude-3.5-sonnet".to_owned(),
+                ..Default::default()
             })),
         }))
         .expect("Direct exposure accepts a dotted route name");
@@ -1327,6 +1338,8 @@ mod tests {
             exposure,
             ModelDeploymentExposureIntent::Direct {
                 route_name: "claude-3.5-sonnet".to_owned(),
+                allow_anonymous: false,
+                confirm_anonymous_upstream: false,
             }
         );
     }
@@ -1797,6 +1810,7 @@ mod tests {
                 exposure: Some(ModelDeploymentExposure {
                     kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                         route_name: "route-one".to_owned(),
+                        ..Default::default()
                     })),
                 }),
                 ..Default::default()
@@ -1849,6 +1863,7 @@ mod tests {
             Some(ModelDeploymentExposure {
                 kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                     route_name: "friend-gemma".to_owned(),
+                    ..Default::default()
                 })),
             }),
         )
@@ -2728,7 +2743,7 @@ mod tests {
             name: Option<String>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             let route_name = match exposure {
-                ModelDeploymentExposureIntent::Direct { route_name } => route_name,
+                ModelDeploymentExposureIntent::Direct { route_name, .. } => route_name,
                 ModelDeploymentExposureIntent::Hidden => String::new(),
             };
             Box::pin(ready(Ok(ModelDeployment {
@@ -2745,7 +2760,7 @@ mod tests {
             name: Option<String>,
         ) -> BoxFuture<'_, Result<SharedModelAdd, ModelLifecycleError>> {
             let route_name = match exposure {
-                Some(ModelDeploymentExposureIntent::Direct { route_name }) => route_name,
+                Some(ModelDeploymentExposureIntent::Direct { route_name, .. }) => route_name,
                 Some(ModelDeploymentExposureIntent::Hidden) | None => String::new(),
             };
             Box::pin(ready(Ok(SharedModelAdd::Added(ModelDeployment {
@@ -2806,6 +2821,7 @@ mod tests {
             _deployment_id: ModelDeploymentId,
             _replacement: UpstreamModelDesiredConfiguration,
             _remove_api_key: bool,
+            _confirmed_open_routes: std::collections::HashMap<String, u64>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             Box::pin(ready(Ok(ModelDeployment::default())))
         }

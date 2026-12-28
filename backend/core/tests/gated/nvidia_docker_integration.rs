@@ -2940,7 +2940,10 @@ fn qualification_load_request(
         ),
         exposure: Some(ModelDeploymentExposure {
             kind: Some(model_deployment_exposure::Kind::Direct(
-                DirectRouteExposure { route_name },
+                DirectRouteExposure {
+                    route_name,
+                    ..Default::default()
+                },
             )),
         }),
         model_deployment_name: None,
@@ -3059,6 +3062,7 @@ fn qualification_load_request_uses_each_profile_selected_artifact_set_and_direct
                     kind: Some(model_deployment_exposure::Kind::Direct(
                         DirectRouteExposure {
                             route_name: MODEL_ID.to_owned(),
+                            ..Default::default()
                         },
                     )),
                 })

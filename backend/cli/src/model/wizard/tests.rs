@@ -398,6 +398,33 @@ async fn going_back_from_the_first_form_asks_the_model_and_machine_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn protected_sites_require_a_key_unless_the_operator_opts_out_at_review() {
+    for allow in [false, true] {
+        let site = FakeSite::one_machine();
+        let mut answers = accepting_answers();
+        if allow {
+            answers[2] = next(&[("Require API key", "no")]);
+        }
+        let mut terminal = ScriptedTerminal::interactive(answers);
+        let defaults = WizardDefaults {
+            protected_site: true,
+            ..named("qwen")
+        };
+        run(&site, &mut terminal, defaults).await.unwrap();
+        let access = form(&terminal, 2).fields.last().unwrap();
+        assert_eq!(access.label, "Require API key");
+        assert_eq!(access.value, "yes");
+        let requests = site.requests();
+        let Some(model_deployment_exposure::Kind::Direct(direct)) =
+            requests.creates[0].exposure.as_ref().unwrap().kind.as_ref()
+        else {
+            panic!("expected direct route")
+        };
+        assert_eq!(direct.allow_anonymous, allow);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_deployment_returns_to_the_review_with_the_reason() {
     let site = FakeSite::one_machine();
     site.create_failures
@@ -1503,6 +1530,7 @@ fn create(
             kind: Some(model_deployment_exposure::Kind::Direct(
                 DirectRouteExposure {
                     route_name: route.to_owned(),
+                    ..Default::default()
                 },
             )),
         }),

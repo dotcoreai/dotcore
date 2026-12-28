@@ -1082,6 +1082,7 @@ pub async fn place_model(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: route.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),

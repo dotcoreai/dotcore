@@ -402,6 +402,7 @@ async fn async_openai_client_runs_simulated_model_and_streamed_tool_chat() {
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "fixture-route".to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -540,6 +541,7 @@ async fn manager_process_performs_no_runtime_operations_for_a_worker_target_depl
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: "worker-route".to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),

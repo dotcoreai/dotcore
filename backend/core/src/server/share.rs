@@ -869,6 +869,7 @@ mod tests {
                 enabled: true,
                 fallback_groups: vec![group(FallbackGroupSelection::Single, &["deployment-b"])],
                 sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+                ..Default::default()
             })
             .expect("route reusing the old name");
         sharing.publish_ready();
@@ -1074,6 +1075,7 @@ mod tests {
                     enabled: route.enabled,
                     fallback_groups: route.fallback_groups,
                     sleeping_member_policy: route.sleeping_member_policy,
+                    ..Default::default()
                 })
                 .expect("renamed route");
         }

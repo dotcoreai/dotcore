@@ -27,7 +27,7 @@ use dotcore_proto::{
         },
         inference::v1::{InferenceRouteView, ListRoutesRequest},
         model::v1::{
-            AlreadyAddedSharedModel, CheckSharedModelAddSupportRequest,
+            AlreadyAddedSharedModel, CheckSharedModelAddSupportRequest, CheckSharedModelRequest,
             CreateModelDeploymentRequest, CreateSharedModelDeploymentRequest, DirectRouteExposure,
             ModelDeployment, ModelDeploymentExposure, create_model_deployment_request,
             model_deployment_exposure,
@@ -156,6 +156,14 @@ struct ShareAddArgs {
     #[arg(long, value_name = "ROUTE")]
     route: Option<String>,
 
+    /// Allow anonymous use of the new route on a protected site.
+    #[arg(long)]
+    allow_anonymous: bool,
+
+    /// Confirm anyone who can reach this site may use your friend's grant.
+    #[arg(long)]
+    confirm_anonymous: bool,
+
     /// Display name of the deployment.
     #[arg(long)]
     name: Option<String>,
@@ -266,22 +274,60 @@ async fn share_add(arguments: ShareAddArgs, format: OutputFormat) -> anyhow::Res
             }
         })?;
 
+    let protected = manager
+        .protected_site()
+        .await
+        .map_err(call_failed(DeploymentGroup::Model, "read sign-in status"))
+        .map_err(|error| not_added(error.into()))?;
+    let mut route = arguments.route;
+    let mut confirmed = false;
+    if !protected || arguments.allow_anonymous {
+        let offer = manager
+            .models()
+            .check_shared_model(CheckSharedModelRequest {
+                share_string: share_string.clone(),
+            })
+            .await
+            .map_err(call_failed(
+                DeploymentGroup::Model,
+                "check a friend's model",
+            ))
+            .map_err(|error| not_added(error.into()))?
+            .into_inner();
+        if offer.already_added.is_none() {
+            let name = route.or(offer.proposed_route_name).ok_or_else(|| {
+                not_added(anyhow::anyhow!("the manager did not suggest a route name"))
+            })?;
+            if !arguments.confirm_anonymous {
+                let warning = "Anyone who can reach this site could use your friend's model. Pass --confirm-anonymous to allow this.";
+                require_consent(false, format, warning, warning)?;
+                confirm(format!(
+                    "Let anyone who can reach this site use {} from {} via route {}?",
+                    single_line(&offer.shared_name),
+                    single_line(&offer.shared_by),
+                    single_line(&name)
+                ))?;
+            }
+            route = Some(name);
+            confirmed = true;
+        }
+    }
+
     let response = manager
         .models()
         .create_model_deployment(CreateModelDeploymentRequest {
             source: Some(create_model_deployment_request::Source::Shared(
                 CreateSharedModelDeploymentRequest { share_string },
             )),
-            exposure: arguments
-                .route
-                .as_ref()
-                .map(|route| ModelDeploymentExposure {
-                    kind: Some(model_deployment_exposure::Kind::Direct(
-                        DirectRouteExposure {
-                            route_name: route.clone(),
-                        },
-                    )),
-                }),
+            exposure: route.as_ref().map(|route| ModelDeploymentExposure {
+                kind: Some(model_deployment_exposure::Kind::Direct(
+                    DirectRouteExposure {
+                        route_name: route.clone(),
+                        allow_anonymous: protected && arguments.allow_anonymous,
+                        confirm_anonymous_upstream: confirmed,
+                    },
+                )),
+            }),
             model_deployment_name: arguments.name,
         })
         .await

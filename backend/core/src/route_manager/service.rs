@@ -306,6 +306,7 @@ fn route_error_kind(error: &RouteRepositoryError) -> &'static str {
         RouteRepositoryError::ApplicationReferences(_) => "application_references",
         RouteRepositoryError::ModelShareConflict(_) => "model_share_conflict",
         RouteRepositoryError::FailedPrecondition(_) => "failed_precondition",
+        RouteRepositoryError::AnonymousConfirmationRequired => "anonymous_confirmation_required",
         RouteRepositoryError::Persistence(_) => "persistence",
         RouteRepositoryError::Unavailable => "unavailable",
         RouteRepositoryError::Repository(_) => "repository",
@@ -429,12 +430,21 @@ fn translate_error(error: RouteRepositoryError) -> Status {
         RouteRepositoryError::ModelShareConflict(conflict) => {
             Status::failed_precondition(conflict.to_string())
         }
+        RouteRepositoryError::AnonymousConfirmationRequired => {
+            Status::failed_precondition(error.to_string())
+        }
         RouteRepositoryError::FailedPrecondition(_) => Status::failed_precondition(
             "Inference route operation is not valid for the current declaration",
         ),
-        RouteRepositoryError::Persistence(_) => Status::unavailable(
-            "Inference route change was accepted but site persistence failed; inspect current state before retrying.",
-        ),
+        RouteRepositoryError::Persistence(_) => {
+            let mut status = Status::unavailable(
+                "The route change is active but was not saved. Restarting may restore previous access; inspect current state before retrying.",
+            );
+            status
+                .metadata_mut()
+                .insert("dotcore-persistence", "unsaved".parse().unwrap());
+            status
+        }
         RouteRepositoryError::Unavailable => {
             Status::unavailable("Inference route site store is unavailable")
         }
@@ -554,7 +564,7 @@ mod tests {
                     SiteStorageError::Storage(anyhow::anyhow!("internal persistence diagnostic")),
                 )),
                 Code::Unavailable,
-                "Inference route change was accepted but site persistence failed; inspect current state before retrying.",
+                "The route change is active but was not saved. Restarting may restore previous access; inspect current state before retrying.",
             ),
             (
                 RouteRepositoryError::Unavailable,

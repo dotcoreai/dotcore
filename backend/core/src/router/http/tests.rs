@@ -3433,6 +3433,7 @@ impl RequestHeadPolicy for AllowTestRequests {
     fn check(
         &self,
         _head: &OpenAiRequestHead,
+        _open_routes: bool,
     ) -> Result<super::policy::RequestAccess, crate::router::openai::OpenAiResponse> {
         Ok(super::policy::RequestAccess::AnyRoute(None))
     }
@@ -3448,6 +3449,7 @@ impl RequestHeadPolicy for DenyAll {
     fn check(
         &self,
         _head: &OpenAiRequestHead,
+        _open_routes: bool,
     ) -> Result<super::policy::RequestAccess, crate::router::openai::OpenAiResponse> {
         Err(crate::router::openai::error(
             403,

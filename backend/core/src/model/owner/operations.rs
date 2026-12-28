@@ -274,6 +274,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
         remove_api_key: bool,
+        confirmed_open_routes: std::collections::HashMap<String, u64>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
@@ -288,7 +289,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         );
         let operation_span = span.clone();
         Box::pin(async move {
-            let result = execute_update_upstream(&inner, &deployment_id, replacement, remove_api_key).await;
+            let result = execute_update_upstream(&inner, &deployment_id, replacement, remove_api_key, confirmed_open_routes).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "update_upstream", deployment_id = %deployment_id, "model deployment mutation accepted");
             }
@@ -597,6 +598,8 @@ async fn execute_add_shared(
         Some(exposure) => exposure,
         None => ModelDeploymentExposureIntent::Direct {
             route_name: free_shared_route_name(inner, configuration)?,
+            allow_anonymous: false,
+            confirm_anonymous_upstream: false,
         },
     };
     save_upstream(inner, request, configuration, &exposure, name).map(SharedModelAdd::Added)
@@ -781,6 +784,7 @@ async fn execute_update_upstream(
     deployment_id: &str,
     replacement: UpstreamModelDesiredConfiguration,
     remove_api_key: bool,
+    confirmed_open_routes: std::collections::HashMap<String, u64>,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
@@ -793,21 +797,25 @@ async fn execute_update_upstream(
     })?;
     let updated = updated_upstream_configuration(saved, replacement, remove_api_key)?;
     preflight_upstream_candidate(inner, &updated, Intent::Check).await?;
-    let desired = match inner.desired.update_upstream_model(deployment_id, &updated) {
-        Ok(desired) => desired,
-        Err(error) if replacement_persistence_failed(&error) => {
-            let desired = find_desired(inner, deployment_id)?;
-            inner
-                .serving_targets_publisher
-                .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
-            record_load_intent(inner, &desired)?;
-            return Err(ModelLifecycleError::desired_persistence(error));
-        }
-        Err(error) => {
-            inner.notify_reconciliation();
-            return Err(ModelLifecycleError::from_declaration(error));
-        }
-    };
+    let desired =
+        match inner
+            .desired
+            .update_upstream_model(deployment_id, &updated, &confirmed_open_routes)
+        {
+            Ok(desired) => desired,
+            Err(error) if replacement_persistence_failed(&error) => {
+                let desired = find_desired(inner, deployment_id)?;
+                inner
+                    .serving_targets_publisher
+                    .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
+                record_load_intent(inner, &desired)?;
+                return Err(ModelLifecycleError::desired_persistence(error));
+            }
+            Err(error) => {
+                inner.notify_reconciliation();
+                return Err(ModelLifecycleError::from_declaration(error));
+            }
+        };
     inner
         .serving_targets_publisher
         .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
@@ -1372,7 +1380,7 @@ fn pause_state(
 
 fn exposure_fields(exposure: &ModelDeploymentExposureIntent) -> (&'static str, &str) {
     match exposure {
-        ModelDeploymentExposureIntent::Direct { route_name } => ("direct", route_name),
+        ModelDeploymentExposureIntent::Direct { route_name, .. } => ("direct", route_name),
         ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
     }
 }
@@ -1890,6 +1898,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -1942,6 +1952,8 @@ mod tests {
                 friend_request(),
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "gemma".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             ),
@@ -2140,6 +2152,8 @@ mod tests {
                 friend_request(),
                 Some(ModelDeploymentExposureIntent::Direct {
                     route_name: "other".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 }),
                 None,
             )
@@ -2262,6 +2276,8 @@ mod tests {
                     friend_request(),
                     ModelDeploymentExposureIntent::Direct {
                         route_name: "gemma".to_owned(),
+                        allow_anonymous: false,
+                        confirm_anonymous_upstream: false,
                     },
                     None,
                 )
@@ -2306,6 +2322,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -2360,6 +2378,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -2433,6 +2453,7 @@ mod tests {
                 ModelDeploymentId("deployment".to_owned()),
                 UpstreamModelDesiredConfiguration::default(),
                 false,
+                Default::default(),
             )
         })
         .await;
@@ -2509,6 +2530,7 @@ mod tests {
                 ModelDeploymentId("deployment".to_owned()),
                 UpstreamModelDesiredConfiguration::default(),
                 false,
+                Default::default(),
             )
         })
         .await;
@@ -2560,6 +2582,7 @@ mod tests {
                     ModelDeploymentId("deployment".to_owned()),
                     UpstreamModelDesiredConfiguration::default(),
                     false,
+                    Default::default(),
                 )
                 .await,
             Err(ModelLifecycleError::FailedPrecondition)
@@ -2612,6 +2635,7 @@ mod tests {
                         ModelDeploymentId(deployment.model_deployment_id.clone()),
                         replacement.clone(),
                         remove_api_key,
+                        Default::default(),
                     )
                     .await;
 
@@ -2659,6 +2683,7 @@ mod tests {
                     ModelDeploymentId("deployment".to_owned()),
                     replacement,
                     false,
+                    Default::default(),
                 )
                 .await,
             Err(ModelLifecycleError::DesiredPersistence(_))

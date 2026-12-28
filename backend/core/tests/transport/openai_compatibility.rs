@@ -2551,6 +2551,7 @@ async fn serve_fixture_router(
                     kind: Some(model_deployment_exposure::Kind::Direct(
                         DirectRouteExposure {
                             route_name: route_name.to_owned(),
+                            ..Default::default()
                         },
                     )),
                 },
@@ -3016,6 +3017,7 @@ impl EngineRouter {
                 exposure: Some(ModelDeploymentExposure {
                     kind: Some(model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                         route_name: route.to_owned(),
+                        ..Default::default()
                     })),
                 }),
                 model_deployment_name: None,
