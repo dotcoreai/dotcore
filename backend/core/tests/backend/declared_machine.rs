@@ -1181,7 +1181,12 @@ async fn measured_use_counts_once(machine: &str, accelerator_bytes: &[u64]) {
     let backend = support::RunningBackend::start_with_snapshot_collector(
         support::configuration(&root),
         BackendOptions {
-            timing: watched_reading_timing(),
+            // The Ready total requires independent GPU and host reads within one startup
+            // interval. Keep the production skew budget on the real-time test clock.
+            timing: Timing {
+                telemetry: Timing::production().telemetry,
+                ..watched_reading_timing()
+            },
             ..BackendOptions::test_development()
         },
         BackendTestOverrides {
