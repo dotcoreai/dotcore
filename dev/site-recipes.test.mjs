@@ -69,8 +69,8 @@ done
     env: { ...environment, ...overrides },
   });
   const run = (...arguments_) => runWith({}, ...arguments_);
-  const runInTerminal = (command, replies) => {
-    const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), "just", "dev::" + command], {
+  const runInTerminal = (command, replies, ...args) => {
+    const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), "just", "dev::" + command, ...args], {
       cwd: repositoryRoot,
       encoding: "utf8",
       env: { ...environment, TERM: "dumb" },
@@ -157,6 +157,41 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
     `${prefix("reset")} <--inference> <simulated> <--applications> <none> <--non-interactive> <--no-auth>`,
     "",
   ].join("\n"));
+});
+
+test("site-init and site-reset can request authentication during guided or explicit setup", async (t) => {
+  const { calls, prefix, runInTerminal } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    const guided = runInTerminal(command, [["Continue setup? ", "yes\n"]], "--auth");
+    assert.equal(guided.status, 0, guided.stdout + guided.stderr);
+    const explicit = runInTerminal(command, [], "--auth", "apple", "docker");
+    assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+  }
+
+  assert.equal(await readFile(calls, "utf8"), ["init", "reset"].map((command) =>
+    `${prefix(command)} <--interactive> <--auth>\n` +
+    `${prefix(command)} <--inference> <apple> <--applications> <docker> <--native-workload-lifetime> <ephemeral> <--auth>\n`
+  ).join(""));
+});
+
+test("protected setup requires a terminal before running dotc", async (t) => {
+  const { calls, run } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    const result = run(command, "--auth", "simulated", "docker");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--auth requires a terminal/);
+  }
+  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
+});
+
+test("site-enable-auth sets the administrator without resetting the site", async (t) => {
+  const { calls, run, site } = await fixture(t);
+  const result = run("site-enable-auth");
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(calls, "utf8"), `dotc <site> <administrator> <--site-dir> <${site}>\n`);
 });
 
 test("terminal recipes delegate guided setup and reset confirmation to dotc with authentication off", async (t) => {

@@ -133,20 +133,21 @@ mac-loopback:
     fi
   done
 
-# Initialize a normal development site. With inference (simulated, nvidia, apple or none) and applications (simulated, docker or none) choices it is non-interactive; each takes several choices separated by commas, such as `docker,simulated`, and `apple` declares an ephemeral native target, so native workloads stop with the development server. With neither choice it asks for them in a terminal, including the native workload lifetime. Giving only one is refused. Inference `simulated:<name>` simulates hardware instead of the real GPUs, such as `simulated:rtx-5090,simulated:rtx-4090` or `simulated:gb10`; `dotc site init --help` lists the names.
+# Initialize a development site. Add --auth to set an administrator password. Omit both workload choices for guided setup or pass comma-separated lists. Explicit apple inference uses an ephemeral native target.
 [script]
-site-init inference="" applications="":
+[arg("auth", long, value="--auth")]
+site-init inference="" applications="" auth="--no-auth":
   #!/usr/bin/env bash
   set -euo pipefail
 
   source "{{module_directory()}}/site-choices.sh"
-  site_setup_flags "{{inference}}" "{{applications}}"
+  site_setup_flags "$@"
 
   cd ../
-  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}" --no-auth
+  dotc site init --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}"
 
-# Give the stopped development site an administrator to enable sign-in; `site-reset` disables authentication again.
-site-sign-in:
+# Enable authentication on a stopped development site or reset its administrator password.
+site-enable-auth:
   cd .. && dotc site administrator --site-dir "$DOTCORE_SITE_DIR"
 
 # Remove this workspace's development state: workloads, the site, the local worker folder and scratch output. Keeps telemetry from before site initialization. Asks first, offering to stop a running stack and to clean the configured remote hosts too.
@@ -285,14 +286,15 @@ clean:
 site-validate:
   cd ../ && dotc site validate --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR"
 
-# Reset and recreate a stopped development site. As with site-init, pass both workload choices or omit both to be asked in a terminal, including the native workload lifetime. With explicit choices, apple inference uses an ephemeral native target. When the site owns runtime resources, a terminal reset asks before removing them; a reset with explicit choices needs DOTCORE_YES=1. DOTCORE_SKIP_RUNTIME_CLEANUP=1 skips Docker cleanup but still stops native workloads.
+# Reset a stopped development site. Add --auth to set an administrator password. Workload choices follow site-init. For unattended removal set DOTCORE_YES=1. DOTCORE_SKIP_RUNTIME_CLEANUP=1 skips Docker cleanup but still stops native workloads.
 [script]
-site-reset inference="" applications="":
+[arg("auth", long, value="--auth")]
+site-reset inference="" applications="" auth="--no-auth":
   #!/usr/bin/env bash
   set -euo pipefail
 
   source "{{module_directory()}}/site-choices.sh"
-  site_setup_flags "{{inference}}" "{{applications}}"
+  site_setup_flags "$@"
 
   # Only 1 enables the bypass, so a value like 0 or false never turns it on by accident.
   for variable in DOTCORE_YES DOTCORE_SKIP_RUNTIME_CLEANUP; do
@@ -311,4 +313,4 @@ site-reset inference="" applications="":
   if test -n "$(recorded_targets)"; then
     echo "the reset keeps this cluster's workers on: $(recorded_targets | tr '\n' ' '); remove them with just dev::cluster::clean" >&2
   fi
-  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}" --no-auth ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}
+  dotc site reset --site-dir "$DOTCORE_SITE_DIR" --catalog-dir "$DOTCORE_CATALOG_DIR" --host "$DOTCORE_MACHINE_HOST" "${setup_flags[@]}" ${yes_args[@]+"${yes_args[@]}"} ${skip_args[@]+"${skip_args[@]}"}

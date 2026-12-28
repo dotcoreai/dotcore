@@ -6,9 +6,18 @@
 # Let dotc guide setup unless both workload choices were supplied. Reject a missing
 # terminal before reset can remove the site.
 site_setup_flags() {
+  local auth="$3"
+  if [[ "$auth" == --auth ]] && ! { test -t 0 && test -t 2; }; then
+    echo '--auth requires a terminal to set the administrator password' >&2
+    return 2
+  fi
   if [ -n "$1" ] && [ -n "$2" ]; then
     site_choice_flags "$1" "$2"
-    setup_flags=("${choice_flags[@]}" --non-interactive ${native_flags[@]+"${native_flags[@]}"})
+    setup_flags=("${choice_flags[@]}")
+    if [[ "$auth" == --no-auth ]]; then
+      setup_flags+=(--non-interactive)
+    fi
+    setup_flags+=(${native_flags[@]+"${native_flags[@]}"})
   elif [ -n "$1" ] || [ -n "$2" ]; then
     echo 'pass both inference and applications, or neither to be asked' >&2
     return 2
@@ -18,6 +27,7 @@ site_setup_flags() {
     echo 'pass both inference and applications, or run in a terminal to be asked' >&2
     return 2
   fi
+  setup_flags+=("$auth")
 }
 
 # Sets `choice_flags` to one --inference flag per inference choice and one --applications flag per
