@@ -18,7 +18,7 @@ use super::{
     Decision, EvidenceManifest, StartupCoverage, StartupObservation, StartupPoolReport, Verdict,
 };
 
-pub(super) fn judge(
+pub(in crate::sizing_fit) fn judge(
     manifest: &EvidenceManifest,
     launch: &LaunchLine,
     evaluation: &CandidateEvaluation,

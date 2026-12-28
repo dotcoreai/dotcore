@@ -114,6 +114,7 @@ pub(super) fn select_cells<'a>(
             hardware: None,
             startup_pools: Vec::new(),
             candidate: None,
+            host_scope_mismatch: false,
             allowance_range: None,
         };
         let mut chosen = if cell.id.is_empty()
@@ -410,6 +411,16 @@ fn validate_launch(
     cell: &ExpectedCell,
     launch: &LaunchLine,
 ) -> Result<bool, Decision> {
+    if launch
+        .development
+        .as_ref()
+        .and_then(|d| d.controlled.as_ref())
+        .is_some_and(|c| c.workload.is_some())
+    {
+        return Err(Decision::insufficient(
+            "planned workload requires verified custody",
+        ));
+    }
     let build = launch
         .build
         .as_ref()
@@ -977,7 +988,7 @@ fn selected_pools(
     }
 }
 
-pub(super) fn pool_covered(
+pub(in crate::sizing_fit) fn pool_covered(
     manifest: &EvidenceManifest,
     peak: &MemoryPeak,
     quantity: MemoryQuantity,

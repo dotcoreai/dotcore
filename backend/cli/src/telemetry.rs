@@ -6,7 +6,7 @@
 //! margin and a block ready to paste. `check` compares the stored constants with the same records.
 //! Both print one JSON envelope and change nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
@@ -38,12 +38,21 @@ pub(crate) struct TelemetryCommand {
 enum TelemetryAction {
     /// Assess planned measurements and explain which results can support sizing
     ///
-    /// Supply the chat-v1 plan saved before launch and the directories containing its records.
+    /// Supply the saved chat plan and telemetry directories or a frozen workload package.
     Assess {
         #[arg(long)]
         plan: PathBuf,
-        #[arg(long = "telemetry-dir", required = true)]
+        #[arg(long = "telemetry-dir", required_unless_present = "validate_only")]
         directories: Vec<PathBuf>,
+        /// Check a frozen workload plan without reading receipts or measurements.
+        #[arg(long, conflicts_with_all = ["directories","receipts","before_attempt"])]
+        validate_only: bool,
+        /// Closed receipt directory under the workload package root.
+        #[arg(long)]
+        receipts: Option<PathBuf>,
+        /// Check only prerequisites and cleanup before this attempt.
+        #[arg(long, requires = "receipts")]
+        before_attempt: Option<String>,
         #[arg(long, env = "DOTCORE_DEV_CATALOG_DIR")]
         development_catalog: Option<PathBuf>,
     },
@@ -148,10 +157,53 @@ impl TelemetryCommand {
             Some(TelemetryAction::Assess {
                 plan,
                 directories,
+                validate_only,
+                receipts,
+                before_attempt,
                 development_catalog,
             }) => {
-                use dotcore::sizing_fit::assessment::{Attempt, assess};
-                let attempts: Vec<Attempt> = read_json(&plan)?;
+                use dotcore::sizing_fit::assessment::{Attempt, assess, read_plan};
+                let bytes = read_plan(&plan);
+                if validate_only
+                    || before_attempt.is_some()
+                    || receipts.is_some()
+                    || !bytes.as_ref().is_ok_and(|bytes| {
+                        bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[')
+                    })
+                {
+                    let result = bytes.and_then(|bytes| {
+                        workload_assessment(
+                            paths,
+                            &plan,
+                            &bytes,
+                            &directories,
+                            receipts.as_deref(),
+                            before_attempt.as_deref(),
+                            development_catalog.is_some(),
+                        )
+                    });
+                    let report = result.unwrap_or_else(
+                        |reason| json!({"suite":"workload-v1","reason":reason,"passed":false}),
+                    );
+                    let passed = if validate_only {
+                        report["valid"] == true
+                    } else if before_attempt.is_some() {
+                        report["gate"]["allowed"] == true
+                    } else {
+                        report["passed"] == true
+                    };
+                    println!(
+                        "{}",
+                        json!({"format_version":FORMAT_VERSION,"operation":"assess","result":if passed {"passed"} else {"not_passed"},"payload":{"assess":report}})
+                    );
+                    if !passed {
+                        bail!("workload assessment did not pass");
+                    }
+                    return Ok(());
+                }
+                let attempts: Vec<Attempt> =
+                    serde_json::from_slice(&bytes.map_err(anyhow::Error::msg)?)
+                        .context("invalid chat measurement plan")?;
                 let catalog = dotcore::composition::load_catalog(
                     &paths.master_catalog()?,
                     development_catalog.as_deref(),
@@ -183,6 +235,45 @@ impl TelemetryCommand {
             None => bail!("telemetry command requires an action"),
         }
     }
+}
+
+fn workload_assessment(
+    paths: &RootPathArgs,
+    plan_path: &Path,
+    bytes: &[u8],
+    directories: &[PathBuf],
+    receipts: Option<&Path>,
+    before: Option<&str>,
+    development_catalog: bool,
+) -> Result<serde_json::Value, &'static str> {
+    use dotcore::{sizing_fit::assessment::assess_workload, telemetry::workload::Plan};
+    let plan = Plan::parse(bytes).map_err(|_| "invalid_plan")?;
+    let root = match directories {
+        [] => plan_path.parent().unwrap_or(Path::new(".")),
+        [root] if receipts == Some(root.join("receipts").as_path()) => root,
+        _ => return Err("invalid_package"),
+    };
+    let (revision, bundled) = crate::config::workload_provenance();
+    let revision = revision.ok_or("unknown_build")?;
+    let master = paths.master_catalog().map_err(|_| "missing_catalog")?;
+    if development_catalog
+        || !bundled
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| master.canonicalize().is_ok_and(|m| p == m))
+    {
+        return Err("catalog_override");
+    }
+    let catalog = dotcore::composition::load_catalog(&master, None, OciArtifactPolicy::Development)
+        .map_err(|_| "invalid_catalog")?
+        .with_revision(Some(revision.clone()));
+    Ok(assess_workload(
+        &catalog,
+        &revision,
+        &plan,
+        root,
+        before,
+        directories.is_empty(),
+    ))
 }
 
 fn fit_command(paths: &RootPathArgs, args: FitArgs) -> Result<()> {
@@ -473,6 +564,32 @@ mod tests {
     struct Telemetry {
         #[command(flatten)]
         command: TelemetryCommand,
+    }
+
+    #[test]
+    fn assessment_validation_is_distinct_from_replay_and_dispatch_gates() {
+        let parse = |args: &[&str]| {
+            Telemetry::try_parse_from(
+                ["telemetry", "assess", "--plan", "plan.json"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--validate-only"]).is_ok());
+        assert!(parse(&["--telemetry-dir", "run"]).is_ok());
+        assert!(
+            parse(&[
+                "--telemetry-dir",
+                "run",
+                "--receipts",
+                "run/receipts",
+                "--before-attempt",
+                "id"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["--validate-only", "--before-attempt", "id"]).is_err());
+        assert!(parse(&["--before-attempt", "id"]).is_err());
     }
 
     #[test]

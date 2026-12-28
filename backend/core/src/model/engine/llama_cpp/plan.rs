@@ -12,6 +12,7 @@ use dotcore_catalog::{
         TOTAL_CONTEXT_PARAMETER_ID,
     },
 };
+use dotcore_domain::Accelerator;
 use dotcore_proto::{
     dotcore::{
         catalog::v1::{ModelOptionValues, parameter_value::Value as EngineParameterValueKind},
@@ -208,7 +209,22 @@ pub(crate) fn translate(
         let maximum = speculative.draft_maximum.to_string();
         arguments.extend(literals(["--spec-draft-n-max", &maximum]));
     }
-    validate_custom_argument_tokens(snapshot, kv_cache.is_some(), fixed, full_gpu)?;
+    let accelerator = snapshot
+        .engine_artifact
+        .as_ref()
+        .and_then(|engine| Accelerator::from_catalog_name(&engine.accelerator));
+    let checkpoints = super::context_checkpoints(accelerator, fixed);
+    if let Some(count) = checkpoints {
+        let count = i32::try_from(count).map_err(|_| LlamaCppPlanError::InvalidResolvedState)?;
+        arguments.extend(literals(["--ctx-checkpoints", &count.to_string()]));
+    }
+    validate_custom_argument_tokens(
+        snapshot,
+        kv_cache.is_some(),
+        fixed,
+        full_gpu,
+        checkpoints.is_some(),
+    )?;
     arguments.extend(literals_from(&snapshot.custom_argument_tokens));
     Ok(PortableModelLaunchPlan {
         arguments,
@@ -404,23 +420,28 @@ pub(super) fn speculative_type(method: i32) -> Option<&'static str> {
     }
 }
 
-/// Rejects custom tokens that override what the plan owns. The prompt cache bound and the KV cache
-/// types are owned only when the release declares the bound and the configuration declares a KV
-/// cache precision option, and fit only in full GPU, so other deployments may still set them
-/// through custom arguments.
+/// Rejects custom tokens that override settings the selected launch owns. Other launches may
+/// still supply those flags through custom arguments.
 fn validate_custom_argument_tokens(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     owns_kv_cache_precision: bool,
     fixed: &LlamaCppFixedModelSettings,
     owns_fit: bool,
+    owns_checkpoints: bool,
 ) -> Result<(), LlamaCppPlanError> {
     let owns_prompt_cache = declares_parameter(snapshot, PROMPT_CACHE_MEMORY_PARAMETER_ID);
     for token in &snapshot.custom_argument_tokens {
-        if conflicts_with_resolved_settings(token)
-            || (owns_prompt_cache && conflicts_with_prompt_cache_memory(token))
-            || (owns_kv_cache_precision && conflicts_with_kv_cache_precision(token))
-            || (fixed.single_micro_batch && conflicts_with_batch_sizes(token))
-            || (owns_fit && conflicts_with_fit(token))
+        // llama.cpp treats underscores as hyphens in long option names, not their values.
+        let flag = crate::model::engine::custom_argument_flag(token);
+        let normalized =
+            (flag.starts_with("--") && flag.contains('_')).then(|| flag.replace('_', "-"));
+        let flag = normalized.as_deref().unwrap_or(flag);
+        if conflicts_with_resolved_settings(flag)
+            || (owns_prompt_cache && conflicts_with_prompt_cache_memory(flag))
+            || (owns_kv_cache_precision && conflicts_with_kv_cache_precision(flag))
+            || (fixed.single_micro_batch && conflicts_with_batch_sizes(flag))
+            || (owns_fit && conflicts_with_fit(flag))
+            || (owns_checkpoints && conflicts_with_context_checkpoints(flag))
         {
             return Err(LlamaCppPlanError::ConflictingCustomArgument(token.clone()));
         }
@@ -514,16 +535,12 @@ fn uses_unified_memory(
     }
 }
 
-fn conflicts_with_resolved_settings(token: &str) -> bool {
-    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+fn conflicts_with_resolved_settings(flag: &str) -> bool {
     matches!(
         flag,
         "-c" | "--ctx-size"
-            | "--ctx_size"
-            | "-ngl"
             | "--gpu-layers"
             | "--n-gpu-layers"
-            | "-fa"
             | "--flash-attn"
             | "--mmproj"
             | "--mmproj-url"
@@ -545,14 +562,11 @@ fn conflicts_with_resolved_settings(token: &str) -> bool {
     ) || flag.starts_with("--spec-")
         || flag.starts_with("--draft-")
         // A glued context size is digits only, so other `-c`-prefixed flags such as `-cram` pass.
-        || token
+        || flag
             .strip_prefix("-c")
             .is_some_and(|value| value.starts_with(|c: char| c.is_ascii_digit()))
-        || ["-ngl", "-fa"].iter().any(|prefix| {
-            token
-                .strip_prefix(prefix)
-                .is_some_and(|value| !value.is_empty() && !value.trim_start_matches('=').is_empty())
-        })
+        || flag.starts_with("-ngl")
+        || flag.starts_with("-fa")
 }
 
 /// Reports whether the release's parameter schema declares, and so owns, the given parameter.
@@ -568,32 +582,31 @@ fn declares_parameter(snapshot: &ResolvedLocalModelDeploymentSnapshot, parameter
         })
 }
 
-fn conflicts_with_prompt_cache_memory(token: &str) -> bool {
-    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+fn conflicts_with_prompt_cache_memory(flag: &str) -> bool {
     matches!(flag, "-cram" | "--cache-ram")
 }
 
-fn conflicts_with_fit(token: &str) -> bool {
-    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+fn conflicts_with_context_checkpoints(flag: &str) -> bool {
+    matches!(flag, "-ctxcp" | "--ctx-checkpoints" | "--swa-checkpoints")
+}
+
+fn conflicts_with_fit(flag: &str) -> bool {
     matches!(
         flag,
         "-fit" | "--fit" | "-fitt" | "--fit-target" | "-fitc" | "--fit-ctx"
     )
 }
 
-fn conflicts_with_kv_cache_precision(token: &str) -> bool {
-    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+fn conflicts_with_kv_cache_precision(flag: &str) -> bool {
     matches!(flag, "-ctk" | "--cache-type-k" | "-ctv" | "--cache-type-v")
 }
 
 /// Reports whether a custom argument sets the batch or micro-batch size, which a single micro-batch
 /// launch owns. Glued short forms such as `-b512` are matched like the context size.
-fn conflicts_with_batch_sizes(token: &str) -> bool {
-    let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
+fn conflicts_with_batch_sizes(flag: &str) -> bool {
     matches!(flag, "-b" | "--batch-size" | "-ub" | "--ubatch-size")
         || ["-b", "-ub"].iter().any(|prefix| {
-            token
-                .strip_prefix(prefix)
+            flag.strip_prefix(prefix)
                 .is_some_and(|value| value.starts_with(|c: char| c.is_ascii_digit()))
         })
 }
@@ -707,6 +720,71 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn metal_context_checkpoints_are_optional_and_part_of_the_canonical_plan() {
+        let mut local = checkpoint_snapshot(true, None);
+        let baseline = translate(&local).expect("engine default");
+        assert!(!baseline.arguments.contains(&literal("--ctx-checkpoints")));
+
+        for count in [0, 3, i32::MAX as u32] {
+            local = checkpoint_snapshot(true, Some(count));
+            local.desired_launch_plan = Some(baseline.clone());
+            assert!(matches!(
+                validate_snapshot(&local),
+                Err(LlamaCppPlanError::NonCanonicalPlan)
+            ));
+
+            let mut expected = baseline.clone();
+            expected
+                .arguments
+                .extend(literals(["--ctx-checkpoints", &count.to_string()]));
+            assert_eq!(translate(&local).expect("Metal plan"), expected);
+            local.desired_launch_plan = Some(expected);
+            validate_snapshot(&local).expect("canonical checkpoint plan");
+        }
+
+        let invalid = checkpoint_snapshot(true, Some(i32::MAX as u32 + 1));
+        assert!(matches!(
+            validate_snapshot(&invalid),
+            Err(LlamaCppPlanError::InvalidResolvedState)
+        ));
+    }
+
+    #[test]
+    fn custom_checkpoint_aliases_are_reserved_only_for_an_explicit_metal_limit() {
+        for token in [
+            "-ctxcp",
+            "-ctxcp=8",
+            "--ctx-checkpoints",
+            "--ctx_checkpoints=8",
+            "--swa-checkpoints=8",
+            "--swa_checkpoints",
+        ] {
+            let mut metal = checkpoint_snapshot(true, Some(0));
+            metal.custom_argument_tokens = vec![token.to_owned()];
+            assert!(matches!(translate(&metal),
+                Err(LlamaCppPlanError::ConflictingCustomArgument(flag)) if flag == token));
+
+            for (is_metal, count) in [(true, None), (false, Some(3))] {
+                let mut local = checkpoint_snapshot(is_metal, count);
+                let mut expected =
+                    translate(&checkpoint_snapshot(is_metal, None)).expect("default");
+                expected.arguments.push(literal(token));
+                local.custom_argument_tokens = vec![token.to_owned()];
+                assert_eq!(translate(&local).expect("custom checkpoint flag"), expected);
+            }
+        }
+
+        let mut metal = checkpoint_snapshot(true, Some(3));
+        metal.custom_argument_tokens = vec!["--checkpoint-min-step".to_owned(), "64".to_owned()];
+        assert!(
+            translate(&metal)
+                .expect("spacing")
+                .arguments
+                .ends_with(&literals(["--checkpoint-min-step", "64"]))
+        );
+    }
 
     #[test]
     fn fixed_template_and_sampling_settings_produce_exact_arguments() {
@@ -879,6 +957,9 @@ mod tests {
             "--model-draft",
             "--spec-type=draft-simple",
             "--spec-draft-n-max",
+            "--spec_draft_n_max",
+            "--spec_draft-n_max=8",
+            "--draft_min=1",
             "--mmap",
             "--no-mmap",
             "-lm",
@@ -1018,7 +1099,7 @@ mod tests {
             _ => panic!("local snapshot"),
         };
         without_prompt_cache(local);
-        let tokens = ["-cram", "--cache-ram", "--cache-ram=-1"];
+        let tokens = ["-cram", "--cache-ram", "--cache-ram=-1", "--cache_ram=512"];
 
         for token in tokens {
             local.custom_argument_tokens = vec![token.to_owned()];
@@ -1203,6 +1284,7 @@ mod tests {
             "-b=512",
             "-b512",
             "--batch-size=512",
+            "--batch_size=512",
             "-ub",
             "-ub512",
             "--ubatch-size",
@@ -1385,6 +1467,7 @@ mod tests {
             "--fit=off",
             "-fitt",
             "--fit-target",
+            "--fit_target=128",
             "-fitc",
             "--fit-ctx=4096",
         ] {
@@ -1676,6 +1759,7 @@ mod tests {
             "-ctk=q4_0",
             "--cache-type-k",
             "--cache-type-k=q4_0",
+            "--cache_type-k=q4_0",
             "-ctv",
             "-ctv=q4_0",
             "--cache-type-v",
@@ -1980,6 +2064,50 @@ mod tests {
             ArgumentValue::Literal("on".to_owned()),
         ]);
         arguments
+    }
+
+    fn checkpoint_snapshot(
+        metal: bool,
+        count: Option<u32>,
+    ) -> ResolvedLocalModelDeploymentSnapshot {
+        let snapshot = if metal {
+            crate::model::engine::test_support::nix::apple_metal_snapshot("fixture-model")
+        } else {
+            dotcore_domain::test_support::model::local_model_snapshot("fixture-model")
+        };
+        let Some(dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Local(
+            mut local,
+        )) = snapshot.source
+        else {
+            panic!("local snapshot");
+        };
+        local
+            .selected_target
+            .as_mut()
+            .expect("target")
+            .accelerator_memory_architecture = AcceleratorMemoryArchitecture::Unified as i32;
+        // Artifact names are opaque, even when they look like a backend name.
+        local
+            .engine_artifact
+            .as_mut()
+            .expect("resolved engine")
+            .artifact
+            .as_mut()
+            .expect("artifact")
+            .artifact_id = if metal { "renamed" } else { "metal" }.to_owned();
+        let Some(State::LlamaCpp(state)) = local
+            .resolved_engine_state
+            .as_mut()
+            .and_then(|state| state.state.as_mut())
+        else {
+            panic!("llama.cpp state");
+        };
+        state
+            .fixed_settings
+            .as_mut()
+            .expect("settings")
+            .metal_context_checkpoints = count;
+        local
     }
 
     /// Builds the fixture snapshot with the single micro-batch fixed setting on.

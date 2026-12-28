@@ -198,6 +198,9 @@ configurations:
           jinja: true
           gpuLayers: 99
           flashAttention: true
+          # Copies of the sliding window exceed the Metal memory budget even with the
+          # prompt cache off. Disable context checkpoints rather than reserve those copies.
+          metalContextCheckpoints: 0
         optionRealizations:
           - optionId: "vision"
             vision:

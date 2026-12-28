@@ -138,6 +138,9 @@ message LlamaCppFixedModelSettings {
   // Processes each prompt in a single micro-batch spanning the total context, as decision models
   // that evaluate all questions jointly require.
   bool single_micro_batch = 7;
+
+  // Maximum context checkpoints per slot on Metal; zero disables them and absence uses the engine default.
+  optional uint32 metal_context_checkpoints = 8;
 }
 
 // Sampling defaults pinned by a llama.cpp model configuration.

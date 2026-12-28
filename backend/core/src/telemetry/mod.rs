@@ -28,6 +28,7 @@ mod records;
 mod requests;
 mod retention;
 mod sampling;
+pub mod workload;
 
 pub use reader::{MalformedTelemetryLine, TelemetryReadError};
 pub(crate) use records::RecordCopy;

@@ -189,7 +189,7 @@ impl CandidateTarget {
         LaunchScenario::new(catalog, self, &declarations, inputs)?;
         Ok(declarations)
     }
-    fn declarations(
+    pub(super) fn declarations(
         &self,
         catalog: &Catalog,
         launch: &LaunchLine,

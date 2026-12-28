@@ -466,7 +466,7 @@ fn partial_conflicting_and_unpaired_scenarios_never_count_as_load() {
     let bytes = BASE + PER_TOKEN * context;
     let partial = "scenario: partial sampling coverage (the window did not complete or readings were missed or late)";
     type DamageRecord = fn(&mut [RecordLine]);
-    let cases: [(&str, DamageRecord); 18] = [
+    let cases: [(&str, DamageRecord); 20] = [
         (
             "scenario: controlled launch did not finish: interrupted",
             |lines| {
@@ -576,6 +576,20 @@ fn partial_conflicting_and_unpaired_scenarios_never_count_as_load() {
                 .as_mut()
                 .unwrap()
                 .outcome = MeasurementOutcome::Interrupted.into();
+        }),
+        ("scenario: scenario did not finish: failed", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .set_outcome(MeasurementOutcome::Failed);
+        }),
+        ("scenario: scenario outcome is missing", |lines| {
+            scenario_line_mut(&mut lines[1])
+                .scenario
+                .as_mut()
+                .unwrap()
+                .set_outcome(MeasurementOutcome::Unspecified);
         }),
         ("scenario: scenario end was not observed", |lines| {
             scenario_line_mut(&mut lines[1])

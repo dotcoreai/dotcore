@@ -17,8 +17,8 @@ use dotcore_proto::dotcore::{
     },
     engine::{
         llama_cpp::v1::{
-            LlamaCppImageDetail, LlamaCppImageInputCapacity, LlamaCppImageMediaType,
-            LlamaCppModelConfiguration, LlamaCppOptionRealization,
+            LlamaCppFixedModelSettings, LlamaCppImageDetail, LlamaCppImageInputCapacity,
+            LlamaCppImageMediaType, LlamaCppModelConfiguration, LlamaCppOptionRealization,
             llama_cpp_option_realization::Realization,
         },
         v1::{
@@ -160,11 +160,9 @@ pub(super) fn validate_sampling_settings(
     Ok(())
 }
 
-/// Whether the fixed llama.cpp settings, of a configuration or a resolved snapshot, process each
-/// prompt in a single micro-batch, which spans the total context while no request can use more
-/// than the maximum context.
-pub(super) fn uses_single_micro_batch(settings: EngineSettings<'_>) -> bool {
-    let fixed = match settings {
+/// Fixed llama.cpp settings from a configuration or its resolved snapshot.
+pub(super) fn fixed_settings(settings: EngineSettings<'_>) -> Option<&LlamaCppFixedModelSettings> {
+    match settings {
         EngineSettings::Configuration(configuration) => match configuration
             .engine_configuration
             .as_ref()
@@ -177,8 +175,7 @@ pub(super) fn uses_single_micro_batch(settings: EngineSettings<'_>) -> bool {
             Some(ResolvedState::LlamaCpp(state)) => state.fixed_settings.as_ref(),
             _ => None,
         },
-    };
-    fixed.is_some_and(|fixed| fixed.single_micro_batch)
+    }
 }
 
 /// Checks that every bound model artifact is a GGUF file or a split GGUF set, and every bound
@@ -278,6 +275,14 @@ fn validate_payload(
             configuration.configuration_id
         ));
     }
+    if let Some(count) = fixed.metal_context_checkpoints
+        && i32::try_from(count).is_err()
+    {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} sets {count} llama.cpp Metal context checkpoints per slot; the maximum is {}",
+            configuration.configuration_id, i32::MAX
+        ));
+    }
     if let Some(sampling) = fixed.sampling.as_ref()
         && let Err(error) = validate_sampling_settings(sampling)
     {
@@ -355,7 +360,7 @@ fn validate_realizations(
     configuration: &ModelEngineConfiguration,
     payload: &LlamaCppModelConfiguration,
     auxiliary: &BTreeSet<&str>,
-    fixed: &dotcore_proto::dotcore::engine::llama_cpp::v1::LlamaCppFixedModelSettings,
+    fixed: &LlamaCppFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let mut option_ids = BTreeSet::new();
@@ -469,7 +474,7 @@ fn valid_realization(
 fn validate_kv_cache_precisions(
     configuration: &ModelEngineConfiguration,
     payload: &LlamaCppModelConfiguration,
-    fixed: &dotcore_proto::dotcore::engine::llama_cpp::v1::LlamaCppFixedModelSettings,
+    fixed: &LlamaCppFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
     let option_ids = payload
@@ -1114,6 +1119,36 @@ mod tests {
                  \"kv-cache-2\"], but llama.cpp supports one"
             ]
         );
+    }
+
+    #[test]
+    fn metal_checkpoint_counts_must_fit_the_engines_signed_range() {
+        use dotcore_proto::dotcore::engine::{
+            llama_cpp::v1::{LlamaCppFixedModelSettings, LlamaCppModelConfiguration},
+            v1::EngineModelConfiguration,
+        };
+
+        for count in [0, i32::MAX as u32, i32::MAX as u32 + 1] {
+            let configuration = ModelEngineConfiguration {
+                engine_configuration: Some(EngineModelConfiguration {
+                    configuration: Some(Configuration::LlamaCpp(LlamaCppModelConfiguration {
+                        fixed_settings: Some(LlamaCppFixedModelSettings {
+                            metal_context_checkpoints: Some(count),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let errors = validate_model_configuration(&Model::default(), &configuration);
+            assert_eq!(
+                errors.len(),
+                usize::from(count > i32::MAX as u32),
+                "{errors:?}"
+            );
+        }
     }
 
     #[test]

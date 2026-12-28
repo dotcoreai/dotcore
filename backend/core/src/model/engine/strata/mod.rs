@@ -14,7 +14,7 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_domain::WorkloadArtifactKind;
+use dotcore_domain::{Accelerator, WorkloadArtifactKind};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
@@ -122,6 +122,8 @@ impl EngineDefinition for Strata {
     fn claims_while_running(
         &self,
         configuration: &ModelEngineConfiguration,
+        _accelerator: Option<Accelerator>,
+        _has_sizing_record: bool,
         option_values: &[ModelOptionValues],
     ) -> bool {
         self.grows_after_ready(EngineSettings::Configuration(configuration))

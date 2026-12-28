@@ -320,6 +320,9 @@ message ControlledDevelopmentRun {
 
   // Versioned definition of the caller's checks, present only for qualification attempts.
   QualificationSuite suite = 7;
+
+  // Planned workload evidence. Legacy outcomes stay unspecified for this suite.
+  WorkloadRun workload = 8;
 }
 
 // One local load window of a controlled development launch, never a router request batch.
@@ -353,6 +356,250 @@ message DevelopmentScenario {
 
   // Caller checks on one direct request; observed holds the independent request outcome.
   QualificationVerdict verdict = 10;
+
+  // Planned workload evidence. Legacy outcomes stay unspecified for this suite.
+  WorkloadScenario workload = 11;
+}
+
+// A planned launch, independent of receipt delivery and publication.
+message WorkloadRun {
+  // Frozen campaign and launch.
+  WorkloadIdentity identity = 1;
+
+  // Outcome after cleanup.
+  MeasurementOutcome outcome = 2;
+
+  // Outcome before cleanup.
+  MeasurementOutcome session_outcome = 3;
+
+  // Fresh readings checked just before runtime creation.
+  WorkloadReading preflight = 4;
+}
+
+// One controlled window, with closure separate from behavioral success.
+message WorkloadScenario {
+  // Identifies this window even before its launch line is published.
+  WorkloadIdentity identity = 1;
+
+  // Finished only after normal drain and acknowledgement.
+  MeasurementOutcome closure = 2;
+
+  // Outcome of the caller checks, independent of physical closure.
+  MeasurementOutcome result = 3;
+
+  // Absent if no valid end was received.
+  WorkloadReport report = 4;
+}
+
+// A launch in a frozen workload inventory.
+message WorkloadIdentity {
+  // Fixture and timing semantics.
+  WorkloadSuite suite = 1;
+
+  // Opaque campaign identifier.
+  string campaign_id = 2;
+
+  // Digest of the complete immutable plan.
+  string plan_digest = 3;
+
+  // Opaque independent launch identifier.
+  string attempt_id = 4;
+}
+
+// Safety observations from one preflight or postflight pass.
+message WorkloadReading {
+  // Age of the oldest observation at the decision.
+  optional uint32 age_ms = 1;
+
+  // Memory available including reclaimable pages.
+  optional uint64 host_available_bytes = 2;
+
+  // Free bytes excluding reclaimable pages.
+  optional uint64 strict_free_bytes = 3;
+
+  // Operating system pressure if available.
+  WorkloadPressure pressure = 4;
+
+  // Smallest free amount on the selected dedicated devices.
+  optional uint64 device_free_bytes = 5;
+
+  // Free space on the preparation volume if checked.
+  optional uint64 disk_free_bytes = 6;
+}
+
+// Caller facts for one scenario. Only the caller sees the response.
+message WorkloadReport {
+  // Reason the caller stopped sending requests.
+  WorkloadStop stop = 1;
+
+  // One row per planned wave and client, including known unsent requests.
+  repeated WorkloadRequest requests = 2;
+}
+
+// A direct request. Offsets are floored microseconds from one scenario origin.
+message WorkloadRequest {
+  // One-based wave number.
+  uint32 wave = 1;
+
+  // One-based client position within the wave.
+  uint32 client = 2;
+
+  // Purpose of the wave.
+  WorkloadRole role = 3;
+
+  // How the caller constructed the input.
+  WorkloadRelation relation = 4;
+
+  // Local fixture group.
+  optional uint32 group = 5;
+
+  // Local branch variant.
+  optional uint32 variant = 6;
+
+  // User messages including the current turn.
+  optional uint32 turns = 7;
+
+  // One-based position changed on this branch.
+  optional uint32 edited_turn = 8;
+
+  // Synthetic padding repetitions, not tokens.
+  optional uint32 padding_units = 9;
+
+  // Observed request disposition.
+  WorkloadTerminal terminal = 10;
+
+  // Whether the stream reached its protocol terminator.
+  optional bool stream_complete = 11;
+
+  // Reported finish reason if known.
+  WorkloadFinish finish_reason = 12;
+
+  // Caller assertions applicable to this fixture.
+  WorkloadChecks checks = 13;
+
+  // Kind of observed disagreement.
+  WorkloadMismatch mismatch = 14;
+
+  // First differing position, counted from one.
+  optional uint32 mismatch_position = 15;
+
+  // Reported input tokens.
+  optional uint32 prompt_tokens = 16;
+
+  // Reported generated tokens.
+  optional uint32 completion_tokens = 17;
+
+  // Reported reused input tokens.
+  optional uint32 reused_tokens = 18;
+
+  // Dispatch offset.
+  optional uint32 send_us = 19;
+
+  // First nonempty answer offset.
+  optional uint32 first_content_us = 20;
+
+  // Last nonempty answer offset.
+  optional uint32 last_content_us = 21;
+
+  // Protocol completion, terminal failure or confirmed cancellation offset.
+  optional uint32 finish_us = 22;
+}
+
+// Caller judgments, never response contents or hashes.
+message WorkloadChecks {
+  // Complete ordered sequence matched.
+  CheckOutcome sequence = 1;
+
+  // Expected answer matched.
+  CheckOutcome answer_match = 2;
+
+  // Requested reasoning mode took effect.
+  CheckOutcome thinking_control = 3;
+
+  // Reasoning was separate from the answer.
+  CheckOutcome reasoning_separated = 4;
+
+  // One expected tool call parsed.
+  CheckOutcome tool_parsed = 5;
+
+  // Parsed arguments matched.
+  CheckOutcome arguments_match = 6;
+
+  // Invalid request was rejected as expected.
+  CheckOutcome expected_refusal = 7;
+}
+
+// Semantics of a planned workload.
+enum WorkloadSuite {
+  WORKLOAD_SUITE_UNSPECIFIED = 0;
+  WORKLOAD_SUITE_WORKLOAD_V1 = 1;
+}
+
+// Operating system memory pressure.
+enum WorkloadPressure {
+  WORKLOAD_PRESSURE_UNSPECIFIED = 0;
+  WORKLOAD_PRESSURE_NORMAL = 1;
+  WORKLOAD_PRESSURE_WARNING = 2;
+  WORKLOAD_PRESSURE_CRITICAL = 3;
+}
+
+// Purpose of a wave.
+enum WorkloadRole {
+  WORKLOAD_ROLE_UNSPECIFIED = 0;
+  WORKLOAD_ROLE_WARMUP = 1;
+  WORKLOAD_ROLE_MEASURED = 2;
+  WORKLOAD_ROLE_DIAGNOSTIC = 3;
+}
+
+// Relationship to earlier inputs in the same scenario.
+enum WorkloadRelation {
+  WORKLOAD_RELATION_UNSPECIFIED = 0;
+  WORKLOAD_RELATION_DISTINCT = 1;
+  WORKLOAD_RELATION_FIXED = 2;
+  WORKLOAD_RELATION_REPEAT = 3;
+  WORKLOAD_RELATION_SUFFIX = 4;
+  WORKLOAD_RELATION_CONTINUATION = 5;
+  WORKLOAD_RELATION_EDIT = 6;
+}
+
+// Disposition observed at the caller.
+enum WorkloadTerminal {
+  WORKLOAD_TERMINAL_UNSPECIFIED = 0;
+  WORKLOAD_TERMINAL_SUCCEEDED = 1;
+  WORKLOAD_TERMINAL_REJECTED = 2;
+  WORKLOAD_TERMINAL_MEMORY_REFUSED = 3;
+  WORKLOAD_TERMINAL_OTHER_ERROR = 4;
+  WORKLOAD_TERMINAL_CANCELLED = 5;
+  WORKLOAD_TERMINAL_UNRUN = 6;
+}
+
+// Reason the endpoint stopped generating.
+enum WorkloadFinish {
+  WORKLOAD_FINISH_UNSPECIFIED = 0;
+  WORKLOAD_FINISH_STOP = 1;
+  WORKLOAD_FINISH_LENGTH = 2;
+  WORKLOAD_FINISH_TOOL_CALLS = 3;
+}
+
+// Disagreement with the expected answer.
+enum WorkloadMismatch {
+  WORKLOAD_MISMATCH_UNSPECIFIED = 0;
+  WORKLOAD_MISMATCH_WRONG_VALUE = 1;
+  WORKLOAD_MISMATCH_MISSING = 2;
+  WORKLOAD_MISMATCH_EXTRA = 3;
+  WORKLOAD_MISMATCH_MALFORMED = 4;
+}
+
+// Reason dispatch ended.
+enum WorkloadStop {
+  WORKLOAD_STOP_UNSPECIFIED = 0;
+  WORKLOAD_STOP_COMPLETE = 1;
+  WORKLOAD_STOP_CHECK_FAILED = 2;
+  WORKLOAD_STOP_USAGE_FAILED = 3;
+  WORKLOAD_STOP_TRANSPORT_FAILED = 4;
+  WORKLOAD_STOP_DEADLINE = 5;
+  WORKLOAD_STOP_CANCELLED = 6;
+  WORKLOAD_STOP_UNSUPPORTED = 7;
 }
 
 // Only the checks defined for the case are present. The recorder never inspects the response.

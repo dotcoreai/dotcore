@@ -846,6 +846,8 @@ mod tests {
                 crate::model::engine::EngineContext::claims_while_running(
                     EngineKind::Strata as i32,
                     &configuration,
+                    None,
+                    true,
                     &[vision_option(vision)],
                 ),
                 "vision {vision}"
