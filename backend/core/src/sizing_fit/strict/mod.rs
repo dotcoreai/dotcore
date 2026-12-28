@@ -28,10 +28,23 @@ pub mod serving;
 mod startup;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+/// Selects the eligible observations without solving an equation.
+pub(super) fn selection_report(
+    catalog: &Catalog,
+    manifest: &EvidenceManifest,
+    lines: &[RecordLine],
+) -> EvidenceReport {
+    select_cells(catalog, manifest, lines).0
+}
+
+pub(super) use scoring::safety_observations;
+pub(super) use selection::pool_covered;
+pub(super) use startup::judge as startup_observations;
 
 /// The immutable experiment criteria and custody of the attempted cells. No observations belong here.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceManifest {
     pub target: CandidateTarget,
@@ -59,7 +72,7 @@ impl EvidenceManifest {
 }
 
 /// One independent launch at fixed settings and, when applicable, a fixed load target.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExpectedCell {
     pub id: String,
@@ -85,7 +98,7 @@ pub enum AppliedSetting {
     StrataKvPageCount,
 }
 /// The custodian's binding of a cell to one engine start and its original record IDs.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CellAttempt {
     pub launch_key: LaunchKey,
@@ -97,7 +110,7 @@ pub struct CellAttempt {
 }
 
 /// Identifies a numbered load window by both its sequence and its record ID.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScenarioIdentity {
     pub record_id: String,
@@ -167,7 +180,7 @@ impl From<EvidenceQuantity> for ObservedQuantity {
 }
 
 /// Claims required of a holdout, in addition to establishing its selected observation.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequiredClaims {
     pub prediction_tolerance_bytes: Option<u64>,
@@ -184,7 +197,7 @@ pub struct RequiredClaims {
 }
 
 impl RequiredClaims {
-    fn names(&self) -> impl Iterator<Item = &'static str> {
+    pub(super) fn names(&self) -> impl Iterator<Item = &'static str> {
         [
             (self.prediction_tolerance_bytes.is_some(), "prediction"),
             (self.window_safety || self.require_host, "window_safety"),
@@ -318,6 +331,50 @@ pub fn check_strict_with_training(
     training: Option<&EvidenceManifest>,
     lines: &[RecordLine],
 ) -> StrictCheckReport {
+    check_bound(
+        catalog,
+        candidate,
+        manifest,
+        training,
+        lines,
+        ComparisonPolicy::Records,
+    )
+}
+
+/// Workloads freeze cell membership before launch. Other comparisons pin the exact record IDs too.
+#[derive(Clone, Copy)]
+pub(super) enum ComparisonPolicy {
+    Records,
+
+    Workload { whole_host: bool },
+}
+
+impl ComparisonPolicy {
+    /// A host equation can describe only a cache, not the whole dedicated host charge.
+    /// Remove that comparison before any pool is scored, retaining independent device evidence.
+    pub(super) fn scope_mismatch(self, evaluation: &mut CandidateEvaluation) -> bool {
+        let mismatch = matches!(self, Self::Workload { whole_host: false })
+            && evaluation.direct_host_prediction
+            && evaluation
+                .pools
+                .iter()
+                .any(|p| p.kind == CapacityPoolKind::Device);
+        if mismatch {
+            evaluation.direct_host_prediction = false;
+            evaluation.projection = None;
+        }
+        mismatch
+    }
+}
+
+pub(super) fn check_bound(
+    catalog: &Catalog,
+    candidate: &SizingCandidate,
+    manifest: &EvidenceManifest,
+    training: Option<&EvidenceManifest>,
+    lines: &[RecordLine],
+    pin: ComparisonPolicy,
+) -> StrictCheckReport {
     let (mut evidence, selected) = select_cells(catalog, manifest, lines);
     let digest = candidate.digest().ok();
     let mut training_report = None;
@@ -361,6 +418,7 @@ pub fn check_strict_with_training(
                         selection,
                         evaluation,
                         projection_error,
+                        pin,
                         report,
                     );
                 }
@@ -372,8 +430,15 @@ pub fn check_strict_with_training(
                 }
             }
         }
-        training_report =
-            allowance::apply(catalog, candidate, manifest, training, lines, &mut evidence);
+        training_report = allowance::apply(
+            catalog,
+            candidate,
+            manifest,
+            training,
+            lines,
+            &mut evidence,
+            pin,
+        );
     }
     // Actual offers need their own product observation. Stored sizing status does not prove one.
     let target = &manifest.target;
@@ -431,17 +496,7 @@ impl EvidenceReport {
     pub fn passed(&self) -> bool {
         self.errors.is_empty()
             && !self.cells.is_empty()
-            && self.cells.iter().all(|cell| {
-                cell.selection.outcome == Verdict::Passed
-                    && cell
-                        .serving_custody
-                        .values()
-                        .all(|record| record.outcome == Verdict::Passed)
-                    && cell
-                        .claims
-                        .values()
-                        .all(|claim| claim.outcome == Verdict::Passed)
-            })
+            && self.cells.iter().all(CellReport::passed)
     }
 
     /// Malformed input may conceal an expected or conflicting record.
@@ -487,6 +542,22 @@ pub struct CellReport {
     pub startup_pools: Vec<StartupPoolReport>,
     pub allowance_range: Option<AllowanceRange>,
     pub candidate: Option<CandidateEvaluation>,
+    #[serde(skip)]
+    pub(super) host_scope_mismatch: bool,
+}
+
+impl CellReport {
+    pub(super) fn passed(&self) -> bool {
+        self.selection.outcome == Verdict::Passed
+            && self
+                .serving_custody
+                .values()
+                .all(|record| record.outcome == Verdict::Passed)
+            && self
+                .claims
+                .values()
+                .all(|claim| claim.outcome == Verdict::Passed)
+    }
 }
 
 /// The measured training range and the holdout tested against it.

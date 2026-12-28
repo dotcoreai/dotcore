@@ -18,10 +18,12 @@ pub(super) fn score(
     required: &RequiredClaims,
     manifest: &EvidenceManifest,
     selection: Selected<'_>,
-    evaluation: CandidateEvaluation,
+    mut evaluation: CandidateEvaluation,
     projection_error: Option<CandidateError>,
+    pin: super::ComparisonPolicy,
     report: &mut CellReport,
 ) {
+    report.host_scope_mismatch = pin.scope_mismatch(&mut evaluation);
     if let Some(tolerance) = required.prediction_tolerance_bytes {
         let observations = selection.reading.as_ref().map_or_else(Vec::new, |reading| {
             prediction_observations(manifest, tolerance, reading, &evaluation)
@@ -56,7 +58,11 @@ pub(super) fn score(
     if report.serving.is_none() && (required.window_safety || required.require_host) {
         let unified =
             matches!(evaluation.pools.as_slice(), [pool] if pool.kind == CapacityPoolKind::Host);
-        let pool_count = if unified || evaluation.direct_host_prediction || required.require_host {
+        let pool_count = if unified
+            || evaluation.direct_host_prediction
+            || report.host_scope_mismatch
+            || required.require_host
+        {
             evaluation.pools.len()
         } else {
             evaluation
@@ -97,6 +103,9 @@ pub(super) fn score(
         );
     }
     for pool in &report.startup_pools {
+        if report.host_scope_mismatch && pool.pool_kind == CapacityPoolKind::Host {
+            continue;
+        }
         let estimate = &evaluation.pools[pool.pool_index];
         if let Some(observed) = pool.observed.iter().rev().max_by_key(|o| o.bytes) {
             report.observations.push(PoolComparison::new(
@@ -262,7 +271,7 @@ pub(super) fn safety_verdict(
     }
 }
 
-pub(super) fn safety_observations(
+pub(in crate::sizing_fit) fn safety_observations(
     manifest: &EvidenceManifest,
     peak: &MemoryPeak,
     evaluation: &CandidateEvaluation,

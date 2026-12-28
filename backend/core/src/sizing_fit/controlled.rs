@@ -211,6 +211,9 @@ impl<'a> Session<'a> {
         ambiguous_id: bool,
     ) -> Result<(&'a MemoryReading, &'a SamplingCoverage), &'static str> {
         let (ready, end) = self.bounds?;
+        if scenario.workload.is_some() {
+            return Err("planned scenario requires verified custody");
+        }
         if ambiguous_id {
             return Err("missing or conflicting scenario record identity");
         }
@@ -294,6 +297,9 @@ fn session_bounds(
         .is_some_and(|eligibility| eligibility.source() == LaunchSource::Development)
     {
         return Err("controlled launch does not identify a development workload");
+    }
+    if run.workload.is_some() {
+        return Err("planned workload requires verified custody");
     }
     match run.outcome() {
         MeasurementOutcome::Finished => {}

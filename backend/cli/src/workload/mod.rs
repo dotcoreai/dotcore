@@ -310,6 +310,54 @@ impl WorkloadCommand {
     }
 }
 
+impl LaunchArgs {
+    /// Checks requested arguments independently of the settings the catalog later resolves.
+    fn matches_plan(&self, id: &str, expected: &dotcore::telemetry::workload::Expected) -> bool {
+        use dotcore::telemetry::workload::Runtime as PlannedRuntime;
+        use dotcore_proto::dotcore::telemetry::record::v1::{MemoryMode, parameter_value::Value};
+        let inputs = &expected.inputs;
+        let target = match expected.runtime {
+            PlannedRuntime::Native => {
+                self.common.runtime == Some(Runtime::Native) && self.device.is_empty()
+            }
+            PlannedRuntime::Docker => {
+                self.common.runtime == Some(Runtime::Docker)
+                    && matches!(self.common.nvidia_transport, Transport::Cdi)
+                    && self.device == ["nvidia.com/gpu=0"]
+            }
+        };
+        let settings = inputs
+            .engine_parameter_values
+            .iter()
+            .map(|p| (String::new(), p))
+            .chain(inputs.option_values.iter().flat_map(|option| {
+                option
+                    .values
+                    .iter()
+                    .map(move |p| (format!("option.{}.", option.option_id), p))
+            }))
+            .map(|(prefix, p)| {
+                let value = match p.value.as_ref()? {
+                    Value::UnsignedInteger(n) => n.to_string(),
+                    Value::Boolean(b) => b.to_string(),
+                    Value::Choice(name) => name.clone(),
+                };
+                Setting::parse(&format!("{prefix}{}={value}", p.parameter_id)).ok()
+            });
+        target
+            && self.model_id == inputs.model_id
+            && self.profile_id == inputs.profile_id
+            && self.model_artifact_binding_id == inputs.model_artifact_binding_id
+            && self.engine_release_id.as_ref() == Some(&inputs.engine_release_id)
+            && self.full_gpu == (inputs.memory_mode() == MemoryMode::FullGpu)
+            && self.node_id == "local-node"
+            && self.custom_argument_token.is_empty()
+            && self.common.runtime_scope == format!("q-{id}")
+            && self.handle.handle.is_some()
+            && settings.eq(self.settings.iter().cloned().map(Some))
+    }
+}
+
 async fn launch_request(
     paths: &RootPathArgs,
     args: LaunchArgs,

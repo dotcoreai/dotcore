@@ -59,7 +59,7 @@ use dotcore_proto::dotcore::{
     },
     telemetry::record::v1::{
         Build, CapacityDecisionInputs, CapacityPolicy, EngineCacheState, LaunchInputs, LaunchKey,
-        Machine, PoolBytes, RecordLine, startup::EngineFigures,
+        Machine, PoolBytes, RecordLine, WorkloadPressure, WorkloadReading, startup::EngineFigures,
     },
 };
 use dotcore_runtime::{
@@ -93,7 +93,8 @@ use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
 pub use measurement::{
-    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult, ScenarioReceipt,
+    AfterActivity, ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
+    ScenarioReceipt,
 };
 pub use qualification::QualificationAttempt;
 pub use readings::MeasurementReadings;
@@ -116,9 +117,12 @@ struct LaunchCustody {
     scope: Option<ScopeLock>,
     create_in_flight: bool,
     capacity_decision: Option<CapacityDecisionInputs>,
+    preflight: Option<WorkloadReading>,
 }
 
-struct ControlledLaunch {
+struct ControlledLaunch<'a> {
+    planned: Option<&'a qualification::PlannedLaunch>,
+    deadline: std::time::Instant,
     interval_ms: u64,
     capacity_comparison: Option<CapacityPolicy>,
 }
@@ -133,6 +137,7 @@ pub struct DirectWorkloadFacade {
     /// This machine's hardware, read before a launch starts its engine and while a measurement
     /// reads its memory.
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
+    host_memory: fn() -> dotcore_node_hardware::HostMemoryObservation,
     sample_clock: Arc<dyn Clock>,
     readers: Arc<sampler::Readers>,
 
@@ -242,6 +247,7 @@ impl DirectWorkloadFacade {
                 clock.clone(),
             )),
             readers: Arc::default(),
+            host_memory: dotcore_node_hardware::HostMemoryObservation::read,
             sample_clock: clock,
             timing,
             build_revision: config.build_revision,
@@ -264,6 +270,7 @@ impl DirectWorkloadFacade {
             namespace,
             secret_generator: crate::test_support::test_secret_generator(),
             hardware: Arc::new(tests::FixedHardware::default()),
+            host_memory: dotcore_node_hardware::HostMemoryObservation::default,
             sample_clock: Arc::new(SystemClock),
             readers: Arc::default(),
             timing: Timing::test(),
@@ -418,6 +425,100 @@ impl DirectWorkloadFacade {
         ))
     }
 
+    /// Rechecks the actual prepared workload and the pools it would use. No earlier inventory
+    /// or capacity decision is a reservation, even while holding the development scope.
+    async fn planned_reading(
+        &self,
+        planned: &qualification::PlannedLaunch,
+        launch: &WorkloadLaunch,
+        handle: &DevelopmentOwnershipHandle,
+    ) -> Result<WorkloadReading, crate::telemetry::workload::Reason> {
+        use crate::telemetry::workload::{Platform, Reason, Runtime};
+        use dotcore_node_hardware::MemoryPressure;
+        use dotcore_proto::dotcore::telemetry::record::v1::MemoryArchitecture;
+
+        if !handle.build.as_ref().is_some_and(|build| {
+            !build.development_build
+                && build.node_revision == planned.node_revision
+                && build.catalog_revision == planned.catalog_revision
+        }) {
+            return Err(Reason::ProvenanceMismatch);
+        }
+        let expected = &planned.attempt.expected;
+        let machine = handle.machine.as_ref().ok_or(Reason::ReadingMissing)?;
+        let (os, arch, architecture) = match expected.platform {
+            Platform::DarwinArm64 => ("darwin", "arm64", MemoryArchitecture::Unified),
+            Platform::LinuxArm64 => ("linux", "arm64", MemoryArchitecture::Unified),
+            Platform::LinuxAmd64 => ("linux", "amd64", MemoryArchitecture::Dedicated),
+        };
+        if machine.os != os
+            || machine.architecture != arch
+            || (expected.runtime == Runtime::Native)
+                != matches!(
+                    self.runtime_adapter(),
+                    model_runtime_binding::Adapter::NativeRuntime(_)
+                )
+            || !expected.matches_inputs(&handle.launch_inputs)
+        {
+            return Err(Reason::SettingsMismatch);
+        }
+
+        let hardware = self.hardware.clone();
+        let observe = self.host_memory;
+        let (snapshot, host) =
+            tokio::task::spawn_blocking(move || (hardware.collect_snapshot(), observe()))
+                .await
+                .map_err(|_| Reason::ReadingMissing)?;
+        let stamp = snapshot
+            .observed_at
+            .as_ref()
+            .and_then(dotcore_site::node::target_inventory::timestamp_to_system_time)
+            .ok_or(Reason::ReadingMissing)?;
+        let age = real_time::wall_now()
+            .duration_since(stamp)
+            .map_err(|_| Reason::ReadingStale)?;
+        let devices = ResolvedAccelerators::resolve(
+            &launch.execution_target.accelerator_device_ids,
+            Some(&snapshot),
+        )
+        .ids;
+        let fresh = crate::model::realizer::snapshot_machine(Some(&snapshot), &devices);
+        if fresh.gpus.is_empty()
+            || fresh.gpus.iter().any(|gpu| {
+                gpu.model.is_empty() || gpu.memory_architecture() == MemoryArchitecture::Unspecified
+            })
+        {
+            return Err(Reason::ReadingMissing);
+        }
+        if fresh.gpus != machine.gpus
+            || fresh.host_memory_bytes != machine.host_memory_bytes
+            || fresh
+                .gpus
+                .iter()
+                .any(|gpu| gpu.memory_architecture() != architecture)
+        {
+            return Err(Reason::SettingsMismatch);
+        }
+        let pools = crate::model::realizer::free_before_start(Some(&snapshot), &devices);
+        Ok(WorkloadReading {
+            age_ms: Some(
+                u32::try_from(age.as_nanos().div_ceil(1_000_000))
+                    .map_err(|_| Reason::ReadingStale)?,
+            ),
+            host_available_bytes: pools.host_bytes,
+            device_free_bytes: pools.gpu_bytes.into_iter().min(),
+            strict_free_bytes: host.strict_free_bytes,
+            pressure: match host.pressure {
+                Some(MemoryPressure::Normal) => WorkloadPressure::Normal,
+                Some(MemoryPressure::Warning) => WorkloadPressure::Warning,
+                Some(MemoryPressure::Critical) => WorkloadPressure::Critical,
+                None => WorkloadPressure::Unspecified,
+            }
+            .into(),
+            disk_free_bytes: None,
+        })
+    }
+
     /// Captures the workload's execution platform and free memory before startup.
     /// Unavailable hardware readings stay absent.
     async fn machine_before_start(&self, launch: &WorkloadLaunch) -> (PoolBytes, Machine) {
@@ -526,7 +627,7 @@ impl DirectWorkloadFacade {
         cancellation: CancellationToken,
         progress: DevelopmentLaunchProgress,
         custody: &mut LaunchCustody,
-        measurement: Option<ControlledLaunch>,
+        measurement: Option<ControlledLaunch<'_>>,
     ) -> Result<DevelopmentLaunchFacts, DirectWorkloadLaunchError> {
         let preparation = self.sample_clock.now();
         let measurement_interval_ms = measurement
@@ -556,6 +657,7 @@ impl DirectWorkloadFacade {
         .map_err(DirectWorkloadLaunchError::resolution)?;
         // The launch uses this reconciled inventory even if identifying the image takes time.
         let capacity_comparison = measurement
+            .as_ref()
             .and_then(|measurement| measurement.capacity_comparison)
             .map(|policy| (policy, self.sample_clock.now()));
         let engine_identity = selection
@@ -702,6 +804,18 @@ impl DirectWorkloadFacade {
             if cancellation.is_cancelled() {
                 return Err(OwnershipHandleError::Cancelled.into());
             }
+            let planned = measurement
+                .as_ref()
+                .and_then(|m| m.planned.map(|plan| (plan, m.deadline)));
+            let reading_start = std::time::Instant::now();
+            if let Some((plan, _)) = planned {
+                custody.preflight = Some(
+                    self.planned_reading(plan, &launch, handle.handle())
+                        .await
+                        .map_err(DirectWorkloadLaunchError::Withheld)?,
+                );
+            }
+            let checked_at = std::time::Instant::now();
             let sampler = sampler::Sampler::arm(
                 self.runtime.clone(),
                 self.hardware.clone(),
@@ -720,6 +834,33 @@ impl DirectWorkloadFacade {
                     .map(|elapsed_ms| -elapsed_ms);
                 inputs
             });
+            if let Some((plan, deadline)) = planned {
+                use crate::telemetry::workload::Reason;
+                let reading = custody.preflight.as_mut().expect("planned preflight");
+                let elapsed = u32::try_from(reading_start.elapsed().as_nanos().div_ceil(1_000_000))
+                    .map_err(|_| DirectWorkloadLaunchError::Withheld(Reason::ReadingStale))?;
+                // A stale snapshot can predate this call. Count sampler setup against its
+                // remaining freshness budget even when the wall clock changes.
+                let setup = u32::try_from(checked_at.elapsed().as_nanos().div_ceil(1_000_000))
+                    .map_err(|_| DirectWorkloadLaunchError::Withheld(Reason::ReadingStale))?;
+                reading.age_ms = Some(
+                    reading
+                        .age_ms
+                        .and_then(|age| age.checked_add(setup))
+                        .ok_or(DirectWorkloadLaunchError::Withheld(Reason::ReadingStale))?
+                        .max(elapsed),
+                );
+                plan.attempt
+                    .limits
+                    .check(reading)
+                    .map_err(DirectWorkloadLaunchError::Withheld)?;
+                if cancellation.is_cancelled() {
+                    return Err(DirectWorkloadLaunchError::Withheld(Reason::Cancelled));
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(DirectWorkloadLaunchError::Withheld(Reason::Deadline));
+                }
+            }
             custody.sampler = Some(sampler);
         }
         if let Some(sampler) = &custody.sampler {
@@ -2146,6 +2287,8 @@ impl DevelopmentRuntime for dotcore_runtime_backends::native::NativeRuntimeBacke
 /// Failures while launching one private transient development workload.
 #[derive(Debug, thiserror::Error)]
 pub enum DirectWorkloadLaunchError {
+    #[error("planned launch withheld: {0:?}")]
+    Withheld(crate::telemetry::workload::Reason),
     #[error("direct development scope and owner identities must be safe lowercase identifiers")]
     InvalidDevelopmentIdentity,
 

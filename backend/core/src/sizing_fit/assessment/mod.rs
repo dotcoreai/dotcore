@@ -21,6 +21,17 @@ use super::{
 };
 use crate::telemetry::qualification::valid_verdict;
 
+mod campaign;
+mod comparisons;
+mod metrics;
+mod package;
+
+pub use campaign::assess_workload;
+pub use package::read_plan;
+
+#[cfg(test)]
+mod workload_tests;
+
 /// One expected independent launch and its ordered checks, fixed before measurement.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +147,8 @@ fn assess_one(
         })
         .collect::<Vec<_>>();
     report["missing_cases"] = json!(missing);
-    let mut complete = run.suite() == a.suite
+    let mut complete = run.workload.is_none()
+        && run.suite() == a.suite
         && run.cleanup_confirmed == Some(true)
         && run.session_outcome() == MeasurementOutcome::Finished
         && run.outcome() == MeasurementOutcome::Finished
@@ -156,6 +168,7 @@ fn assess_one(
     let mut results = Vec::new();
     for (index, (number, id, memory)) in scenarios.iter().enumerate() {
         let s = memory.scenario.as_ref().expect("only numbered scenarios");
+        complete &= s.workload.is_none();
         results.push(json!({"record_id":id,"scenario":s,"peak":memory.peak}));
         let (Some(v), Some(load)) = (&s.verdict, &s.observed) else {
             complete = false;

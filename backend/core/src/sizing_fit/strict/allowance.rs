@@ -29,6 +29,7 @@ pub(super) fn apply(
     training: Option<&EvidenceManifest>,
     lines: &[RecordLine],
     evidence: &mut EvidenceReport,
+    pin: super::ComparisonPolicy,
 ) -> Option<EvidenceReport> {
     if !holdouts
         .cells
@@ -53,11 +54,11 @@ pub(super) fn apply(
             cell.claims.allowance_support && (cell.claims.window_safety || cell.claims.require_host)
         });
     let training_report = training
-        .map(|manifest| score_training(catalog, candidate, manifest, lines, serving_required));
+        .map(|manifest| score_training(catalog, candidate, manifest, lines, serving_required, pin));
     let cohort = training
         .zip(training_report.as_ref())
         .ok_or("no pinned training manifest was supplied")
-        .and_then(|(manifest, report)| validate_training(holdouts, manifest, report));
+        .and_then(|(manifest, report)| validate_training(holdouts, manifest, report, pin));
     let invalid_holdouts = !evidence.errors.is_empty();
     for (cell, report) in holdouts.cells.iter().zip(&mut evidence.cells) {
         if !cell.claims.allowance_support {
@@ -101,6 +102,7 @@ fn score_training(
     manifest: &EvidenceManifest,
     lines: &[RecordLine],
     serving_required: bool,
+    pin: super::ComparisonPolicy,
 ) -> EvidenceReport {
     let (mut report, selections) = selection::select_cells(catalog, manifest, lines);
     let required = RequiredClaims {
@@ -117,6 +119,7 @@ fn score_training(
                         selected,
                         evaluation,
                         projection_error,
+                        pin,
                         row,
                     );
                     add_ready(row);
@@ -137,8 +140,19 @@ fn validate_training<'a>(
     holdouts: &EvidenceManifest,
     training: &'a EvidenceManifest,
     report: &'a EvidenceReport,
+    pin: super::ComparisonPolicy,
 ) -> Result<(&'a EvidenceManifest, &'a EvidenceReport), &'static str> {
-    if training.digest().ok().as_ref() != holdouts.training_manifest_digest.as_ref()
+    let digest = match pin {
+        super::ComparisonPolicy::Records => training.digest(),
+        super::ComparisonPolicy::Workload { .. } => {
+            let mut inventory = training.clone();
+            for cell in &mut inventory.cells {
+                cell.attempt = None;
+            }
+            inventory.digest()
+        }
+    };
+    if digest.ok().as_ref() != holdouts.training_manifest_digest.as_ref()
         || holdouts.training_manifest_digest.is_none()
     {
         return Err("training manifest digest does not match the frozen comparison");
@@ -318,6 +332,9 @@ fn covered(
     claims: &RequiredClaims,
     scope: AttributedScope,
 ) -> bool {
+    if row.host_scope_mismatch {
+        return false;
+    }
     let Some(candidate) = &row.candidate else {
         return false;
     };
@@ -399,6 +416,9 @@ fn add_ready(row: &mut CellReport) {
         return;
     };
     for pool in &row.startup_pools {
+        if row.host_scope_mismatch && pool.pool_kind == CapacityPoolKind::Host {
+            continue;
+        }
         for sample in &pool.ready {
             row.observations.push(PoolComparison::new(
                 "ready",

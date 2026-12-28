@@ -19,7 +19,8 @@ use dotcore_proto::dotcore::{
         LaunchLine, LaunchTimeSpan, MeasurementOutcome, MemoryLine, MemoryMethod, MemoryPeak,
         QualificationCase, QualificationSuite, QualificationVerdict, RecordLine, RequestLoad,
         ScenarioWork, Startup, StartupExtractionOutcome as Extraction, StartupOutcome,
-        StartupStageKind, TimingSource, record_line::Line,
+        StartupStageKind, TimingSource, WorkloadReading, WorkloadReport, WorkloadRun,
+        WorkloadScenario, WorkloadStop, record_line::Line,
     },
 };
 use dotcore_runtime::{
@@ -49,7 +50,10 @@ use crate::{
         startup_facts::{StartupFactsDiagnostics, read_startup_diagnostics},
     },
     sizing_fit::safe_custom_argument_tokens,
-    telemetry::{FileTelemetrySink, new_record_id, record_day},
+    telemetry::{
+        FileTelemetrySink, new_record_id, record_day,
+        workload::{self, Reason},
+    },
 };
 
 const MAXIMUM_SCENARIOS: u32 = 256;
@@ -102,6 +106,14 @@ pub enum MeasurementControl {
         active_proof: Option<AfterActivity>,
     },
 
+    /// Ends a planned window with one bounded row per scheduled request.
+    EndWorkload {
+        number: u32,
+        observed: RequestLoad,
+        report: WorkloadReport,
+        active_proof: Option<AfterActivity>,
+    },
+
     /// Ends a single-request qualification window with the caller's typed checks.
     EndCase {
         number: u32,
@@ -147,9 +159,9 @@ impl MeasurementControl {
 /// Engine-backed continuity and fresh progress reported for a marked interval.
 #[derive(Debug)]
 pub struct AfterActivity {
-    observations: LaunchTimeSpan,
-    held_since_launch_ms: u64,
-    requests: Vec<ConcurrentRequest>,
+    pub observations: LaunchTimeSpan,
+    pub held_since_launch_ms: u64,
+    pub requests: Vec<ConcurrentRequest>,
 }
 
 /// A boundary or endpoint published only after it has been observed or applied.
@@ -179,6 +191,7 @@ pub struct MeasurementResult {
     pub scenario_records: Vec<ScenarioReceipt>,
     pub scenarios: usize,
     pub cleanup_confirmed: bool,
+    pub preflight: Option<WorkloadReading>,
 }
 
 /// One scenario in a confirmed publication. Its outcome is independent of the session outcome.
@@ -228,16 +241,28 @@ impl DirectWorkloadFacade {
         };
         let mut cause = if !(20..=50).contains(&interval_ms) {
             End::Failed("invalid_interval")
+        } else if session.planned().is_some_and(|plan| {
+            interval_ms != u64::from(plan.attempt.interval_ms)
+                || capacity_comparison.is_some()
+                || !request.configuration.custom_argument_tokens.is_empty()
+        }) {
+            End::Failed("settings_mismatch")
         } else if capacity_comparison == Some(CapacityPolicy::Unspecified) {
             End::Failed("invalid_capacity_comparison")
         } else {
-            let launch_cancel = CancellationToken::new();
+            let launch_cancel = if session.planned().is_some() {
+                cancellation.child_token()
+            } else {
+                CancellationToken::new()
+            };
             let mut launch = Box::pin(self.launch_owned(
                 request,
                 launch_cancel.clone(),
                 DevelopmentLaunchProgress::default(),
                 &mut custody,
                 Some(ControlledLaunch {
+                    planned: session.planned(),
+                    deadline,
                     interval_ms,
                     capacity_comparison,
                 }),
@@ -257,6 +282,17 @@ impl DirectWorkloadFacade {
             drop(launch);
             match result {
                 Err(end) => end,
+                Ok(Err(super::DirectWorkloadLaunchError::Withheld(reason))) => match reason {
+                    Reason::Cancelled => End::Interrupted("cancelled"),
+                    Reason::Deadline => End::Interrupted("deadline"),
+                    Reason::ProvenanceMismatch => End::Failed("provenance_mismatch"),
+                    Reason::SettingsMismatch => End::Failed("settings_mismatch"),
+                    Reason::ReadingMissing => End::Failed("reading_missing"),
+                    Reason::ReadingStale => End::Failed("reading_stale"),
+                    Reason::Pressure => End::Failed("pressure"),
+                    Reason::Reserve => End::Failed("reserve"),
+                    _ => End::Failed("launch_failed"),
+                },
                 Ok(Err(error)) => {
                     tracing::debug!(%error, "controlled workload launch failed");
                     End::Failed("launch_failed")
@@ -348,27 +384,37 @@ impl DirectWorkloadFacade {
         };
         let scenarios = session.scenarios.len();
         let mut record_path = None;
+        let preflight = custody.preflight;
         let mut launch_record_id = None;
         let mut launch_key = None;
         let mut scenario_records = Vec::new();
         if let (Some(mut launch), Some(sampler), Some(handle)) =
             (launch_record, &custody.sampler, &custody.handle)
         {
+            let mut controlled = ControlledDevelopmentRun {
+                outcome: cause.outcome().into(),
+                end_since_launch_ms: cleanup_confirmed.then(|| sampler.elapsed()),
+                capacity_decision: custody.capacity_decision.take(),
+                session_outcome: session_outcome.into(),
+                cleanup_confirmed: Some(cleanup_confirmed),
+                ..Default::default()
+            };
+            if let Some(plan) = session.planned() {
+                workload::attach_run(
+                    &mut controlled,
+                    WorkloadRun {
+                        identity: Some(plan.identity.clone()),
+                        outcome: cause.outcome().into(),
+                        session_outcome: session_outcome.into(),
+                        preflight,
+                    },
+                );
+            } else if let Some(attempt) = session.attempt.take() {
+                controlled.set_suite(QualificationSuite::ChatV1);
+                controlled.attempt_id = Some(attempt.id);
+            }
             launch.development = Some(DevelopmentRun {
-                controlled: Some(ControlledDevelopmentRun {
-                    outcome: cause.outcome().into(),
-                    end_since_launch_ms: cleanup_confirmed.then(|| sampler.elapsed()),
-                    capacity_decision: custody.capacity_decision.take(),
-                    session_outcome: session_outcome.into(),
-                    cleanup_confirmed: Some(cleanup_confirmed),
-                    suite: if session.attempt.is_some() {
-                        QualificationSuite::ChatV1
-                    } else {
-                        QualificationSuite::Unspecified
-                    }
-                    .into(),
-                    attempt_id: session.attempt.map(QualificationAttempt::into_id),
-                }),
+                controlled: Some(controlled),
                 ..DevelopmentRun::default()
             });
             let key = telemetry::handle_launch_key(handle.handle());
@@ -407,6 +453,7 @@ impl DirectWorkloadFacade {
             scenario_records,
             scenarios,
             cleanup_confirmed,
+            preflight,
         }
     }
 
@@ -546,7 +593,9 @@ impl DirectWorkloadFacade {
                     MeasurementEvent::ActivityClosed(number, ceil_millis(mark))
                 }
                 Some(Some(
-                    end @ (MeasurementControl::End { .. } | MeasurementControl::EndCase { .. }),
+                    end @ (MeasurementControl::End { .. }
+                    | MeasurementControl::EndCase { .. }
+                    | MeasurementControl::EndWorkload { .. }),
                 )) => {
                     let report = match end {
                         MeasurementControl::End {
@@ -562,6 +611,7 @@ impl DirectWorkloadFacade {
                             work,
                             proof: active_proof,
                             verdict: None,
+                            report: None,
                         },
                         MeasurementControl::EndCase {
                             number,
@@ -576,6 +626,29 @@ impl DirectWorkloadFacade {
                             work,
                             proof: None,
                             verdict: Some(verdict),
+                            report: None,
+                        },
+                        MeasurementControl::EndWorkload {
+                            number,
+                            observed,
+                            report,
+                            active_proof,
+                        } => EndReport {
+                            number,
+                            observed,
+                            work: None,
+                            proof: active_proof,
+                            verdict: None,
+                            outcome: if matches!(
+                                report.stop(),
+                                WorkloadStop::Deadline | WorkloadStop::Cancelled
+                            ) {
+                                MeasurementOutcome::Interrupted
+                            } else {
+                                // A settled caller can close normally even when the answer was wrong.
+                                MeasurementOutcome::Finished
+                            },
+                            report: Some(report),
                         },
                         _ => unreachable!(),
                     };
@@ -623,6 +696,9 @@ impl DirectWorkloadFacade {
                     MeasurementEvent::Ended(number)
                 }
                 Some(Some(MeasurementControl::Finish)) if session.open.is_none() => {
+                    if !session.can_finish() {
+                        return End::Failed("invalid_control");
+                    }
                     return End::Finished;
                 }
                 Some(Some(MeasurementControl::Finish)) => {
@@ -878,6 +954,7 @@ struct EndReport {
     work: Option<ScenarioWork>,
     proof: Option<AfterActivity>,
     verdict: Option<QualificationVerdict>,
+    report: Option<WorkloadReport>,
 }
 
 #[derive(Default)]
@@ -893,6 +970,23 @@ struct Session {
 }
 
 impl Session {
+    fn planned(&self) -> Option<&super::qualification::PlannedLaunch> {
+        self.attempt.as_ref()?.planned.as_deref()
+    }
+
+    fn stopped(&self) -> bool {
+        self.scenarios
+            .last()
+            .and_then(|line| line.scenario.as_ref())
+            .and_then(|s| s.workload.as_ref())
+            .is_some_and(|w| w.result() != MeasurementOutcome::Finished)
+    }
+
+    fn can_finish(&self) -> bool {
+        self.planned().is_none_or(|plan| {
+            self.stopped() || self.scenarios.len() == plan.attempt.scenarios.len()
+        })
+    }
     fn startup_outcome(&self, cause: &End) -> StartupOutcome {
         if self.ready_since.is_some() {
             StartupOutcome::Ready
@@ -912,6 +1006,13 @@ impl Session {
             || number > MAXIMUM_SCENARIOS
             || requested.context_tokens == 0
             || requested.parallel_requests == 0
+            || self.stopped()
+            || self.planned().is_some_and(|plan| {
+                plan.attempt
+                    .scenarios
+                    .get(self.scenarios.len())
+                    .is_none_or(|s| s.requested != requested)
+            })
         {
             return false;
         }
@@ -969,6 +1070,7 @@ impl Session {
             outcome,
             proof,
             verdict,
+            report,
         }: EndReport,
     ) -> Result<(Option<ScenarioClose<'a>>, Option<ActiveLoadEvidence>), End> {
         if !self.matches_open(number) {
@@ -1016,7 +1118,8 @@ impl Session {
             return Err(End::Failed("invalid_scenario_work"));
         }
 
-        if self.attempt.is_some() != verdict.is_some()
+        if self.planned().is_some() != report.is_some()
+            || (self.attempt.is_some() && self.planned().is_none()) != verdict.is_some()
             || verdict.as_ref().is_some_and(|value| {
                 !self.accepts_case(value.case())
                     || !valid_verdict(value, &observed, received.saturating_sub(self.began_at))
@@ -1035,6 +1138,25 @@ impl Session {
             None
         };
 
+        let workload = match (self.planned(), report) {
+            (Some(plan), Some(report)) => {
+                let elapsed = received.saturating_sub(self.began_at).as_micros();
+                let result = plan.attempt.scenarios[self.scenarios.len()]
+                    .validate_report(
+                        &report,
+                        &observed,
+                        u64::try_from(elapsed).unwrap_or(u64::MAX),
+                    )
+                    .map_err(|_| End::Failed("invalid_end"))?;
+                Some(WorkloadScenario {
+                    identity: Some(plan.identity.clone()),
+                    result: result.into(),
+                    report: Some(report),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        };
         let scenario = self.open.as_mut().expect("open scenario");
         scenario.observed = Some(observed);
         scenario.end_received_since_launch_ms = Some(
@@ -1044,6 +1166,7 @@ impl Session {
         );
         scenario.work = work;
         scenario.verdict = verdict;
+        scenario.workload = workload;
         Ok((drain, verified))
     }
 
@@ -1082,7 +1205,20 @@ impl Session {
     fn record_open(&mut self, outcome: MeasurementOutcome, peak: MemoryPeak) {
         let mut scenario = self.open.take().expect("open scenario");
         self.activity = None;
-        scenario.outcome = outcome.into();
+        if let Some(plan) = self.planned() {
+            let mut window = scenario
+                .workload
+                .take()
+                .unwrap_or_else(|| WorkloadScenario {
+                    identity: Some(plan.identity.clone()),
+                    result: MeasurementOutcome::Unknown.into(),
+                    ..Default::default()
+                });
+            window.set_closure(outcome);
+            workload::attach_scenario(&mut scenario, window);
+        } else {
+            scenario.set_outcome(outcome);
+        }
         self.scenarios.push(MemoryLine {
             hour_since_ready: 0,
             peak: Some(peak),
@@ -1499,7 +1635,10 @@ fn write_records(
             .as_ref()
             .context("missing controlled scenario")?;
         let number = scenario.number;
-        let outcome = scenario.outcome();
+        let outcome = scenario
+            .workload
+            .as_ref()
+            .map_or_else(|| scenario.outcome(), WorkloadScenario::result);
         let record = line(Line::Memory(memory));
         append(&record).context("append controlled scenario record")?;
         receipts.push(ScenarioReceipt {

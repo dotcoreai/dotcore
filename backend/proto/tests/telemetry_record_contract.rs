@@ -8,7 +8,7 @@ use std::{fs, path::PathBuf};
 
 use dotcore_proto::dotcore::telemetry::record::v1::{
     ContextValueSource::{Derived, EngineReported, Unspecified},
-    EngineFactSource, RecordLine,
+    EngineFactSource, MeasurementOutcome, QualificationSuite, RecordLine,
     record_line::Line,
     startup::EngineFigures,
 };
@@ -81,8 +81,68 @@ fn golden_record_lines_cover_every_line_kind_and_engine_figures() {
             ("r-0010".to_owned(), "memory scenario"),
             ("r-0011".to_owned(), "memory scenario"),
             ("r-0012".to_owned(), "launch controlled"),
+            (
+                "10b14bca0e22cdc922360c92c2c7fe9b".to_owned(),
+                "memory scenario"
+            ),
+            (
+                "ddf7fe42ad588d08af66b6d1aedee127".to_owned(),
+                "launch controlled"
+            ),
         ]
     );
+}
+
+#[test]
+fn planned_records_fail_closed_when_read_without_the_workload_payload() {
+    let lines = fixture_values(RECORDS);
+    let window = &lines[12]["memory"]["scenario"];
+    let run = &lines[13]["launch"]["development"]["controlled"];
+    assert_eq!(lines[12]["key"], lines[13]["key"]);
+    assert_eq!(window["workload"]["identity"], run["workload"]["identity"]);
+    assert_eq!(
+        window["workload"]["identity"]["attemptId"],
+        run["attemptId"]
+    );
+    assert_eq!(
+        window["workload"]["report"]["requests"][0]["reusedTokens"],
+        0
+    );
+    assert_eq!(window["observed"]["succeeded"], 1);
+    assert_eq!(
+        window["workload"]["closure"],
+        "MEASUREMENT_OUTCOME_FINISHED"
+    );
+    assert_eq!(window["workload"]["result"], "MEASUREMENT_OUTCOME_FINISHED");
+    assert_eq!(run["workload"]["outcome"], "MEASUREMENT_OUTCOME_FINISHED");
+
+    for index in [12, 13] {
+        let mut projected = lines[index].clone();
+        let marker = if index == 12 {
+            &mut projected["memory"]["scenario"]
+        } else {
+            &mut projected["launch"]["development"]["controlled"]
+        };
+        marker.as_object_mut().unwrap().remove("workload");
+        let record = decode_line(&projected.to_string());
+        match record.line.unwrap() {
+            Line::Memory(memory) => {
+                let scenario = memory.scenario.unwrap();
+                assert_eq!(scenario.outcome(), MeasurementOutcome::Unspecified);
+                assert!(scenario.verdict.is_none());
+            }
+            Line::Launch(launch) => {
+                let controlled = launch.development.unwrap().controlled.unwrap();
+                assert_eq!(controlled.outcome(), MeasurementOutcome::Unspecified);
+                assert_eq!(
+                    controlled.session_outcome(),
+                    MeasurementOutcome::Unspecified
+                );
+                assert_eq!(controlled.suite(), QualificationSuite::Unspecified);
+            }
+            _ => panic!("not a controlled measurement"),
+        }
+    }
 }
 
 #[test]

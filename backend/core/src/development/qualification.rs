@@ -3,10 +3,25 @@
 //! The caller alone evaluates responses. Only the checks defined for each fixture and timings
 //! consistent with its direct request may enter a record.
 
+use dotcore_proto::dotcore::telemetry::record::v1::WorkloadIdentity;
+
 pub(super) use crate::telemetry::qualification::valid_verdict;
-/// A caller's predeclared identity for one launch of the versioned chat fixtures.
+use crate::telemetry::workload::{Attempt, Plan};
+
+/// A caller's predeclared launch identity. Planned attempts carry the verified inventory row.
 #[derive(Clone, Debug)]
-pub struct QualificationAttempt(String);
+pub struct QualificationAttempt {
+    pub(super) id: String,
+    pub(super) planned: Option<Box<PlannedLaunch>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PlannedLaunch {
+    pub(super) identity: WorkloadIdentity,
+    pub(super) node_revision: String,
+    pub(super) catalog_revision: String,
+    pub(super) attempt: Attempt,
+}
 
 impl QualificationAttempt {
     /// Accepts a fresh nonzero 128-bit identifier encoded as lowercase hex.
@@ -16,11 +31,33 @@ impl QualificationAttempt {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             && id.bytes().any(|b| b != b'0'))
-        .then(|| Self(id.to_owned()))
+        .then(|| Self {
+            id: id.to_owned(),
+            planned: None,
+        })
     }
 
-    pub(super) fn into_id(self) -> String {
-        self.0
+    /// Binds a launch to the complete inventory rather than trusting a caller-supplied subset.
+    pub fn workload_v1(plan: &Plan, id: &str, digest: &str) -> Result<Self, &'static str> {
+        let identity = plan.identity(id)?;
+        if identity.plan_digest != digest {
+            return Err("plan digest mismatch");
+        }
+        let attempt = plan
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == id)
+            .ok_or("unknown attempt")?
+            .clone();
+        Ok(Self {
+            id: id.to_owned(),
+            planned: Some(Box::new(PlannedLaunch {
+                identity,
+                node_revision: plan.node_revision.clone(),
+                catalog_revision: plan.catalog_revision.clone(),
+                attempt,
+            })),
+        })
     }
 }
 

@@ -23,5 +23,6 @@ mod machine;
 mod nvidia;
 pub mod vram;
 
+pub use host_memory::{HostMemoryObservation, MemoryPressure};
 pub use local::{LocalCollectionError, LocalNodeCapability};
 pub use machine::{MachineDescription, MachineError, MachineWorkload, SimulatedChoice};

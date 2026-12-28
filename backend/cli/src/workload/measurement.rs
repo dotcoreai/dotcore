@@ -16,6 +16,7 @@ use dotcore::development::{
     ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
     QualificationAttempt,
 };
+use dotcore::telemetry::workload;
 use dotcore_domain::real_time;
 use dotcore_proto::dotcore::telemetry::record::v1::{
     CapacityPolicy, CheckOutcome, ConcurrentRequest, DevelopmentLoad, EngineFactSource,
@@ -73,12 +74,25 @@ pub(super) struct MeasureArgs {
     launch: LaunchArgs,
 
     /// Versioned qualification fixtures. Requires a fresh predeclared attempt ID.
-    #[arg(long, requires = "attempt_id", value_parser = ["chat-v1"])]
+    #[arg(long, requires = "attempt_id", value_parser = ["chat-v1","workload-v1"])]
     suite: Option<String>,
 
     /// Random nonzero 128-bit qualification identifier in 32 lowercase hex digits.
     #[arg(long, requires = "suite", value_parser = parse_attempt)]
-    attempt_id: Option<QualificationAttempt>,
+    attempt_id: Option<String>,
+
+    /// Complete immutable inventory of planned launches.
+    #[arg(
+        long,
+        requires = "suite",
+        required_if_eq("suite", "workload-v1"),
+        requires = "plan_digest"
+    )]
+    plan: Option<std::path::PathBuf>,
+
+    /// Canonical digest of that inventory, checked before preparation.
+    #[arg(long, requires = "plan", conflicts_with = "capacity_comparison")]
+    plan_digest: Option<String>,
 
     /// Deadline for launch and load, excluding bounded cleanup and record publication.
     #[arg(long, default_value_t = 300_000, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
@@ -95,8 +109,9 @@ pub(super) struct MeasureArgs {
     capacity_comparison: Option<CapacityPolicy>,
 }
 
-fn parse_attempt(value: &str) -> Result<QualificationAttempt, &'static str> {
+fn parse_attempt(value: &str) -> Result<String, &'static str> {
     QualificationAttempt::chat_v1(value)
+        .map(|_| value.to_owned())
         .ok_or("expected a nonzero random ID in 32 lowercase hex digits")
 }
 
@@ -106,6 +121,60 @@ fn parse_capacity_policy(value: &str) -> Result<CapacityPolicy, &'static str> {
         "total" => Ok(CapacityPolicy::Total),
         _ => Err("use free-now or total"),
     }
+}
+
+/// Resolves a planned identity before opening any runtime or preparing model artifacts.
+async fn qualification(
+    paths: &RootPathArgs,
+    args: &MeasureArgs,
+) -> Result<Option<QualificationAttempt>, &'static str> {
+    use tokio::io::AsyncReadExt;
+    if args.suite.as_deref() != Some("workload-v1") {
+        if args.plan.is_some() || args.plan_digest.is_some() {
+            return Err("invalid_control");
+        }
+        return Ok(args
+            .attempt_id
+            .as_deref()
+            .and_then(QualificationAttempt::chat_v1));
+    }
+    let id = args.attempt_id.as_deref().ok_or("invalid_control")?;
+    let digest = args.plan_digest.as_deref().ok_or("invalid_control")?;
+    let path = args.plan.as_ref().ok_or("invalid_control")?;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| "preparation_failed")?;
+    let mut bytes = Vec::new();
+    file.take(workload::MAX_PLAN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| "preparation_failed")?;
+    let plan = workload::Plan::parse(&bytes).map_err(|_| "invalid_control")?;
+    let attempt =
+        QualificationAttempt::workload_v1(&plan, id, digest).map_err(|_| "provenance_mismatch")?;
+    let row = plan
+        .attempts
+        .iter()
+        .find(|row| row.attempt_id == id)
+        .ok_or("invalid_control")?;
+    let (revision, bundled) = crate::config::workload_provenance();
+    let master = paths.master_catalog().map_err(|_| "provenance_mismatch")?;
+    if revision.as_deref() != Some(plan.node_revision.as_str())
+        || plan.catalog_revision != plan.node_revision
+        || plan.assessment_revision != plan.node_revision
+        || bundled.as_ref() != Some(&master)
+        || args.launch.common.development_catalog.is_some()
+        || args.launch.common.development_source.is_some()
+    {
+        return Err("provenance_mismatch");
+    }
+    if args.duration_ms != u64::from(row.duration_ms)
+        || args.interval_ms != u64::from(row.interval_ms)
+        || !args.launch.matches_plan(id, &row.expected)
+    {
+        return Err("settings_mismatch");
+    }
+    Ok(Some(attempt))
 }
 
 pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<()> {
@@ -128,12 +197,14 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
         }
         .into());
     }
+    let planned = args.suite.as_deref() == Some("workload-v1");
     let stop_reading = finished.clone();
     let output_closed = cancellation.clone();
     let reader = std::thread::Builder::new()
         .name("measurement-stdin".to_owned())
         .spawn(move || {
             read_controls(
+                planned,
                 libc::STDIN_FILENO,
                 libc::STDOUT_FILENO,
                 controls,
@@ -142,12 +213,22 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
             );
         });
     let forwarding = tokio::spawn(forward_boundaries(output, writer.clone()));
+    let interval_ms = args.interval_ms;
+    let capacity_comparison = args.capacity_comparison;
     let prep = async {
+        let attempt = qualification(paths, &args).await?;
         let directory = paths
-            .telemetry_dir()?
-            .context("configure a local telemetry directory")?;
-        let (facade, request) = launch_request(paths, args.launch).await?;
-        Ok::<_, anyhow::Error>((directory, facade, request))
+            .telemetry_dir()
+            .ok()
+            .flatten()
+            .ok_or("preparation_failed")?;
+        let (facade, request) = launch_request(paths, args.launch).await.map_err(|error| {
+            if !planned {
+                eprintln!("Could not prepare measurement: {error:#}");
+            }
+            "preparation_failed"
+        })?;
+        Ok::<_, &'static str>((directory, facade, request, attempt))
     };
     let mut recovery_handle = None;
     let result = if reader.is_err() {
@@ -162,28 +243,25 @@ pub(super) async fn measure(paths: &RootPathArgs, args: MeasureArgs) -> Result<(
                 Some(None) => early(MeasurementOutcome::Failed, "invalid_control"),
                 Some(Some(_)) => early(MeasurementOutcome::Failed, "engine_not_ready"),
             }),
-            result = prep => result.map_err(|error| {
-                eprintln!("Could not prepare measurement: {error:#}");
-                early(MeasurementOutcome::Failed, "preparation_failed")
-            }),
+            result = prep => result.map_err(|reason|early(MeasurementOutcome::Failed,reason)),
         };
         match prepared {
             Err(result) => result,
-            Ok((directory, facade, request)) => {
+            Ok((directory, facade, request, attempt)) => {
                 recovery_handle = Some(request.handle_path.clone());
                 facade
                     .measure_with_attempt(
                         request,
                         ControlledMeasurement {
-                            interval_ms: args.interval_ms,
-                            capacity_comparison: args.capacity_comparison,
+                            interval_ms,
+                            capacity_comparison,
                             deadline,
                             directory,
                             input,
                             output: events,
                             cancellation,
                         },
-                        args.attempt_id,
+                        attempt,
                     )
                     .await
             }
@@ -224,7 +302,7 @@ fn terminal_event(result: &MeasurementResult, recovery_handle: Option<&std::path
         MeasurementOutcome::Failed => "failed",
         _ => "unknown",
     };
-    envelope(
+    let mut event = envelope(
         "terminal",
         json!({
             "outcome": outcome(result.outcome),
@@ -245,7 +323,21 @@ fn terminal_event(result: &MeasurementResult, recovery_handle: Option<&std::path
             "cleanup_confirmed": result.cleanup_confirmed,
             "handle": recovery_handle,
         }),
-    )
+    );
+    if let Some(reading) = result.preflight {
+        let mut value = json!(reading);
+        if let Some(pressure) = value.get_mut("pressure") {
+            *pressure = json!(
+                reading
+                    .pressure()
+                    .as_str_name()
+                    .trim_start_matches("WORKLOAD_PRESSURE_")
+                    .to_ascii_lowercase()
+            );
+        }
+        event["payload"]["preflight"] = value;
+    }
+    event
 }
 
 fn register_signals(cancellation: CancellationToken) -> io::Result<tokio::task::JoinHandle<()>> {
@@ -311,6 +403,7 @@ fn early(outcome: MeasurementOutcome, reason: &'static str) -> MeasurementResult
         scenario_records: Vec::new(),
         scenarios: 0,
         cleanup_confirmed: true,
+        preflight: None,
     }
 }
 
@@ -344,6 +437,7 @@ fn write_line(fd: RawFd, mut bytes: &[u8]) -> io::Result<()> {
 }
 
 fn read_controls(
+    planned: bool,
     stdin: RawFd,
     stdout: RawFd,
     input: mpsc::Sender<Option<MeasurementControl>>,
@@ -363,7 +457,12 @@ fn read_controls(
             revents: 0,
         },
     ];
-    let mut pending = Vec::with_capacity(MAXIMUM_LINE_BYTES);
+    let limit = if planned {
+        workload::MAX_END_BYTES
+    } else {
+        MAXIMUM_LINE_BYTES
+    };
+    let mut pending = Vec::with_capacity(limit);
     let mut buffer = [0_u8; 1024];
     while !finished.is_cancelled() && !cancellation.is_cancelled() {
         // SAFETY: the descriptor array remains writable for the duration of the call.
@@ -401,13 +500,17 @@ fn read_controls(
         }
         for &byte in &buffer[..read as usize] {
             if byte == b'\n' {
-                let command = parse_control(&pending);
+                let command = if planned {
+                    parse_planned_control(&pending)
+                } else {
+                    parse_control(&pending)
+                };
                 if command.is_none() || input.blocking_send(command).is_err() {
                     let _ = input.blocking_send(None);
                     return;
                 }
                 pending.clear();
-            } else if pending.len() == MAXIMUM_LINE_BYTES {
+            } else if pending.len() == limit {
                 let _ = input.blocking_send(None);
                 return;
             } else {
@@ -513,6 +616,82 @@ fn bounded_requests(len: usize) -> Option<()> {
         .then_some(())
 }
 
+// Decode directly from bytes: a buffered internally tagged enum loses access to the raw
+// report, whose duplicate fields must be rejected before protobuf JSON normalization.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlannedEnd<'a> {
+    command: &'a str,
+    number: u32,
+    observed: ControlFields,
+    #[serde(borrow)]
+    report: &'a serde_json::value::RawValue,
+    #[serde(default, deserialize_with = "present")]
+    activity: Option<WireActivityProof>,
+}
+
+fn parse_planned_control(line: &[u8]) -> Option<MeasurementControl> {
+    if line.len() > workload::MAX_END_BYTES {
+        return None;
+    }
+    if let Ok(PlannedEnd {
+        command: "end_workload",
+        number,
+        observed,
+        report,
+        activity,
+    }) = serde_json::from_slice(line)
+    {
+        let observed = control_fields(observed, |key, value| match key {
+            "started" | "succeeded" | "cancelled" | "memoryRefused" | "otherErrors"
+            | "rejected" | "mostAtOnce" => value.is_u64(),
+            "promptTokens" | "completionTokens" | "largestContextTokens" => {
+                value.is_string() && control_unsigned(value)
+            }
+            _ => false,
+        })?;
+        return Some(MeasurementControl::EndWorkload {
+            number,
+            observed,
+            report: workload::parse_report(report.get().as_bytes()).ok()?,
+            active_proof: match activity {
+                Some(proof) => Some(proof.checked()?),
+                None => None,
+            },
+        });
+    }
+    match parse_control(line)? {
+        control @ (MeasurementControl::Begin { .. }
+        | MeasurementControl::OpenActivity { .. }
+        | MeasurementControl::CloseActivity { .. }
+        | MeasurementControl::Finish) => Some(control),
+        _ => None,
+    }
+}
+
+impl WireActivityProof {
+    fn checked(self) -> Option<dotcore::development::AfterActivity> {
+        bounded_requests(self.requests.len())?;
+        Some(dotcore::development::AfterActivity {
+            observations: LaunchTimeSpan {
+                start_since_launch_ms: Some(self.baseline_since_launch_ms),
+                end_since_launch_ms: Some(self.observed_since_launch_ms),
+            },
+            held_since_launch_ms: self.held_since_launch_ms,
+            requests: self
+                .requests
+                .into_iter()
+                .map(|request| ConcurrentRequest {
+                    request_index: request.request_index,
+                    progress_after_tokens: request.progress_after_tokens,
+                    context_tokens: Some(request.context_tokens),
+                    ..Default::default()
+                })
+                .collect(),
+        })
+    }
+}
+
 fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
     if line.len() > MAXIMUM_LINE_BYTES {
         return None;
@@ -601,28 +780,13 @@ fn parse_control(line: &[u8]) -> Option<MeasurementControl> {
                     verdict: verdict_fields(raw)?,
                 })
             } else if let Some(activity) = activity {
-                bounded_requests(activity.requests.len())?;
-                Some(MeasurementControl::end_with_activity(
+                Some(MeasurementControl::End {
                     number,
                     observed,
                     outcome,
                     work,
-                    LaunchTimeSpan {
-                        start_since_launch_ms: Some(activity.baseline_since_launch_ms),
-                        end_since_launch_ms: Some(activity.observed_since_launch_ms),
-                    },
-                    activity.held_since_launch_ms,
-                    activity
-                        .requests
-                        .into_iter()
-                        .map(|request| ConcurrentRequest {
-                            request_index: request.request_index,
-                            progress_after_tokens: request.progress_after_tokens,
-                            context_tokens: Some(request.context_tokens),
-                            ..ConcurrentRequest::default()
-                        })
-                        .collect(),
-                ))
+                    active_proof: Some(activity.checked()?),
+                })
             } else {
                 Some(MeasurementControl::End {
                     number,
@@ -848,6 +1012,118 @@ mod tests {
     }
 
     #[test]
+    fn only_planned_end_can_exceed_the_legacy_control_limit() {
+        let end = r#"{"command":"end_workload","number":1,"observed":{"started":1,"succeeded":1,"mostAtOnce":1,"largestContextTokens":"2098","promptTokens":"2000","completionTokens":"98"},"report":{"stop":"complete","requests":[{"wave":1,"client":1,"role":"measured","relation":"distinct","group":1,"variant":1,"turns":1,"paddingUnits":200,"terminal":"succeeded","streamComplete":true,"finishReason":"length","checks":{"sequence":"pass"},"promptTokens":2000,"completionTokens":98,"reusedTokens":0,"sendUs":100,"firstContentUs":2200,"lastContentUs":5000,"finishUs":5100}]}}"#;
+        let mut full: Value = serde_json::from_str(end).unwrap();
+        full["report"]["requests"] = json!(vec![full["report"]["requests"][0].clone(); 32]);
+        full["activity"] = json!({
+            "baselineSinceLaunchMs":u64::MAX,"observedSinceLaunchMs":u64::MAX,"heldSinceLaunchMs":u64::MAX,
+            "requests":vec![json!({"requestIndex":u32::MAX,"progressAfterTokens":u64::MAX,"contextTokens":u64::MAX});16]
+        });
+        let Some(MeasurementControl::EndWorkload {
+            report,
+            active_proof: Some(proof),
+            ..
+        }) = parse_planned_control(&serde_json::to_vec(&full).unwrap())
+        else {
+            panic!("full inventory")
+        };
+        // Queue entries own just two vectors. Account for allocated capacity, not just the live rows.
+        let payload_bytes = INPUT_QUEUE
+            * (size_of::<Option<MeasurementControl>>()
+                + report.requests.capacity() * size_of_val(&report.requests[0])
+                + proof.requests.capacity() * size_of_val(&proof.requests[0]));
+        assert!(
+            payload_bytes <= INPUT_QUEUE * (workload::MAX_END_BYTES + 1),
+            "{payload_bytes}"
+        );
+        full["activity"]["requests"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"requestIndex":17,"progressAfterTokens":1,"contextTokens":1}));
+        assert!(parse_planned_control(&serde_json::to_vec(&full).unwrap()).is_none());
+        let mut bounded = end.as_bytes().to_vec();
+        bounded.resize(workload::MAX_END_BYTES, b' ');
+        assert!(matches!(
+            parse_planned_control(&bounded),
+            Some(MeasurementControl::EndWorkload { number: 1, .. })
+        ));
+        assert!(parse_control(&bounded).is_none());
+        assert!(parse_control(end.as_bytes()).is_none());
+        bounded.push(b' ');
+        assert!(parse_planned_control(&bounded).is_none());
+        let mut finish = br#"{"command":"finish"}"#.to_vec();
+        finish.resize(MAXIMUM_LINE_BYTES + 1, b' ');
+        assert!(parse_planned_control(&finish).is_none());
+        for invalid in [
+            end.replace("\"end_workload\"", r#"{"end_workload":null}"#),
+            end.replace("\"number\":1", "\"number\":1,\"number\":1"),
+            end.replace("\"wave\":1", "\"wave\":1,\"wave\":1"),
+            end.replace("\"started\":1", "\"started\":1,\"started\":1"),
+            end.replace("\"wave\":1", "\"wave\":1,\"prompt\":\"PRIVATE_SENTINEL\""),
+            end.replace("\"stop\":\"complete\"", "\"stop\":1"),
+            end.replace("\"report\":", "\"activity\":null,\"report\":"),
+        ] {
+            assert!(parse_planned_control(invalid.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn planned_launch_requires_exact_driver_settings_before_resolution() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Command {
+            #[command(flatten)]
+            launch: LaunchArgs,
+        }
+
+        let id = "210708ff7faa41b5be15e282f2094f4e";
+        let mut launch = Command::try_parse_from([
+            "launch",
+            "--model-id",
+            "fixture",
+            "--profile-id",
+            "default",
+            "--model-artifact-binding-id",
+            "binding",
+            "--engine-release-id",
+            "release",
+            "--runtime",
+            "docker",
+            "--runtime-scope",
+            &format!("q-{id}"),
+            "--handle",
+            "/test/handle",
+            "--device",
+            "nvidia.com/gpu=0",
+            "--set",
+            "parallel-requests=2",
+            "--set",
+            "option.vision.enabled=true",
+        ])
+        .unwrap()
+        .launch;
+        let expected:workload::Expected = serde_json::from_value(json!({
+            "platform":"linux/amd64","runtime":"docker","memoryMethod":{},
+            "inputs":{"modelId":"fixture","profileId":"default","modelArtifactBindingId":"binding",
+                "engineReleaseId":"release","memoryMode":"MEMORY_MODE_BY_CONTEXT",
+                "engineParameterValues":[{"parameterId":"parallel-requests","unsignedInteger":"2"}],
+                "optionValues":[{"optionId":"vision","values":[{"parameterId":"enabled","boolean":true}]}]}
+        })).unwrap();
+        assert!(launch.matches_plan(id, &expected));
+        assert!(!launch.matches_plan(&"2".repeat(32), &expected));
+        launch.custom_argument_token.push("PRIVATE_SENTINEL".into());
+        assert!(!launch.matches_plan(id, &expected));
+        launch.custom_argument_token.clear();
+        launch.full_gpu = true;
+        assert!(!launch.matches_plan(id, &expected));
+        launch.full_gpu = false;
+        launch.settings.pop();
+        assert!(!launch.matches_plan(id, &expected));
+    }
+
+    #[test]
     fn qualification_requires_known_suite_and_predeclared_attempt_together() {
         use clap::Parser;
 
@@ -870,6 +1146,20 @@ mod tests {
         };
         let id = "210708ff7faa41b5be15e282f2094f4e";
         assert!(parse(&["--suite", "chat-v1", "--attempt-id", id]).is_ok());
+        assert!(parse(&["--suite", "workload-v1", "--attempt-id", id]).is_err());
+        assert!(
+            parse(&[
+                "--suite",
+                "workload-v1",
+                "--attempt-id",
+                id,
+                "--plan",
+                "/plan.json",
+                "--plan-digest",
+                &"a".repeat(64)
+            ])
+            .is_ok()
+        );
         assert!(parse(&["--suite", "chat-v2", "--attempt-id", id]).is_err());
         assert!(parse(&["--suite", "chat-v1", "--attempt-id", "PRIVATE_SENTINEL"]).is_err());
         assert!(parse(&["--suite", "chat-v1"]).is_err());
@@ -922,6 +1212,7 @@ mod tests {
         let (writer, writes) = mpsc::channel(1);
         let input_thread = std::thread::spawn(move || {
             read_controls(
+                false,
                 stdin.as_raw_fd(),
                 stdout_probe.as_raw_fd(),
                 commands,
@@ -1132,6 +1423,7 @@ mod tests {
             let (commands, mut input) = mpsc::channel(INPUT_QUEUE);
             let thread = std::thread::spawn(move || {
                 read_controls(
+                    false,
                     reader.as_raw_fd(),
                     -1,
                     commands,
@@ -1160,6 +1452,7 @@ mod tests {
         let signal = cancellation.clone();
         let thread = std::thread::spawn(move || {
             read_controls(
+                false,
                 stdin.as_raw_fd(),
                 stdout.as_raw_fd(),
                 commands,
