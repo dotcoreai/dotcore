@@ -215,6 +215,7 @@ let
     export DOTCORE_PACKAGE_BACKEND_COMMAND=${backend}/bin/dotc
     export DOTCORE_PACKAGE_CA_BUNDLE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     export DOTCORE_PACKAGE_CATALOG=${catalog}
+    export DOTCORE_PACKAGE_SIMULATED_CATALOG=${root}/backend/fixtures/simulated-site/catalog
     export DOTCORE_PACKAGE_INIT_FIXTURE_LAUNCHER=${noPublicationFixture}/bin/dotcore
     export DOTCORE_PACKAGE_UNKNOWN_ROLE_LAUNCHER=${unknownRoleFixture}/bin/dotcore
     export DOTCORE_PACKAGE_SHARE_ADD_LAUNCHER=${shareAddFixture}/bin/dotcore

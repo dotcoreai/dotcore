@@ -426,6 +426,9 @@ start_port_manager() {
         run=(env -u DOTCORE_PRIVATE_ADDR "$launcher" --public-port "$public" --inference-port "$inference"
           --management-port "$management") ;;
     esac
+    if [[ "$access" == routes ]]; then
+      run+=(--catalog-dir "${DOTCORE_PACKAGE_SIMULATED_CATALOG:?simulated catalog is required}")
+    fi
     env -u DOTCORE_CATALOG_DIR DOTCORE_SITE_DIR="$port_site" "${run[@]}" >/dev/null 2>"$log" &
     launcher_pid=$!
     ready=false
@@ -676,7 +679,7 @@ if env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_A
 fi
 env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR \
   "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
-  --inference simulated --applications simulated >"$work/open-init.out" 2>"$work/open-init.err" ||
+  --inference simulated:gb10 --applications simulated >"$work/open-init.out" 2>"$work/open-init.err" ||
   fail "open site init failed: $(cat "$work/open-init.err")"
 # The console uses the listener's canonical name, or the node host for a wildcard listener.
 for inference_address in 'LocalHost.' 0.0.0.0; do
@@ -714,12 +717,35 @@ for inference_address in 'LocalHost.' 0.0.0.0; do
 done
 "$dotc" site administrator --site-dir "$port_site" --administrator-password-stdin <<<"$administrator_password" \
   >"$work/administrator.out" 2>"$work/administrator.err" || fail "administrator setup failed: $(cat "$work/administrator.err")"
-start_port_manager inherited keep
+start_port_manager inherited keep routes
 for port in "$port_public" "$port_management"; do
   list_models_anonymously "$port" | tr -d '\r' | grep -aqiE '^grpc-status: ?16$' ||
     fail "management on port $port remained open after administrator setup"
   list_models "$port" "$port_site" | grep -aqE 'grpc-status: ?0' ||
     fail "management on port $port refused the local credential"
+done
+
+# Exercise both inference paths with the same pair of simulated routes.
+deploy_fixture() {
+  "$dotc" model deploy fixture-model --yes --wait --timeout 30s --site-dir "$port_site" \
+    --manager "127.0.0.1:$port_management" --route "$@" >"$work/deploy.out" 2>"$work/deploy.err" ||
+    fail "simulated deployment failed: $(cat "$work/deploy.err")"
+}
+deploy_fixture private
+deploy_fixture public --allow-anonymous
+for port in "$port_public" "$port_inference"; do
+  curl -fsS --max-time 5 "http://127.0.0.1:$port/v1/models" >"$work/discovery" ||
+    fail "anonymous discovery failed on $port"
+  python3 -c 'import json,sys; assert [item["id"] for item in json.load(sys.stdin)["data"]] == ["public"]' <"$work/discovery" ||
+    fail "anonymous discovery did not return only the open route on $port"
+  for route in private public; do
+    expected=401
+    if [[ "$route" == public ]]; then expected=200; fi
+    status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+      --data "{\"model\":\"$route\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}" \
+      "http://127.0.0.1:$port/v1/chat/completions")
+    [[ "$status" == "$expected" ]] || fail "$route on $port returned $status instead of $expected"
+  done
 done
 kill -TERM "$launcher_pid"
 wait "$launcher_pid" || fail 'protected manager did not stop normally'
