@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_artifact::PreparedModelArtifacts;
 use dotcore_catalog::launch_rejection::LaunchRejection;
-use dotcore_domain::WorkloadArtifactKind;
+use dotcore_domain::{Accelerator, WorkloadArtifactKind};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineParameterSchema, EngineRelease, HardwareClass, InferenceRequestKind, Model,
@@ -114,6 +114,8 @@ pub(crate) trait EngineDefinition: Send + Sync {
     fn claims_while_running(
         &self,
         configuration: &ModelEngineConfiguration,
+        _accelerator: Option<Accelerator>,
+        _has_sizing_record: bool,
         _option_values: &[ModelOptionValues],
     ) -> bool {
         self.grows_after_ready(EngineSettings::Configuration(configuration))

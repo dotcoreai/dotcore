@@ -116,6 +116,7 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                                 jinja: false,
                                 sampling: None,
                                 single_micro_batch: false,
+                                metal_context_checkpoints: None,
                             }),
                             option_realizations: Vec::new(),
                         },

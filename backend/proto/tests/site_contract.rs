@@ -444,6 +444,7 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                                 jinja: false,
                                 sampling: None,
                                 single_micro_batch: false,
+                                metal_context_checkpoints: Some(0),
                             }),
                             option_realizations: Vec::new(),
                         },

@@ -1639,6 +1639,25 @@ fn a_workload_claimed_while_running_holds_the_larger_of_its_estimate_and_its_mea
         Some(MAC_TOTAL - MAC_IDLE_USED - 11 * GIB)
     );
 
+    // A second placement must fit alongside the ready workload's remaining claim.
+    let second = MAC_TOTAL - MAC_IDLE_USED - 10 * GIB - host_reserve_bytes(MAC_TOTAL);
+    for (claim, verdict) in [(false, Fits), (true, Exceeds)] {
+        let pools = pools("mac-64g", 4 * GIB, &|gpu| {
+            ready(gpu, Unified, claim, 4 * GIB)
+        });
+        assert_eq!(
+            on_free(
+                Unified,
+                Some(MAC_TOTAL),
+                pools[0].free_bytes(),
+                Some(second),
+                None,
+                None
+            ),
+            verdict
+        );
+    }
+
     // With nothing attributed, its estimate stands for its use and it claims nothing.
     let unattributed = pools("mac-64g", 4 * GIB, &|gpu| ready(gpu, Unified, true, 0));
     assert_eq!(

@@ -11,6 +11,7 @@ use dotcore_catalog::{
     launch_rejection::LaunchRejection,
     shared_parameters::{self, maximum_context_tokens},
 };
+use dotcore_domain::Accelerator;
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineParameterSchema, EngineRelease, Model, ModelEngineConfiguration, ModelOptionValues,
@@ -74,10 +75,18 @@ impl EngineContext {
     pub(crate) fn claims_while_running(
         kind: i32,
         configuration: &ModelEngineConfiguration,
+        accelerator: Option<Accelerator>,
+        has_sizing_record: bool,
         option_values: &[ModelOptionValues],
     ) -> bool {
-        definition::definition(kind)
-            .is_some_and(|engine| engine.claims_while_running(configuration, option_values))
+        definition::definition(kind).is_some_and(|engine| {
+            engine.claims_while_running(
+                configuration,
+                accelerator,
+                has_sizing_record,
+                option_values,
+            )
+        })
     }
 
     /// Whether this engine grows its context after readiness in full GPU.

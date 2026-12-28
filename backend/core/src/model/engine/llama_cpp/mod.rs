@@ -15,13 +15,16 @@ mod workload;
 use std::sync::Arc;
 
 use dotcore_artifact::PreparedModelArtifacts;
-use dotcore_domain::WorkloadArtifactKind;
+use dotcore_domain::{Accelerator, WorkloadArtifactKind};
 use dotcore_proto::dotcore::{
     catalog::v1::{
         EngineRelease, HardwareClass, InferenceRequestKind, Model, ModelArtifactBinding,
         ModelEngineConfiguration, ModelOptionValues,
     },
-    engine::v1::{EngineKind, ResolvedEngineModelState},
+    engine::{
+        llama_cpp::v1::LlamaCppFixedModelSettings,
+        v1::{EngineKind, ResolvedEngineModelState},
+    },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
 };
 use dotcore_runtime::{ExecutionTarget, LoopbackEndpoint, WorkloadSpec};
@@ -86,7 +89,21 @@ impl EngineDefinition for LlamaCpp {
     /// A single micro-batch spans the total context while no request can use more than the
     /// maximum context.
     fn derived_total_capped_at_maximum_context(&self, settings: EngineSettings<'_>) -> bool {
-        declaration::uses_single_micro_batch(settings)
+        declaration::fixed_settings(settings).is_some_and(|fixed| fixed.single_micro_batch)
+    }
+
+    /// Checkpoints accumulate after readiness. Keep the sized estimate, not a fallback whole-pool claim.
+    fn claims_while_running(
+        &self,
+        configuration: &ModelEngineConfiguration,
+        accelerator: Option<Accelerator>,
+        has_sizing_record: bool,
+        _option_values: &[ModelOptionValues],
+    ) -> bool {
+        has_sizing_record
+            && declaration::fixed_settings(EngineSettings::Configuration(configuration))
+                .and_then(|fixed| context_checkpoints(accelerator, fixed))
+                .is_some_and(|count| count > 0)
     }
 
     fn realize_model(
@@ -174,4 +191,13 @@ impl EngineDefinition for LlamaCpp {
     fn startup_fact_extractor(&self) -> Option<&dyn StartupFactExtractor> {
         Some(&startup_facts::LlamaCppStartupFactExtractor)
     }
+}
+
+fn context_checkpoints(
+    accelerator: Option<Accelerator>,
+    fixed: &LlamaCppFixedModelSettings,
+) -> Option<u32> {
+    fixed
+        .metal_context_checkpoints
+        .filter(|_| accelerator == Some(Accelerator::Apple))
 }

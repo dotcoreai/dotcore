@@ -1140,6 +1140,11 @@ pub(crate) fn evaluate_values(
         EngineContext::claims_while_running(
             selection.engine_release.engine_kind,
             &selection.configuration,
+            selection
+                .engine_target
+                .as_ref()
+                .map(|target| target.accelerator),
+            has_sizing_record,
             &option_values,
         ),
         selection.target_memory.as_ref(),
@@ -2337,6 +2342,79 @@ mod tests {
             )
         };
         assert_eq!(per_class, vec![expected("nvidia"), expected("apple")]);
+    }
+
+    #[test]
+    fn only_sized_positive_metal_checkpoints_hold_the_running_estimate() {
+        use dotcore_domain::Accelerator::{Apple, Nvidia};
+        use dotcore_proto::dotcore::engine::v1::engine_model_configuration::Configuration;
+
+        let sized = estimates_catalog(
+            r#"        acceleratorMemory:
+          unit: bytes
+          equation: "${baseBytes} + 1"
+"#,
+        );
+        let unsized_catalog = unsized_catalog(false);
+        for (catalog, accelerator, artifact, count, expected) in [
+            (&sized, Some(Apple), "renamed", None, false),
+            (&sized, Some(Apple), "renamed", Some(0), false),
+            (&sized, Some(Apple), "renamed", Some(3), true),
+            (&sized, Some(Nvidia), "metal", Some(3), false),
+            (&sized, None, "metal", Some(3), false),
+            (&unsized_catalog, Some(Apple), "renamed", Some(3), false),
+        ] {
+            let configuration = apply_profile_defaults(
+                catalog,
+                &derived_model_id(),
+                "balanced",
+                &LocalModelDeploymentConfiguration {
+                    model_artifact_binding_id: "sized".to_owned(),
+                    engine_parameter_values: Some(ParameterValues {
+                        values: context_and_request_values(),
+                    }),
+                    memory_mode: memory_mode(MemoryMode::ByContext),
+                    ..Default::default()
+                },
+            )
+            .expect("defaults");
+            let values =
+                resolve_local_values(catalog, &derived_model_id(), "balanced", &configuration)
+                    .expect("fixture");
+            let mut expected_sizing = values.resolved_sizing();
+            expected_sizing.claim_while_running = expected;
+            let mut selection = values.selection;
+            selection.engine_artifact.artifact_id = artifact.to_owned();
+            selection.engine_target = accelerator.map(|accelerator| super::MatchedEngineTarget {
+                platform: match accelerator {
+                    Apple => ExecutionPlatform::darwin_arm64(),
+                    Nvidia => ExecutionPlatform::linux_arm64(),
+                },
+                accelerator,
+                minimum_nvidia_driver_major_version: 0,
+            });
+            let Some(Configuration::LlamaCpp(payload)) = selection
+                .configuration
+                .engine_configuration
+                .as_mut()
+                .and_then(|engine| engine.configuration.as_mut())
+            else {
+                panic!("llama.cpp fixture");
+            };
+            payload
+                .fixed_settings
+                .as_mut()
+                .expect("fixed settings")
+                .metal_context_checkpoints = count;
+            let resolved =
+                super::resolve_selected_values(catalog, "balanced", &configuration, selection)
+                    .expect("checkpoint selection");
+            assert_eq!(
+                resolved.resolved_sizing(),
+                expected_sizing,
+                "{artifact} {count:?}"
+            );
+        }
     }
 
     #[test]
