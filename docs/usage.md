@@ -16,7 +16,7 @@ Or run `dotc model deploy` from a terminal.
 
 Any tool that speaks the OpenAI API can use your models. Under **Routes**, pick a [route](models.md#routes) and open **Connect** for its model name and example request.
 
-On a site with authentication enabled, open your profile menu and choose **API keys**. Copy the key when you create it; it won't be shown again. Use it as the tool's OpenAI API key, or revoke it from the same page when you're done. From the command line on the site manager, see `dotc api-key --help`.
+On a site with authentication enabled, choose **Routes** → **API keys** in the sidebar. Copy the key when you create it; it won't be shown again. Use it as the tool's OpenAI API key, or revoke it from the same page when you're done. From the command line on the site manager, see `dotc api-key --help`.
 
 For coding, install your agent and run `dotc code` on the site manager. It sets up the agent to use the site's models without asking you for a key.
 

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import {
+  ApiKeysSectionIcon,
   AppsSectionIcon,
   CatalogSectionIcon,
   ChatSectionIcon,
@@ -78,7 +79,14 @@ const primaryNavItems: NavItem[] = [
       { icon: MaintainerSectionIcon, label: "Maintainer", path: maintainerPath },
     ],
   },
-  { icon: RoutesSectionIcon, label: "Routes", path: "/routes" },
+  {
+    icon: RoutesSectionIcon,
+    label: "Routes",
+    children: [
+      { icon: RoutesSectionIcon, label: "Routes", path: "/routes" },
+      { icon: ApiKeysSectionIcon, label: "API keys", path: "/api-keys" },
+    ],
+  },
   {
     icon: AppsSectionIcon,
     label: "Apps",

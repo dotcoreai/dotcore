@@ -61,6 +61,10 @@ function renderNavigation(initialEntry = "/models", pending = false) {
             path: "/routes",
             element: <NavigationPage title="Routes page" pending={pending} />,
           },
+          {
+            path: "/api-keys",
+            element: <NavigationPage title="API keys page" pending={pending} />,
+          },
           { path: "/apps", element: <NavigationPage title="Apps page" pending={pending} /> },
           {
             path: "/apps/catalog",
@@ -104,13 +108,16 @@ function advancePastPeekEnterDelay() {
   return act(() => vi.advanceTimersByTimeAsync(productionTiming.sidebarPeekEnterMs));
 }
 
-async function openMobileNavigation(user: UserEvent) {
+async function openMobileNavigation(user: UserEvent, group?: string) {
   await user.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
-  return waitFor(() => {
+  const drawer = await waitFor(() => {
     const sidebar = document.querySelector('[data-mobile="true"]');
     expect(sidebar).not.toBeNull();
     return sidebar as HTMLElement;
   });
+
+  if (group) await user.click(within(drawer).getByRole("button", { name: group }));
+  return drawer;
 }
 
 describe("ConsoleSidebar primary destinations", () => {
@@ -122,7 +129,7 @@ describe("ConsoleSidebar primary destinations", () => {
     const group = screen.getByRole("button", { name: "Models" });
     const groupRow = group.closest('[data-slot="sidebar-menu-item"]')!;
     const routesRow = screen
-      .getByRole("link", { name: "Routes" })
+      .getByRole("button", { name: "Routes" })
       .closest('[data-slot="sidebar-menu-item"]')!;
 
     expect(group).toHaveAttribute("aria-expanded", "true");
@@ -149,7 +156,6 @@ describe("ConsoleSidebar primary destinations", () => {
       "/models/catalog",
       "/models/scheduling",
       "/models/shares",
-      "/routes",
     ]);
   });
 
@@ -234,6 +240,7 @@ describe("ConsoleSidebar primary destinations", () => {
     ["/models/scheduling?panel=scheduling%2Frule%3Arule-a", "Scheduling"],
     ["/models/catalog", "Catalog"],
     ["/models/catalog?panel=model-catalog%2Fcatalog%3Agemma", "Catalog"],
+    ["/api-keys", "API keys"],
     ["/routes", "Routes"],
     ["/routes?panel=routes%2Fcreate", "Routes"],
     ["/apps", "Apps"],
@@ -259,9 +266,10 @@ describe("ConsoleSidebar primary destinations", () => {
 });
 
 describe("ConsoleSidebar navigation icons", () => {
-  it("shows each destination with its own icon before its label", () => {
+  it("shows each destination with its own icon before its label", async () => {
     setViewportWidth(1280);
     renderNavigation("/models");
+    await setupUser().click(screen.getByRole("button", { name: "Routes" }));
 
     for (const [label, icon] of [
       ["Routes", "lucide-route"],
@@ -278,13 +286,14 @@ describe("ConsoleSidebar navigation icons", () => {
 describe("ConsoleSidebar mobile navigation", () => {
   it.each([
     ["/models", "Routes", "/routes", "Routes page"],
+    ["/routes", "API keys", "/api-keys", "API keys page"],
     ["/models/catalog", "Models", "/models", "Models page"],
     ["/models", "Catalog", "/models/catalog", "Catalog page"],
   ])("closes after navigation from %s to %s", async (initialEntry, label, destination, page) => {
     setViewportWidth(390);
     const user = setupUser();
     const router = renderNavigation(initialEntry);
-    const sidebar = await openMobileNavigation(user);
+    const sidebar = await openMobileNavigation(user, label === "Routes" ? label : undefined);
 
     await user.click(within(sidebar).getByRole("link", { name: label }));
 
@@ -302,7 +311,7 @@ describe("ConsoleSidebar mobile navigation", () => {
       const user = setupUser();
       const initialEntry = "/models?panel=models%2Fdeployment%3Adeployment-a";
       const router = renderNavigation(initialEntry, true);
-      const sidebar = await openMobileNavigation(user);
+      const sidebar = await openMobileNavigation(user, label === "Routes" ? label : undefined);
 
       await user.click(within(sidebar).getByRole("link", { name: label }));
 
@@ -315,7 +324,7 @@ describe("ConsoleSidebar mobile navigation", () => {
     setViewportWidth(390);
     const user = setupUser();
     const router = renderNavigation();
-    const sidebar = await openMobileNavigation(user);
+    const sidebar = await openMobileNavigation(user, label === "Routes" ? label : undefined);
 
     fireEvent.click(within(sidebar).getByRole("link", { name: label }), { ctrlKey: true });
 
