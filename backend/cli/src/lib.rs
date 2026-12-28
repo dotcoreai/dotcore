@@ -804,6 +804,7 @@ mod tests {
         "dotc dev workload logs: Read workload diagnostics",
         "dotc dev workload vram: Observe the exact-process NVIDIA VRAM of a workload",
         "dotc dev workload teardown: Stop and remove the owned workload",
+        "dotc dev telemetry assess: Assess planned measurements and explain which results can support sizing",
         "dotc dev telemetry fit: Fit a model binding's sizing constants from recorded launch and memory lines",
         "dotc dev telemetry check: Check a model binding's sizing constants against recorded launch and memory lines",
         "dotc dev sizing list: List the catalog's sizing work in the order to do it",

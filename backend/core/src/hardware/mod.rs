@@ -8,6 +8,9 @@
 pub(crate) mod attribution;
 pub(crate) mod memory_reading;
 pub(crate) mod selection;
+mod startup_diagnostics;
+
+pub(crate) use startup_diagnostics::{StartupTrace, physical_skew};
 
 /// Whether a workload's execution target hands it accelerator devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +43,10 @@ mod tests {
             ("selection.rs", include_str!("selection.rs")),
             ("attribution.rs", include_str!("attribution.rs")),
             ("memory_reading.rs", include_str!("memory_reading.rs")),
+            (
+                "startup_diagnostics.rs",
+                include_str!("startup_diagnostics.rs"),
+            ),
         ] {
             let production = source
                 .split("#[cfg(test)]")

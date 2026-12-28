@@ -31,9 +31,8 @@ async function fixture(t) {
   await writeFile(calls, "");
   await mkdir(path.join(root, "dev"));
   await copyFile(path.join(repositoryRoot, "dev", "Justfile"), path.join(root, "dev", "Justfile"));
-  // The dev recipes source this probe and the cluster record helpers, and mount the remote and cluster
-  // modules, so the fake repository carries them too.
-  for (const file of ["pc-endpoint.sh", "confirm.sh", "remote/Justfile", "cluster/Justfile", "cluster/targets.sh"]) {
+  // Include the scripts sourced by the dev recipes and all modules loaded when just parses them.
+  for (const file of ["pc-endpoint.sh", "confirm.sh", "remote/Justfile", "workload/Justfile", "cluster/Justfile", "cluster/targets.sh"]) {
     await mkdir(path.dirname(path.join(root, "dev", file)), { recursive: true });
     await copyFile(path.join(repositoryRoot, "dev", file), path.join(root, "dev", file));
   }

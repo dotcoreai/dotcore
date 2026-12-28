@@ -33,12 +33,12 @@ Follow [engine integration rules](../../../engines/AGENTS.md) for the adapter, l
 
 5. Smoke-test each supported platform in parallel, including macOS where applicable.
    * Run the image or package checks from the engine's `AGENTS.md` "Validate" (image test, smoke, `ldd`). Its deploys and hardware test suites are the promotion's; the launch below replaces them.
-   * Use **One launch** in `hardware-runs` for the smallest supported configuration at profile defaults. Add `--engine-release-id <candidate>` and verify `payload.engine_release_id` before counting a result. Reuse an equivalent launch from the engine's checks. Require Ready and two short completions.
+   * Use **One launch** in `hardware-runs` for the smallest supported configuration at profile defaults. Add `--engine-release-id <candidate>` and verify the recorded release before counting a result. Reuse an equivalent launch from the engine's checks. Require Ready and two short completions.
    * Run `just dev::catalog-check` and `just backend::test -E 'package(dotcore-catalog) | test(catalog_contracts::)'`, plus the adapter's tests when step 2 changed a flag. The full `just check` runs once, on the finished stack of changes.
 
 Never sample a deprecated model on hardware. When adding the candidate fails catalog validation for one, pin its configurations on the current default as [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says, instead of fixing it.
 
-Stop after smoke. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches, telemetry or refits.
+Stop after smoke. Keep its controlled records. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches or refits.
 
 ## Promote
 

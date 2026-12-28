@@ -3,6 +3,7 @@
 //! Readings use the existing hardware and runtime readers. A slow pass does not block control or
 //! cleanup; its slot stays missing if it cannot provide evidence inside the right window.
 
+mod worker;
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex, MutexGuard},
@@ -17,7 +18,9 @@ use dotcore_domain::{
 };
 use dotcore_proto::dotcore::telemetry::record::v1::{
     LaunchTimeSpan, MemoryArchitecture, MemoryMethod, MemoryPeak, ReadGapReason, Startup,
-    StartupBound, StartupEvidence,
+    StartupBound, StartupEvidence, StartupExtractionOutcome, StartupGapReason,
+    StartupObservationStatus, StartupReadSource, StartupStage, StartupStageKind,
+    StartupTimingSource,
 };
 use dotcore_runtime::{
     HostMemory, ProcessMemory, WorkloadCorrelation, WorkloadId, WorkloadLaunch,
@@ -31,11 +34,42 @@ use super::{
     coverage::{ActivityWindow, Window, WindowSummary, ceil_millis, millis},
 };
 use crate::hardware::{
+    StartupTrace,
     attribution::AttributionSource,
     memory_reading::{Acquisition, HostScope, ReadingGpu, ReadingPass, StartupCharge},
+    physical_skew,
 };
 
+use worker::Worker;
+
+// Changing cadence cannot increase the separation allowed between memory observations.
+const MAX_SKEW: Duration = Duration::from_millis(25);
+
+/// Each permit belongs to physical work, not the waiter or a single launch.
+#[derive(Default)]
+pub(super) struct Readers {
+    hardware: Arc<tokio::sync::Mutex<()>>,
+    process: Arc<tokio::sync::Mutex<()>>,
+    listing: Arc<tokio::sync::Mutex<()>>,
+    membership: Arc<tokio::sync::Mutex<()>>,
+    charge: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    pub(super) startup_published: Notify,
+}
+
+#[cfg(test)]
+impl Readers {
+    pub(super) async fn hardware_idle(&self) {
+        drop(self.hardware.lock().await);
+    }
+
+    pub(super) async fn process_idle(&self) {
+        drop(self.process.lock().await);
+    }
+}
+
 pub(super) struct Sampler {
+    starts_on_create: bool,
     state: Arc<Sampling>,
     pub(super) started_at: u64,
 }
@@ -48,13 +82,14 @@ impl Sampler {
         handle: &DevelopmentOwnershipHandle,
         interval: u64,
         clock: Arc<dyn Clock>,
-        #[cfg(test)] startup_published: Arc<Notify>,
+        readers: Arc<Readers>,
     ) -> std::io::Result<Self> {
         let machine = handle
             .machine
             .as_ref()
             .expect("machine facts recorded before start");
-        let host_scope = if runtime.starts_on_create() {
+        let starts_on_create = runtime.starts_on_create();
+        let host_scope = if starts_on_create {
             HostScope::for_operating_system(&machine.os)
         } else {
             HostScope::Separate
@@ -75,11 +110,10 @@ impl Sampler {
         let state = Arc::new(Sampling::new(clock, interval, gpus, host_scope));
         let worker = Worker {
             runtime,
+            readers,
             hardware,
             correlation: launch.correlation.clone(),
             fingerprint: launch.exact_intent_fingerprint(),
-            #[cfg(test)]
-            startup_published,
             host_used_before_start: handle.host_used_before_launch_bytes,
             state: state.clone(),
         };
@@ -93,16 +127,77 @@ impl Sampler {
             .spawn(move || {
                 executor.block_on(worker.run());
             })?;
-        Ok(Self { state, started_at })
+        Ok(Self {
+            starts_on_create,
+            state,
+            started_at,
+        })
     }
 
-    pub(super) fn note_created(&self, workload: &WorkloadId, runtime_id: &str, created: Duration) {
+    pub(super) fn note_running(
+        &self,
+        workload: &WorkloadId,
+        runtime_id: &str,
+        pid: u32,
+        root: Option<&HostProcessIdentity>,
+    ) {
         let mut windows = self.state.windows();
         windows.workload = Some((workload.clone(), runtime_id.to_owned()));
-        windows
-            .evidence
-            .created_since_launch_ms
-            .get_or_insert(millis(created));
+        windows.pid = Some(pid);
+        let measured = windows.lifetime.is_some();
+        if let Some(root) = root {
+            windows.verify(root, self.state.elapsed());
+        }
+        if !measured {
+            self.state.identity_available.notify_one();
+        }
+    }
+
+    pub(super) fn submitting(&self, preparation: Instant) {
+        self.state.windows().preparation =
+            Some(self.epoch().saturating_duration_since(preparation));
+        // An interrupted create or start may never reach the execution boundary.
+        self.state.windows().trace.stage(StartupStage {
+            kind: StartupStageKind::ExecutionPermitted.into(),
+            status: StartupObservationStatus::Unavailable.into(),
+            ..Default::default()
+        });
+        self.milestone(StartupStageKind::CreateSubmitted, self.elapsed_exact());
+    }
+
+    pub(super) fn returned(&self, created: bool) {
+        let at = self.elapsed_exact();
+        self.milestone(StartupStageKind::CreateReturned, at);
+        if created {
+            self.state
+                .windows()
+                .evidence
+                .created_since_launch_ms
+                .get_or_insert(millis(at));
+        }
+    }
+
+    fn milestone(&self, kind: StartupStageKind, at: Duration) {
+        self.state
+            .windows()
+            .trace
+            .stage(stage(kind, at, at, StartupObservationStatus::Observed));
+    }
+
+    pub(super) async fn observe<T>(
+        &self,
+        kind: StartupStageKind,
+        operation: impl Future<Output = T>,
+    ) -> T {
+        let mut guard = StageGuard {
+            sampler: self,
+            kind,
+            start: self.elapsed_exact(),
+            status: StartupObservationStatus::Interrupted,
+        };
+        let result = operation.await;
+        guard.status = StartupObservationStatus::Observed;
+        result
     }
 
     pub(super) fn note_ready(&self) -> u64 {
@@ -112,7 +207,7 @@ impl Sampler {
         windows.generation += 1;
         windows.ready_since = Some(end);
         windows.ready_at = Some(end);
-        windows.startup_peak = windows.startup.take().map(|window| window.seal(end, true));
+        windows.seal_startup(end, true, &self.state);
         ceil_millis(end)
     }
 
@@ -233,16 +328,17 @@ impl Sampler {
         let end = self.state.elapsed();
         self.state.stop.cancel();
         windows.omit_outstanding(end);
-        let summary = windows.startup_peak.take().unwrap_or_else(|| {
-            windows
-                .startup
-                .take()
-                .expect("unfinished startup")
-                .seal(end, false)
-        });
-        windows.evidence.bounds.extend(summary.bounds);
+        if windows.startup.is_some() {
+            windows.seal_startup(end, false, &self.state);
+        }
+        let summary = windows.startup_peak.take().expect("sealed startup");
         startup.duration_ms = ceil_millis(windows.ready_at.unwrap_or(end));
         startup.start_peak = Some(summary.peak);
+        if let Some(engine) = startup.evidence.take().and_then(|e| e.diagnostics) {
+            let diagnostics = windows.evidence.diagnostics.get_or_insert_default();
+            diagnostics.stages.extend(engine.stages);
+            diagnostics.extraction = engine.extraction;
+        }
         startup.evidence = Some(std::mem::take(&mut windows.evidence));
         if let Some((span, read)) = windows.ready.take() {
             startup.ready = Some(read.reading);
@@ -275,14 +371,21 @@ impl WorkloadStartObserver for Sampler {
     fn storage_checked(&mut self, _: WorkloadStorageKey, _: bool) {}
 
     fn before_start(&mut self) {
-        // Only the verified stopped Docker start uses this observer. Round inward.
-        let end = millis(self.state.elapsed());
-        if end > 0 {
+        let now = self.state.elapsed();
+        self.milestone(StartupStageKind::ExecutionPermitted, now);
+        let end = millis(now);
+        // Only a verified stopped container proves non-execution. Round inward.
+        if !self.starts_on_create && end > 0 {
             self.state.windows().evidence.non_execution = Some(LaunchTimeSpan {
                 start_since_launch_ms: Some(0),
                 end_since_launch_ms: Some(end),
             });
         }
+    }
+
+    fn workload_registered(&mut self, _: &WorkloadId) {
+        // A name is only a wake-up hint. The reader still checks the launch and process lifetime.
+        self.state.identity_available.notify_one();
     }
 }
 
@@ -373,6 +476,7 @@ struct Sampling {
     host_scope: HostScope,
     windows: Mutex<Windows>,
     ready_read: Notify,
+    identity_available: Notify,
     close_progress: Notify,
     stop: CancellationToken,
 }
@@ -389,27 +493,27 @@ impl Sampling {
             clock,
             interval,
             windows: Mutex::new(Windows {
-                startup: Some(Window::new(0, interval, &gpus, host_scope)),
+                startup: Some(Window::startup(interval, &gpus, host_scope)),
                 ..Windows::default()
             }),
             gpus,
             host_scope,
             ready_read: Notify::new(),
+            identity_available: Notify::new(),
             close_progress: Notify::new(),
             stop: CancellationToken::new(),
         }
     }
 
+    fn skew_limit(&self) -> Duration {
+        MAX_SKEW.min(Duration::from_millis(self.interval))
+    }
     fn window(&self, start: u64) -> Window {
         Window::new(start, self.interval, &self.gpus, self.host_scope)
     }
 
     fn elapsed(&self) -> Duration {
         self.clock.now() - self.epoch
-    }
-
-    fn dedicated(&self) -> bool {
-        !self.gpus.is_empty() && self.gpus.iter().all(|gpu| !gpu.unified)
     }
 
     fn windows(&self) -> MutexGuard<'_, Windows> {
@@ -430,9 +534,9 @@ impl Sampling {
         }
         let pass = Pass {
             generation: windows.generation,
+            ready: windows.ready_at,
             slot,
             started: now,
-            ready: windows.ready_at,
             during_activity: windows
                 .scenario
                 .as_ref()
@@ -440,6 +544,9 @@ impl Sampling {
                 .is_some_and(ActivityWindow::is_open),
         };
         debug_assert!(windows.outstanding.is_none());
+        if windows.startup.is_some() {
+            windows.begin_slot(slot, self.interval, self.host_scope);
+        }
         windows.outstanding = Some(pass);
         Some((pass, windows.workload.clone()))
     }
@@ -469,6 +576,10 @@ impl Sampling {
         );
         let mut windows = self.windows();
         if windows.startup.is_some() {
+            // A cutoff must see the physical completion and its independent counter together.
+            windows
+                .source(StartupReadSource::HardwareSnapshot)
+                .completed = Some(at);
             windows.pending_hardware = Some((at, read));
         }
     }
@@ -508,6 +619,8 @@ impl Sampling {
             return;
         };
         windows.pending_hardware = None;
+        windows.pending_host = None;
+        windows.pending_total = None;
         if reading.reading.total_bytes.is_some() || reading.reading.host_bytes.is_some() {
             windows.mixed |= windows
                 .method
@@ -562,16 +675,18 @@ struct Capture {
     bound: Option<StartupBound>,
 }
 
-struct TimedMemory {
-    sample: MemorySample,
-    acquired: Duration,
-    completed: Duration,
-}
-
 #[derive(Default)]
 struct Windows {
     workload: Option<(WorkloadId, String)>,
+    pid: Option<u32>,
+    lifetime: Option<HostProcessIdentity>,
     startup: Option<Window>,
+    trace: StartupTrace,
+    preparation: Option<Duration>,
+    slot: Option<std::ops::Range<Duration>>,
+    sources: Vec<Source>,
+    pending_host: Option<(Duration, Acquisition)>,
+    pending_total: Option<(Duration, Acquisition, Option<Duration>)>,
     startup_peak: Option<WindowSummary>,
     pending_hardware: Option<(Duration, Acquisition)>,
     evidence: StartupEvidence,
@@ -585,7 +700,169 @@ struct Windows {
     outstanding: Option<Pass>,
 }
 
+struct StageGuard<'a> {
+    sampler: &'a Sampler,
+    kind: StartupStageKind,
+    start: Duration,
+    status: StartupObservationStatus,
+}
+
+impl Drop for StageGuard<'_> {
+    fn drop(&mut self) {
+        let end = self.sampler.elapsed_exact();
+        self.sampler
+            .state
+            .windows()
+            .trace
+            .stage(stage(self.kind, self.start, end, self.status));
+    }
+}
+
+fn stage(
+    kind: StartupStageKind,
+    start: Duration,
+    end: Duration,
+    status: StartupObservationStatus,
+) -> StartupStage {
+    StartupStage {
+        kind: kind.into(),
+        source: StartupTimingSource::RecorderMonotonic.into(),
+        status: status.into(),
+        span: Some(LaunchTimeSpan {
+            start_since_launch_ms: Some(millis(start)),
+            end_since_launch_ms: Some(millis(end)),
+        }),
+        count: Some(1),
+        ..Default::default()
+    }
+}
+
+struct Source {
+    kind: StartupReadSource,
+    started: Option<Duration>,
+    completed: Option<Duration>,
+    reason: Option<StartupGapReason>,
+}
+
 impl Windows {
+    fn verify(&mut self, root: &HostProcessIdentity, at: Duration) -> bool {
+        if self.pid.is_some_and(|pid| pid != root.process_id) {
+            return false;
+        }
+        if let Some(known) = &self.lifetime {
+            return known == root;
+        }
+        self.lifetime = Some(root.clone());
+        if self.startup.is_some() {
+            self.trace.stage(stage(
+                StartupStageKind::IdentityVerified,
+                at,
+                at,
+                StartupObservationStatus::Observed,
+            ));
+        }
+        true
+    }
+
+    fn source(&mut self, kind: StartupReadSource) -> &mut Source {
+        if let Some(i) = self.sources.iter().position(|s| s.kind == kind) {
+            return &mut self.sources[i];
+        }
+        self.sources.push(Source {
+            kind,
+            started: None,
+            completed: None,
+            reason: None,
+        });
+        self.sources.last_mut().unwrap()
+    }
+
+    fn begin_slot(&mut self, slot: u64, interval: u64, scope: HostScope) {
+        let start = Duration::from_millis(slot);
+        // Flush even on a registration wake. The trace counts both physical operations
+        // while the peak still credits only one reading per slot.
+        let next = self.flush_sources();
+        if next < start {
+            let slots = u32::try_from(millis(start - next) / interval).unwrap_or(u32::MAX);
+            for kind in [
+                StartupReadSource::RuntimeProcess,
+                StartupReadSource::HardwareSnapshot,
+            ] {
+                if kind != StartupReadSource::HardwareSnapshot || scope == HostScope::Separate {
+                    self.trace.skip(
+                        kind,
+                        None,
+                        next..start,
+                        slots,
+                        StartupGapReason::SchedulerSkipped,
+                    );
+                }
+            }
+        }
+        self.slot = Some(start..start + Duration::from_millis(interval));
+    }
+
+    fn flush_sources(&mut self) -> Duration {
+        let Some(slot) = self.slot.take() else {
+            return Duration::ZERO;
+        };
+        for source in self.sources.drain(..) {
+            self.trace.source(
+                source.kind,
+                None,
+                slot.clone(),
+                source.started,
+                source.completed,
+                source.reason,
+            );
+        }
+        slot.end
+    }
+
+    fn seal_startup(&mut self, end: Duration, normal: bool, state: &Sampling) {
+        // The cutoff can win between dispatching a pass and either reader taking its
+        // permit. Those slots were due, but no physical operation started.
+        if self.outstanding.is_some() {
+            for kind in [
+                StartupReadSource::RuntimeProcess,
+                StartupReadSource::HardwareSnapshot,
+            ] {
+                if kind == StartupReadSource::HardwareSnapshot
+                    && state.host_scope == HostScope::WithinGpu
+                {
+                    continue;
+                }
+                let source = self.source(kind);
+                if source.started.is_none() {
+                    source.reason.get_or_insert(StartupGapReason::Cutoff);
+                }
+            }
+        }
+        // Include grid slots that elapsed after the last dispatch, even on interruption.
+        let boundary = ceil_millis(end).next_multiple_of(state.interval);
+        self.begin_slot(boundary, state.interval, state.host_scope);
+        self.flush_sources();
+        if self.lifetime.is_none() {
+            self.trace.stage(StartupStage {
+                kind: StartupStageKind::IdentityVerified.into(),
+                status: StartupObservationStatus::Unavailable.into(),
+                ..Default::default()
+            });
+        }
+        let mut diagnostics = std::mem::take(&mut self.trace).finish_controlled(end);
+        diagnostics.extraction = StartupExtractionOutcome::Unavailable.into();
+        diagnostics.preparation_ms = self.preparation.map(millis);
+        diagnostics.synchronization_limit_ms = Some(millis(state.skew_limit()));
+        let summary =
+            self.startup
+                .take()
+                .expect("open startup")
+                .seal_with(end, normal, &mut diagnostics);
+        self.evidence.diagnostics = Some(diagnostics);
+        self.evidence.bounds.extend(summary.bounds.iter().cloned());
+        self.startup_peak = Some(summary);
+    }
+
     fn omit_outstanding(&mut self, cutoff: Duration) {
         if let Some(pass) = self.outstanding.filter(|p| p.generation == self.generation) {
             self.omit(pass, cutoff);
@@ -594,11 +871,23 @@ impl Windows {
 
     fn omit(&mut self, pass: Pass, cutoff: Duration) {
         if let Some(window) = self.startup.as_mut() {
-            if let Some((at, reading)) = self.pending_hardware.take().filter(|(at, _)| *at < cutoff)
+            if let Some((at, reading, hardware)) =
+                self.pending_total.take().filter(|(at, _, _)| *at < cutoff)
             {
-                window.add(pass.slot, at, reading, Some(at));
-            } else {
-                window.omit(pass.slot, cutoff);
+                window.add(pass.slot, at, reading, hardware);
+                return;
+            }
+            let host = self.pending_host.take().filter(|(at, _)| *at < cutoff);
+            let device = self.pending_hardware.take().filter(|(at, _)| *at < cutoff);
+            match (host, device) {
+                (Some((at, host)), Some((time, mut device))) => {
+                    device.reading.host_bytes = host.reading.host_bytes;
+                    device.method.host = host.method.host;
+                    window.add(pass.slot, at.max(time), device, Some(time));
+                }
+                (Some((at, reading)), None) => window.add(pass.slot, at, reading, None),
+                (None, Some((at, reading))) => window.add(pass.slot, at, reading, Some(at)),
+                (None, None) => window.omit(pass.slot, cutoff),
             }
         } else if let Some(scenario) = self.scenario.as_mut() {
             scenario.window.omit(pass.slot, cutoff);
@@ -627,316 +916,10 @@ impl Closing {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Pass {
     generation: u64,
+    ready: Option<Duration>,
     slot: u64,
     started: Duration,
-    ready: Option<Duration>,
     during_activity: bool,
-}
-
-#[derive(Default)]
-struct ProcessState {
-    lifetime: Option<HostProcessIdentity>,
-    opening: Option<StartupCharge>,
-}
-
-struct Worker {
-    runtime: Arc<dyn DevelopmentRuntime>,
-    hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
-    correlation: WorkloadCorrelation,
-    fingerprint: String,
-    #[cfg(test)]
-    startup_published: Arc<Notify>,
-    host_used_before_start: Option<u64>,
-    state: Arc<Sampling>,
-}
-
-impl Worker {
-    async fn run(self) {
-        let worker = Arc::new(self);
-        let state = &worker.state;
-        let mut slot = 0;
-        let process = Arc::new(tokio::sync::Mutex::new(ProcessState::default()));
-        let independent = state.host_scope != HostScope::WithinGpu
-            && (!worker.runtime.starts_on_create() || state.gpus.iter().any(|gpu| !gpu.unified));
-        loop {
-            let next = state.epoch + Duration::from_millis(slot);
-            tokio::select! {
-                biased;
-                () = state.stop.cancelled() => break,
-                () = state.clock.sleep_until(next) => {}
-            }
-            if let Some((pass, workload)) = state.start_pass(slot) {
-                if independent && pass.ready.is_none() {
-                    slot = tokio::select! {
-                        biased;
-                        () = state.stop.cancelled() => break,
-                        next = worker.startup_read(pass, workload, &process) => next,
-                    };
-                    #[cfg(test)]
-                    worker.startup_published.notify_one();
-                    continue;
-                }
-
-                let read = async {
-                    let mut process = process.lock().await;
-                    worker
-                        .read(
-                            pass.ready,
-                            workload.as_ref(),
-                            &mut process,
-                            worker.sample(false),
-                        )
-                        .await
-                };
-                let reading = tokio::select! {
-                    biased;
-                    () = state.stop.cancelled() => break,
-                    reading = read => reading,
-                };
-                state.publish(pass, state.elapsed(), Some(reading));
-            }
-            slot = (millis(state.elapsed()) / state.interval + 1) * state.interval;
-        }
-    }
-
-    // A process reader may block even while being polled. Give it one owned job, never a queue.
-    // Its only hardware input is this slot's sample; a late result has no path into another slot.
-    async fn startup_read(
-        self: &Arc<Self>,
-        pass: Pass,
-        workload: Option<(WorkloadId, String)>,
-        process: &Arc<tokio::sync::Mutex<ProcessState>>,
-    ) -> u64 {
-        let state = &self.state;
-        let deadline = Duration::from_millis(pass.slot + state.interval);
-        let job = process.clone().try_lock_owned().ok().map(|mut process| {
-            let (send, receive) = tokio::sync::oneshot::channel();
-            let worker = self.clone();
-            let job = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(async {
-                    tokio::select! {
-                        biased;
-                        () = worker.state.stop.cancelled() => None,
-                        read = worker.read(
-                            None,
-                            workload.as_ref(),
-                            &mut process,
-                            worker.complete_startup(receive, deadline),
-                        ) => Some(read),
-                    }
-                })
-            });
-            (send, job)
-        });
-
-        let sample = self.sample(true).await;
-        // A late hardware read consumes the slot it landed in. Attribution alone never does.
-        let next = sample.as_ref().map_or(pass.slot + state.interval, |read| {
-            (millis(read.acquired) / state.interval + 1) * state.interval
-        });
-        let reading = if let Some((send, job)) = job {
-            let _ = send.send(sample);
-            tokio::select! {
-                biased;
-                result = job => result.ok().flatten(),
-                () = state.clock.sleep_until(state.epoch + deadline) => None,
-            }
-        } else {
-            None
-        };
-
-        // Both branches may wake together. Never count a result from an expired slot,
-        // even when the clock has not moved again by the time the next slot completes.
-        let captured = state.elapsed();
-        state.publish(pass, captured, reading.filter(|_| captured < deadline));
-        next
-    }
-
-    // A process listing can block inside the driver. Keep it in this pass's bounded
-    // attribution job, off the device sampling path.
-    async fn complete_startup(
-        &self,
-        receive: tokio::sync::oneshot::Receiver<Option<TimedMemory>>,
-        deadline: Duration,
-    ) -> Option<TimedMemory> {
-        let mut read = receive.await.ok().flatten()?;
-        if self.state.dedicated() {
-            if self.state.elapsed() >= deadline || self.state.windows().startup.is_none() {
-                return None;
-            }
-            self.hardware.complete_device_memory(&mut read.sample);
-            read.completed = self.state.elapsed();
-        }
-        Some(read)
-    }
-
-    async fn sample(&self, startup: bool) -> Option<TimedMemory> {
-        if self.state.host_scope == HostScope::WithinGpu {
-            return None;
-        }
-        let hardware = self.hardware.clone();
-        let state = self.state.clone();
-        let baseline = (!self.runtime.starts_on_create())
-            .then_some(self.host_used_before_start)
-            .flatten();
-        tokio::task::spawn_blocking(move || {
-            if state.stop.is_cancelled() || (startup && state.windows().startup.is_none()) {
-                return None;
-            }
-            let sample = if startup && state.dedicated() {
-                hardware.sample_device_memory()
-            } else {
-                hardware.sample_memory()
-            };
-            let acquired = state.elapsed();
-            if startup {
-                state.stage_hardware(acquired, &sample, baseline);
-            }
-            Some(TimedMemory {
-                sample,
-                acquired,
-                completed: acquired,
-            })
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
-    async fn read(
-        &self,
-        ready: Option<Duration>,
-        workload: Option<&(WorkloadId, String)>,
-        process: &mut ProcessState,
-        sample: impl Future<Output = Option<TimedMemory>>,
-    ) -> Capture {
-        let state = &self.state;
-        let native = self.runtime.starts_on_create();
-        let observe = async {
-            let observation = if native {
-                self.runtime
-                    .observe_creating_memory(&self.correlation, &self.fingerprint)
-                    .await
-            } else if let Some((id, _)) = workload {
-                self.runtime.observe_process_memory(id).await.ok()
-            } else {
-                None
-            };
-            (observation, state.elapsed())
-        };
-        let ProcessState { lifetime, opening } = process;
-        let ((observation, process_at), sample) = tokio::join!(biased; observe, sample);
-        let hardware = sample.as_ref().map(|read| read.acquired);
-        // The independent counter has its own time. A sum must cover the full separation
-        // of that counter, the process listing and the runtime observation.
-        let skew = sample
-            .as_ref()
-            .map(|read| read.completed.max(process_at) - read.acquired.min(process_at));
-        let mut sample = sample.map_or_else(unavailable_memory_sample, |read| read.sample);
-        let root = observation.as_ref().and_then(|o| o.process.as_ref());
-        let host = observation
-            .as_ref()
-            .map_or(&HostMemory::NotMeasured, |o| &o.host);
-        let process = observation
-            .as_ref()
-            .map_or(&ProcessMemory::NotReported, |o| &o.memory);
-        let mut identities = BTreeSet::new();
-        let mut bound = None;
-        let ownership = match root {
-            None if !native && workload.is_none() => Err(ReadGapReason::PreCreate),
-            None if lifetime.is_none() => Err(ReadGapReason::IdentityPending),
-            None => Err(ReadGapReason::OwnershipLost),
-            Some(root) if lifetime.as_ref().is_some_and(|known| known != root) => {
-                Err(ReadGapReason::OwnershipLost)
-            }
-            Some(root) if native => {
-                // The correlated launch can be measured before native create returns.
-                if workload.is_none() {
-                    let mut windows = state.windows();
-                    let created = &mut windows.evidence.created_since_launch_ms;
-                    *created = Some(created.unwrap_or(u64::MAX).min(millis(process_at)));
-                }
-                identities.insert(root.clone());
-                Ok(())
-            }
-            Some(root) => {
-                let (id, runtime_id) = workload.expect("container observation");
-                // A local charge has already verified the live root and its exact container.
-                // Engine statistics alone do not prove the host process or its group.
-                let verified = match host {
-                    HostMemory::LocalControlGroup { container_id, .. } => {
-                        container_id == runtime_id
-                    }
-                    _ => self.runtime.inspect_process(id).await.is_ok_and(|facts| {
-                        facts.runtime_process_id == *runtime_id
-                            && facts.launch_fingerprint == self.fingerprint
-                            && facts.process_id == Some(root.process_id)
-                    }),
-                };
-                if verified {
-                    identities = self
-                        .runtime
-                        .measurement_processes(
-                            runtime_id,
-                            root.clone(),
-                            &mut sample.accelerator_processes,
-                        )
-                        .unwrap_or_default();
-                    if ready.is_some() == opening.is_some()
-                        && let Some(charge) = StartupCharge::read(
-                            observation.as_ref().unwrap(),
-                            root,
-                            state.clock.clone(),
-                        )
-                        .await
-                    {
-                        if let Some(ready) = ready {
-                            bound = charge.bound_since(
-                                opening.as_ref().unwrap(),
-                                state.epoch,
-                                state.epoch + ready,
-                            );
-                            if bound.is_some() {
-                                *opening = None;
-                            }
-                        } else {
-                            *opening = Some(charge);
-                        }
-                    }
-                    Ok(())
-                } else {
-                    Err(ReadGapReason::OwnershipLost)
-                }
-            }
-        };
-        if ownership.is_ok() && lifetime.is_none() {
-            *lifetime = root.cloned();
-        }
-        let reading = Acquisition::capture(
-            &ReadingPass {
-                source: if native {
-                    AttributionSource::RuntimeReported
-                } else {
-                    AttributionSource::ProcessObservations
-                },
-                gpus: &state.gpus,
-                identities: &identities,
-                sample: &sample,
-                process,
-                host,
-                host_scope: state.host_scope,
-                host_used_before_start: (!native).then_some(self.host_used_before_start).flatten(),
-            },
-            ownership,
-            skew,
-            Duration::from_millis(state.interval),
-        );
-        Capture {
-            reading,
-            hardware,
-            bound,
-        }
-    }
 }
 
 fn unavailable_memory_sample() -> MemorySample {
@@ -968,6 +951,7 @@ fn starting_sampler() -> (Sampler, dotcore_domain::clock::VirtualClock) {
         HostScope::Separate,
     ));
     let sampler = Sampler {
+        starts_on_create: false,
         state,
         started_at: 0,
     };
@@ -1028,7 +1012,7 @@ mod tests {
             let (mut sampler, clock) = starting_sampler();
             let state = Arc::get_mut(&mut sampler.state).unwrap();
             state.gpus[0].unified = true;
-            state.windows().startup = Some(state.window(0));
+            state.windows().startup = Some(Window::startup(25, &state.gpus, state.host_scope));
             for (slot, time, used) in [(0, 1, 500), (25, at, 1000)] {
                 let (pass, _) = state.start_pass(slot).unwrap();
                 state.stage_hardware(
@@ -1056,6 +1040,52 @@ mod tests {
             assert_eq!(growth.missed_sample_slots, Some(missed));
             assert_eq!(growth.samples.unwrap().overlap_reads, Some(0));
         }
+    }
+
+    #[test]
+    fn identity_wake_keeps_the_counter_without_claiming_overlap_with_runtime_bytes() {
+        use dotcore_proto::dotcore::telemetry::record::v1::{GpuReading, MemoryReading};
+
+        let (sampler, clock) = starting_sampler();
+        let state = &sampler.state;
+        let (first, _) = state.start_pass(0).unwrap();
+        state.stage_hardware(
+            ms(1),
+            &super::super::tests::memory_sample(100, Some(42), &[]),
+            None,
+        );
+        state.publish(first, ms(1), None);
+
+        clock.advance(ms(7));
+        let (wake, _) = state.start_pass(0).unwrap();
+        let gpu = GpuReading {
+            bytes: 48,
+            ..Default::default()
+        };
+        state.publish(
+            wake,
+            ms(7),
+            Some(Capture {
+                reading: Acquisition::fixture(MemoryReading {
+                    gpus: vec![gpu],
+                    ..Default::default()
+                }),
+                hardware: None,
+                bound: None,
+            }),
+        );
+
+        clock.advance(ms(1));
+        sampler.note_ready();
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.highest.unwrap().gpus, [gpu]);
+        assert_eq!(peak.reading_count, 0);
+        let bound = &startup.evidence.unwrap().bounds[0];
+        assert_eq!(bound.upper_bytes, Some(42));
+        assert_eq!(bound.samples.unwrap().peak_offset_ms, Some(1));
+        assert_eq!(bound.samples.unwrap().overlap_reads, Some(0));
     }
 
     #[test]
@@ -1087,6 +1117,181 @@ mod tests {
         let peak = startup.start_peak.unwrap();
         assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(3));
         assert_eq!(peak.coverage.unwrap().missing_samples, 4);
+    }
+
+    #[test]
+    fn terminal_source_gaps_cover_the_same_partial_slot_as_quantities() {
+        use dotcore_proto::dotcore::telemetry::record::v1::MemoryQuantity;
+
+        let (sampler, clock) = starting_sampler();
+        let state = &sampler.state;
+        let (first, _) = state.start_pass(0).unwrap();
+        state.publish(first, ms(1), Some(reading(8)));
+        clock.advance(ms(25) + Duration::from_nanos(1));
+        assert_eq!(sampler.note_ready(), 26);
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        let diagnostics = startup.evidence.unwrap().diagnostics.unwrap();
+        let total = diagnostics
+            .gaps
+            .iter()
+            .find(|gap| gap.quantity() == MemoryQuantity::Total)
+            .unwrap();
+        assert_eq!(total.spans[0].span.unwrap().end_since_launch_ms, Some(26));
+        for source in [
+            StartupReadSource::RuntimeProcess,
+            StartupReadSource::HardwareSnapshot,
+        ] {
+            let gaps = diagnostics
+                .gaps
+                .iter()
+                .find(|gap| gap.source() == source)
+                .unwrap();
+            assert_eq!(gaps.spans, total.spans);
+        }
+    }
+
+    #[test]
+    fn cutoff_before_dispatch_records_skips_without_claiming_physical_reads() {
+        let (sampler, clock) = starting_sampler();
+        sampler.state.start_pass(0).unwrap();
+        clock.advance(Duration::from_micros(100));
+        sampler.note_ready();
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        let diagnostics = startup.evidence.unwrap().diagnostics.unwrap();
+        for kind in [
+            StartupReadSource::RuntimeProcess,
+            StartupReadSource::HardwareSnapshot,
+        ] {
+            let source = diagnostics
+                .sources
+                .iter()
+                .find(|s| s.source() == kind)
+                .unwrap();
+            assert_eq!(
+                (source.attempted_reads, source.skipped_slots),
+                (Some(0), Some(1))
+            );
+            let gap = diagnostics
+                .gaps
+                .iter()
+                .find(|g| g.source() == kind)
+                .unwrap()
+                .spans[0];
+            assert_eq!((gap.reason(), gap.slots), (StartupGapReason::Cutoff, 1));
+            assert_eq!(gap.span.unwrap().end_since_launch_ms, Some(1));
+        }
+    }
+
+    #[test]
+    fn completed_snapshot_and_pending_counter_reach_cutoff_together() {
+        for (publish, device_ms) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
+            let (sampler, clock) = starting_sampler();
+            let state = &sampler.state;
+            let (pass, _) = state.start_pass(0).unwrap();
+            state
+                .windows()
+                .source(StartupReadSource::HardwareSnapshot)
+                .started = Some(ms(0));
+            clock.advance(ms(device_ms));
+            state.stage_hardware(
+                ms(device_ms),
+                &super::super::tests::memory_sample(100, Some(93), &[]),
+                None,
+            );
+            clock.advance(ms(2 - device_ms));
+            if publish {
+                let (_, device) = state.windows().pending_hardware.clone().unwrap();
+                state.publish(
+                    pass,
+                    ms(2),
+                    Some(Capture {
+                        reading: device,
+                        hardware: Some(ms(device_ms)),
+                        bound: None,
+                    }),
+                );
+            }
+            sampler.note_ready();
+            let mut startup = Startup::default();
+            sampler.finish(&mut startup);
+            let evidence = startup.evidence.unwrap();
+            let diagnostics = evidence.diagnostics.unwrap();
+            let source = diagnostics
+                .sources
+                .iter()
+                .find(|s| s.source() == StartupReadSource::HardwareSnapshot)
+                .unwrap();
+            assert_eq!(startup.start_peak.unwrap().reading_count, 0);
+            if device_ms == 2 {
+                assert_eq!(source.completed_reads, Some(0));
+                assert!(evidence.bounds.is_empty());
+                continue;
+            }
+            assert_eq!(source.completed_reads, Some(1));
+            let [bound] = evidence.bounds.as_slice() else {
+                panic!("device acquired before cutoff")
+            };
+            assert_eq!(
+                (bound.upper_bytes, bound.missed_sample_slots),
+                (Some(93), Some(0))
+            );
+        }
+    }
+
+    #[test]
+    fn startup_keeps_skipped_runs_separate_and_clips_an_unfinished_final_slot() {
+        use dotcore_proto::dotcore::telemetry::record::v1::{MemoryQuantity, StartupGapReason};
+
+        let (sampler, clock) = starting_sampler();
+        let state = &sampler.state;
+        for (slot, bytes) in [(25, 8), (75, 12)] {
+            clock.advance(ms(slot) - state.elapsed());
+            let (pass, _) = state.start_pass(slot).unwrap();
+            clock.advance(ms(1));
+            state.publish(pass, state.elapsed(), Some(reading(bytes)));
+        }
+        clock.advance(ms(100) - state.elapsed());
+        let (unfinished, _) = state.start_pass(100).unwrap();
+        clock.advance(ms(3));
+        assert_eq!(sampler.note_ready(), 103);
+        state.publish(unfinished, state.elapsed(), Some(reading(99)));
+
+        let mut startup = Startup::default();
+        sampler.finish(&mut startup);
+        let peak = startup.start_peak.unwrap();
+        assert_eq!(peak.highest.unwrap().total_bytes, Some(12));
+        assert_eq!(peak.read_quality.unwrap().attempted_reads, Some(3));
+        assert_eq!(peak.coverage.unwrap().missing_samples, 3);
+
+        let diagnostics = startup.evidence.unwrap().diagnostics.expect("startup gaps");
+        let total = diagnostics
+            .gaps
+            .iter()
+            .find(|gap| gap.quantity() == MemoryQuantity::Total)
+            .expect("total gaps");
+        assert_eq!(total.overflow_spans, Some(0));
+        assert_eq!(
+            total
+                .spans
+                .iter()
+                .map(|gap| {
+                    let span = gap.span.unwrap();
+                    (
+                        span.start_since_launch_ms.unwrap(),
+                        span.end_since_launch_ms.unwrap(),
+                        gap.reason(),
+                        gap.slots,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            [
+                (0, 25, StartupGapReason::SchedulerSkipped, 1),
+                (50, 75, StartupGapReason::SchedulerSkipped, 1),
+                (100, 103, StartupGapReason::Cutoff, 1),
+            ]
+        );
     }
 
     #[test]

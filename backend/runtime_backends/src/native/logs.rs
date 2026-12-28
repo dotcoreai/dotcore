@@ -178,3 +178,32 @@ fn log_entry(source: &RuntimeLogSource, record: LogRecord) -> RuntimeLogEntry {
         truncated: false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_history_keeps_a_crowded_second_but_not_the_ready_boundary() {
+        let timestamp = UNIX_EPOCH + Duration::from_millis(10_250);
+        let ready = timestamp + Duration::from_nanos(1);
+        let mut entries = (0..=496)
+            .map(|n| RuntimeLogEntry {
+                source: RuntimeLogSource {
+                    name: "workload".into(),
+                    label: "workload".into(),
+                },
+                timestamp,
+                stream: RuntimeLogStreamKind::Stderr,
+                content: n.to_string().into_bytes(),
+                truncated: false,
+            })
+            .collect::<Vec<_>>();
+        entries[496].timestamp = ready;
+        let history = history_page(entries, &RuntimeLogQuery::startup_before(ready));
+        assert!(!history.has_older_output);
+        assert_eq!(history.entries.len(), 496);
+        assert_eq!(history.entries[0].content, b"0");
+        assert_eq!(history.entries[495].content, b"495");
+    }
+}

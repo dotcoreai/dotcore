@@ -250,7 +250,8 @@ Operator-triggered cleanup of one machine's disk.
   damaged to classify. Development files don't count toward the size limit.
 - Preserve issued start numbers even if the launch was never written. If the highest issued number
   can't be recovered, don't prune. Retry failed removals without interrupting recording.
-- Local records are inputs to sizing tools, not a query, export or console interface.
+- Only the sizing tools read local records to assess planned measurements and fit or check
+  catalog estimates. There is no query, export or console interface.
 
 ### Recent request history
 

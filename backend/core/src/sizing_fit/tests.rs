@@ -4440,6 +4440,219 @@ fn record(
     }
 }
 
+#[test]
+fn planned_assessment_keeps_missing_launches_and_separates_checks_from_fit() {
+    use record::{
+        CheckOutcome, MeasurementOutcome, QualificationCase, QualificationSuite,
+        QualificationVerdict,
+    };
+    let catalog = unified_catalog(HOST_BASE);
+    let mut lines = controlled_trial("first", 8192, BASE + PER_TOKEN * 8192);
+    let launch = launch_mut(&mut lines[0]);
+    let input = launch.inputs.as_mut().unwrap();
+    input.model_artifact_binding_id = Some("sized".into());
+    input.profile_id = "test".into();
+    let id = "a".repeat(32);
+    let plan = |id: String| assessment::Attempt {
+        attempt_id: id,
+        suite: QualificationSuite::ChatV1,
+        model_id: input.model_id.clone(),
+        profile_id: "test".into(),
+        cases: vec![QualificationCase::Answer],
+    };
+    let expected = [plan(id.clone()), plan("b".repeat(32))];
+    let run = launch
+        .development
+        .as_mut()
+        .unwrap()
+        .controlled
+        .as_mut()
+        .unwrap();
+    run.attempt_id = Some(id);
+    run.set_suite(QualificationSuite::ChatV1);
+    run.set_session_outcome(MeasurementOutcome::Finished);
+    run.cleanup_confirmed = Some(true);
+    let scenario = scenario_line_mut(&mut lines[1]).scenario.as_mut().unwrap();
+    let load = scenario.observed.as_mut().unwrap();
+    load.started = 1;
+    load.succeeded = 1;
+    load.prompt_tokens = 4100;
+    scenario.verdict = Some(QualificationVerdict {
+        case: QualificationCase::Answer.into(),
+        answer_match: CheckOutcome::Pass.into(),
+        ..Default::default()
+    });
+    let report = assessment::assess(&catalog, &expected, &lines).unwrap();
+    assert_eq!(report[0]["status"], "passed");
+    assert_eq!(report[1]["status"], "missing_launch");
+    let legacy = &report[0]["startup_diagnosis"];
+    assert_eq!(legacy["diagnostics_recorded"], false);
+    assert!(legacy["longest_unexplained"].is_null());
+    assert!(legacy["readers"].is_null());
+    assert_eq!(legacy["safety"], "not_assessed");
+    assert_eq!(
+        legacy["observed_lower_bounds"],
+        report[0]["startup"]["startPeak"]["highest"]
+    );
+
+    // Both launch paths supply millisecond offsets from the recorder's monotonic clock.
+    let mut trace = crate::hardware::StartupTrace::default();
+    for (kind, start, end) in [
+        (record::StartupStageKind::ReadinessProbe, 0, 30),
+        (record::StartupStageKind::ContextVerification, 70, 100),
+    ] {
+        trace.stage(record::StartupStage {
+            kind: kind.into(),
+            status: record::StartupObservationStatus::Observed.into(),
+            source: record::StartupTimingSource::RecorderMonotonic.into(),
+            span: Some(record::LaunchTimeSpan {
+                start_since_launch_ms: Some(start),
+                end_since_launch_ms: Some(end),
+            }),
+            ..Default::default()
+        });
+    }
+    let mut timed = lines.clone();
+    let startup = launch_mut(&mut timed[0]).startup.as_mut().unwrap();
+    startup.evidence = Some(record::StartupEvidence {
+        diagnostics: Some(trace.finish(std::time::Duration::from_millis(startup.duration_ms))),
+        ..Default::default()
+    });
+    let timed_report = assessment::assess(&catalog, &expected, &timed).unwrap();
+    let stages = &timed_report[0]["startup"]["evidence"]["diagnostics"]["stages"];
+    assert_eq!(stages[0]["timingUncertaintyMs"], "1");
+    assert_eq!(stages[1]["timingUncertaintyMs"], "1");
+    assert_eq!(
+        timed_report[0]["startup_diagnosis"]["longest_unexplained"],
+        serde_json::json!({"start_ms":29,"end_ms":71,"duration_ms":42})
+    );
+    assert_eq!(timed_report[0]["sizing"], report[0]["sizing"]);
+    assert_eq!(timed_report[0]["status"], "passed");
+
+    let mut stopped = lines.clone();
+    let startup = launch_mut(&mut stopped[0]).startup.as_mut().unwrap();
+    startup.set_outcome(StartupOutcome::Stopped);
+    startup.start_peak = None;
+    startup.evidence = Some(record::StartupEvidence {
+        diagnostics: Some(record::StartupDiagnostics {
+            stages: vec![record::StartupStage {
+                kind: record::StartupStageKind::MainLoad.into(),
+                status: record::StartupObservationStatus::Interrupted.into(),
+                source: record::StartupTimingSource::RecorderMonotonic.into(),
+                timing_uncertainty_ms: Some(0),
+                span: Some(record::LaunchTimeSpan {
+                    start_since_launch_ms: Some(5),
+                    end_since_launch_ms: Some(100),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let interrupted = assessment::assess(&catalog, &expected, &stopped).unwrap();
+    assert_eq!(interrupted[0]["status"], "incomplete");
+    let diagnosis = &interrupted[0]["startup_diagnosis"];
+    assert!(diagnosis["observed_lower_bounds"].is_null());
+    assert_eq!(diagnosis["longest_unexplained"]["duration_ms"], 100);
+
+    // Each memory method must reach the same placement gate.
+    let mut process_tree = lines.clone();
+    let launch = launch_mut(&mut process_tree[0]);
+    launch.machine.as_mut().unwrap().gpus[0].set_memory_architecture(MemoryArchitecture::Unified);
+    let method = launch.memory_method.as_mut().unwrap();
+    method.set_gpu_scope(record::AttributedScope::ProcessTree);
+    method.set_host(record::HostMemoryMethod::NotApplicable);
+
+    let mut unified = process_tree.clone();
+    let (first, scenarios) = unified.split_first_mut().unwrap();
+    let launch = launch_mut(first);
+    let method = launch.memory_method.as_mut().unwrap();
+    method.set_gpu_scope(record::AttributedScope::Accelerator);
+    method.set_host(record::HostMemoryMethod::CgroupChargedLessPageCache);
+    let startup = launch.startup.as_mut().unwrap();
+    let peak = startup.start_peak.as_mut().unwrap();
+    for reading in [
+        startup.ready.as_mut().unwrap(),
+        peak.highest.as_mut().unwrap(),
+        reading_mut(&mut scenarios[0]),
+    ] {
+        reading.host_bytes = Some(HOST_BASE);
+        reading.total_bytes = Some(reading.gpus[0].bytes + HOST_BASE);
+    }
+
+    for mut trial in [lines.clone(), unified, process_tree] {
+        let report = assessment::assess(&catalog, &expected, &trial).unwrap();
+        assert_eq!(report[0]["sizing"]["points"], 1, "{}", report[0]["sizing"]);
+
+        let launch = launch_mut(&mut trial[0]);
+        launch.startup.as_mut().unwrap().engine_figures = None;
+        let report = assessment::assess(&catalog, &expected, &trial).unwrap();
+        assert_eq!(report[0]["status"], "passed");
+        assert_eq!(report[0]["sizing"]["points"], 0);
+        let skipped = report[0]["sizing"]["skipped"].as_array().unwrap();
+        assert!(skipped.iter().any(|skip| {
+            skip["record_id"] == "first-scenario-1"
+                && skip["reason"] == "llama.cpp start has no verified full GPU layer placement"
+        }));
+    }
+
+    // An excluded Apple launch still has a behavioral verdict and sourced context.
+    let mut apple = lines.clone();
+    let launch = launch_mut(&mut apple[0]);
+    launch.inputs.as_mut().unwrap().hardware_class_id = "apple".into();
+    let machine = launch.machine.as_mut().unwrap();
+    machine.os = "darwin".into();
+    machine.architecture = "arm64".into();
+    let startup = launch.startup.as_mut().unwrap();
+    startup.started_context = Some(StartedContext {
+        total_context_tokens: Some(131072),
+        context_tokens_per_request: Some(32768),
+        total_source: record::ContextValueSource::Derived.into(),
+        per_request_source: record::ContextValueSource::EngineReported.into(),
+    });
+    startup.start_peak.as_mut().unwrap().highest = Some(MemoryReading {
+        total_bytes: Some(12 << 30),
+        ..Default::default()
+    });
+    let apple_report = assessment::assess(&catalog, &expected, &apple).unwrap();
+    let result = &apple_report[0];
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["sizing"]["points"], 0);
+    assert_eq!(
+        result["startup"]["startedContext"],
+        serde_json::json!({
+            "totalContextTokens":"131072", "contextTokensPerRequest":"32768",
+            "totalSource":"CONTEXT_VALUE_SOURCE_DERIVED", "perRequestSource":"CONTEXT_VALUE_SOURCE_ENGINE_REPORTED"
+        })
+    );
+    assert_eq!(
+        result["startup"]["startPeak"]["highest"],
+        serde_json::json!({"totalBytes":"12884901888"})
+    );
+    scenario_line_mut(&mut apple[1])
+        .scenario
+        .as_mut()
+        .unwrap()
+        .verdict
+        .as_mut()
+        .unwrap()
+        .set_answer_match(CheckOutcome::Fail);
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &apple).unwrap()[0]["status"],
+        "failed"
+    );
+    lines.pop();
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &lines).unwrap()[0]["status"],
+        "incomplete"
+    );
+    lines.push(lines[0].clone());
+    assert_eq!(
+        assessment::assess(&catalog, &expected, &lines).unwrap()[0]["status"],
+        "ambiguous_launch"
+    );
+}
 fn controlled_records(context: u64, bytes: u64) -> Vec<RecordLine> {
     use record::{
         AttributedScope, ControlledDevelopmentRun, DevelopmentLoad, DevelopmentScenario,

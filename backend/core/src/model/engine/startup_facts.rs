@@ -10,16 +10,39 @@
 
 use std::{future::Future, num::NonZeroU16, time::Duration};
 
-use dotcore_proto::dotcore::telemetry::record::v1::startup::EngineFigures;
-use dotcore_runtime::{MAX_RUNTIME_LOG_ENTRIES, RuntimeLogHistory, RuntimeLogQuery};
+use dotcore_proto::dotcore::telemetry::record::v1::{
+    StartupExtractionOutcome, StartupStage, startup::EngineFigures,
+};
+use dotcore_runtime::{
+    MAX_RUNTIME_LOG_ENTRIES, RuntimeLogEntry, RuntimeLogHistory, RuntimeLogQuery,
+};
 
 /// Maximum history pages read per extraction, bounding the cost of long-running workloads.
-pub(crate) const MAX_STARTUP_LOG_PAGES: usize = 20;
+const MAX_STARTUP_LOG_PAGES: usize = RuntimeLogQuery::MAX_STARTUP_PAGES as usize;
 
 /// Parses one engine's startup output into typed facts.
 pub(crate) trait StartupFactExtractor: Send + Sync {
     /// Extracts facts from startup output in chronological order, one entry per line.
     fn extract(&self, output: &str) -> ExtractedStartupFacts;
+
+    /// Examines one continuous history with its original runtime timestamps and streams.
+    fn activities(
+        &self,
+        _version: &str,
+        _entries: &[RuntimeLogEntry],
+    ) -> (StartupExtractionOutcome, Vec<StartupStage>) {
+        (StartupExtractionOutcome::Unsupported, Vec::new())
+    }
+
+    /// Extra engine logging needed only during a controlled measurement.
+    fn measurement_arguments(&self, _version: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether missing lines can change which model a reported figure belongs to.
+    fn requires_complete_history(&self) -> bool {
+        false
+    }
 }
 
 /// Figures found so far, and the names of the figures the extractor needs but did not find.
@@ -54,27 +77,91 @@ pub(crate) enum StartupFactsReadEnd {
     PageBudgetSpent,
 }
 
+/// Startup figures and independent timing evidence from the same bounded history read.
+/// A failed extraction carries only its reason, never log text or runtime identifiers.
+#[derive(Debug)]
+pub(crate) struct StartupFactsDiagnostics {
+    pub(crate) read: Option<StartupFactsRead>,
+    pub(crate) stages: Vec<StartupStage>,
+    pub(crate) extraction: StartupExtractionOutcome,
+}
+
+impl StartupFactsDiagnostics {
+    pub(crate) fn unavailable(extraction: StartupExtractionOutcome) -> Self {
+        Self {
+            read: None,
+            stages: Vec::new(),
+            extraction,
+        }
+    }
+}
+
+/// Reads launch-scoped history for telemetry. The launch owner verifies identity and supplies
+/// typed read failures, including deadline expiry and a change of workload lifetime.
+pub(crate) async fn read_startup_diagnostics<F, Fut>(
+    extractor: &dyn StartupFactExtractor,
+    version: &str,
+    read_page: F,
+) -> StartupFactsDiagnostics
+where
+    F: FnMut(RuntimeLogQuery) -> Fut,
+    Fut: Future<Output = Result<RuntimeLogHistory, StartupExtractionOutcome>>,
+{
+    read_pages(extractor, Some(version), read_page)
+        .await
+        .unwrap_or_else(StartupFactsDiagnostics::unavailable)
+}
+
 /// Reads log history backwards through `read_page` until the extractor reports complete facts.
-/// Returns none when the workload has no output.
+/// Returns none when there is no output or the engine requires an unbroken history we lack.
 pub(crate) async fn read_startup_facts<F, Fut, E>(
     extractor: &dyn StartupFactExtractor,
-    mut read_page: F,
+    read_page: F,
 ) -> Result<Option<StartupFactsRead>, E>
 where
     F: FnMut(RuntimeLogQuery) -> Fut,
     Fut: Future<Output = Result<RuntimeLogHistory, E>>,
 {
+    Ok(read_pages(extractor, None, read_page).await?.read)
+}
+
+async fn read_pages<F, Fut, E>(
+    extractor: &dyn StartupFactExtractor,
+    version: Option<&str>,
+    mut read_page: F,
+) -> Result<StartupFactsDiagnostics, E>
+where
+    F: FnMut(RuntimeLogQuery) -> Fut,
+    Fut: Future<Output = Result<RuntimeLogHistory, E>>,
+{
+    let mut diagnostics =
+        StartupFactsDiagnostics::unavailable(StartupExtractionOutcome::Unsupported);
     let page_size = NonZeroU16::new(MAX_RUNTIME_LOG_ENTRIES).expect("page size is non-zero");
     let mut pages: Vec<String> = Vec::new();
     let mut before = None;
-    let mut read: Option<StartupFactsRead> = None;
     let mut skipped_crowded_second = false;
     for _ in 0..MAX_STARTUP_LOG_PAGES {
         let query =
             RuntimeLogQuery::new(page_size, before).expect("page size is within the runtime limit");
         let history = read_page(query).await?;
+        // A gap could hide the boundary between a main model and its draft. Overlapping
+        // time pages cannot prove continuity when one second holds more than a page.
+        if extractor.requires_complete_history() {
+            if history.has_older_output
+                || history.candidate_budget_truncated
+                || history.entries.iter().any(|entry| entry.truncated)
+            {
+                return Ok(StartupFactsDiagnostics::unavailable(
+                    StartupExtractionOutcome::Truncated,
+                ));
+            }
+            if let Some(version) = version {
+                (diagnostics.extraction, diagnostics.stages) =
+                    extractor.activities(version, &history.entries);
+            }
+        }
         let Some(oldest) = history.entries.first().map(|entry| entry.timestamp) else {
-            if let Some(read) = read.as_mut() {
+            if let Some(read) = diagnostics.read.as_mut() {
                 read.end = StartupFactsReadEnd::FirstOutputReached;
             }
             break;
@@ -105,7 +192,7 @@ where
         } else {
             StartupFactsReadEnd::PageBudgetSpent
         };
-        read = Some(StartupFactsRead {
+        diagnostics.read = Some(StartupFactsRead {
             extracted,
             end,
             skipped_crowded_second,
@@ -124,7 +211,7 @@ where
             _ => next,
         });
     }
-    Ok(read)
+    Ok(diagnostics)
 }
 
 fn truncate_to_second(time: std::time::SystemTime) -> std::time::SystemTime {

@@ -2196,9 +2196,19 @@ impl ModelRealizerInner {
             RegisteredObservationStatus::Bound { binding, .. } => Some(binding.clone()),
             RegisteredObservationStatus::Immediate(_) => None,
         };
-        let result = resolve_observation_status(registered).await?;
+        let probe = self.clock.now();
+        let result = resolve_observation_status(registered).await;
+        if let Some(attempt) = &attempt
+            && attempt_binding.is_some()
+        {
+            attempt.stage(
+                dotcore_proto::dotcore::telemetry::record::v1::StartupStageKind::ReadinessProbe,
+                probe,
+                self.clock.now(),
+            );
+        }
         let (result, startup) = self
-            .read_started_context(desired, observation, result, attempt.as_ref())
+            .read_started_context(desired, observation, result?, attempt.as_ref())
             .await?;
         let committed = {
             let _transition = if transition_held {
@@ -2272,6 +2282,7 @@ impl ModelRealizerInner {
                 .and_then(|attempt| attempt.started_at)
                 .map(|start| start..self.clock.wall_now()),
         );
+        let verification = self.clock.now();
         let read = read_context_report_with_evidence(
             &self.engine_integrations,
             &resolved.snapshot,
@@ -2306,6 +2317,13 @@ impl ModelRealizerInner {
         } else {
             (read.await, None)
         };
+        if let Some(attempt) = attempt {
+            attempt.stage(
+                dotcore_proto::dotcore::telemetry::record::v1::StartupStageKind::ContextVerification,
+                verification,
+                self.clock.now(),
+            );
+        }
         let (started, evidence) = read;
         let (started, engine_figures) = match started {
             StartedContextRead::Started {
@@ -2688,7 +2706,7 @@ impl ModelRealizerInner {
                         generation,
                     )
                 })??;
-                let mut start_observer = self.observe_engine_start(launch);
+                let mut start_observer = self.observe_engine_start(launch, target);
                 let started = self
                     .runtimes
                     .start_workload_admitted(
@@ -2804,7 +2822,7 @@ impl ModelRealizerInner {
         }
         self.engine_integrations
             .retire_inactive_deployment(&desired.model_deployment_id);
-        let mut start_observer = self.observe_engine_start(launch);
+        let mut start_observer = self.observe_engine_start(launch, target);
         let started = match self
             .runtimes
             .start_workload_admitted(
@@ -2859,7 +2877,7 @@ impl ModelRealizerInner {
             .as_ref()
             .ok_or_else(|| configuration("local model deployment has no exact placement"))?
             .execution_target_id;
-        let mut start_observer = self.observe_engine_start(launch);
+        let mut start_observer = self.observe_engine_start(launch, target);
         let created = self
             .runtimes
             .create_workload_admitted(
@@ -3393,13 +3411,12 @@ impl ModelRealizerInner {
         let Some(attribution) = &self.accelerator_attribution else {
             return;
         };
-        let previously_reported = binding.and_then(crate::inference::EngineBinding::engine_figures);
+        // A retained binding may outlive a launch. Its figures only tell us whether
+        // another figures-only read would be redundant, never what to publish.
+        let has_figures = binding
+            .and_then(crate::inference::EngineBinding::engine_figures)
+            .is_some();
         attribution.engine_ready(desired, workload, |start, ready| {
-            // The binding can survive retirement of a recorded start. Its cached figures are not
-            // a new observation; only the report attached to this start can supply them.
-            if previously_reported.is_some() {
-                return None;
-            }
             let launch = resolved_launch(desired).ok()?;
             Some(
                 crate::model::realizer::launch_records::engine_figures_future(
@@ -3407,8 +3424,9 @@ impl ModelRealizerInner {
                     self.runtimes.clone(),
                     launch.snapshot,
                     target.execution_target_id.clone(),
-                    workload.workload_id.clone(),
+                    workload.clone(),
                     start..ready,
+                    has_figures,
                 ),
             )
         });
@@ -3418,10 +3436,11 @@ impl ModelRealizerInner {
     fn observe_engine_start(
         &self,
         launch: &dotcore_runtime::WorkloadLaunch,
+        target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
     ) -> Option<crate::model::realizer::launch_records::EngineStartObservation> {
         self.accelerator_attribution
             .as_ref()
-            .and_then(|attribution| attribution.observe_engine_start(&launch.spec.storage))
+            .and_then(|attribution| attribution.observe_engine_start(&launch.spec.storage, target))
     }
 
     /// Records that this node started the deployment's engine, as `observation` shows it.

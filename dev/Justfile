@@ -3,6 +3,7 @@ set positional-arguments
 
 mod remote 'remote/Justfile'
 mod cluster 'cluster/Justfile'
+mod workload 'workload/Justfile'
 
 # List dev module recipes.
 help:
@@ -10,7 +11,7 @@ help:
 
 # Test development-owned workspace, process, backend, and site recipe behavior.
 test:
-  node --test workspace-environment.test.mjs process-compose.test.mjs site-recipes.test.mjs clean-recipe.test.mjs ensure-bootstrap.test.mjs publish-recipe.test.mjs cluster/cluster.test.mjs remote/remote-exec.test.mjs
+  node --test workload/measure-chat.test.mjs workspace-environment.test.mjs process-compose.test.mjs site-recipes.test.mjs clean-recipe.test.mjs ensure-bootstrap.test.mjs publish-recipe.test.mjs cluster/cluster.test.mjs remote/remote-exec.test.mjs
 
 # Run all validation operations (format, clippy, test).
 check:
@@ -35,22 +36,6 @@ docker-images-samples:
 # Materialize the master catalog for a committed git revision (default: HEAD, the working copy's parent commit), rewriting `self` Nix artifacts to that revision, and print its folder; point a site at it with DOTCORE_CATALOG_DIR.
 catalog-materialize rev="HEAD":
   cd .. && nix build --no-link --print-out-paths "git+file://$PWD?rev=$(git rev-parse {{quote(rev)}})#dotcore.catalog"
-
-# Launch one model workload outside any site, for engine development and model sizing; other `dotc dev workload launch` options pass through, such as `--full-gpu` to let the engine size itself to the whole memory pool, `--device nvidia.com/gpu=0` for an NVIDIA GPU or `--runtime native` on a Mac.
-workload-launch model profile *args:
-  dotc dev workload launch --model-id {{quote(model)}} --profile-id {{quote(profile)}} {{args}}
-
-# Report the development workload of the workspace handle, with its memory mode, claim and started context; `dotc dev workload inspect` options pass through.
-workload-inspect *args:
-  dotc dev workload inspect {{args}}
-
-# Record the exact-process memory of the development workload of the workspace handle; `dotc dev workload vram` options (such as the duration) pass through.
-workload-vram *args:
-  dotc dev workload vram {{args}}
-
-# Stop and remove the development workload of the workspace handle; `dotc dev workload teardown` options (such as --all) pass through.
-workload-teardown *args:
-  dotc dev workload teardown {{args}}
 
 # Smoke-test the Docker image loaders against this host's Docker daemon with tiny fixture images; removes only the fixture tags it creates, and its stored fixture image stays rooted until `just dev::clean`.
 docker-images-smoke:

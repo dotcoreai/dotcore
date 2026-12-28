@@ -70,7 +70,11 @@ impl<C: DockerClient> DockerAdapter<C> {
             container_id,
             follow: false,
             since: None,
-            until: query.before_timestamp(),
+            // A whole-second Docker bound would drop the final fraction of startup.
+            until: match query.startup_cutoff() {
+                Some(_) => None,
+                None => query.before_timestamp(),
+            },
             tail: Some(tail),
         });
         let mut normalizer = LogNormalizer::new(source.clone());
@@ -78,8 +82,17 @@ impl<C: DockerClient> DockerAdapter<C> {
         let mut retained_bytes = 0;
         let mut has_older_output = false;
         let mut candidate_budget_truncated = false;
+        let mut records = 0usize;
         while let Some(output) = logs.next().await {
             let output = output.map_err(log_client_error)?;
+            if let Some(end) = query.startup_cutoff() {
+                // Even records outside the window can displace startup from Docker's tail.
+                records += 1;
+                has_older_output |= records >= usize::from(tail);
+                if output.timestamp >= end {
+                    continue;
+                }
+            }
             normalizer.for_each_entry(output, |entry| {
                 let retention = retain_candidate(
                     &mut entries,

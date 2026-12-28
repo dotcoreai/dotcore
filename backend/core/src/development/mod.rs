@@ -10,6 +10,7 @@
 mod coverage;
 mod handle;
 mod measurement;
+mod qualification;
 mod readings;
 mod sampler;
 mod telemetry;
@@ -92,8 +93,9 @@ use crate::workload_storage::deployment_storage_keys;
 pub use handle::{DevelopmentOwnershipHandle, DevelopmentOwnershipState, OwnershipHandleError};
 use handle::{OwnershipHandleFile, ScopeLock};
 pub use measurement::{
-    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult,
+    ControlledMeasurement, MeasurementControl, MeasurementEvent, MeasurementResult, ScenarioReceipt,
 };
+pub use qualification::QualificationAttempt;
 pub use readings::MeasurementReadings;
 pub use telemetry::{Measurement, append_development_telemetry, launch_key, measurement_line};
 
@@ -132,8 +134,7 @@ pub struct DirectWorkloadFacade {
     /// reads its memory.
     hardware: Arc<dyn HardwareSnapshotSource + Send + Sync>,
     sample_clock: Arc<dyn Clock>,
-    #[cfg(test)]
-    startup_published: Arc<tokio::sync::Notify>,
+    readers: Arc<sampler::Readers>,
 
     /// Timing of this process, read once when the facade connects.
     timing: Timing,
@@ -240,9 +241,8 @@ impl DirectWorkloadFacade {
             hardware: Arc::new(SystemHardwareSnapshotCollector::with_platform_accelerators(
                 clock.clone(),
             )),
+            readers: Arc::default(),
             sample_clock: clock,
-            #[cfg(test)]
-            startup_published: Default::default(),
             timing,
             build_revision: config.build_revision,
             #[cfg(test)]
@@ -265,7 +265,7 @@ impl DirectWorkloadFacade {
             secret_generator: crate::test_support::test_secret_generator(),
             hardware: Arc::new(tests::FixedHardware::default()),
             sample_clock: Arc::new(SystemClock),
-            startup_published: Default::default(),
+            readers: Arc::default(),
             timing: Timing::test(),
             build_revision: None,
             test_target_capabilities: Some((
@@ -528,6 +528,7 @@ impl DirectWorkloadFacade {
         custody: &mut LaunchCustody,
         measurement: Option<ControlledLaunch>,
     ) -> Result<DevelopmentLaunchFacts, DirectWorkloadLaunchError> {
+        let preparation = self.sample_clock.now();
         let measurement_interval_ms = measurement
             .as_ref()
             .map(|measurement| measurement.interval_ms);
@@ -605,7 +606,8 @@ impl DirectWorkloadFacade {
             )
             .await
             .map_err(DirectWorkloadLaunchError::engine_artifact)?;
-        let spec = EngineIntegrationRegistry::production()
+        let registry = EngineIntegrationRegistry::production();
+        let mut spec = registry
             .materialize_workload(
                 &resolved,
                 &request.execution_target,
@@ -613,6 +615,9 @@ impl DirectWorkloadFacade {
                 &runtime_owner_id,
             )
             .map_err(DirectWorkloadLaunchError::materialization)?;
+        if measurement_interval_ms.is_some() {
+            registry.configure_measurement(&resolved, &mut spec);
+        }
         let starts_on_create = self.runtime.starts_on_create();
         // A container command is known before creation; a runtime that starts on create reports
         // the command it resolved with its own host ports.
@@ -704,8 +709,7 @@ impl DirectWorkloadFacade {
                 handle.handle(),
                 interval,
                 self.sample_clock.clone(),
-                #[cfg(test)]
-                self.startup_published.clone(),
+                self.readers.clone(),
             )
             .map_err(DirectWorkloadLaunchError::MeasurementSampler)?;
             custody.capacity_decision = capacity_decision.map(|(decided_at, mut inputs)| {
@@ -718,12 +722,19 @@ impl DirectWorkloadFacade {
             });
             custody.sampler = Some(sampler);
         }
+        if let Some(sampler) = &custody.sampler {
+            sampler.submitting(preparation);
+        }
         custody.create_in_flight = true;
-        let created = self.runtime.create(&launch).await;
-        let created_at = custody
+        let observer = custody
             .sampler
-            .as_ref()
-            .map(sampler::Sampler::elapsed_exact);
+            .as_mut()
+            .filter(|_| starts_on_create)
+            .map(|sampler| sampler as &mut dyn dotcore_runtime::WorkloadStartObserver);
+        let created = self.runtime.create(&launch, observer).await;
+        if let Some(sampler) = &custody.sampler {
+            sampler.returned(created.is_ok());
+        }
         custody.create_in_flight = measurement_interval_ms.is_some() && created.is_err();
         let (created, exited_on_create) = match created {
             Ok(WorkloadObservation::Stopped { workload, .. }) if !starts_on_create => {
@@ -798,18 +809,6 @@ impl DirectWorkloadFacade {
             None,
             None,
         )?;
-        if let Some(sampler) = &custody.sampler {
-            let runtime_id = handle
-                .handle()
-                .runtime_process_id
-                .as_deref()
-                .expect("runtime process proven");
-            sampler.note_created(
-                &created.workload_id,
-                runtime_id,
-                created_at.expect("armed sampler"),
-            );
-        }
         if exited_on_create {
             return Err(DirectWorkloadLaunchError::NotRunning);
         }
@@ -874,6 +873,14 @@ impl DirectWorkloadFacade {
                 "Runtime process facts differ from the launched workload",
             );
             return Err(DirectWorkloadLaunchError::IdentityMismatch);
+        }
+        if let Some(sampler) = &custody.sampler {
+            sampler.note_running(
+                &observed.workload_id,
+                &process.runtime_process_id,
+                process_id,
+                observed.host_process.as_ref(),
+            );
         }
         transition(
             handle,
@@ -2022,8 +2029,11 @@ pub(crate) trait DevelopmentRuntime: RuntimeBackend {
     }
 
     /// Creates the workload: stopped, or running when the runtime starts on create.
-    fn create<'a>(&'a self, workload: &'a WorkloadLaunch)
-    -> RuntimeFuture<'a, WorkloadObservation>;
+    fn create<'a>(
+        &'a self,
+        workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn dotcore_runtime::WorkloadStartObserver>,
+    ) -> RuntimeFuture<'a, WorkloadObservation>;
 
     fn inspect_process<'a>(
         &'a self,
@@ -2051,6 +2061,7 @@ impl DevelopmentRuntime for dotcore_runtime_backends::docker::DockerRuntimeBacke
     fn create<'a>(
         &'a self,
         workload: &'a WorkloadLaunch,
+        _: Option<&'a mut dyn dotcore_runtime::WorkloadStartObserver>,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
         Box::pin(self.create_development_workload(workload))
     }
@@ -2101,8 +2112,9 @@ impl DevelopmentRuntime for dotcore_runtime_backends::native::NativeRuntimeBacke
     fn create<'a>(
         &'a self,
         workload: &'a WorkloadLaunch,
+        observer: Option<&'a mut dyn dotcore_runtime::WorkloadStartObserver>,
     ) -> RuntimeFuture<'a, WorkloadObservation> {
-        self.create_workload(workload)
+        self.create_workload_observed(workload, observer)
     }
 
     fn inspect_process<'a>(

@@ -192,6 +192,10 @@ pub trait WorkloadStartObserver: Send {
     /// Marks the cutoff before a workload can begin running. Nothing observed afterward belongs
     /// to this start's pre-start evidence.
     fn before_start(&mut self);
+
+    /// The runtime can now look up the workload while creation finishes. Its name alone
+    /// is not a process identity; readers must verify the lifetime before attributing bytes.
+    fn workload_registered(&mut self, _id: &WorkloadId) {}
 }
 
 /// Memory one workload's processes used at one instant.
@@ -409,9 +413,13 @@ pub struct RuntimeBackendId(pub String);
 pub struct RuntimeLogQuery {
     maximum_entries: NonZeroU16,
     before_timestamp: Option<SystemTime>,
+    startup: bool,
 }
 
 impl RuntimeLogQuery {
+    /// Number of diagnostic pages a startup fact read may consume, together or separately.
+    pub const MAX_STARTUP_PAGES: u16 = 20;
+
     /// Creates a bounded query for the newest entries before an optional timestamp.
     pub fn new(
         maximum_entries: NonZeroU16,
@@ -423,7 +431,25 @@ impl RuntimeLogQuery {
         Ok(Self {
             maximum_entries,
             before_timestamp,
+            startup: false,
         })
+    }
+
+    /// Captures one bounded startup snapshot, not a page of interactive diagnostics.
+    /// A reader needs the entire load sequence to distinguish main and auxiliary models.
+    pub fn startup_before(end: SystemTime) -> Self {
+        // Spend the startup reader's twenty pages in one read, without second-based pagination.
+        Self {
+            maximum_entries: NonZeroU16::new(Self::MAX_STARTUP_PAGES * MAX_RUNTIME_LOG_ENTRIES)
+                .expect("nonzero budget"),
+            before_timestamp: Some(end),
+            startup: true,
+        }
+    }
+
+    /// The exact exclusive cutoff for a startup snapshot.
+    pub fn startup_cutoff(&self) -> Option<SystemTime> {
+        self.before_timestamp.filter(|_| self.startup)
     }
 
     pub fn maximum_entries(&self) -> NonZeroU16 {

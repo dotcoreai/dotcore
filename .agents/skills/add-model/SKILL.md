@@ -54,7 +54,7 @@ Before validating a new configuration or a behavior-changing update:
    * Leave both contexts unset. ninfer, oMLX and Basalt then use the release's default context per request. Check the started context where reported.
    * For a chat model, check a short plain reply, a reasoning request and a tool call where supported. Verify parsing and the tool name and arguments, not just HTTP success. For a decision model exercise its typed request instead.
    * For image input, run the [vision checks](../../../catalog/AGENTS.md#vision) with vision enabled even if it defaults off. Include their evidence in step 7.
-   * On NVIDIA record the short load and keep the record ID and directory as the first sizing point. Stop at smoke: one full GPU point alone doesn't establish a fitted estimate.
+   * Keep the plan and controlled records on every platform. Stop at smoke: use the sizing tools to determine eligibility, never assume a full GPU smoke is a fit point.
    * The record holds the device's and the host's free memory before the launch. Where the model keeps data in host memory (a lookup table, a prompt cache), also note the host's available memory after Ready: the record doesn't show it.
    * A started total equal to the model's maximum context stopped at the maximum, not at memory: say so next to that start.
    * A launch that fails because the engine refuses the free memory is a busy pool: free the hardware and relaunch, don't work around it.

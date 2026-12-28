@@ -40,9 +40,53 @@ Models and apps are added with the `add-model` and `add-app` skills in `.agents/
 
 ## Controlled development measurements
 
-Use `dotc dev workload measure` to measure startup and memory under load without creating a deployment. Check free memory first and leave room for the OS. Your caller supplies the traffic. Keep both control streams open and follow the acknowledgements in `dotc dev workload measure --help`.
+Use `just --list dev::workload` to see the [standalone workload recipes](../../dev/workload/README.md).
+Check free memory and disk on the recording host first. Leave room for the OS and other workloads.
 
-Keep the ownership handle until cleanup is confirmed. If the session stops unexpectedly, use `dotc dev workload inspect` and `dotc dev workload teardown` with the same handle and runtime scope.
+### Preset chat checks
+
+Run `just dev::workload::measure-chat <model> <profile> answer,tool <directory>` to check an
+answer and a tool call. Use a new absolute directory under the workspace's
+`.scratch/hardware-runs/`. Append the model's launch options. For a remote host use
+`just dev::remote::run <host> dev::workload::measure-chat ...` with paths on that host.
+
+For sizing, use the same full Git commit ID on every host. Prepare the CLI and master catalog
+with `just dev::workload::package <revision>` before measuring. Run
+`just dev::workload::measure-chat-pinned <revision> <model> <profile> answer <directory>`
+with the same launch options. The pinned recipe rejects catalog overrides and keeps the original
+records even if their build or catalog revision does not match.
+
+- The runner sends one request at a time. The thinking checks use the template's boolean
+  switch. The stream check runs one warmup and three measured requests. Compare like settings:
+  the rate counts completion tokens less one from first nonempty content to stream end.
+- The recipe saves the expected run in `plan.json` before starting and verifies the selected
+  original lines in `records/` after recording. Keep both privately before workspace cleanup.
+  If cleanup is unconfirmed, use the `handle` in that directory and the runtime scope `q-` followed
+  by the attempt ID to inspect and tear down only that workload.
+- Run `dotc dev telemetry assess --plan <directory>/plan.json --telemetry-dir <directory>`.
+  Check each caller verdict and the measured load. A passing check can still be excluded from
+  sizing. Use one scenario per independent fit launch. The sizing assessment uses the selected
+  catalog; it does not certify comparability between separate experiments.
+
+### Custom traffic
+
+For longer prompts, concurrent requests or your own checks, use `dotc dev workload measure`.
+It measures startup and the traffic your caller sends without creating a deployment. Keep both
+control streams open and follow the acknowledgements in `dotc dev workload measure --help`.
+Report actual load, not just the configured context and parallelism.
+
+For sizing, use `bin/dotc` from the package printed by `just dev::workload::package <revision>`.
+Omit `DOTCORE_CATALOG_DIR` and `DOTCORE_DEV_CATALOG_DIR` from the child environment so the CLI
+selects its bundled catalog. Verify both revisions in the launch record.
+
+Keep the ownership handle until cleanup is confirmed. If the session stops unexpectedly, use
+`dotc dev workload inspect` and `dotc dev workload teardown` with the same handle and runtime scope.
+
+### Saved measurements
+
+The recording node keeps measurements in `$DOTCORE_SITE_DIR/telemetry/`. Initialization keeps
+earlier measurements. To analyze copied records, pass `--telemetry-dir` once per input directory.
+For isolated tests, set `DOTCORE_TELEMETRY_DIR` for both recording and analysis.
 
 ### Checking a proposed sizing equation
 

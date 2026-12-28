@@ -266,6 +266,23 @@ impl EngineIntegrationRegistry {
         self.integration(kind)
     }
 
+    /// Enables startup evidence on the workload without changing the operator's launch inputs.
+    pub(crate) fn configure_measurement(
+        &self,
+        model: &ResolvedModelLaunch,
+        spec: &mut WorkloadSpec,
+    ) {
+        if let Some(extractor) = self.startup_fact_extractor(&model.snapshot) {
+            spec.arguments.extend(
+                extractor
+                    .measurement_arguments(&model.engine.version)
+                    .iter()
+                    .copied()
+                    .map(WorkloadValue::literal),
+            );
+        }
+    }
+
     /// Builds the workload of one model launch: the engine's own spec plus the storage its
     /// engine release declares, keyed by `deployment_key` for deployment-placed storage.
     pub(crate) fn materialize_workload(
@@ -550,6 +567,26 @@ mod tests {
             registry.integration(EngineKind::Unspecified),
             Err(EngineIntegrationError::UnsupportedKind(_))
         ));
+    }
+
+    #[test]
+    fn controlled_placement_logging_is_not_a_serving_or_custom_argument() {
+        let registry = EngineIntegrationRegistry::production();
+        let mut resolved = resolved_launch(Vec::new());
+        for version in ["b12359", "b12774", "b12977", "unknown"] {
+            resolved.engine.version = version.to_owned();
+            let mut spec = registry
+                .materialize_workload(&resolved, &target(), &model_artifacts(), "deployment-one")
+                .unwrap();
+            let mut expected = spec.arguments.clone();
+            assert!(!expected.contains(&WorkloadValue::literal("-lv")));
+            registry.configure_measurement(&resolved, &mut spec);
+            if version != "unknown" {
+                expected.extend(["-lv", "4"].map(WorkloadValue::literal));
+            }
+            assert_eq!(spec.arguments, expected);
+            assert!(resolved.launch_inputs().custom_argument_tokens.is_empty());
+        }
     }
 
     #[test]

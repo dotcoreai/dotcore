@@ -61,6 +61,7 @@ use self::{
 };
 use crate::model::engine::{EngineContext, selectable_auxiliary_artifact_sets};
 
+pub mod assessment;
 pub mod candidate;
 mod check;
 mod controlled;

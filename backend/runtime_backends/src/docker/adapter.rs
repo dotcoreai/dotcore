@@ -749,14 +749,31 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
                     )));
                 }
             }
-            *self.known.lock().expect("Docker workload registry") = discovered;
-            let workload_ids = self
-                .known
-                .lock()
-                .expect("Docker workload registry")
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
+            let workload_ids = {
+                let mut registry = self.known.lock().expect("Docker workload registry");
+                for (id, previous) in registry.iter() {
+                    if let Some(current) = discovered.get_mut(id)
+                        && current.container_id == previous.container_id
+                        && current.identity == previous.identity
+                        && current.launch_fingerprint == previous.launch_fingerprint
+                    {
+                        // Development has no adapter-wide node. Only the original launch
+                        // supplies it; inspection still resolves the live process afresh.
+                        if current.managed_node_id.is_none() {
+                            current
+                                .managed_node_id
+                                .clone_from(&previous.managed_node_id);
+                        }
+                    } else {
+                        self.main_processes
+                            .lock()
+                            .expect("Docker container main processes")
+                            .remove(&previous.container_id);
+                    }
+                }
+                *registry = discovered;
+                registry.keys().cloned().collect::<Vec<_>>()
+            };
             let mut observations = Vec::with_capacity(workload_ids.len());
             for workload_id in workload_ids {
                 observations.push(
@@ -1181,12 +1198,14 @@ impl<C: DockerClient> DockerAdapter<C> {
         workload_id: &WorkloadId,
         read_group: fn(&str, &HostProcessIdentity) -> anyhow::Result<u64>,
     ) -> Option<ProcessMemoryObservation> {
-        let container_id = self.known_workload(workload_id).ok()?.container_id;
+        let known = self.known_workload(workload_id).ok()?;
+        let container_id = known.container_id;
         let process = self
             .main_processes
             .lock()
             .expect("Docker container main processes")
             .get(&container_id)
+            .filter(|process| Some(&process.managed_node_id) == known.managed_node_id.as_ref())
             .cloned()?;
         let (process, container_id, bytes) = tokio::task::spawn_blocking(move || {
             let bytes = read_group(&container_id, &process).ok()?;
@@ -2288,6 +2307,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_history_keeps_a_crowded_second_but_not_the_ready_boundary() {
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_millis(10_250);
+        let ready = timestamp + std::time::Duration::from_nanos(1);
+        let mut logs = (0..496)
+            .map(|n| {
+                Ok(DockerLogOutput::stderr(
+                    timestamp,
+                    format!("{n}\n").into_bytes(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        logs.push(Ok(DockerLogOutput::stderr(ready, b"late\n".to_vec())));
+        let (adapter, workload_id) = adapter_with_known_workload(TestDockerClient::with_logs(logs));
+        let query = RuntimeWorkloadLogQuery::new(
+            RuntimeLogSource {
+                name: "workload".into(),
+                label: "workload".into(),
+            },
+            RuntimeLogQuery::startup_before(ready),
+        );
+
+        let history = adapter
+            .read_workload_logs(&workload_id, &query)
+            .await
+            .expect("startup history");
+        assert!(!history.has_older_output);
+        assert_eq!(history.entries.len(), 496);
+        assert_eq!(history.entries[0].content, b"0");
+        assert_eq!(history.entries[495].content, b"495");
+    }
+
+    #[tokio::test]
     async fn reads_exact_owned_docker_source_with_public_descriptor_and_bounded_history() {
         let workload_id = WorkloadId("dotcore_site-one_deployment-one_1".to_owned());
         let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_704_067_200);
@@ -2382,6 +2433,92 @@ mod tests {
             error.to_string(),
             "Runtime direct diagnostics request was cancelled"
         );
+    }
+
+    #[tokio::test]
+    async fn development_rediscovery_keeps_the_running_workloads_host_identity() {
+        let launch = workload();
+        let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        client.live.id = "created".to_owned();
+        client.live.labels.insert(
+            LABEL_LAUNCH_FINGERPRINT.to_owned(),
+            launch.exact_intent_fingerprint(),
+        );
+        client.discovered.push(client.live.clone());
+        let adapter = DockerAdapter::new(client, config());
+        let id = known_workload_id();
+        adapter
+            .create_stopped_workload(&launch, &mut None)
+            .await
+            .expect("development creation");
+        adapter
+            .start_retained_container(&id, &mut None)
+            .await
+            .expect("development start");
+        let ready = adapter.inspect_workload(&id).await.expect("ready workload");
+        let WorkloadObservation::Running(running) = &ready else {
+            panic!("expected a running workload");
+        };
+        assert_eq!(running.host_process, expected_host_process("node-one"));
+
+        let discovered = adapter.discover_workloads().await.expect("rediscovery");
+        assert_eq!(discovered.as_slice(), std::slice::from_ref(&ready));
+        assert_eq!(
+            adapter.inspect_workload(&id).await.expect("inspection"),
+            ready
+        );
+        assert_eq!(
+            adapter.known_workload(&id).expect("known").managed_node_id,
+            Some(launch.execution_target.managed_node_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn development_rediscovery_never_attributes_a_different_launch_to_the_old_node() {
+        let mut client = TestDockerClient::new(Arc::new(Mutex::new(0)));
+        client.discovered.push(client.live.clone());
+        let adapter = DockerAdapter::new(client, config());
+        let id = known_workload_id();
+        let mut prior = adapter
+            .client
+            .live
+            .classify_owned(&adapter.config, RuntimeBackend::backend_id(&adapter))
+            .expect("valid ownership")
+            .expect("owned");
+        prior.managed_node_id = Some(SiteNodeId::for_test("node-one"));
+        let mut replaced = prior.clone();
+        replaced.container_id = "replaced".to_owned();
+        let mut changed_owner = prior.clone();
+        changed_owner.identity.correlation.reconcile_generation += 1;
+        let mut changed_workload = prior.clone();
+        changed_workload.identity.workload_id = WorkloadId("other".to_owned());
+        let mut changed_launch = prior;
+        changed_launch.launch_fingerprint = "b".repeat(64);
+
+        for previous in [replaced, changed_owner, changed_workload, changed_launch] {
+            if let Some(process) = expected_host_process("node-one") {
+                adapter
+                    .main_processes
+                    .lock()
+                    .expect("processes")
+                    .insert(previous.container_id.clone(), process);
+            }
+            adapter
+                .known
+                .lock()
+                .expect("registry")
+                .insert(id.0.clone(), previous);
+            let discovered = adapter.discover_workloads().await.expect("rediscovery");
+            let [WorkloadObservation::Running(running)] = discovered.as_slice() else {
+                panic!("expected one running workload");
+            };
+            assert_eq!(running.host_process, None);
+            assert_eq!(
+                adapter.known_workload(&id).expect("known").managed_node_id,
+                None
+            );
+            assert!(adapter.main_processes.lock().expect("processes").is_empty());
+        }
     }
 
     #[cfg(target_os = "linux")]

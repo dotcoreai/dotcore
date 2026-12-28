@@ -57,6 +57,40 @@ artifacts:
       file:
         path: "Nanbeige4.3-33B-Q8_0.gguf"
         provenanceDigest: "4106cbb9ba85da731f88b7493a90343e0d8cd6c77974ed1af00a97c5262c22bc"
+  # The 4-bit MLX conversion retains Nanbeige's tokenizer and chat template.
+  - artifactId: "mlx-4bit"
+    weightQuantization: "MLX_4BIT"
+    source:
+      repository: "fcmeyer/Nanbeige4.3-33B-MLX-4bit"
+      revision: "e134e560ad92608dc3ce45474b31ec32236b9954"
+      snapshot:
+        files:
+          - path: "added_tokens.json"
+            provenanceDigest: "9e3b127a27647df2c353cc1e5500826f7cdbe8bd15a458e368bba8422e9719cf"
+          - path: "chat_template.jinja"
+            provenanceDigest: "f2b1e2a1be25d277e8c903a2aa4d69ca5fd8a0fcb37d4792088e72426df5b91c"
+          - path: "config.json"
+            provenanceDigest: "e7d02afe1d924f5c6b955734b11a0b5e6225f12e56e243c6eea5746b7aae9eb5"
+          - path: "generation_config.json"
+            provenanceDigest: "fa8b09c0d2ab1db7a2736a780586df21b1602f8e02e29fa9feee325bb57d18ee"
+          - path: "model-00001-of-00004.safetensors"
+            provenanceDigest: "e82e560dd0ae02de511e8d1d74b685236d98bc1facf6f75d08a978332ee7e15b"
+          - path: "model-00002-of-00004.safetensors"
+            provenanceDigest: "e6cba31d2225c86379927cca76d6a9b69d100e1d8e46357f0348526bcaab43ec"
+          - path: "model-00003-of-00004.safetensors"
+            provenanceDigest: "bfb97bec860d7d27f1ee68df96cb7b0d22697ca28eff554bbb3a2052f3b2ba8f"
+          - path: "model-00004-of-00004.safetensors"
+            provenanceDigest: "b30d7e54f06dc74f7f9deb089ba961d8c05f0cdfee3d4746445b842f547bae8b"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "b911a17418d8964be091e652dabbe42c645af811912998e396ac1423a8fd0bd7"
+          - path: "special_tokens_map.json"
+            provenanceDigest: "b718fce2b7a8940ffeddc1e67f3b092cc0d13ac885c63a021528786f8c4cf6c0"
+          - path: "tokenizer.json"
+            provenanceDigest: "1d858a0fc007f22af6ae18bfa1ae52d30e398aa9cd1ea06e7777176869346a3f"
+          - path: "tokenizer.model"
+            provenanceDigest: "fb41d04798b714520a9b075727b0226538b7330254299062742c50ec8374bc36"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "91f4aec9f1fafb9924659bc3d843130bd3b092418327f31a998156aa07aa44b7"
 configurations:
   - configurationId: "llama-cpp"
     engineLineId: "llama-cpp"
@@ -253,6 +287,27 @@ configurations:
           values:
             - parameterId: "precision"
               string: "f16"
+  - configurationId: "omlx-apple"
+    engineLineId: "omlx"
+    artifactBindings:
+      - bindingId: "mlx-4bit"
+        modelArtifactId: "mlx-4bit"
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        # Weight floor only, not a runtime memory estimate.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "19000000000"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking: { toggle: {} }
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:
   - profileId: "q3-iq3-s"
     displayName: "Atomic Dynamic IQ3_S"
@@ -294,6 +349,18 @@ profiles:
       values:
         - parameterId: "prompt-cache-memory-mib"
           unsignedInteger: "2048"
+  - profileId: "omlx-4bit"
+    displayName: "MLX 4-bit on oMLX"
+    description: "Runs the MLX 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
+    configurationIds: ["omlx-apple"]
+    defaultModelArtifactBindingId: "mlx-4bit"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+    # oMLX's total context is always the parallel requests times the context per request.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 license:
   id: Apache-2.0
   termsUrl: https://www.apache.org/licenses/LICENSE-2.0

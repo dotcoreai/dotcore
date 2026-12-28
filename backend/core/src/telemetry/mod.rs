@@ -22,6 +22,7 @@ use dotcore_domain::{real_time, timing::TelemetryTiming};
 use dotcore_proto::dotcore::telemetry::record::v1::RecordLine;
 use tracing::{debug, warn};
 
+pub(crate) mod qualification;
 mod reader;
 mod records;
 mod requests;
@@ -58,10 +59,10 @@ pub trait TelemetrySink: Send + Sync {
         BTreeMap::new()
     }
 
-    /// Keeps `engine_start` as given out in `deployment_id`'s `lifecycle_generation`, before any
-    /// reader learns it, best-effort.
-    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
-        let _ = (deployment_id, lifecycle_generation, engine_start);
+    /// Reserves a fresh number at or above the requested minimum. A sink that cannot
+    /// guarantee the reservation must not allow the launch to be published.
+    fn reserve_start(&self, _: &str, _: u64, _: u64) -> Option<u64> {
+        None
     }
 
     /// The pruner of this sink's directory; only a node's own site folder has one.
@@ -184,20 +185,24 @@ impl TelemetrySink for FileTelemetrySink {
         retention::read_start_floors(&self.directory)
     }
 
-    fn keep_start_floor(&self, deployment_id: &str, lifecycle_generation: u64, engine_start: u64) {
-        if let Err(error) = retention::raise_start_floor(
+    fn reserve_start(&self, deployment_id: &str, generation: u64, minimum: u64) -> Option<u64> {
+        match retention::reserve_start(
             &self.directory,
-            (deployment_id.to_owned(), lifecycle_generation),
-            engine_start,
+            (deployment_id.to_owned(), generation),
+            minimum,
         ) {
-            warn!(
-                event_kind = "telemetry_start_floor_unwritten",
-                deployment_id,
-                lifecycle_generation,
-                engine_start,
-                error = %error,
-                "telemetry engine start number was not kept"
-            );
+            Ok(start) => Some(start),
+            Err(error) => {
+                warn!(
+                    event_kind = "telemetry_start_floor_unwritten",
+                    deployment_id,
+                    generation,
+                    minimum,
+                    error = %error,
+                    "telemetry engine start number could not be reserved"
+                );
+                None
+            }
         }
     }
 
@@ -399,14 +404,14 @@ mod tests {
         let directory = crate::test_support::canonical_tempdir().expect("temporary directory");
         let sink = FileTelemetrySink::new(directory.path().join("telemetry"));
 
-        sink.keep_start_floor("deployment-1", 7, 3);
-        sink.keep_start_floor("deployment-1", 7, 2);
-        sink.keep_start_floor("deployment-2", 1, 1);
+        assert_eq!(sink.reserve_start("deployment-1", 7, 3), Some(3));
+        assert_eq!(sink.reserve_start("deployment-1", 7, 2), Some(4));
+        assert_eq!(sink.reserve_start("deployment-2", 1, 1), Some(1));
 
         assert_eq!(
             sink.start_floors(),
             BTreeMap::from([
-                (("deployment-1".to_owned(), 7), 3),
+                (("deployment-1".to_owned(), 7), 4),
                 (("deployment-2".to_owned(), 1), 1),
             ])
         );

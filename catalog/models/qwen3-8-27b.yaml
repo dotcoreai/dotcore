@@ -277,8 +277,9 @@ configurations:
               baseHostBytes: 5300000000
       - hardwareClassId: "nvidia-dedicated"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
+        # The smallest profile uses q3-xl with an 8-bit KV cache.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
+          minimumMemoryBytesPerDevice: "20290000000"
           minimumSystemMemoryBytes: "32000000000"
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
@@ -288,22 +289,24 @@ configurations:
           # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
           # the RTX 5090 smoke runs of the speculative decoding project (b11429).
           baseOffsetBytes: 419430400
-        # The binding parameters, q8_0 slope included, are the nvidia-unified (GB10) values verbatim
-        # until measured on dedicated memory, so a GB10 remeasurement updates both classes.
+        # The q5-xl binding and the q4-xl 8-bit KV slope use GB10 estimates.
+        # Only the default f16 cache was measured for q4-xl.
         bindingSizing:
           - bindingId: "q3-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
             parameters:
-              baseAccelBytes: 12594102259
-              accelBytesPerContextToken: 66560
-              accelBytesPerContextTokenQ8: 40735
-              marginBytes: 41943040
+              baseAccelBytes: 12518435062
+              accelBytesPerContextToken: 67036
+              accelBytesPerContextTokenQ8: 40992
+              marginBytes: 134217728
               baseHostBytes: 0
           - bindingId: "q4-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
             parameters:
-              baseAccelBytes: 16938246127
-              accelBytesPerContextToken: 66560
+              baseAccelBytes: 16848010828
+              accelBytesPerContextToken: 67648
               accelBytesPerContextTokenQ8: 40735
-              marginBytes: 37748736
+              marginBytes: 134217728
               baseHostBytes: 0
           - bindingId: "q5-xl"
             parameters:
@@ -314,25 +317,24 @@ configurations:
               baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-26" }
-        # Apple Silicon is always unified memory.
+        # The smallest profile uses q3-xl with an 8-bit KV cache.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "22180000000"
         parameters:
           promptCacheOnAccelerator: 1
           # The measured footprint already holds the engine's host memory.
           hostBytesPerContextToken: 0
           baseOffsetBytes: 0
-        # Derived, not measured: the equation of the RTX 5090 before the hardware classes were split,
-        # adjusted to the macOS process footprint with the gemma-4-e2b Metal calibration.
-        # The q8_0 slope is the nvidia-unified one (40,735) times the same per-token calibration
-        # factor as the f16 slope (75,213 / 66,560). The q4-xl and q5-xl bases add the same file growth
-        # as the nvidia-unified class.
+        # The q4-xl binding and the q5-xl 8-bit KV slope are estimates scaled from
+        # NVIDIA to the Metal process footprint. Only f16 was measured for q5-xl.
         bindingSizing:
           - bindingId: "q3-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
             parameters:
-              baseAccelBytes: 15175195123
-              accelBytesPerContextToken: 75213
-              accelBytesPerContextTokenQ8: 46031
-              # The Metal calibration already covers the margin.
-              marginBytes: 0
+              baseAccelBytes: 13400000000
+              accelBytesPerContextToken: 65750
+              accelBytesPerContextTokenQ8: 35000
+              marginBytes: 201326592
               baseHostBytes: 0
           - bindingId: "q4-xl"
             parameters:
@@ -342,11 +344,12 @@ configurations:
               marginBytes: 0
               baseHostBytes: 0
           - bindingId: "q5-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-12-27" }
             parameters:
-              baseAccelBytes: 22872152563
-              accelBytesPerContextToken: 75213
+              baseAccelBytes: 21270000000
+              accelBytesPerContextToken: 65750
               accelBytesPerContextTokenQ8: 46031
-              marginBytes: 0
+              marginBytes: 201326592
               baseHostBytes: 0
     engineConfiguration:
       engineKind: "ENGINE_KIND_LLAMA_CPP"

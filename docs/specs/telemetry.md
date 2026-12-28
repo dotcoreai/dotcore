@@ -109,6 +109,14 @@ sequenceDiagram
 - Attempt bounded cleanup even on failure or cancellation. Report unconfirmed cleanup. After an
   abrupt exit, the ownership handle allows recovery of that workload only. An interrupted session
   cannot count as a success.
+- For qualification, the caller identifies each planned attempt before starting it. It reports
+  which checks from a known test version passed, failed or could not be judged, separately from
+  whether the requests succeeded. These are the caller's verdicts, not a replay of the answers.
+  Timing results distinguish warmups from measured repetitions and identify the measurement
+  boundaries and token counts. Neither the test content nor hashes of that content are recorded.
+- After writing the records, the session identifies the launch and each scenario by their record
+  identities. Recording, cleanup and individual test results are separate outcomes. A finished
+  session alone proves none of them.
 
 ### Reading the records
 
@@ -121,6 +129,9 @@ flowchart LR
 
 - Join records by launch and count identical copies once. Conflicting copies cannot establish a
   match. Read intact files even if another file is unreadable. Count orphaned batches as unmatched.
+- For a planned set of measurements, the sizing tools compare the caller's expected attempts and
+  checks with the records. They report missing or conflicting evidence, not just the surviving
+  results. Whether a check passed is separate from whether the measurement can support a fit.
 - A strict comparison accounts for every expected launch and scenario, including missing attempts.
   Match artifact binding, builds, machine, settings, measurement method and source. Unknown build
   or catalog revisions cannot establish a match. Keep requested, derived and reported values distinct.
@@ -161,6 +172,19 @@ owns where records live and how long they survive.
 - **Memory:** peaks, attribution, measurement method, coverage and gaps by pool, plus the load
   for each controlled scenario. Host memory follows the [runtime](runtime.md) contract.
 - **Request batch:** load summary, sampled attempts and continuity for one engine start.
+
+- For ordinary and controlled launches, a bounded startup summary identifies the stages observed,
+  where their times came from and how certain they are. It keeps the cost of reading each source
+  and distinguishes skipped readings from attempts that returned no usable value. It notes when
+  gaps outnumber the details retained. It never includes engine log text.
+- For one verified engine start, the summary can show how far apart the runtime captured startup
+  messages. Each stage uses its first recognized message, relative to the first recognized message
+  of any stage, even if another occurrence took longer. It keeps no raw capture timestamps.
+  - The native launcher timestamps a read; Docker timestamps a log record. Several messages can
+    share a timestamp. Missing or unreliable timestamps and ambiguous ordering leave distances unknown.
+  - Buffering and wall-clock changes can distort these distances. They do not locate work on the
+    launch clock, measure engine activity or explain a delay. They never reduce unexplained time
+    or count toward memory coverage or safety.
 
 ## Components
 

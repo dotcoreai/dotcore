@@ -31,7 +31,7 @@ useCases:
         profileId: "gpu"
         contextTokensPerRequest: 163840
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "12000000000"
+          minimumMemoryBytesPerDevice: "13400000000"
       - modelId: "qwen3-5-4b"
         profileId: "q3-xl"
         contextTokensPerRequest: 131072
@@ -62,7 +62,7 @@ useCases:
         profileId: "gpu"
         contextTokensPerRequest: 32768
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "12000000000"
+          minimumMemoryBytesPerDevice: "12130000000"
       - modelId: "qwen3-5-4b"
         profileId: "q5-xl"
         contextTokensPerRequest: 32768
