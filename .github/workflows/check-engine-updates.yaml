@@ -89,8 +89,10 @@ jobs:
             Use gh to maintain tracking issues in dotcoreai/dotcore. Only write for a material
             change in version, evidence, risk or recommendation. Recheck the thread first.
             If no thread exists and an update is worthwhile, open an issue naming the engine.
-            Apply the engine-bump label to tracking issues. Update your own issue in place;
-            on a human-owned issue, maintain a single comment of your own instead.
+            Apply the engine-bump label to tracking issues. Update your own issue in place.
+            When a newer release supersedes your recommendation, revise both the title and
+            body rather than opening another issue or adding a comment. On a human-owned
+            issue, maintain one assessment comment of your own. Leave PR progress comments intact.
             Preserve human edits. If the destination, evidence or result of a write is unclear,
             check GitHub again and report any uncertainty rather than risking a duplicate.
 
