@@ -36,7 +36,7 @@ jobs:
 
       - name: Investigate releases and maintain tracking issues
         id: research
-        uses: shaftoe/pi-coding-agent-action@v2.30.1
+        uses: shaftoe/pi-coding-agent-action@v2.32.0
         env:
           GH_TOKEN: ${{ github.token }}
         with:
