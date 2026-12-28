@@ -86,6 +86,8 @@ flowchart LR
 - Show one **Insecure** badge before the profile or settings control whenever authentication is
   disabled or the [HTTP warning](security.md#encrypting-connections) applies. Explain each active
   reason on hover, focus or selection. Keep the sign-in warning inside the form.
+- Show which routes accept calls without a key. Warn before opening a route and ask for confirmation
+  before exposing a friend's model or an upstream that may incur charges, including through fallback.
 - Never offer browser setup for a missing administrator. Set it up locally with the site stopped
   ([access](access.md#setting-up-the-administrator)).
 - Draw what the server answers: owner reads, capacity verdicts, previews, recommendations and

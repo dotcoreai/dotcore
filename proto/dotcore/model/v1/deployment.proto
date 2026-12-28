@@ -114,6 +114,9 @@ message ModelDeployment {
 
   // Whether another Dotcore site shares this model, so its secrets are never revealed.
   bool friend_model = 15;
+
+  // Current lifecycle generation for approving anonymous access to this deployment.
+  uint64 lifecycle_generation = 16;
 }
 
 // Names one secret of a model deployment, never its value.

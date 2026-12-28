@@ -188,6 +188,12 @@ message ModelDeploymentExposure {
 message DirectRouteExposure {
   // OpenAI-callable name for the single-member inference route.
   string route_name = 1;
+
+  // Allow calls without credentials on a protected site. Defaults to protected.
+  bool allow_anonymous = 2;
+
+  // Explicit consent to expose this upstream or friend's model to anonymous callers.
+  bool confirm_anonymous_upstream = 3;
 }
 
 // Suppresses creation of a single-member inference route for a model deployment.
@@ -998,6 +1004,9 @@ message UpdateModelDeploymentRequest {
 
   // Removes the saved API key instead of keeping it; the configuration's API key must then be blank.
   bool remove_api_key = 3;
+
+  // Open route IDs and generations approved for the replacement destination.
+  map<string, uint64> confirmed_open_routes = 4;
 }
 
 // Returns the accepted deployment after an upstream model update request.

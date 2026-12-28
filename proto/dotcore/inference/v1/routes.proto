@@ -48,6 +48,12 @@ message CreateRouteRequest {
   // What the new inference route does when an earlier fallback group's member is sleeping and a
   // later group is ready.
   SleepingMemberPolicy sleeping_member_policy = 5;
+
+  // Explicitly allow anonymous calls on a protected site.
+  bool allow_anonymous = 6;
+
+  // Newly exposed upstream deployment IDs and the lifecycle generations the operator approved.
+  map<string, uint64> confirmed_upstreams = 7;
 }
 
 // Returns the server-created inference route with generation one.
@@ -76,6 +82,12 @@ message ReplaceRouteRequest {
   // What the replacement inference route does when an earlier fallback group's member is sleeping
   // and a later group is ready.
   SleepingMemberPolicy sleeping_member_policy = 7;
+
+  // Explicitly allow anonymous calls on a protected site.
+  bool allow_anonymous = 8;
+
+  // Newly exposed upstream deployment IDs and the lifecycle generations the operator approved.
+  map<string, uint64> confirmed_upstreams = 9;
 }
 
 // Returns the replaced inference route with its incremented generation.
@@ -128,6 +140,9 @@ message InferenceRoute {
 
   // Monotonically increasing version of this inference route declaration.
   uint64 generation = 6;
+
+  // Explicitly allow anonymous calls on a protected site.
+  bool allow_anonymous = 8;
 }
 
 // Current availability derived from one desired inference route declaration.

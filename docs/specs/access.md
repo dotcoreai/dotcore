@@ -163,7 +163,7 @@ sequenceDiagram
   participant IA as Inference API
   participant IAM as Identity and access manager
   participant R as Inference router
-  C->>IA: Request, with an API key or a session
+  C->>IA: Request, with credentials when required
   IA->>IAM: Who is this caller?
   alt Accepted
     IAM->>IA: Caller, inference access
@@ -174,10 +174,14 @@ sequenceDiagram
   end
 ```
 
-- With authentication enabled, every inference request needs an API key or a console session, on every
-  address that serves inference, model discovery included. When authentication is disabled, requests
-  may omit a credential ([security](security.md#running-without-authentication)). The check runs before
-  the request's body is read, so a refused request never wakes a model.
+- On a protected site, every inference address requires an API key or console session unless you
+  explicitly open the route. Without credentials, discovery lists only open routes. With no open
+  routes, even discovery requires credentials. [Open sites](security.md#running-without-authentication)
+  allow anonymous calls to every route.
+- Reject invalid credentials before reading the body. Where anonymous calls are possible, limit
+  their time, size and concurrency while reading the requested model. Check access to the resolved
+  route before waiting, waking models or contacting another site. Closing anonymous access ends
+  anonymous waits and streams.
 - An API key works only at the inference API, and a share token only at the share entry point.
 - You create, name, list and revoke API keys from the console or `dotc`. A key is shown once, when
   it's created.

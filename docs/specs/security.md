@@ -44,8 +44,8 @@ flowchart LR
 
 What Dotcore protects, and from whom:
 
-- **A caller on the network** needs a site-issued credential for management and inference when
-  authentication is enabled. When you disable it, those entry points are open to the network.
+- **A caller on the network** needs a site-issued credential on a protected site, except for
+  [routes you open](access.md#calling-a-model). On an open site anyone can manage it and use models.
 - **A website open in your browser** can't act with your console session, can't show the console
   inside its own page, and can't reach management or inference on a site without authentication.
 - **Code in an app** holds at most its deployment's own key, which reaches inference and nothing
@@ -66,7 +66,7 @@ Each layer, what it enforces, and the page that owns its rules:
 | Layer | What it enforces | Rules |
 | --- | --- | --- |
 | Management | A session of a user who manages the site or the local credential, unless authentication is disabled | [Access: signing in](access.md#signing-in) |
-| Inference | An API key or a session, unless authentication is disabled, on every address that serves inference | [Access: calling a model](access.md#calling-a-model) |
+| Inference | A key or session except on open routes or open sites | [Access: calling a model](access.md#calling-a-model) |
 | Model shares | A share token, for one route | [Access: sharing a model](access.md#sharing-a-model) |
 | App access | Dotcore sign-in at the app proxy; the app's own login, on by default | [Apps: reaching an app](apps.md#reaching-an-app) |
 | Node to node | Site-issued node identities, exact pins, joins you approve | [Access: connecting nodes](access.md#connecting-nodes) |
