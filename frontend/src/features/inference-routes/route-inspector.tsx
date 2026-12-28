@@ -353,7 +353,7 @@ export function RouteConnectionView({ name }: { name: string }) {
       <ConnectionExample label="curl example" value={examples.curl}>
         {requiresKey ? (
           <>
-            Set <code>DOTCORE_API_KEY</code> in your environment and use curl 8.3 or later.
+            Replace <code>YOUR_API_KEY</code> with a key from the API keys page.
           </>
         ) : null}
       </ConnectionExample>

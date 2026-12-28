@@ -19,12 +19,7 @@ export function buildModelConnectionExamples(
       "  --request POST \\",
       "  --url " + shellString(`${baseUrl}/chat/completions`) + " \\",
       "  --header 'Content-Type: application/json' \\",
-      ...(requiresKey
-        ? [
-            "  --variable '%DOTCORE_API_KEY' \\",
-            "  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\",
-          ]
-        : []),
+      ...(requiresKey ? ["  --header 'Authorization: Bearer YOUR_API_KEY' \\"] : []),
       `  --data-raw ${shellString(requestBody)}`,
     ].join("\n"),
   };

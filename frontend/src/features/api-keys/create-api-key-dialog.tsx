@@ -5,7 +5,7 @@ import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } fr
 import type { ApiKeyClient } from "@/api/api-key-client";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import { CopyField } from "@/components/ui/copy-field";
+import { CodeCopyControl } from "@/components/ui/copy-control";
 import {
   Dialog,
   DialogContent,
@@ -150,16 +150,19 @@ export function CreateApiKeyDialog({
         {open && secret ? (
           <>
             <DialogHeader>
-              <DialogTitle ref={resultHeading} tabIndex={-1}>
+              <DialogTitle className="outline-none" ref={resultHeading} tabIndex={-1}>
                 API key created
               </DialogTitle>
-              <DialogDescription>Copy this key now. It won’t be shown again.</DialogDescription>
+              <DialogDescription>Save this key now. You won’t see it again.</DialogDescription>
             </DialogHeader>
-            <CopyField label="API key" value={secret} />
-            <p className="text-muted-foreground">
-              Request header: <code>Authorization: Bearer &lt;API key&gt;</code>
-            </p>
-            <DialogFooter>
+            <code
+              aria-label="API key"
+              className="rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-5 break-all select-all"
+            >
+              {secret}
+            </code>
+            <DialogFooter className="flex-row items-center justify-end">
+              <CodeCopyControl label="API key" value={secret} />
               <Button onClick={close} type="button">
                 Done
               </Button>

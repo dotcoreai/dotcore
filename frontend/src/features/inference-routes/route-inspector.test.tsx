@@ -238,6 +238,9 @@ describe("RouteInspector", () => {
     const examples = buildModelConnectionExamples(origin, "route/model-alpha");
     render(<RouteConnectionView name="route/model-alpha" />);
     expect(screen.getByTestId("route-connection-view")).toHaveTextContent("route/model-alpha");
+    expect(screen.getByTestId("route-connection-view")).toHaveTextContent(
+      "Replace YOUR_API_KEY with a key from the API keys page.",
+    );
     // The section and its code block share the label, so the block is addressed by element.
     for (const [label, command] of [
       ["OpenCode", examples.opencodeCommand],
@@ -263,7 +266,7 @@ describe("RouteInspector", () => {
       </ConsoleAccessContext>,
     );
     const curl = screen.getByLabelText("curl example", { selector: "pre" }).textContent;
-    expect(curl).not.toContain("DOTCORE_API_KEY");
+    expect(screen.getByTestId("route-connection-view")).not.toHaveTextContent("YOUR_API_KEY");
     expect(curl).not.toContain("Authorization");
     await user.click(screen.getByRole("button", { name: "Copy curl example" }));
     expect(writeClipboard).toHaveBeenLastCalledWith(curl);

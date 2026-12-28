@@ -17,8 +17,7 @@ describe("buildModelConnectionExamples", () => {
   --request POST \\
   --url 'https://inference.example.test:6407/v1/chat/completions' \\
   --header 'Content-Type: application/json' \\
-  --variable '%DOTCORE_API_KEY' \\
-  --expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}' \\
+  --header 'Authorization: Bearer YOUR_API_KEY' \\
   --data-raw '{"model":"route/model-alpha","messages":[{"role":"user","content":"Hello from Dotcore."}]}'`,
     });
 
@@ -54,7 +53,7 @@ describe("buildModelConnectionExamples", () => {
     expect(examples.curl).toContain(
       "--url 'https://gateway.example.test:7443/route/'\"'\"'$(touch pwned)/v1/chat/completions'",
     );
-    expect(examples.curl).toContain("--expand-header 'Authorization: Bearer {{DOTCORE_API_KEY}}'");
+    expect(examples.curl).toContain("--header 'Authorization: Bearer YOUR_API_KEY'");
   });
 
   it("normalizes the trailing slash on the curl inference URL", () => {
