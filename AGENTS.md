@@ -108,17 +108,18 @@ in the same change that adds, removes or renames a folder it lists.
 
 ### Telemetry failures
 
-- When adding or sizing a model or qualifying an engine, ask: could a maintainer with only the
-  telemetry records establish the facts we needed from this launch?
-- If not, report a **telemetry failure**. For example, if only the engine log tells you whether
-  compilation ran, that gap counts even if the log settled the question. Checking a recorded
-  fact independently or needing a scenario you haven't run doesn't count by itself.
-- Use other permitted evidence to finish the task when possible. Keep the same qualification
-  criteria. Never describe a result that depended on outside evidence as records-only.
-- Even on success, give **Telemetry failures** its own section in the final report. For each
-  failure, say what was missing, which decision depended on it, how you worked around it (or
-  what remains unknown), and what the recorder, format or reader could change to close the gap.
-  Save that feedback in the active project docs when available. Fix telemetry only if authorized.
+- Before adding or sizing a model or qualifying an engine, name the decisions the run must
+  support. Report a **telemetry failure** only when a maintainer without the host cannot establish
+  a fact needed for one of those decisions from the original records and the workflow's expected
+  inputs (matching catalog, test definition, plan, receipts and sizing inputs as applicable).
+- A required fact found only in a log or private script still counts, even if it settled the
+  question. A missing experiment, an independent cross-check or an unknown unrelated to the
+  decision does not. Use other permitted evidence without lowering the criteria. Distinguish
+  records alone from a replay with plans and receipts or a conclusion that needed outside evidence.
+- Give **Telemetry failures** its own section in the final report. Write `None` if there are no
+  decision-relevant gaps. Otherwise group by affected decision. Say what was missing, which runs
+  it affected, what other evidence you used or what remains unknown, and what would close the gap.
+  Save findings in active project docs. Fix telemetry only if authorized.
 
 ## Platform scope
 
