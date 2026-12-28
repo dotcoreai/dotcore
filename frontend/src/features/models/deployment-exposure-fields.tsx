@@ -8,6 +8,7 @@ import type { FieldMessage } from "@/lib/field-message";
 import { cn } from "@/lib/utils";
 
 import type { DeploymentExposureValues } from "./deployment-exposure";
+import { RouteAccessField } from "./route-access";
 
 /**
  * The route name field of a Deploy step, with its help popover and the deployment's exposure choice
@@ -64,49 +65,58 @@ export function DeploymentExposureFields({
   };
 
   return (
-    <Field
-      className="text-sm"
-      controlId="deployment-route-name"
-      error={routeNameError}
-      help="The model name callers send in requests. It follows the deployment name until you change it."
-      label="Route name"
-      labelAddons={
-        direct ? (
-          <LinkToggle
-            disabled={disabled}
-            following={following}
-            onCustomize={customizeRouteName}
-            onFollow={followDeploymentName}
-            source="the deployment name"
+    <div className="grid gap-2">
+      <Field
+        className="text-sm"
+        controlId="deployment-route-name"
+        error={routeNameError}
+        help="The model name callers send in requests. It follows the deployment name until you change it."
+        label="Route name"
+        labelAddons={
+          direct ? (
+            <LinkToggle
+              disabled={disabled}
+              following={following}
+              onCustomize={customizeRouteName}
+              onFollow={followDeploymentName}
+              source="the deployment name"
+            />
+          ) : null
+        }
+        labelEnd={
+          showExposureChoice ? (
+            <SegmentedControl
+              aria-label="Exposure"
+              disabled={disabled}
+              onValueChange={setExposure}
+              options={EXPOSURE_OPTIONS}
+              value={values.exposure}
+            />
+          ) : null
+        }
+        message={direct ? undefined : hiddenNote}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            className={cn(following && "text-muted-foreground")}
+            disabled={routeNameDisabled}
+            onBlur={handleBlur}
+            onChange={(event) => onChange({ ...values, routeName: event.target.value })}
+            ref={routeNameRef}
+            required
+            value={values.routeName ?? defaultRouteName}
           />
-        ) : null
-      }
-      labelEnd={
-        showExposureChoice ? (
-          <SegmentedControl
-            aria-label="Exposure"
-            disabled={disabled}
-            onValueChange={setExposure}
-            options={EXPOSURE_OPTIONS}
-            value={values.exposure}
-          />
-        ) : null
-      }
-      message={direct ? undefined : hiddenNote}
-    >
-      {(control) => (
-        <Input
-          {...control}
-          className={cn(following && "text-muted-foreground")}
-          disabled={routeNameDisabled}
-          onBlur={handleBlur}
-          onChange={(event) => onChange({ ...values, routeName: event.target.value })}
-          ref={routeNameRef}
-          required
-          value={values.routeName ?? defaultRouteName}
+        )}
+      </Field>
+      {direct ? (
+        <RouteAccessField
+          disabled={disabled}
+          allowAnonymous={values.allowAnonymous}
+          onChange={(allowAnonymous) => onChange({ ...values, allowAnonymous })}
         />
-      )}
-    </Field>
+      ) : null}
+    </div>
   );
 }
 

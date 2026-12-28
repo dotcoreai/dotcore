@@ -20,6 +20,8 @@ import { Status } from "@/components/ui/status";
 import { Textarea } from "@/components/ui/textarea";
 import { validateRouteName } from "@/features/models/deployment-exposure";
 import { describeMutationError } from "@/features/models/model-mutation-errors";
+import { RouteAccessField } from "@/features/models/route-access";
+import { useAccessConfirmation } from "@/features/models/use-access-confirmation";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 import type { CheckSharedModelResponse } from "@/gen/dotcore/model/v1/service_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
@@ -184,7 +186,7 @@ export function FriendModelDialog({
             <AddStep
               existingRouteNames={existingRouteNames}
               offer={result.offer}
-              onSubmit={(routeName) => submit({ routeName, shareString: shareString.trim() })}
+              onSubmit={(values) => submit({ ...values, shareString: shareString.trim() })}
               pending={adding}
             />
           ) : (
@@ -234,10 +236,12 @@ function AddStep({
   existingRouteNames: readonly string[];
   offer: CheckSharedModelResponse;
   /** Adds the model; resolves to why it failed, or undefined once added. */
-  onSubmit: (routeName: string) => Promise<string | undefined>;
+  onSubmit: (values: Omit<FriendModelValues, "shareString">) => Promise<string | undefined>;
   pending: boolean;
 }) {
   const [routeName, setRouteName] = useState(offer.proposedRouteName ?? "");
+  const [allowAnonymous, setAllowAnonymous] = useState(false);
+  const { openSite, confirmAccess, confirmation } = useAccessConfirmation();
   const [nameError, setNameError] = useState<ReturnType<typeof validateRouteName>>();
   const [error, setError] = useState<string>();
   const dirtyFields = useDirtyFields<"routeName">(true);
@@ -266,7 +270,17 @@ function AddStep({
       return;
     }
 
-    setError(await onSubmit(routeName.trim()));
+    const name = routeName.trim();
+    if (openSite || allowAnonymous) {
+      if (!(await confirmAccess({ routes: [name], friends: [offer.sharedName] }))) return;
+      setError(
+        await onSubmit({
+          routeName: name,
+          ...(allowAnonymous && { allowAnonymous }),
+          confirmAnonymousUpstream: true,
+        }),
+      );
+    } else setError(await onSubmit({ routeName: name }));
   };
 
   return (
@@ -289,6 +303,12 @@ function AddStep({
             />
           )}
         </Field>
+        <RouteAccessField
+          disabled={pending}
+          allowAnonymous={allowAnonymous}
+          onChange={setAllowAnonymous}
+        />
+        {confirmation}
         <div>
           <ActionButton disabled={pending} error={pending ? undefined : error} type="submit">
             {pending ? "Adding…" : "Add model"}

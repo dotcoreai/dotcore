@@ -27,6 +27,7 @@ import { routeChatTarget } from "@/features/chat/chattable-route";
 import { activeShareSummaries } from "@/features/models/sharing/active-shares";
 import { createModelShare } from "@/features/models/sharing/create-model-share";
 import { ModelShareDialog } from "@/features/models/sharing/model-share-dialog";
+import { useAccessConfirmation } from "@/features/models/use-access-confirmation";
 import {
   type FallbackGroup,
   type InferenceRouteView,
@@ -113,6 +114,7 @@ export function useRouteSidebarHost({
   const location = useLocation();
   const panelNavigation = usePanelNavigation();
   const [sharingRoute, setSharingRoute] = useState<{ id: string; name: string }>();
+  const { openSite, confirmation, confirmAccess } = useAccessConfirmation();
   const [editor, setEditor] = useState<RouteEditorState>();
   const [editorDirty, setEditorDirty] = useState(false);
   const [mutationPending, setMutationPending] = useState(false);
@@ -213,6 +215,39 @@ export function useRouteSidebarHost({
     panelNavigation.navigatePanel(selectPanelLocation(location, createEntry));
   };
 
+  const accessFor = async (
+    name: string,
+    enabled: boolean,
+    allowAnonymous: boolean,
+    groups: readonly FallbackGroup[],
+    previous?: InferenceRouteView["route"],
+  ) => {
+    const policy = allowAnonymous ? { allowAnonymous: true } : {};
+    if (!enabled || !(openSite || allowAnonymous)) return policy;
+    const ids = new Set(groups.flatMap((group) => group.modelDeploymentIds));
+    if (previous?.enabled && (openSite || previous.allowAnonymous)) {
+      for (const group of previous.fallbackGroups)
+        for (const id of group.modelDeploymentIds) ids.delete(id);
+    }
+    const risky =
+      deployments?.filter(
+        (model) => ids.has(model.modelDeploymentId) && model.snapshot?.source.case === "upstream",
+      ) ?? [];
+    if (!risky.length) return policy;
+    const accepted = await confirmAccess({
+      routes: [name],
+      friends: risky.filter((model) => model.friendModel).map(deploymentLabel),
+      upstreams: risky.filter((model) => !model.friendModel).map(deploymentLabel),
+    });
+    if (!accepted) return null;
+    return {
+      ...policy,
+      confirmedUpstreams: Object.fromEntries(
+        risky.map((model) => [model.modelDeploymentId, model.lifecycleGeneration]),
+      ),
+    };
+  };
+
   const save = async () => {
     if (!editor || mutationPending) return;
     const name = editor.name.trim();
@@ -220,6 +255,15 @@ export function useRouteSidebarHost({
       selection: selectionForMemberCount(group.deploymentIds.length),
       modelDeploymentIds: group.deploymentIds,
     })) as FallbackGroup[];
+    const previous = editor.route?.route;
+    const access = await accessFor(
+      name,
+      previous?.enabled ?? true,
+      !!editor.allowAnonymous,
+      fallbackGroups,
+      previous,
+    );
+    if (!access) return;
     setMutationError(undefined);
     setMutationPending(true);
     try {
@@ -231,6 +275,7 @@ export function useRouteSidebarHost({
           name,
           enabled: route.enabled,
           fallbackGroups,
+          ...access,
           sleepingMemberPolicy: sleepingPolicyForSave(editor),
         });
         if (!response.route?.route) throw new Error("missing replaced route in service response");
@@ -242,6 +287,7 @@ export function useRouteSidebarHost({
           name,
           enabled: true,
           fallbackGroups,
+          ...access,
           sleepingMemberPolicy: sleepingPolicyForSave(editor),
         });
         if (!response.route?.route) {
@@ -258,7 +304,13 @@ export function useRouteSidebarHost({
         try {
           const response = await client.route.listRoutes({});
           const matches = response.routes.filter((view) =>
-            routeDeclarationMatches(view, name, fallbackGroups, sleepingPolicyForSave(editor)),
+            routeDeclarationMatches(
+              view,
+              name,
+              fallbackGroups,
+              sleepingPolicyForSave(editor),
+              !!editor.allowAnonymous,
+            ),
           );
           if (matches.length === 1) acceptCreatedRoute(matches[0]);
           else setMutationError(message);
@@ -290,6 +342,14 @@ export function useRouteSidebarHost({
     const route = selectedRoute?.route;
     if (!route || mutationPending) return;
     const action = route.enabled ? "Disable" : "Enable";
+    const access = await accessFor(
+      route.name,
+      !route.enabled,
+      route.allowAnonymous,
+      route.fallbackGroups,
+      route,
+    );
+    if (!access) return;
     setMutationError(undefined);
     setMutationPending(true);
     setTogglePending(true);
@@ -299,6 +359,7 @@ export function useRouteSidebarHost({
         expectedGeneration: route.generation,
         name: route.name,
         enabled: !route.enabled,
+        ...access,
         fallbackGroups: route.fallbackGroups.map(({ selection, modelDeploymentIds }) => ({
           selection,
           modelDeploymentIds,
@@ -422,10 +483,14 @@ export function useRouteSidebarHost({
 
   const sidebar = (
     <>
+      {confirmation}
       <InspectorShell
         body={
           isConnect && selectedRoute ? (
-            <RouteConnectionView name={selectedRoute.route!.name} />
+            <RouteConnectionView
+              name={selectedRoute.route!.name}
+              allowAnonymous={selectedRoute.route!.allowAnonymous}
+            />
           ) : editor ? (
             <RouteEditor
               deployments={editorOptions}
@@ -500,7 +565,7 @@ export function useRouteSidebarHost({
           if (!next) closeInspector();
         }}
         open={open}
-        suspendDismissal={Boolean(deleteRequest) || Boolean(sharingRoute)}
+        suspendDismissal={Boolean(confirmation || deleteRequest || sharingRoute)}
         openerRef={openerRef}
         status={
           (isRoute || isEdit) && selectedRoute ? (
@@ -614,6 +679,7 @@ function editorStateFromView(view: InferenceRouteView): RouteEditorState {
     name: route.name,
     groups: route.fallbackGroups.map((group) => newEditorGroup([...group.modelDeploymentIds])),
     sleepingMemberPolicy: sleepingPolicyFromRoute(route.sleepingMemberPolicy),
+    allowAnonymous: route.allowAnonymous,
   };
 }
 function routeDeclarationMatches(
@@ -621,12 +687,14 @@ function routeDeclarationMatches(
   name: string,
   fallbackGroups: readonly FallbackGroup[],
   sleepingMemberPolicy: SleepingMemberPolicy,
+  allowAnonymous: boolean,
 ): boolean {
   const route = view.route;
   return Boolean(
     route &&
     route.name === name &&
     route.enabled &&
+    route.allowAnonymous === allowAnonymous &&
     sleepingPolicyFromRoute(route.sleepingMemberPolicy) === sleepingMemberPolicy &&
     route.fallbackGroups.length === fallbackGroups.length &&
     route.fallbackGroups.every(
@@ -649,6 +717,7 @@ class CreateRouteProtocolError extends Error {
 function isOutcomeUncertain(error: unknown): boolean {
   return (
     !(error instanceof CreateRouteProtocolError) &&
+    ConnectError.from(error).metadata.get("dotcore-persistence") !== "unsaved" &&
     !rejectedMutationCodes.has(ConnectError.from(error).code)
   );
 }

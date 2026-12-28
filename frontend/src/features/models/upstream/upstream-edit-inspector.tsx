@@ -46,6 +46,7 @@ export function UpstreamEditInspector({
   metadata,
   onReadApiKey,
   onSaveEndpoint,
+  confirmingAccess,
   onSaveMetadata,
   onSubmit,
   open,
@@ -60,6 +61,7 @@ export function UpstreamEditInspector({
   /** Reads the saved API key, which the deployment never carries. */
   onReadApiKey: () => Promise<string>;
   onSaveEndpoint?: (values: UpstreamFormValues) => Promise<boolean>;
+  confirmingAccess?: boolean;
   onSaveMetadata: (update: DeploymentMetadataUpdate) => Promise<DeploymentMetadata>;
   /** Compatibility callback for isolated endpoint rendering tests. */
   onSubmit?: (values: UpstreamFormValues) => void;
@@ -267,6 +269,7 @@ export function UpstreamEditInspector({
 
   return (
     <InspectorShell
+      suspendDismissal={confirmingAccess}
       body={
         <div className="inspector-sections">
           <DetailList>

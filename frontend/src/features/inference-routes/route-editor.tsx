@@ -9,6 +9,7 @@ import { Field } from "@/components/ui/field";
 import { FieldMessageTag } from "@/components/ui/field-message";
 import { Input } from "@/components/ui/input";
 import { selectionForMemberCount, selectionLabel, tierLabel } from "@/domain/route-projection";
+import { RouteAccessField } from "@/features/models/route-access";
 import { SleepingMemberPolicy } from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
@@ -157,6 +158,11 @@ export function RouteEditor({
           />
         )}
       </Field>
+      <RouteAccessField
+        disabled={pending}
+        allowAnonymous={editor.allowAnonymous}
+        onChange={(allowAnonymous) => change("access", { ...editor, allowAnonymous })}
+      />
       <div>
         {editor.groups.map((group, index) => (
           <RouteEditorTier

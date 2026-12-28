@@ -2000,12 +2000,15 @@ describe("ModelDeployDialog", () => {
       const name = screen.getByRole("textbox", { name: "Deployment name" });
       await user.clear(name);
       await user.type(name, "Support Bot");
+      const access = screen.getByRole("switch", { name: "Require API key" });
+      expect(access).toBeChecked();
+      await user.click(access);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(onSubmit.mock.calls[0][0].name).toBe("Support Bot");
       expect(onSubmit.mock.calls[0][0].exposure).toEqual({
-        kind: { case: "direct", value: { routeName: "support-bot" } },
+        kind: { case: "direct", value: { routeName: "support-bot", allowAnonymous: true } },
       });
     });
 

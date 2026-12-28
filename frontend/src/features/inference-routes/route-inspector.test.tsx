@@ -258,6 +258,12 @@ describe("RouteInspector", () => {
     expect(screen.getAllByText("Run coding agents on the site manager.")).toHaveLength(1);
   });
 
+  it("omits the key for an open route on a protected site", () => {
+    render(<RouteConnectionView name="chat" allowAnonymous />);
+    expect(screen.getByLabelText("curl example", { selector: "pre" })).not.toHaveTextContent(
+      "Authorization",
+    );
+  });
   it("copies curl without a credential on an open site", async () => {
     const user = setupUser();
     render(

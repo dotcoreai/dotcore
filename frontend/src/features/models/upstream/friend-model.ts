@@ -24,6 +24,8 @@ export interface FriendConnectionView {
 export interface FriendModelValues {
   /** The route name the apps and clients call it by. */
   routeName: string;
+  allowAnonymous?: boolean;
+  confirmAnonymousUpstream?: boolean;
   shareString: string;
 }
 

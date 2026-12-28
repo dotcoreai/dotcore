@@ -406,6 +406,30 @@ function clients(
   return { model, route };
 }
 
+it("requires confirmation before making an upstream available without a key", async () => {
+  const user = setupUser();
+  const upstream = externalDeployment("external", "External");
+  upstream.lifecycleGeneration = 7n;
+  const { route, model } = clients([], [upstream]);
+  renderConsoleAt(["/routes"], route, model);
+  await openCreateRoute(user);
+  await user.type(screen.getByRole("textbox", { name: "Route name" }), "public");
+  const access = screen.getByRole("switch", { name: "Require API key" });
+  expect(access).toBeChecked();
+  await user.click(access);
+  await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
+  await user.click(await screen.findByRole("option", { name: "Upstream model Unknown" }));
+  await user.click(screen.getByRole("button", { name: "Save route" }));
+  const prompt = await screen.findByRole("dialog", { name: "Allow anonymous access?" });
+  expect(prompt).toHaveTextContent("charges");
+  await user.click(within(prompt).getByRole("button", { name: "Cancel" }));
+  expect(route.route.createRoute).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save route" }));
+  await user.click(await screen.findByRole("button", { name: "Allow access" }));
+  expect(route.route.createRoute).toHaveBeenCalledWith(
+    expect.objectContaining({ allowAnonymous: true, confirmedUpstreams: { external: 7n } }),
+  );
+});
 /** Opens the Create inspector and waits for its opening focus, so typing can't lose keys to it. */
 async function openCreateRoute(user: UserEvent) {
   await user.click(await screen.findByRole("button", { name: "Create route" }));
@@ -417,7 +441,7 @@ async function submitSingleMemberCreate(user: UserEvent, name: string) {
   await user.type(screen.getByRole("textbox", { name: "Route name" }), name);
   await user.click(screen.getByRole("button", { name: "Show Primary deployments options" }));
   await user.click(await screen.findByRole("option", { name: "Local model Ready" }));
-  await user.click(screen.getByRole("button", { name: "Save route" }));
+  await user.click(await screen.findByRole("button", { name: "Save route" }));
 }
 
 /** The accessible names of a route form's tiers, in order. */
@@ -680,14 +704,20 @@ describe("RoutesPage", () => {
         .map((cell) => cell.textContent);
     await waitFor(() => expect(cells("busy")[2]).toBe("1,200"));
     expect(cells("busy")).toEqual([
-      "busy",
+      "busy Protected",
       "Available",
       "1,200",
       "4,000",
       "50 tokens/s 4 measured attempts",
     ]);
     // No traffic in the range: zero counts, no speed.
-    expect(cells("idle")).toEqual(["idle", "Available", "0", "0", "— 0 measured attempts"]);
+    expect(cells("idle")).toEqual([
+      "idle Protected",
+      "Available",
+      "0",
+      "0",
+      "— 0 measured attempts",
+    ]);
     // Members are not a column; the View menu does not offer them either.
     expect(screen.queryByRole("columnheader", { name: "Members" })).not.toBeInTheDocument();
     // Time to first token is hidden until the View menu shows it.
@@ -1388,7 +1418,7 @@ describe("RoutesPage", () => {
     );
     render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
     await openCreateRoute(user);
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Require API key" })).toBeChecked();
     await user.type(screen.getByRole("textbox", { name: "Route name" }), "chat-new");
     await user.click(
       await screen.findByRole("button", { name: "Show Primary deployments options" }),
@@ -1409,7 +1439,7 @@ describe("RoutesPage", () => {
     });
     await user.click(await screen.findByRole("row", { name: "chat-new" }));
     await chooseMoreAction(user, "Edit");
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Require API key" })).toBeChecked();
     expect(screen.queryByRole("button", { name: "Save route" })).not.toBeInTheDocument();
     const name = screen.getByRole("textbox", { name: "Route name" });
     await user.clear(name);
@@ -2201,6 +2231,19 @@ describe("RoutesPage", () => {
     expect(form).not.toContainElement(badge);
   });
 
+  it("keeps an unsaved route change visible instead of treating the live list as proof of storage", async () => {
+    const user = setupUser();
+    const { model, route } = clients([]);
+    vi.mocked(route.route.createRoute).mockRejectedValue(
+      new ConnectError("The route change is active but was not saved", Code.Unavailable, {
+        "dotcore-persistence": "unsaved",
+      }),
+    );
+    render(<RoutesPage client={route} metricsClient={idleMetricsClient} modelClient={model} />);
+    await submitSingleMemberCreate(user, "unsaved");
+    expect(await screen.findByRole("alert")).toHaveTextContent("active but was not saved");
+    expect(route.route.listRoutes).toHaveBeenCalledOnce();
+  });
   it("reconciles one exact uncertain Create match without retrying", async () => {
     const user = setupUser();
     const accepted = routeView({

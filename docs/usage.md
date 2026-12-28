@@ -18,6 +18,8 @@ Any tool that speaks the OpenAI API can use your models. Under **Routes**, pick 
 
 On a site with authentication enabled, choose **Routes** → **API keys** in the sidebar. Copy the key when you create it; it won't be shown again. Use it as the tool's OpenAI API key, or revoke it from the same page when you're done. From the command line on the site manager, see `dotc api-key --help`.
 
+If your tool can't send a key, edit its route under **Routes** and turn off **Require API key**. Leave the tool's key blank. Dotcore rejects an invalid key even on an open route. Anyone who can reach your site can now use that route and wake its models. Other routes and the console stay protected.
+
 For coding, install your agent and run `dotc code` on the site manager. It sets up the agent to use the site's models without asking you for a key.
 
 | Agent                                     | Support         |

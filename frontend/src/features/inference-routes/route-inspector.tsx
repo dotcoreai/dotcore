@@ -328,9 +328,15 @@ function StatusLabel({ slot, status }: { slot: string; status: StatusProjection 
   );
 }
 
-export function RouteConnectionView({ name }: { name: string }) {
+export function RouteConnectionView({
+  name,
+  allowAnonymous,
+}: {
+  name: string;
+  allowAnonymous?: boolean;
+}) {
   const origin = consoleInferenceOrigin();
-  const requiresKey = useContext(ConsoleAccessContext) !== null;
+  const requiresKey = useContext(ConsoleAccessContext) !== null && !allowAnonymous;
   const examples = buildModelConnectionExamples(origin, name, requiresKey);
 
   return (

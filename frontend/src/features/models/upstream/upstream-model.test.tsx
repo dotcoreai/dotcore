@@ -264,6 +264,32 @@ describe("generic upstream endpoint UI", () => {
     );
   });
 
+  it("confirms charges before opening an upstream and keeps the form on cancellation", async () => {
+    const user = setupUser();
+    const onSubmit = vi.fn();
+    render(
+      <UpstreamDeployDialog open onOpenChange={vi.fn()} onSubmit={onSubmit} template={template} />,
+    );
+    const dialog = screen.getByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Base URL"), "https://endpoint.example/v1");
+    await user.type(within(dialog).getByLabelText("Upstream model ID"), "model");
+    await user.click(within(dialog).getByRole("button", { name: "Next" }));
+    await user.click(within(dialog).getByRole("switch", { name: "Require API key" }));
+    await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+    const prompt = await screen.findByRole("dialog", { name: "Allow anonymous access?" });
+    expect(prompt).toHaveTextContent("charges");
+    await user.click(within(prompt).getByRole("button", { name: "Cancel" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(await within(dialog).findByRole("button", { name: "Deploy" }));
+    await user.click(await screen.findByRole("button", { name: "Allow access" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        routeName: "model",
+        allowAnonymous: true,
+        confirmAnonymousUpstream: true,
+      }),
+    );
+  });
   it("accepts dotted upstream IDs and preserves them", async () => {
     const user = setupUser();
     const onSubmit = vi.fn();

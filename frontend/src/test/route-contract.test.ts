@@ -40,6 +40,8 @@ describe("Inference route management contract", () => {
       "enabled",
       "fallback_groups",
       "sleeping_member_policy",
+      "allow_anonymous",
+      "confirmed_upstreams",
     ]);
     expect(fieldNames("ReplaceRouteRequest")).toEqual([
       "inference_route_id",
@@ -48,6 +50,8 @@ describe("Inference route management contract", () => {
       "enabled",
       "fallback_groups",
       "sleeping_member_policy",
+      "allow_anonymous",
+      "confirmed_upstreams",
     ]);
     expect(fieldNames("DeleteRouteRequest")).toEqual(["inference_route_id", "expected_generation"]);
     expect(fieldNames("InferenceRouteView")).toEqual(["route", "availability", "request_kinds"]);

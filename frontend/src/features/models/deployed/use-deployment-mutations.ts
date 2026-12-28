@@ -275,6 +275,7 @@ export function useDeploymentMutations({
   const updateUpstream = async (
     deployment: ModelDeployment,
     values: UpstreamFormValues,
+    confirmedOpenRoutes?: Record<string, bigint>,
   ): Promise<boolean> => {
     if (upstreamEditPendingRef.current) return false;
     upstreamEditPendingRef.current = true;
@@ -286,6 +287,7 @@ export function useDeploymentMutations({
         modelDeploymentId: deployment.modelDeploymentId,
         upstreamDesiredConfiguration: requested,
         removeApiKey: values.removeApiKey,
+        ...(confirmedOpenRoutes && { confirmedOpenRoutes }),
       });
       if (
         !response.deployment ||
@@ -298,7 +300,10 @@ export function useDeploymentMutations({
       applyDeploymentEndpointOverlay(response.deployment);
       return true;
     } catch (error) {
-      const uncertain = !rejectedMutationCodes.has(ConnectError.from(error).code);
+      const failure = ConnectError.from(error);
+      const uncertain =
+        failure.metadata.get("dotcore-persistence") !== "unsaved" &&
+        !rejectedMutationCodes.has(failure.code);
       if (uncertain && client.model.listModelDeployments) {
         try {
           const refreshed = await client.model.listModelDeployments({});

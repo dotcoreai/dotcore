@@ -16,6 +16,7 @@ import {
   validateDeploymentExposure,
 } from "@/features/models/deployment-exposure";
 import { DeploymentExposureFields } from "@/features/models/deployment-exposure-fields";
+import { useAccessConfirmation } from "@/features/models/use-access-confirmation";
 import { type UpstreamModelTemplate } from "@/gen/dotcore/catalog/v1/upstream_model_template_pb";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
 import type { FieldMessage } from "@/lib/field-message";
@@ -58,6 +59,7 @@ export function UpstreamDeployDialog({
   template,
 }: DeployDialogProps) {
   const [values, setValues] = useState(() => defaultUpstreamForm());
+  const { openSite, confirmAccess, confirmation } = useAccessConfirmation();
   const [nameFollowsModelId, setNameFollowsModelId] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>(new Map());
   const dirtyFields = useDirtyFields<UpstreamDeployField>(open);
@@ -163,7 +165,14 @@ export function UpstreamDeployDialog({
     hasFields: () => true,
     onSubmit: () => {
       if (wizard.revealFirstError() || pending) return;
-      onSubmit({ ...values, routeName });
+      if (values.exposure === "direct" && (openSite || values.allowAnonymous)) {
+        void confirmAccess({
+          routes: [routeName],
+          upstreams: [deploymentName || values.upstreamModelId],
+        }).then((accepted) => {
+          if (accepted) onSubmit({ ...values, routeName, confirmAnonymousUpstream: true });
+        });
+      } else onSubmit({ ...values, routeName });
     },
     open,
     order: UPSTREAM_DEPLOY_STEPS,
@@ -172,74 +181,80 @@ export function UpstreamDeployDialog({
   const { advanced, step } = wizard;
 
   return (
-    <DeploymentWizardShell
-      {...deployWizardShellProps(wizard, { pending })}
-      onOpenChange={onOpenChange}
-      open={open}
-      pending={pending}
-      resourceColorKey={template.upstreamModelTemplateId}
-      resourceName={UPSTREAM_MODEL_NAME}
-      submitError={step === "Deploy" ? error : undefined}
-      title="Deploy model"
-    >
-      {step === "Connection" ? (
-        <UpstreamConnectionStep
-          baseUrlRef={baseUrlRef}
-          fieldErrors={fieldErrors}
-          onChange={updateValues}
-          onFieldBlur={validateFieldOnBlur}
-          upstreamModelIdRef={upstreamModelIdRef}
-          values={values}
-        />
-      ) : null}
-      {step === "Deploy" ? (
-        <DeploymentSummaryStep
-          disabled={pending}
-          name={deploymentName}
-          nameError={fieldErrors.get("name")}
-          nameInputId="upstream-deployment-name"
-          nameLink={{
-            following: nameFollowsModelId,
-            onCustomize: () => {
-              setNameFollowsModelId(false);
-              nameRef.current?.focus();
-            },
-            onFollow: () => {
-              setNameFollowsModelId(true);
-              setValues({ ...values, name: deriveUpstreamDeploymentName(values.upstreamModelId) });
-              setFieldError("name", undefined);
-            },
-            source: "the model ID",
-          }}
-          nameRef={nameRef}
-          onNameBlur={() => validateFieldOnBlur("name")}
-          onNameChange={(name) => updateValues({ ...values, name })}
-          nameFields={
-            <DeploymentExposureFields
-              advanced={advanced}
-              defaultRouteName={deriveRouteName(deploymentName)}
-              disabled={pending}
-              onChange={(next) => updateValues({ ...values, ...next })}
-              onRouteNameBlur={(next) => {
-                if (dirtyFields.isDirty("routeName"))
-                  setFieldError("routeName", validateRoute({ ...values, ...next }));
-              }}
-              routeNameError={
-                values.exposure === "direct"
-                  ? (routeBlocking ?? fieldErrors.get("routeName"))
-                  : undefined
-              }
-              routeNameRef={routeNameRef}
-              values={values}
-            />
-          }
-        >
-          <Detail label="Base URL" value={values.baseUrl.trim()} />
-          <Detail label="Upstream model ID" value={values.upstreamModelId.trim()} />
-          <Detail label="API key" value={values.apiKey ? "Configured" : "Not configured"} />
-        </DeploymentSummaryStep>
-      ) : null}
-    </DeploymentWizardShell>
+    <>
+      {confirmation}
+      <DeploymentWizardShell
+        {...deployWizardShellProps(wizard, { pending })}
+        onOpenChange={onOpenChange}
+        open={open}
+        pending={pending}
+        resourceColorKey={template.upstreamModelTemplateId}
+        resourceName={UPSTREAM_MODEL_NAME}
+        submitError={step === "Deploy" ? error : undefined}
+        title="Deploy model"
+      >
+        {step === "Connection" ? (
+          <UpstreamConnectionStep
+            baseUrlRef={baseUrlRef}
+            fieldErrors={fieldErrors}
+            onChange={updateValues}
+            onFieldBlur={validateFieldOnBlur}
+            upstreamModelIdRef={upstreamModelIdRef}
+            values={values}
+          />
+        ) : null}
+        {step === "Deploy" ? (
+          <DeploymentSummaryStep
+            disabled={pending}
+            name={deploymentName}
+            nameError={fieldErrors.get("name")}
+            nameInputId="upstream-deployment-name"
+            nameLink={{
+              following: nameFollowsModelId,
+              onCustomize: () => {
+                setNameFollowsModelId(false);
+                nameRef.current?.focus();
+              },
+              onFollow: () => {
+                setNameFollowsModelId(true);
+                setValues({
+                  ...values,
+                  name: deriveUpstreamDeploymentName(values.upstreamModelId),
+                });
+                setFieldError("name", undefined);
+              },
+              source: "the model ID",
+            }}
+            nameRef={nameRef}
+            onNameBlur={() => validateFieldOnBlur("name")}
+            onNameChange={(name) => updateValues({ ...values, name })}
+            nameFields={
+              <DeploymentExposureFields
+                advanced={advanced}
+                defaultRouteName={deriveRouteName(deploymentName)}
+                disabled={pending}
+                onChange={(next) => updateValues({ ...values, ...next })}
+                onRouteNameBlur={(next) => {
+                  if (dirtyFields.isDirty("routeName"))
+                    setFieldError("routeName", validateRoute({ ...values, ...next }));
+                }}
+                routeNameError={
+                  values.exposure === "direct"
+                    ? (routeBlocking ?? fieldErrors.get("routeName"))
+                    : undefined
+                }
+                routeNameRef={routeNameRef}
+                values={values}
+              />
+            }
+          >
+            <Detail label="Base URL" value={values.baseUrl.trim()} />
+            <Detail label="Upstream model ID" value={values.upstreamModelId.trim()} />
+            <Detail label="API key" value={values.apiKey ? "Configured" : "Not configured"} />
+          </DeploymentSummaryStep>
+        ) : null}
+      </DeploymentWizardShell>
+    </>
   );
 }
 

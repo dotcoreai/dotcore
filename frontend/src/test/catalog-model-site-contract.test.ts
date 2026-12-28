@@ -383,6 +383,7 @@ describe("separate catalog and model read contracts", () => {
       "engine_ready_at",
       "set_secrets",
       "friend_model",
+      "lifecycle_generation",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),
@@ -398,7 +399,12 @@ describe("separate catalog and model read contracts", () => {
     ).toEqual(["deployment", "already_added"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "UpdateModelDeploymentRequest")),
-    ).toEqual(["model_deployment_id", "upstream_desired_configuration", "remove_api_key"]);
+    ).toEqual([
+      "model_deployment_id",
+      "upstream_desired_configuration",
+      "remove_api_key",
+      "confirmed_open_routes",
+    ]);
     expectLogContract(file_dotcore_model_v1_service, "model_deployment_id");
     expectLogContract(file_dotcore_application_v1_service, "application_deployment_id");
     expect(

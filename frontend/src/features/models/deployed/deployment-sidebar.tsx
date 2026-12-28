@@ -26,6 +26,7 @@ import {
 } from "@/features/models/sharing/model-share-dialog";
 import { UpstreamEditInspector } from "@/features/models/upstream/upstream-edit-inspector";
 import { UpstreamInspector } from "@/features/models/upstream/upstream-inspector";
+import { useAccessConfirmation } from "@/features/models/use-access-confirmation";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import {
   type ModelDeployment,
@@ -163,6 +164,7 @@ export function DeploymentSidebar({
   };
 
   const routeViews = useWatchedRoutes()?.value?.routes ?? noRouteViews;
+  const { openSite, confirmAccess, confirmation } = useAccessConfirmation();
 
   const selectedDeployment = selection
     ? snapshot?.runningModels.find(
@@ -286,6 +288,7 @@ export function DeploymentSidebar({
 
   return (
     <>
+      {confirmation}
       {entry && urlSelection && !selectedDeployment ? (
         <InspectorPlaceholder
           entry={entry}
@@ -500,6 +503,7 @@ export function DeploymentSidebar({
       ) : null}
       {editingDeployment && selectedDeployment?.snapshot?.source.case === "upstream" ? (
         <UpstreamEditInspector
+          confirmingAccess={Boolean(confirmation)}
           key={selectedDeployment.modelDeploymentId}
           deployment={selectedDeployment}
           error={upstreamError}
@@ -517,7 +521,32 @@ export function DeploymentSidebar({
               value: UpstreamModelSecret.API_KEY,
             })
           }
-          onSaveEndpoint={(values) => updateUpstream(selectedDeployment, values)}
+          onSaveEndpoint={async (values) => {
+            const affected = routeViews.flatMap(({ route }) =>
+              route?.enabled &&
+              (openSite || route.allowAnonymous) &&
+              route.fallbackGroups.some((group) =>
+                group.modelDeploymentIds.includes(selectedDeployment.modelDeploymentId),
+              )
+                ? [route]
+                : [],
+            );
+            if (!affected.length) return updateUpstream(selectedDeployment, values);
+            if (
+              !(await confirmAccess({
+                routes: affected.map((route) => route.name),
+                upstreams: [modelDeploymentPresentationName(selectedDeployment)],
+              }))
+            )
+              return false;
+            return updateUpstream(
+              selectedDeployment,
+              values,
+              Object.fromEntries(
+                affected.map((route) => [route.inferenceRouteId, route.generation]),
+              ),
+            );
+          }}
           onSaveMetadata={(update) => updateMetadata(selectedDeployment, update)}
           open
           openerRef={openerRef}

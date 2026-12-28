@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 
 import type { ModelClient } from "@/api/model-client";
 import type { ModelDeployDialogProps } from "@/features/models/deploy/model-deploy-dialog";
+import { deploymentExposure } from "@/features/models/deployment-exposure";
 import { type RouteNameConflict } from "@/features/models/deployment-exposure";
 import {
   describeMutationError,
@@ -188,10 +189,7 @@ export function useCatalogDeploy({
             desiredConfiguration: toUpstreamConfiguration(values),
           },
         },
-        exposure:
-          values.exposure === "direct"
-            ? { kind: { case: "direct", value: { routeName: values.routeName?.trim() ?? "" } } }
-            : { kind: { case: "hidden", value: {} } },
+        exposure: deploymentExposure(values, values.name ?? ""),
       });
       if (deployTemplateRef.current?.upstreamModelTemplateId !== template.upstreamModelTemplateId) {
         return;

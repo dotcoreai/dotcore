@@ -5,6 +5,8 @@ import { fieldError, type FieldMessage } from "@/lib/field-message";
 /** Exposure form state. An undefined `routeName` follows the deployment name; a string is custom. */
 export interface DeploymentExposureValues {
   exposure: "direct" | "hidden";
+  allowAnonymous?: boolean;
+  confirmAnonymousUpstream?: boolean;
   routeName?: string;
 }
 
@@ -24,7 +26,14 @@ export function deploymentExposure(
   }
 
   return {
-    kind: { case: "direct", value: { routeName: effectiveRouteName(values, deploymentName) } },
+    kind: {
+      case: "direct",
+      value: {
+        routeName: effectiveRouteName(values, deploymentName),
+        ...(values.allowAnonymous && { allowAnonymous: true }),
+        ...(values.confirmAnonymousUpstream && { confirmAnonymousUpstream: true }),
+      },
+    },
   } as ModelDeploymentExposure;
 }
 
@@ -39,9 +48,12 @@ export function deploymentExposureValues(
   if (exposure.kind.case === "hidden") return { exposure: "hidden" };
 
   const routeName = exposure.kind.case === "direct" ? exposure.kind.value.routeName : undefined;
-  return routeName === undefined || routeName === deriveRouteName(deploymentName)
-    ? { exposure: "direct" }
-    : { exposure: "direct", routeName };
+  return {
+    exposure: "direct",
+    ...(routeName !== undefined && routeName !== deriveRouteName(deploymentName) && { routeName }),
+    ...(exposure.kind.case === "direct" &&
+      exposure.kind.value.allowAnonymous && { allowAnonymous: true }),
+  };
 }
 
 export function validateDeploymentExposure(
