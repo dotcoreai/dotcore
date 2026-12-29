@@ -264,7 +264,7 @@ async fn reopening_does_not_restore_anonymous_streams_or_interrupt_authenticated
             timing.inference_entry.slot_wait = CONVERGENCE_DEADLINE * 2;
         },
         false,
-        Some(inference),
+        Some(inference.clone()),
     )
     .await;
     route
@@ -329,8 +329,9 @@ async fn reopening_does_not_restore_anonymous_streams_or_interrupt_authenticated
     routes.replace_route(change(2, false)).await.unwrap();
     routes.replace_route(change(3, true)).await.unwrap();
     assert_stream_ends(anonymous).await;
-    SleepingRoute::assert_unanswered(authenticated.get_ref());
-    drop(authenticated);
+    inference.release_blocked_inference();
+    let answer = raw_answer(authenticated.into_inner()).await;
+    assert!(answer.ends_with("data: [DONE]\n\n"), "{answer}");
     route.backend.stop().await;
 }
 
