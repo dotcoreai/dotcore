@@ -239,14 +239,17 @@ fn backend_configuration_reads_each_process_input_once() {
             DEV_SOURCE_FLAKE_ENV,
             super::configuration::PACKAGED_SOURCE_FLAKE_ENV,
             super::configuration::PUBLIC_ORIGIN_ENV,
+            super::configuration::PROXY_ORIGINS_ENV,
         ]
     );
+    let snapshot_reads = reads.len();
     assert_eq!(configuration.site_paths.root, Path::new("/site"));
     assert_eq!(
         configuration.telemetry_directory.as_deref(),
         Some(Path::new("/site/telemetry"))
     );
     let server = manager_server(&configuration);
+    assert!(server.proxy_origins.is_empty());
     assert_eq!(
         server.management_bind_address,
         "127.0.0.1:50051".parse().expect("management address")
@@ -267,7 +270,7 @@ fn backend_configuration_reads_each_process_input_once() {
     );
     assert_eq!(
         reads.len(),
-        14,
+        snapshot_reads,
         "using the snapshot performs no further reads"
     );
 }
@@ -1525,6 +1528,7 @@ async fn a_second_manager_on_distinct_ports_cannot_replace_the_local_credential(
             private_listener: ManagerPrivateListener::SiteDefault {
                 port: private.port(),
             },
+            proxy_origins: Vec::new(),
             allowed_origins: Vec::new(),
         }),
         ..configuration
@@ -1807,6 +1811,7 @@ fn complete_backend_test_configuration() -> (PathBuf, BackendConfiguration) {
             inference_bind_address: "127.0.0.1:0".parse().expect("inference address"),
             // An ephemeral port, so concurrent tests never share the default private port.
             private_listener: ManagerPrivateListener::SiteDefault { port: 0 },
+            proxy_origins: Vec::new(),
             allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
         }),
     };

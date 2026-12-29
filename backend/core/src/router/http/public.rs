@@ -11,7 +11,7 @@ use super::{
     share::bearer_token,
 };
 use crate::{
-    access::normalize_http_origin,
+    access::{normalize_http_origin, omit_default_port},
     router::openai::{self, OpenAiResponse},
 };
 
@@ -23,6 +23,7 @@ pub(crate) struct PublicInferencePolicy {
     open: bool,
     hosts: Vec<(Authority, u16)>,
     origins: Vec<String>,
+    proxy_origins: Vec<Uri>,
     verify: Box<Verify>,
     header_deadline: Duration,
 }
@@ -36,6 +37,7 @@ impl PublicInferencePolicy {
         header_deadline: Duration,
         direct: impl IntoIterator<Item = Authority>,
         ingress: impl IntoIterator<Item = Uri>,
+        proxy_origins: Vec<Uri>,
         verify: impl Fn(&str) -> Option<CredentialEnded> + Send + Sync + 'static,
     ) -> Self {
         let mut hosts = Vec::new();
@@ -64,6 +66,7 @@ impl PublicInferencePolicy {
             open,
             hosts,
             origins,
+            proxy_origins,
             verify: Box::new(verify),
             header_deadline,
         }
@@ -76,6 +79,15 @@ impl PublicInferencePolicy {
             .as_ref()
             .and_then(Uri::authority)
             .map(Authority::as_str);
+        let host = host.ok_or_else(foreign_address)?;
+        let origin = if self.open || head.authorization().is_none() {
+            one_header(&head.addresses, header::ORIGIN)?
+        } else {
+            None
+        };
+        if crate::access::matches_proxy(&self.proxy_origins, authority, Some(host), origin) {
+            return Ok(());
+        }
         let known_host = |host: &str| {
             !host.contains('@')
                 && self.hosts.iter().any(|(known, default)| {
@@ -83,13 +95,10 @@ impl PublicInferencePolicy {
                         .eq_ignore_ascii_case(omit_default_port(host, *default))
                 })
         };
-        if host.is_none_or(|host| !known_host(host))
-            || authority.is_some_and(|host| !known_host(host))
-        {
+        if !known_host(host) || authority.is_some_and(|host| !known_host(host)) {
             return Err(foreign_address());
         }
-        if (self.open || head.authorization().is_none())
-            && let Some(origin) = one_header(&head.addresses, header::ORIGIN)?
+        if let Some(origin) = origin
             && !self
                 .origins
                 .iter()
@@ -160,18 +169,6 @@ fn normalize_origin(origin: &str) -> &str {
         return &origin[..scheme.len() + "://".len() + host.len()];
     }
     normalize_http_origin(origin)
-}
-
-fn omit_default_port(authority: &str, default_port: u16) -> &str {
-    if let Some((host, port)) = authority.rsplit_once(':')
-        && !host.is_empty()
-        && !host.contains(['/', '?', '#', '@'])
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>() == Ok(default_port)
-    {
-        return host;
-    }
-    authority
 }
 
 fn foreign_address() -> OpenAiResponse {

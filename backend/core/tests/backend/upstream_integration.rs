@@ -3323,6 +3323,7 @@ async fn startup_rejects_over_permissive_credential_bearing_yaml() {
                     private_listener: dotcore::composition::ManagerPrivateListener::SiteDefault {
                         port: 0,
                     },
+                    proxy_origins: Vec::new(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
                 },
             ),

@@ -101,6 +101,7 @@ async fn joined_node_folders_are_accepted_by_backend_preparation_for_all_combina
                 private_listener: dotcore::composition::ManagerPrivateListener::Configured(
                     "127.0.0.1:0".parse().expect("private address"),
                 ),
+                proxy_origins: Vec::new(),
                 allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
             }),
         };

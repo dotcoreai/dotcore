@@ -400,6 +400,7 @@ impl Backend {
                 timing.inference_entry.header_deadline,
                 direct_authorities,
                 origins,
+                server.proxy_origins.clone(),
                 move |presented| -> Option<futures_util::future::BoxFuture<'static, ()>> {
                     if let Some(ended) = sign_in.admit_inference_session(presented) {
                         return Some(Box::pin(ended));
@@ -422,6 +423,7 @@ impl Backend {
             capabilities.manager.sign_in.clone(),
             management_hosts,
             &server.allowed_origins,
+            server.proxy_origins,
         );
         let local_credential =
             publish_local_credential(&session_writes, credential_addresses, inference_addresses)
